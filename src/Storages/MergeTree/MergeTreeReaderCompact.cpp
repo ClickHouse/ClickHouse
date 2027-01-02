@@ -186,7 +186,7 @@ void MergeTreeReaderCompact::findPositionForMissedNested(size_t pos)
     if (!(*storage_settings)[MergeTreeSetting::share_nested_offsets])
         return;
 
-    auto & column = columns_to_read[pos];
+    const auto & column = columns_to_read[pos];
 
     bool is_array = isArray(column.type);
     bool is_offsets_subcolumn = isArray(column.getTypeInStorage()) && SerializationArray::isTopLevelArraySizesSubcolumn(column);
@@ -202,17 +202,10 @@ void MergeTreeReaderCompact::findPositionForMissedNested(size_t pos)
     if (!column_for_offsets)
         return;
 
-    if (is_offsets_subcolumn)
-    {
-        /// Read offsets from antoher array from the same Nested column.
-        column = {column_for_offsets->column.name, column.getSubcolumnName(), column_for_offsets->column.type, column.type};
-        serializations_of_full_columns[column.getNameInStorage()] = column_for_offsets->serialization;
-    }
-    else
-    {
-        columns_for_offsets[pos] = column_for_offsets;
+    columns_for_offsets[pos] = column_for_offsets;
+    /// The sizes requested alone are complete, any other column is refilled.
+    if (!is_offsets_subcolumn)
         partially_read_columns.insert(column.name);
-    }
 
     column_positions[pos] = data_part_info_for_read->getColumnPosition(column_for_offsets->column.name);
 }
@@ -238,8 +231,9 @@ size_t MergeTreeReaderCompact::getSubstreamPosition(size_t column_idx, const ISe
 
     /// A part has all substreams of the columns and subcolumns it declares. Only the reader can ask for another one.
     const auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::All, column.getNameInStorage());
-    const bool is_in_part = column_in_part
-        && (!column.isSubcolumn() || hasSubcolumnInPart(column.getNameInStorage(), *column_in_part->type, column.getSubcolumnName()));
+    const bool is_in_part = columns_for_offsets[column_idx]
+        || (column_in_part
+            && (!column.isSubcolumn() || hasSubcolumnInPart(column.getNameInStorage(), *column_in_part->type, column.getSubcolumnName())));
 
     throw Exception(
         is_in_part ? ErrorCodes::CORRUPTED_DATA : ErrorCodes::LOGICAL_ERROR,
@@ -307,7 +301,7 @@ void MergeTreeReaderCompact::readData(
         if (it != output_columns_cache.end() && it->second != nullptr)
         {
             /// The same physical column was already read for another requested column in this granule
-            /// (e.g. shared Nested offsets). Copy only the newly-read rows from it instead of re-reading.
+            /// (e.g. while a `RENAME` is pending). Copy only the newly-read rows from it instead of re-reading.
             chassert(column.size() <= it->second->size());
             column.insertRangeFrom(*it->second, column.size(), it->second->size() - column.size());
             return;
@@ -372,7 +366,7 @@ void MergeTreeReaderCompact::readData(
         }
 
         /// Cache the just-read column so other requested columns mapping to the same physical column in this
-        /// granule (e.g. shared Nested offsets) can copy from it. The cache lives only for the current granule.
+        /// granule (e.g. while a `RENAME` is pending) can copy from it. The cache lives only for the current granule.
         output_columns_cache[name] = column.getPtr();
 
         size_t read_rows_in_column = column.size() - column_size_before_reading;
@@ -607,7 +601,9 @@ bool MergeTreeReaderCompact::needSkipStream(size_t column_pos, const ISerializat
     if (!columns_for_offsets[column_pos])
         return false;
 
-    bool is_offsets = !substream.empty() && substream.back().type == ISerialization::Substream::ArraySizes;
+    /// The sizes requested alone (`n.b.size0`) have their own kind of path.
+    bool is_offsets = ISerialization::isPossibleOffsetsOfNested(substream)
+        || (!substream.empty() && substream.back().type == ISerialization::Substream::ArraySizes);
     return !is_offsets || columns_for_offsets[column_pos]->level < ISerialization::getArrayLevel(substream);
 }
 

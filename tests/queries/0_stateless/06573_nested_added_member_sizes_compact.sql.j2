@@ -1,0 +1,33 @@
+-- The sizes of a `Nested` member that a part does not have come from another member, whose own `size0` subcolumn can be something else.
+-- The result must not depend on the format of the part.
+
+{% for format, format_settings in [
+    ('wide', 'min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0'),
+    ('compact with marks for substreams', "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, write_marks_for_substreams_in_compact_parts = 1"),
+    ('compact without marks for substreams', "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, write_marks_for_substreams_in_compact_parts = 0"),
+] -%}
+
+{% for type, value in [
+    ('Array(JSON)', "('{\"k\": ' || toString(x) || ', \"size0\": \"p' || toString(x) || '\"}')::JSON"),
+    ('Array(Tuple(size0 String, v UInt8))', "('p' || toString(x), x)"),
+] -%}
+
+SELECT '{{ format }}, {{ type }}';
+
+DROP TABLE IF EXISTS t;
+CREATE TABLE t (id UInt64, `n.a` {{ type }}, z String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 2, share_nested_offsets = 1, {{ format_settings }};
+
+INSERT INTO t SELECT number, arrayMap(x -> {{ value }}, range(number % 4)), 'z' || toString(number) FROM numbers(6);
+
+ALTER TABLE t ADD COLUMN `n.b` Array(Nullable(UInt8));
+
+SELECT groupArray(s) FROM (SELECT length(n.b) AS s FROM t ORDER BY id);
+SELECT groupArray(tuple(s, a)) FROM (SELECT n.b.size0 AS s, n.a.size0 AS a FROM t ORDER BY id);
+SELECT groupArray(tuple(s, b, whole, a, z)) FROM (SELECT n.b.size0 AS s, n.b.null AS b, n.b AS whole, n.a AS a, z FROM t ORDER BY id);
+SELECT groupArray(tuple(s, z)) FROM (SELECT n.b.size0 AS s, z FROM t PREWHERE length(n.b) > 1 ORDER BY id);
+
+DROP TABLE t;
+
+{% endfor -%}
+{% endfor -%}
