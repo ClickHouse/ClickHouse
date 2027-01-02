@@ -1,5 +1,4 @@
 -- KQL scalar semantics that differ from the ClickHouse function they most resemble.
--- Every expected value here is the one Microsoft's documentation gives for Kusto.
 
 SET enable_kusto_dialect = 1;
 SET dialect = 'kusto';
@@ -36,6 +35,16 @@ print array_length(split('a,b,c', ',', 1));  -- 1
 print split('a,b,c', ',', 1)[0];        -- 'b'
 datatable (s:string, pos:long) ['a,b', 0, 'c,d', 1, 'e,f', 2]
 | project selected = split(s, ',', pos);
+
+SET least_greatest_legacy_null_behavior = 0;
+print split('a,b,c', ',', int(null));
+datatable (p:string) ['-9223372036854775808', '-1', '0', 'x', '1', '2', '3', '9223372036854775807']
+| project by_int = split('a,b,c', ',', toint(p)), by_long = split('a,b,c', ',', tolong(p));
+SET least_greatest_legacy_null_behavior = 1;
+print split('a,b,c', ',', int(null));
+datatable (p:string) ['-9223372036854775808', '-1', '0', 'x', '1', '2', '3', '9223372036854775807']
+| project by_int = split('a,b,c', ',', toint(p)), by_long = split('a,b,c', ',', tolong(p));
+SET least_greatest_legacy_null_behavior = DEFAULT;
 
 print '-- strcat renders every argument and treats null as empty --';
 print strcat('a', 'b', 'c');
