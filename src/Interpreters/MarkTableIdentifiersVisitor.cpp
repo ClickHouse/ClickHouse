@@ -3,6 +3,7 @@
 #include <IO/WriteBufferFromOStream.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -38,13 +39,30 @@ bool MarkTableIdentifiersMatcher::needChildVisit(ASTPtr & node, const ASTPtr & c
         return false;
     if (node->as<ASTTableExpression>())
         return false;
+    /// "lambda" visits children itself.
+    if (const auto * func = node->as<ASTFunction>(); func && func->name == "lambda")
+        return false;
     return true;
 }
 
 void MarkTableIdentifiersMatcher::visit(ASTPtr & ast, Data & data)
 {
     if (auto * node_func = ast->as<ASTFunction>())
+    {
+        /// Lambda parameters are not tables, e.g. `x` in `arrayExists(x -> v IN x, ...)`.
+        if (node_func->name == "lambda")
+        {
+            Aliases aliases = data.aliases;
+            for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*node_func))
+                aliases.emplace(name, nullptr);
+
+            Data lambda_data{aliases};
+            Visitor(lambda_data).visit(node_func->arguments->children[1]);
+            return;
+        }
+
         visit(*node_func, data);
+    }
 }
 
 void MarkTableIdentifiersMatcher::visit(ASTFunction & func, const Data & data)
