@@ -13,11 +13,11 @@
 #define RAPIDJSON_PARSE_DEFAULT_FLAGS (kParseIterativeFlag)
 
 #include <rapidjson/reader.h>
-#include <rapidjson/memorystream.h>
 #include <rapidjson/prettywriter.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/error/en.h>
 
+#include <Common/JSONParsers/RapidJSONInputStream.h>
 #include <Common/JSONParsers/RapidJSONMemoryTrackerAllocator.h>
 
 namespace DB
@@ -35,8 +35,31 @@ namespace
 /// rapidjson types whose internal stacks and output buffer are accounted against the memory
 /// tracker, so a pathological input cannot allocate without bound (see RapidJSONMemoryTrackerAllocator).
 using TrackedStringBuffer = rapidjson::GenericStringBuffer<rapidjson::UTF8<char>, RapidJSONMemoryTrackerAllocator>;
-using TrackedPrettyWriter
+using TrackedPrettyWriterBase
     = rapidjson::PrettyWriter<TrackedStringBuffer, rapidjson::UTF8<char>, rapidjson::UTF8<char>, RapidJSONMemoryTrackerAllocator>;
+
+/// Numbers are parsed as strings to keep their precision, and PrettyWriter::RawNumber would write them in quotes.
+/// The stream hides exponent digits from the parser, so each number is copied from the input.
+class TrackedPrettyWriter : public TrackedPrettyWriterBase
+{
+public:
+    TrackedPrettyWriter(TrackedStringBuffer & buffer, const JSONInputStream & stream_, std::string_view json_)
+        : TrackedPrettyWriterBase(buffer)
+        , stream(stream_)
+        , json(json_)
+    {
+    }
+
+    bool RawNumber(const char * /*str*/, rapidjson::SizeType length, bool /*copy*/)
+    {
+        return RawValue(json.data() + stream.Tell() - length, length, rapidjson::kNumberType);
+    }
+
+private:
+    const JSONInputStream & stream;
+    std::string_view json;
+};
+
 using TrackedReader = rapidjson::GenericReader<rapidjson::UTF8<char>, rapidjson::UTF8<char>, RapidJSONMemoryTrackerAllocator>;
 
 class FunctionPrettyPrintJSON : public IFunction
@@ -102,8 +125,9 @@ public:
                     "Invalid JSON string in function {}: embedded NULL byte",
                     getName());
 
+            JSONInputStream stream(str_view);
             TrackedStringBuffer buffer;
-            TrackedPrettyWriter writer(buffer);
+            TrackedPrettyWriter writer(buffer, stream, str_view);
             writer.SetIndent(' ', indent_count);
 
             /// Stream JSON directly from Reader to PrettyWriter without building
@@ -111,9 +135,8 @@ public:
             /// heap-allocated stacks, so arbitrarily deep nesting is safe. The stacks and the
             /// output buffer are accounted against the memory tracker, so an input that would
             /// produce an enormous output is rejected with MEMORY_LIMIT_EXCEEDED.
-            rapidjson::MemoryStream ms(str_view.data(), str_view.size());
             TrackedReader reader;
-            auto parse_result = reader.Parse(ms, writer);
+            auto parse_result = reader.Parse<rapidjson::kParseIterativeFlag | rapidjson::kParseNumbersAsStringsFlag>(stream, writer);
 
             if (parse_result.IsError())
                 throw Exception(

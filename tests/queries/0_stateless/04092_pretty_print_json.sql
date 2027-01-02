@@ -23,3 +23,12 @@ SELECT length(prettyPrintJSON(concat(repeat('{"a":', 1000), '1', repeat('}', 100
 -- without stack overflow. Use indent=0 to keep output size O(N) instead of O(N^2).
 SELECT length(prettyPrintJSON(concat(repeat('{"a":', 100000), '1', repeat('}', 100000)), 0)) > 0;
 SELECT prettyPrintJSON('{"a" : ' || number || '}', 2) FROM numbers(5);
+-- Numbers are copied as written, without rounding to Float64
+SELECT prettyPrintJSON('1.12345678901234567890123456789');
+SELECT prettyPrintJSON('123456789012345678901234567890');
+SELECT prettyPrintJSON(materialize('{"a":[-0,1E5,1.50,-1.5e-3,18446744073709551616,-9223372036854775809]}'));
+SELECT prettyPrintJSON('[1.]'); -- { serverError BAD_ARGUMENTS }
+SELECT prettyPrintJSON('1e309');
+SELECT prettyPrintJSON('0e309');
+SELECT prettyPrintJSON(materialize('{"e5":[1.5E+400,-2e-500,"1e999"]}'), 2);
+SELECT prettyPrintJSON('[1e]'); -- { serverError BAD_ARGUMENTS }
