@@ -16,6 +16,7 @@
 #include <base/unaligned.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadBuffer.h>
+#include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>
 #include <IO/CompressedReadBufferWrapper.h>
 #include <IO/WithFileSize.h>
@@ -372,12 +373,12 @@ void NpyRowInputFormat::readPrefix()
                 max_bytes_per_row);
     }
 
-    /// If the file size is known, validate the shape against it.
-    /// Skip for compressed wrappers: tryGetFileSizeFromReadBuffer unwraps them and
-    /// returns the compressed source size, which is smaller than the uncompressed
-    /// payload we're comparing against.
-    bool is_compressed = dynamic_cast<CompressedReadBufferWrapper *>(in) != nullptr;
-    auto file_size = !is_compressed ? tryGetFileSizeFromReadBuffer(*in) : std::nullopt;
+    /// A compressed source size does not describe the decoded payload, and pipes report zero via `fstat`.
+    auto * descriptor = dynamic_cast<ReadBufferFromFileDescriptor *>(in);
+    std::optional<size_t> file_size;
+    if (!dynamic_cast<CompressedReadBufferWrapper *>(in) && (!descriptor || descriptor->checkIfActuallySeekable()))
+        file_size = tryGetFileSizeFromReadBuffer(*in);
+
     if (file_size.has_value())
     {
         size_t header_bytes = in->count();
