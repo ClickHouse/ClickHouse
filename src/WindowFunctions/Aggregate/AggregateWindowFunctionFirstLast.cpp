@@ -7,7 +7,6 @@
 
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/WindowDescription.h>
 
@@ -106,10 +105,10 @@ private:
 };
 
 /// Whether the value at the endpoint of the frame is the result.
-/// A copy of an aggregate state can merge it, and a copy of a `Variant` keeps the alternative that an aggregation state loses.
+/// A copy of an aggregate state can merge it, so types that contain a state are aggregated.
 bool isFrameEndpointResult(const DataTypePtr & type)
 {
-    return !canContainNull(*type) && !hasAggregateFunctionType(type) && !hasVariantType(type) && !type->hasDynamicStructure();
+    return !canContainNull(*type) && !hasAggregateFunctionType(type);
 }
 
 }

@@ -16,7 +16,8 @@ CREATE TABLE window_values
     tuple Tuple(e Enum8('a' = 1, 'b' = 2), b Array(String)),
     dictionary LowCardinality(String),
     nullable Nullable(String),
-    variants Array(Variant(Array(UInt64), Array(String)))
+    variants Array(Variant(Array(UInt64), Array(String))),
+    json JSON
 )
 ENGINE = MergeTree ORDER BY (p, n)
 SETTINGS ratio_of_defaults_for_sparse_serialization = 0.9;
@@ -25,10 +26,11 @@ INSERT INTO window_values SELECT
     intDiv(number, 60), number, toString(number), if(number % 50 = 1, 'x', ''), toString(number), number, number % 2 + 1,
     range(number % 5), [[toString(number), NULL], []], map('k', toString(number), 'l' || toString(number % 3), ''),
     (number % 2 + 1, [toString(number)]), toString(number % 5), if(number % 3 = 0, NULL, toString(number)),
-    [[]::Variant(Array(UInt64), Array(String)), [number]::Variant(Array(UInt64), Array(String))]
+    [[number]::Variant(Array(UInt64), Array(String)), [toString(number)]::Variant(Array(UInt64), Array(String))],
+    ('{"a":' || number || ',"b":["' || number || '"]}')::JSON
 FROM numbers(300);
 
-{% set columns = ['string', 'sparse', 'fixed', 'time', 'enum', 'array', 'nested', 'map', 'tuple', 'dictionary', 'nullable', 'variants'] -%}
+{% set columns = ['string', 'sparse', 'fixed', 'time', 'enum', 'array', 'nested', 'map', 'tuple', 'dictionary', 'nullable', 'variants', 'json'] -%}
 {% for frame in ['ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING', 'ROWS BETWEEN 3 PRECEDING AND 1 PRECEDING', 'ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING',
     'ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING', 'GROUPS BETWEEN 2 PRECEDING AND 1 PRECEDING'] -%}
 SELECT '{{ frame }}', count(){% for c in columns %}, countIf(toString(tuple(any_{{ c }}, last_{{ c }})) != toString(tuple(any_if_{{ c }}, last_if_{{ c }}))){% endfor %}
@@ -43,6 +45,9 @@ SELECT number, any((number % 2 + 1)::Enum8('a' = 1, 'b' = 2)) OVER w, any(range(
 FROM numbers(6)
 WINDOW w AS (PARTITION BY intDiv(number, 3) ORDER BY number ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING)
 ORDER BY number;
+
+-- The value is not converted to a `Field`, which is limited to 1000000 elements.
+SELECT length(any(range(1000001 + number)) OVER (ORDER BY number ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)) FROM numbers(2);
 
 -- The copies of a large value that many rows share stop at the time limit, long before all of them are made (24 GB).
 SELECT anyLast(if(number = 29999, range(100000), [])) OVER () FROM numbers(30000) FORMAT Null
