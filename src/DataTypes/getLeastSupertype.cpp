@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/transformTypesRecursively.h>
 
 
@@ -395,7 +396,9 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         bool all_equal = true;
         for (size_t i = 1, size = types.size(); i < size; ++i)
         {
-            if (!types[i]->equals(*types[0]))
+            /// Distinct Geo types with the same structure (e.g. `LineString` and `Ring`) are equal,
+            /// but they hold different kinds of geometries.
+            if (!types[i]->equals(*types[0]) || haveDistinctGeoTypesAtSamePosition(*types[i], *types[0]))
             {
                 all_equal = false;
                 break;
@@ -437,6 +440,48 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
 
         if (non_nothing_types.size() < types.size())
             return getLeastSupertype<on_error>(non_nothing_types);
+    }
+
+    /// For Geo types (Point, MultiPoint, LineString, MultiLineString, Ring, Polygon, MultiPolygon, GeometryCollection, Geometry).
+    /// The common supertype of distinct Geo types is `Geometry`. The common supertype of the same Geo type
+    /// with different nullability is this Geo type, `Nullable` if possible.
+    /// If any of the types is not a Geo type, the generic rules below apply.
+    {
+        bool all_geo = true;
+        bool have_nullable = false;
+        DataTypePtr first_geo;
+        bool all_same_geo = true;
+
+        for (const auto & type : types)
+        {
+            DataTypePtr unwrapped = removeNullable(type);
+            have_nullable |= unwrapped.get() != type.get();
+
+            /// NULL value (i.e. Nullable(Nothing)).
+            if (typeid_cast<const DataTypeNothing *>(unwrapped.get()))
+                continue;
+
+            if (!isGeoDataType(*unwrapped))
+            {
+                all_geo = false;
+                break;
+            }
+
+            if (!first_geo)
+                first_geo = unwrapped;
+            else if (unwrapped->getCustomName()->getName() != first_geo->getCustomName()->getName())
+                all_same_geo = false;
+        }
+
+        if (all_geo && first_geo)
+        {
+            if (!all_same_geo)
+                return DataTypeFactory::instance().get("Geometry");
+            if (!have_nullable)
+                return first_geo;
+            if (first_geo->canBeInsideNullable())
+                return makeNullable(first_geo);
+        }
     }
 
     /// For Arrays
@@ -1083,6 +1128,25 @@ String getNumericVariantSupertypeHint(const DataTypePtr & type)
     /// stored/cast (it does not), so the wording stays conditional.
     return ". If it is the inferred common type of if/multiIf/coalesce/ifNull/array/map over numeric "
            "arguments, enable setting 'allow_lossy_numeric_supertype' to use a numeric supertype instead";
+}
+
+DataTypePtr getLeastSupertypeOfArrays(const DataTypes & types)
+{
+    DataTypePtr result = getLeastSupertype(types);
+    if (isArray(result))
+        return result;
+
+    DataTypes nested_types;
+    nested_types.reserve(types.size());
+    for (const auto & type : types)
+    {
+        const auto * type_array = typeid_cast<const DataTypeArray *>(type.get());
+        if (!type_array)
+            return result;
+        nested_types.push_back(type_array->getNestedType());
+    }
+
+    return make_intrusive<DataTypeArray>(getLeastSupertype(nested_types));
 }
 
 DataTypePtr tryGetLeastSupertype(const DataTypes & types)

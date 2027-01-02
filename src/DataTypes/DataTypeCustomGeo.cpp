@@ -2,6 +2,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -447,6 +449,67 @@ SELECT * FROM geo_dst;
 
     factory.registerAlias("GEOMETRY", "Geometry"); /// For MySQL
 
+}
+
+bool isGeoDataTypeCustomName(std::string_view name)
+{
+    return name == "Point"
+        || name == "MultiPoint"
+        || name == "LineString"
+        || name == "MultiLineString"
+        || name == "Ring"
+        || name == "Polygon"
+        || name == "MultiPolygon"
+        || name == "GeometryCollection"
+        || name == "Geometry";
+}
+
+bool isGeoDataType(const IDataType & type)
+{
+    const auto * custom_name = type.getCustomName();
+    return custom_name && isGeoDataTypeCustomName(custom_name->getName());
+}
+
+bool haveDistinctGeoTypesAtSamePosition(const IDataType & lhs, const IDataType & rhs)
+{
+    const DataTypePtr left_ptr = removeNullable(lhs.getPtr());
+    const DataTypePtr right_ptr = removeNullable(rhs.getPtr());
+    const IDataType & left = *left_ptr;
+    const IDataType & right = *right_ptr;
+
+    const bool left_is_geo = isGeoDataType(left);
+    const bool right_is_geo = isGeoDataType(right);
+    if (left_is_geo && right_is_geo)
+        return left.getCustomName()->getName() != right.getCustomName()->getName();
+    if (left_is_geo || right_is_geo)
+        return false;
+
+    if (const auto * left_array = typeid_cast<const DataTypeArray *>(&left))
+    {
+        const auto * right_array = typeid_cast<const DataTypeArray *>(&right);
+        return right_array && haveDistinctGeoTypesAtSamePosition(*left_array->getNestedType(), *right_array->getNestedType());
+    }
+
+    if (const auto * left_tuple = typeid_cast<const DataTypeTuple *>(&left))
+    {
+        const auto * right_tuple = typeid_cast<const DataTypeTuple *>(&right);
+        if (!right_tuple || left_tuple->getElements().size() != right_tuple->getElements().size())
+            return false;
+        for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            if (haveDistinctGeoTypesAtSamePosition(*left_tuple->getElement(i), *right_tuple->getElement(i)))
+                return true;
+        return false;
+    }
+
+    if (const auto * left_map = typeid_cast<const DataTypeMap *>(&left))
+    {
+        const auto * right_map = typeid_cast<const DataTypeMap *>(&right);
+        return right_map
+            && (haveDistinctGeoTypesAtSamePosition(*left_map->getKeyType(), *right_map->getKeyType())
+                || haveDistinctGeoTypesAtSamePosition(*left_map->getValueType(), *right_map->getValueType()));
+    }
+
+    return false;
 }
 
 }

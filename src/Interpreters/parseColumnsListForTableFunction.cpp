@@ -177,6 +177,13 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
                         if ((custom_name && custom_name->getName() == "Geometry") || isGeometryCollectionMemberType(*variant_type))
                             continue;
 
+                        /// Distinct Geo types with different layouts have the common supertype `Geometry`, but they are not ambiguous.
+                        /// The same for compound types with such Geo types inside, like `Array(Polygon)` and `Array(MultiPolygon)`.
+                        /// Distinct Geo types with the same layout, like `LineString` and `MultiPoint`, are similar: their values are
+                        /// the same in text formats.
+                        if (haveDistinctGeoTypesAtSamePosition(*variants[i], *variants[j]) && !variants[i]->equals(*variants[j]))
+                            continue;
+
                         if (auto supertype = tryGetLeastSupertype(DataTypes{variants[i], variants[j]}))
                         {
                             throw Exception(

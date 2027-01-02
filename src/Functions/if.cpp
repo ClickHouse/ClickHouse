@@ -688,8 +688,9 @@ private:
 
     static ColumnPtr executeGenericArray(const ColumnUInt8 * cond_col, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type)
     {
-        /// For generic implementation, arrays must be of same type.
-        if (!arguments[1].type->equals(*arguments[2].type))
+        /// For generic implementation, arrays must be of same type, and of the result type: the arrays of distinct Geo types
+        /// with the same layout, e.g. `Array(LineString)` and `Array(Ring)`, are equal, but their result type is `Array(Geometry)`.
+        if (!arguments[1].type->equals(*arguments[2].type) || !arguments[1].type->equals(*result_type))
             return nullptr;
 
         const IColumn * col_then_untyped = arguments[1].column.get();

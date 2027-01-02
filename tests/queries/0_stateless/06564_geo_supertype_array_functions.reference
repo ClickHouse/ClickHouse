@@ -1,0 +1,14 @@
+1	0
+1	1
+[(0,0),(1,1)]	Array(Point)
+[(0,0),(1,1)]	LineString
+[(0,0),(1,1)]	Array(Point)
+[(0,0),(1,1)]	Array(Point)
+[(0,0)]	Array(Point)
+0	1
+['LINESTRING(0 0,1 1)','POLYGON((0 0,1 0,1 1,0 0))']	Array(Geometry)
+['LINESTRING(0 0,1 1)']	Array(Nullable(String))
+['POLYGON((0 0,1 0,1 1,0 0))']	Array(Nullable(String))
+LINESTRING(0 0,1 1)	Geometry
+MULTIPOINT((0 0),(1 1))	Geometry
+1	[(0,0),(1,1)]	[(0,0)]

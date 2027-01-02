@@ -104,5 +104,12 @@ public:
     DataTypeGeometryName() : DataTypeCustomFixedName("Geometry") {}
 };
 
+bool isGeoDataTypeCustomName(std::string_view name);
+bool isGeoDataType(const IDataType & type);
+
+/// True if at some position of the two types (looking through `Nullable`, `Array`, `Tuple` and `Map`)
+/// both of them have Geo types with different names, e.g. `Array(LineString)` and `Array(Ring)`.
+/// Such types can be structurally equal, but they hold different kinds of geometries.
+bool haveDistinctGeoTypesAtSamePosition(const IDataType & lhs, const IDataType & rhs);
 
 }

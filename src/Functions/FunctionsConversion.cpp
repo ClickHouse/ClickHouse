@@ -631,21 +631,44 @@ namespace
 /// The array spelling is how a `Map` constant is written down when the analyzer serializes a query
 /// for a remote server: `ConstantNode::toASTImpl` renders the field as an array of tuples and wraps
 /// it into `_CAST(..., 'Array(Map(K, V))')`.
+///
+/// A target `Variant` has the dimensions of any of its alternatives, and a target `Dynamic` has any number of them.
+/// A source `Variant` or `Dynamic` adds no dimension: its values are converted only if they have the depth of the target.
 struct DimensionsRange
 {
     size_t min;
     size_t max;
 };
 
-DimensionsRange getNumberOfDimensionsForCast(const IDataType & type)
+constexpr size_t unlimited_dimensions = std::numeric_limits<size_t>::max();
+
+DimensionsRange getNumberOfDimensionsForCast(const IDataType & type, bool is_target)
 {
     if (const auto * type_array = typeid_cast<const DataTypeArray *>(&type))
     {
-        const DimensionsRange nested = getNumberOfDimensionsForCast(*type_array->getNestedType());
-        return {nested.min + 1, nested.max + 1};
+        const DimensionsRange nested = getNumberOfDimensionsForCast(*type_array->getNestedType(), is_target);
+        return {nested.min + 1, nested.max == unlimited_dimensions ? unlimited_dimensions : nested.max + 1};
     }
     if (typeid_cast<const DataTypeMap *>(&type))
         return {0, 1};
+    /// A value is converted to a `Variant` through one of its alternatives, for example
+    /// `Array(LineString)` to `Array(Geometry)`, where `Geometry` has alternatives of different depths.
+    if (!is_target)
+        return {0, 0};
+    if (const auto * type_variant = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        DimensionsRange result{unlimited_dimensions, 0};
+        for (const auto & alternative : type_variant->getVariants())
+        {
+            const DimensionsRange alternative_dimensions = getNumberOfDimensionsForCast(*alternative, is_target);
+            result.min = std::min(result.min, alternative_dimensions.min);
+            result.max = std::max(result.max, alternative_dimensions.max);
+        }
+        return result.min <= result.max ? result : DimensionsRange{0, 0};
+    }
+    /// `Dynamic` holds values of any type.
+    if (typeid_cast<const DataTypeDynamic *>(&type))
+        return {0, unlimited_dimensions};
     return {0, 0};
 }
 
@@ -655,8 +678,8 @@ DimensionsRange getNumberOfDimensionsForCast(const IDataType & type)
 /// Anything else is left to the element wrappers, which name the types that cannot be converted.
 bool canHaveSameNumberOfDimensions(const IDataType & from, const IDataType & to)
 {
-    const DimensionsRange from_dimensions = getNumberOfDimensionsForCast(from);
-    const DimensionsRange to_dimensions = getNumberOfDimensionsForCast(to);
+    const DimensionsRange from_dimensions = getNumberOfDimensionsForCast(from, /* is_target = */ false);
+    const DimensionsRange to_dimensions = getNumberOfDimensionsForCast(to, /* is_target = */ true);
     return from_dimensions.min <= to_dimensions.max && to_dimensions.min <= from_dimensions.max;
 }
 

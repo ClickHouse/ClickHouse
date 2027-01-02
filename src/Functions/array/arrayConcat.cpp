@@ -2,6 +2,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
@@ -12,6 +13,27 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+static DataTypePtr makeArrayIfArrays(DataTypePtr result_type, const DataTypes & arguments)
+{
+    if (isArray(result_type) || !std::ranges::all_of(arguments, [](const DataTypePtr & type) { return isArray(type); }))
+        return result_type;
+    return getLeastSupertypeOfArrays(arguments);
+}
+
+DataTypePtr FunctionArrayConcat::getReturnTypeImpl(const DataTypes & arguments) const
+{
+    return makeArrayIfArrays(IFunction::getReturnTypeImpl(arguments), arguments);
+}
+
+DataTypePtr FunctionArrayConcat::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
+{
+    DataTypes types;
+    types.reserve(arguments.size());
+    for (const auto & argument : arguments)
+        types.push_back(argument.type);
+    return makeArrayIfArrays(IFunction::getReturnTypeImpl(arguments), types);
 }
 
 ColumnPtr FunctionArrayConcat::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
