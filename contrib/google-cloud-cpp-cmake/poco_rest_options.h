@@ -223,6 +223,19 @@ struct PocoRestSessionHooksOption
     using Type = std::function<void(Poco::Net::HTTPClientSession & session, const Poco::Net::HTTPRequest & request)>;
 };
 
+/// Called by the transport right before it sends a request through a proxy, on the thread issuing the
+/// request. The returned object is held while the session (re)connects and sends the request headers, and
+/// released afterwards. ClickHouse returns a `NameResolutionFilter::InternalScope` here: the proxy comes
+/// from the server configuration, so its host name is exempt from `check_name_resolution` as it is for
+/// the sessions of `HTTPConnectionPool`. The target of a request sent through a proxy is not resolved
+/// locally (the proxy resolves it), and it is checked against `remote_url_allow_hosts` before the request.
+/// A request that is not sent through a proxy (none configured, or bypassed by the no-proxy pattern)
+/// does not call it. Unset means nothing is held.
+struct PocoRestProxyConnectScopeOption
+{
+    using Type = std::function<std::shared_ptr<void>()>;
+};
+
 /// Closes every idle keep-alive session the transport retains for reuse, process-wide, and gives back the idle
 /// slots they hold in their connection groups. Sessions in use are not affected. `SYSTEM DROP CONNECTIONS CACHE`
 /// calls it next to `HTTPConnectionPools::dropCache`, as the transport keeps its sessions in a pool of its own.

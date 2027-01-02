@@ -31,6 +31,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/Stopwatch.h>
 #include <Common/saturatedWaitDuration.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -1547,6 +1548,9 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
         if (raft_instance->get_srv_config(add->id) != nullptr)
             return Accepted;
 
+        /// NuRaft connects to the joining server right away, before the new configuration is saved (which is
+        /// where the peers are registered otherwise), and resolves it in a thread of its own.
+        NameResolutionFilter::addInternalEndpoint(add->endpoint);
         auto resp = raft_instance->add_srv(static_cast<nuraft::srv_config>(*add));
         resp->get();
         return resp->get_accepted() ? Accepted : Declined;
@@ -1708,6 +1712,8 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
 
     if (const auto * add = std::get_if<AddRaftServer>(&action))
     {
+        /// See `applyConfigUpdate`.
+        NameResolutionFilter::addInternalEndpoint(add->endpoint);
         apply(
             [&] { return raft_instance->get_srv_config(add->id) != nullptr; },
             [&] { return raft_instance->add_srv(static_cast<nuraft::srv_config>(*add)); });

@@ -1,5 +1,6 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Common/logger_useful.h>
+#include <Common/NameResolutionFilter.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <IO/S3/Credentials.h>
@@ -84,6 +85,10 @@ try
 
     if (use_imds)
     {
+        /// The placement of the server itself is configured by the administrator, so the instance metadata
+        /// services queried here are not subject to `remote_url_allow_hosts`. The same lookup made for a user
+        /// setting, such as `kafka_autodetect_client_rack`, stays subject to it.
+        NameResolutionFilter::InternalScope internal_scope;
         availability_zone = S3::getRunningAvailabilityZone();
         region = "";
     }

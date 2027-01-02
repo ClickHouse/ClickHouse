@@ -13,6 +13,10 @@ set(_gRPC_BINARY_DIR "${ClickHouse_BINARY_DIR}/contrib/grpc")
 
 add_definitions(-DOPENSSL_NO_ENGINE)
 
+# Resolve names with the native resolver, which uses `getaddrinfo`, rather than with `c-ares`, which sends DNS
+# queries by itself: the server applies `remote_url_allow_hosts` in `getaddrinfo` (src/Common/NameResolutionFilter.cpp).
+add_definitions(-DGRPC_ARES=0)
+
 include(grpc.cmake)
 include(protobuf_generate_grpc.cmake)
 

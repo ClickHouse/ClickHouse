@@ -1343,8 +1343,19 @@ class PocoRestClient : public RestClient {
       if (hooks) hooks(*session, http_request);
     }
 
-    Poco::Net::HTTPRequestBodyWriter request_body(
-        *session, session->sendRequestHeaders(http_request));
+    // The proxy of the session is resolved when the session (re)connects, in
+    // `sendRequestHeaders`; hold the scope of `PocoRestProxyConnectScopeOption`
+    // over it.
+    std::shared_ptr<void> proxy_connect_scope;
+    if (!session->getProxyHost().empty() &&
+        options.has<::ClickHouse::PocoRestProxyConnectScopeOption>()) {
+      auto const& make_scope =
+          options.get<::ClickHouse::PocoRestProxyConnectScopeOption>();
+      if (make_scope) proxy_connect_scope = make_scope();
+    }
+    auto const body_info = session->sendRequestHeaders(http_request);
+    proxy_connect_scope.reset();
+    Poco::Net::HTTPRequestBodyWriter request_body(*session, body_info);
     // `sendRequestHeaders` has (re)connected the session if it had to, so the
     // socket options of its connection group can be applied to the socket now,
     // before the response is received.
