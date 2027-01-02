@@ -1943,6 +1943,10 @@ static QueryTreeNodePtr getUnaliasedTableExpressionOfAmbiguousIdentifier(
   * wrappers around them, and for a `Nested` prefix a `nested` function of the columns under the prefix;
   * the wrappers are peeled, so that `SELECT t1.x.y ...` is treated like `t1.x`.
   *
+  * When both sides are copies of the same table, view or CTE and exactly one of them has an alias, its name refers to
+  * the copy without an alias, whatever modifiers or parameters the copies have: `t.id` in
+  * `FROM t AS a INNER JOIN t FINAL ON t.id = a.id`.
+  *
   * Any other pair of readings - a column of a subquery that is literally named `b.id`, two tables of the
   * same name in different databases, ... - is left alone, ambiguous as before.
   */
@@ -2017,6 +2021,38 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
     if (resolved_by_alias(right_source) && resolved_by_table_name(left_source))
         return JoinTableSide::Right;
 
+    auto qualified_by_same_table = [&]
+    {
+        auto left_it = scope.table_expression_node_to_data.find(left_source);
+        auto right_it = scope.table_expression_node_to_data.find(right_source);
+        if (left_it == scope.table_expression_node_to_data.end() || right_it == scope.table_expression_node_to_data.end())
+            return false;
+
+        const auto & table_name = left_it->second.table_name;
+        const auto & database_name = left_it->second.database_name;
+        if (table_name != right_it->second.table_name || database_name != right_it->second.database_name)
+            return false;
+
+        /// Copies of a CTE or of a parameterized view can have different columns.
+        /// A `TableNode` also lists subcolumns and virtual columns, which its inlined copy does not.
+        if (!left_source->as<TableNode>() && !right_source->as<TableNode>()
+            && left_it->second.column_names_and_types != right_it->second.column_names_and_types)
+            return false;
+
+        if (resolved_by_table_name(left_source))
+            return true;
+
+        if (database_name.empty() || qualifier != database_name)
+            return false;
+
+        const size_t consumed = numberOfPartsMatchingTableName(identifier, 1, table_name, allow_table_paths);
+        return consumed > 0 && 1 + consumed < identifier.getPartsSize();
+    };
+
+    if (left_source && right_source && left_source->hasAlias() != right_source->hasAlias()
+        && !resolved_by_alias(left_source) && !resolved_by_alias(right_source) && qualified_by_same_table())
+        return left_source->hasAlias() ? JoinTableSide::Right : JoinTableSide::Left;
+
     return {};
 }
 
@@ -2051,7 +2087,15 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
                 identifier_lookup.dump(),
                 scope.scope_node->formatASTForErrorMessage());
 
-        if (resolve_result.resolved_identifier->isEqual(*identifier.resolved_identifier, IQueryTreeNode::CompareOptions{.compare_aliases = false}))
+        if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
+                     ? std::optional<JoinTableSide>{}
+                     : choseSideByQualifierAliasFromJoin(
+                         resolve_result.resolved_identifier, identifier.resolved_identifier, identifier_lookup.identifier, scope))
+        {
+            if (*qualifier_alias_side == JoinTableSide::Right)
+                resolve_result = identifier;
+        }
+        else if (resolve_result.resolved_identifier->isEqual(*identifier.resolved_identifier, IQueryTreeNode::CompareOptions{.compare_aliases = false}))
         {
             /** Two structurally equal table expressions still hold different rows of the result: a cross join pairs
               * every row of one operand with every row of the other, so which operand the identifier binds to is
@@ -2077,14 +2121,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
                 if (resolved_side == JoinTableSide::Right)
                     resolve_result = identifier;
             }
-        }
-        else if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
-                     ? std::optional<JoinTableSide>{}
-                     : choseSideByQualifierAliasFromJoin(
-                         resolve_result.resolved_identifier, identifier.resolved_identifier, identifier_lookup.identifier, scope))
-        {
-            if (*qualifier_alias_side == JoinTableSide::Right)
-                resolve_result = identifier;
         }
         else
         {
@@ -2800,6 +2836,14 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
             const auto & using_column_node = using_column_node_it->second->as<const ColumnNode &>();
             resolved_identifier = createProjectionForUsing(using_column_node, join_kind, scope, using_preserved_side);
         }
+        else if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
+                     ? std::optional<JoinTableSide>{}
+                     : choseSideByQualifierAliasFromJoin(
+                         left_resolved_identifier, right_resolved_identifier, identifier_lookup.identifier, scope))
+        {
+            resolved_side = qualifier_alias_side;
+            resolved_identifier = (resolved_side == JoinTableSide::Left) ? left_resolved_identifier : right_resolved_identifier;
+        }
         else if (resolvedIdenfiersFromJoinAreEquals(left_resolved_identifier, right_resolved_identifier, scope))
         {
             /** Equal lineage is not equal values: an OUTER JOIN default-fills the side that did not match, so the side
@@ -2829,14 +2873,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
                 resolved_side = JoinTableSide::Left;
                 resolved_identifier = left_resolved_identifier;
             }
-        }
-        else if (auto qualifier_alias_side = identifier_lookup.identifier.isShort()
-                     ? std::optional<JoinTableSide>{}
-                     : choseSideByQualifierAliasFromJoin(
-                         left_resolved_identifier, right_resolved_identifier, identifier_lookup.identifier, scope))
-        {
-            resolved_side = qualifier_alias_side;
-            resolved_identifier = (resolved_side == JoinTableSide::Left) ? left_resolved_identifier : right_resolved_identifier;
         }
         else if (identifier_lookup.identifier.isShort()
             && innerJoinKeyColumnsAreEquated(from_join_node, left_resolved_identifier, right_resolved_identifier))

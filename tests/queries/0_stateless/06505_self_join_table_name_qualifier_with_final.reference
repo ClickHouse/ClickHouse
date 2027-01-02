@@ -1,0 +1,70 @@
+no modifier
+1	2	20
+2	3	30
+FINAL on the copy without an alias
+1	2	20
+2	3	30
+FINAL on the copy with an alias
+1	2	20
+2	3	30
+FINAL, the copy without an alias on the left
+1	2	20
+2	3	30
+SAMPLE
+1	2	20
+2	3	30
+equality of the two copies is a join condition, not a filter on one copy
+3
+LEFT JOIN
+1	2	20
+2	3	30
+3	0	0
+USING
+1	1	10
+1	2	20
+2	1	10
+2	2	20
+3	3	30
+comma join
+1	2	20
+2	3	30
+database name in the qualifier
+1	20
+2	30
+three tables
+1	2	2
+2	3	3
+1	2	2
+2	3	3
+view
+1	2
+2	3
+1	2
+2	3
+view, inlined on both sides
+1	2	20
+2	3	30
+1	2	20
+2	3	30
+1	2	20
+2	3	30
+parameterized view
+2	3	30
+2	3	30
+CTE
+1	2	20
+2	3	30
+1	2	20
+2	3	30
+1	2
+2	3
+subcolumn of an ALIAS column
+1	20
+2	30
+1	20
+2	30
+1	20
+2	30
+not changed: a name without a qualifier, and two copies that both have an alias
+10
+not changed: two copies with different columns, `param_type.id` is a subcolumn on the left and a column on the right
