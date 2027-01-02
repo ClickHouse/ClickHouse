@@ -1,0 +1,42 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>strategy</name>
+            <values>
+                <value>min</value>
+                <value>max</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE nested_range_source (id UInt64, lo Int64, hi Int64, value UInt64) ENGINE = Memory
+    </create_query>
+
+    <create_query>
+        CREATE DICTIONARY nested_range_{strategy} (id UInt64, lo Int64, hi Int64, value UInt64)
+        PRIMARY KEY id
+        SOURCE(CLICKHOUSE(TABLE 'nested_range_source' DB currentDatabase()))
+        LAYOUT(RANGE_HASHED(RANGE_LOOKUP_STRATEGY '{strategy}'))
+        RANGE(MIN lo MAX hi)
+        LIFETIME(0)
+    </create_query>
+
+    <fill_query>
+        INSERT INTO nested_range_source
+        SELECT intDiv(number, 2048), number % 2048, 4095 - number % 2048, number + 1 FROM numbers(65536)
+    </fill_query>
+
+    <query>
+        SELECT sum(dictGet('nested_range_{strategy}', 'value', number % 32, intDiv(number, 32) % 4096))
+        FROM numbers(131072)
+    </query>
+
+    <query>
+        SELECT sum(dictHas('nested_range_{strategy}', number % 32, intDiv(number, 32) % 4096))
+        FROM numbers(1048576)
+    </query>
+
+    <drop_query>DROP DICTIONARY IF EXISTS nested_range_{strategy}</drop_query>
+    <drop_query>DROP TABLE IF EXISTS nested_range_source</drop_query>
+</test>
