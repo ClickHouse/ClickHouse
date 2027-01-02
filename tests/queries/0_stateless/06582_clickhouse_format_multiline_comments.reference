@@ -1,0 +1,20 @@
+--- a comment after the last query
+SELECT 1;
+
+SELECT 1;
+
+/* comment */
+--- comments of different kinds between queries
+/* first */
+-- second
+SELECT 1;
+
+/* multi
+line; */
+/* outer /* nested */ outer */
+# third
+SELECT 2;
+
+-- last
+--- a comment that is not closed
+SYNTAX_ERROR

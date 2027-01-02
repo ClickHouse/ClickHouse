@@ -701,27 +701,21 @@ String highlighted(const String & query, const Context & context, bool rainbow_p
 
 void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback)
 {
-    do
+    /// Use the lexer to skip exactly the same comments as the parser does, including nested multiline comments.
+    Lexer lexer(pos, end);
+    while (pos != end)
     {
-        /// skip spaces to avoid throw exception after last query
-        while (pos != end && std::isspace(*pos))
-            ++pos;
-
-        const char * comment_begin = pos;
-        /// for skip comment after the last query and to not throw exception
-        if (end - pos > 2 && *pos == '-' && *(pos + 1) == '-')
+        Token token = lexer.nextToken();
+        if (token.type == TokenType::Comment)
         {
-            pos += 2;
-            /// skip until the end of the line
-            while (pos != end && *pos != '\n')
-                ++pos;
             if (comment_callback)
-                comment_callback(std::string_view(comment_begin, pos - comment_begin));
+                comment_callback(std::string_view(token.begin, token.end));
         }
-        /// need to parse next sql
-        else
+        else if (token.type != TokenType::Whitespace)
             break;
-    } while (pos != end);
+
+        pos = token.end;
+    }
 }
 
 const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const char * all_queries_end)
