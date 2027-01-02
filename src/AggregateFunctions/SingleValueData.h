@@ -377,8 +377,6 @@ ALWAYS_INLINE inline void prefetchLines(const void * begin, size_t size, size_t 
         prefetchAddress(reinterpret_cast<const void *>(line * CH_CACHE_LINE_SIZE));
 }
 
-/// Inserts the results of `places` into `to` and, if `destroy` is set, destroys the states as `insertResultIntoBatch` does.
-/// A state is prefetched first, and the value that it keeps elsewhere once the state has arrived.
 template <typename Data, bool destroy, typename Function, typename GetValueOutsideState>
 void insertResultsWithPrefetch(
     const Function & function,
@@ -390,6 +388,7 @@ void insertResultsWithPrefetch(
     Arena * arena,
     GetValueOutsideState && get_value_outside_state)
 {
+    /// A value is prefetched later than its state, because its address is read from the state.
     static constexpr size_t state_prefetch_distance = 32;
     static constexpr size_t value_prefetch_distance = 16;
     static constexpr size_t max_state_lines = sizeof(Data) / CH_CACHE_LINE_SIZE + 2;
@@ -421,7 +420,6 @@ void insertResultsWithPrefetch(
     }
 }
 
-/// The helper of the functions whose state is one `SingleValueDataString`.
 template <typename Derived>
 class SingleStringDataHelper : public IAggregateFunctionDataHelper<SingleValueDataString, Derived>
 {
