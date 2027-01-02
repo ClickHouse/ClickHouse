@@ -108,70 +108,117 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
     {
         size_t i = 0;
 
-        res_columns[i++]->insert(process.client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+        res_columns[i]->insert(process.client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.current_user);
-        res_columns[i++]->insert(process.client_info.current_query_id);
-        res_columns[i++]->insertData(IPv6ToBinary(process.client_info.current_address->host()).data(), 16);
-        res_columns[i++]->insert(process.client_info.current_address->port());
+        res_columns[i]->insert(process.client_info.current_user);
+        ++i;
+        res_columns[i]->insert(process.client_info.current_query_id);
+        ++i;
+        res_columns[i]->insertData(IPv6ToBinary(process.client_info.current_address->host()).data(), 16);
+        ++i;
+        res_columns[i]->insert(process.client_info.current_address->port());
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.initial_user);
-        res_columns[i++]->insert(process.client_info.initial_query_id);
-        res_columns[i++]->insertData(IPv6ToBinary(process.client_info.initial_address->host()).data(), 16);
-        res_columns[i++]->insert(process.client_info.initial_address->port());
+        res_columns[i]->insert(process.client_info.initial_user);
+        ++i;
+        res_columns[i]->insert(process.client_info.initial_query_id);
+        ++i;
+        res_columns[i]->insertData(IPv6ToBinary(process.client_info.initial_address->host()).data(), 16);
+        ++i;
+        res_columns[i]->insert(process.client_info.initial_address->port());
+        ++i;
 
-        res_columns[i++]->insert(reportedClientInterfaceEnumValue(process.client_info.interface));
-        res_columns[i++]->insert(process.client_info.tls_sni);
-        res_columns[i++]->insert(process.client_info.tls_version);
-        res_columns[i++]->insert(process.client_info.tls_cipher);
-        res_columns[i++]->insert(process.client_info.tls_group);
+        res_columns[i]->insert(reportedClientInterfaceEnumValue(process.client_info.interface));
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_sni);
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_version);
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_cipher);
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_group);
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.os_user);
-        res_columns[i++]->insert(process.client_info.getClientHostName());
-        res_columns[i++]->insert(process.client_info.client_name);
-        res_columns[i++]->insert(process.client_info.client_agent);
-        res_columns[i++]->insert(process.client_info.client_tcp_protocol_version);
-        res_columns[i++]->insert(process.client_info.client_version_major);
-        res_columns[i++]->insert(process.client_info.client_version_minor);
-        res_columns[i++]->insert(process.client_info.client_version_patch);
+        res_columns[i]->insert(process.client_info.os_user);
+        ++i;
+        res_columns[i]->insert(process.client_info.getClientHostName());
+        ++i;
+        res_columns[i]->insert(process.client_info.client_name);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_agent);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_tcp_protocol_version);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_version_major);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_version_minor);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_version_patch);
+        ++i;
 
-        res_columns[i++]->insert(reportedClientHTTPMethodEnumValue(process.client_info.http_method));
-        res_columns[i++]->insert(process.client_info.http_host);
-        res_columns[i++]->insert(process.client_info.http_user_agent);
-        res_columns[i++]->insert(process.client_info.http_referer);
-        res_columns[i++]->insert(process.client_info.forwarded_for);
+        res_columns[i]->insert(reportedClientHTTPMethodEnumValue(process.client_info.http_method));
+        ++i;
+        res_columns[i]->insert(process.client_info.http_host);
+        ++i;
+        res_columns[i]->insert(process.client_info.http_user_agent);
+        ++i;
+        res_columns[i]->insert(process.client_info.http_referer);
+        ++i;
+        res_columns[i]->insert(process.client_info.forwarded_for);
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.quota_key);
-        res_columns[i++]->insert(process.client_info.distributed_depth);
+        res_columns[i]->insert(process.client_info.quota_key);
+        ++i;
+        res_columns[i]->insert(process.client_info.distributed_depth);
+        ++i;
 
-        res_columns[i++]->insert(static_cast<double>(process.elapsed_microseconds) / 1'000'000.0);
-        res_columns[i++]->insert(process.is_cancelled);
-        res_columns[i++]->insert(process.is_all_data_sent);
-        res_columns[i++]->insert(process.read_rows);
-        res_columns[i++]->insert(process.read_bytes);
-        res_columns[i++]->insert(process.total_rows);
-        res_columns[i++]->insert(process.total_bytes);
-        res_columns[i++]->insert(process.written_rows);
-        res_columns[i++]->insert(process.written_bytes);
-        res_columns[i++]->insert(process.memory_usage);
-        res_columns[i++]->insert(process.peak_memory_usage);
-        res_columns[i++]->insert(process.spillable_memory_bytes);
-        res_columns[i++]->insert(process.query);
-        res_columns[i++]->insert(process.normalized_query_hash);
-        res_columns[i++]->insert(magic_enum::enum_name(process.query_kind));
+        res_columns[i]->insert(static_cast<double>(process.elapsed_microseconds) / 1'000'000.0);
+        ++i;
+        res_columns[i]->insert(process.is_cancelled);
+        ++i;
+        res_columns[i]->insert(process.is_all_data_sent);
+        ++i;
+        res_columns[i]->insert(process.read_rows);
+        ++i;
+        res_columns[i]->insert(process.read_bytes);
+        ++i;
+        res_columns[i]->insert(process.total_rows);
+        ++i;
+        res_columns[i]->insert(process.total_bytes);
+        ++i;
+        res_columns[i]->insert(process.written_rows);
+        ++i;
+        res_columns[i]->insert(process.written_bytes);
+        ++i;
+        res_columns[i]->insert(process.memory_usage);
+        ++i;
+        res_columns[i]->insert(process.peak_memory_usage);
+        ++i;
+        res_columns[i]->insert(process.spillable_memory_bytes);
+        ++i;
+        res_columns[i]->insert(process.query);
+        ++i;
+        res_columns[i]->insert(process.normalized_query_hash);
+        ++i;
+        res_columns[i]->insert(magic_enum::enum_name(process.query_kind));
+        ++i;
 
         {
             Array threads_array;
             threads_array.reserve(process.thread_ids.size());
             for (const UInt64 thread_id : process.thread_ids)
                 threads_array.emplace_back(thread_id);
-            res_columns[i++]->insert(threads_array);
+            res_columns[i]->insert(threads_array);
+            ++i;
         }
 
-        res_columns[i++]->insert(process.peak_threads_usage);
+        res_columns[i]->insert(process.peak_threads_usage);
+        ++i;
 
         {
-            IColumn * column = res_columns[i++].get();
+            IColumn * column = res_columns[i].get();
+            ++i;
 
             if (process.profile_counters)
                 ProfileEvents::dumpToMapColumn(*process.profile_counters, column, true);
@@ -182,7 +229,8 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
         }
 
         {
-            IColumn * column = res_columns[i++].get();
+            IColumn * column = res_columns[i].get();
+            ++i;
 
             if (process.query_settings)
                 process.query_settings->dumpToMapColumn(column, true, show_secrets);
@@ -192,8 +240,10 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
             }
         }
 
-        res_columns[i++]->insert(process.current_database);
-        res_columns[i++]->insert(process.is_internal);
+        res_columns[i]->insert(process.current_database);
+        ++i;
+        res_columns[i]->insert(process.is_internal);
+        ++i;
     }
 }
 

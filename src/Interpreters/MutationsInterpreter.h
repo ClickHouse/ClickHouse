@@ -164,6 +164,9 @@ public:
         const MutationCommands & commands,
         ContextPtr context);
 
+    /// Throws if a `SETTINGS` clause inside the commands names `enable_case_insensitive_syntax`: a mutation is read as written.
+    static void validateNoCaseInsensitiveSyntaxSetting(const MutationCommands & commands);
+
     /// Returns the name of a virtual column whose value may differ between replicas (`_table`, `_database`,
     /// `_disk_name`, ...), if the `UPDATE` or `DELETE` commands read it, directly or through `ALIAS` columns,
     /// or if a projection that the mutation may rebuild reads it. The mutation is checked against
@@ -227,7 +230,7 @@ public:
         [[nodiscard]] StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & snapshot_, const ContextPtr & context_, bool with_data) const;
 
         [[nodiscard]] StoragePtr getStorage() const;
-        [[nodiscard]] const MergeTreeData * getMergeTreeData() const;
+        [[nodiscard]] const MergeTreeData * getMergeTreeData() const [[clang::lifetimebound]];
         [[nodiscard]] AlterConversionsPtr getAlterConversions() const { return alter_conversions; }
         [[nodiscard]] MergeTreeData::DataPartPtr getMergeTreeDataPart() const;
         [[nodiscard]] bool isMutatingDataPart() const;
@@ -253,6 +256,7 @@ public:
 
     private:
         StoragePtr storage;
+        std::shared_ptr<MergeTreeData> storage_merge_tree;
 
         /// Special case for *MergeTree.
         MergeTreeData * data = nullptr;
@@ -284,11 +288,6 @@ private:
 
     ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const;
-
-    /// The members of `Nested` table `table` that the source part stores as arrays, in metadata order, minus `excluded`:
-    /// with `share_nested_offsets`, a member the part does not store reads with their sizes.
-    /// TODO: the P5 helper of https://github.com/ClickHouse/ClickHouse/issues/142052 replaces it.
-    [[nodiscard]] Names getStoredNestedMembers(const String & table, const NameSet & excluded) const;
 
     Source source;
     StorageMetadataPtr metadata_snapshot;
@@ -330,6 +329,8 @@ private:
 
         ASTs filters;
         std::unordered_map<String, ASTPtr> column_to_updated;
+        /// `column_to_updated` holds the assignments of `UPDATE` commands, not default expressions.
+        bool has_command_assignments = false;
 
         /// Contains columns that are changed by this stage, columns changed by
         /// the previous stages and also columns needed by the next stages.

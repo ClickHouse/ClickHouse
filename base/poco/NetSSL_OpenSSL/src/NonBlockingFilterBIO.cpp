@@ -32,8 +32,8 @@ NonBlockingFilterBIO& NonBlockingFilterBIO::install(SSL* ssl, SocketImpl& socket
 	BIO* filter = BIO_new(method());
 	if (!filter)
 		throw SSLException("Cannot create BIO object");
-	NonBlockingFilterBIO& result = *owned;
-	BIO_set_data(filter, owned.release());
+	NonBlockingFilterBIO* result = owned.release();
+	BIO_set_data(filter, result);
 	BIO_set_init(filter, 1);
 	BIO_push(filter, transport);
 
@@ -46,7 +46,7 @@ NonBlockingFilterBIO& NonBlockingFilterBIO::install(SSL* ssl, SocketImpl& socket
 
 	/// An `SSL_write` that wants to read is repeated with the same data at another address.
 	SSL_set_mode(ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-	return result;
+	return *result;
 }
 
 

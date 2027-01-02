@@ -2,7 +2,10 @@
 #include <chrono>
 #include <optional>
 
+#include <Columns/ColumnLowCardinality.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -10,16 +13,20 @@
 #include <Common/memory.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Defines.h>
 #include <IO/UncompressedCache.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Parsers/StorageID.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 
 namespace CurrentMetrics
 {
+    extern const Metric ColumnsCacheDictionaryBytes;
     extern const Metric ColumnsCacheSizeLimit;
 }
 
@@ -27,6 +34,10 @@ namespace ProfileEvents
 {
     extern const Event ColumnsCacheEvictedBytes;
     extern const Event ColumnsCacheEvictedEntries;
+    extern const Event ColumnsCacheFillWaits;
+    extern const Event ColumnsCacheFillWaitMicroseconds;
+    extern const Event ColumnsCacheFillWaitTimeouts;
+    extern const Event ColumnsCacheRedundantWrites;
 }
 
 namespace DB
@@ -123,6 +134,21 @@ size_t chargedBytesOfColumn(const IColumn & column)
     return bytes;
 }
 
+/// What `ColumnsCacheWeightFunction` charges for the dictionaries of the `LowCardinality` columns in `column`. All of them,
+/// not only those marked as shared: a part of a column that was cut out shares the dictionary of the whole without the mark.
+size_t dictionaryBytesOfColumn(const IColumn & column)
+{
+    size_t bytes = 0;
+    auto add_dictionary = [&](const IColumn & subcolumn)
+    {
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(&subcolumn))
+            bytes += low_cardinality->getDictionary().allocatedBytes();
+    };
+    add_dictionary(column);
+    column.forEachSubcolumnRecursively(add_dictionary);
+    return bytes;
+}
+
 }
 
 std::shared_ptr<ColumnsCacheEntry> makeColumnsCacheEntry()
@@ -212,26 +238,34 @@ ColumnsCache::~ColumnsCache() = default;
 
 std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe)
 {
-    const size_t num_keys = end_stripe - first_stripe;
-    std::vector<MappedPtr> result(num_keys);
-
-    /// The keys of a column spread over the shards; each shard is locked once for its keys.
-    std::vector<std::vector<size_t>> positions_by_shard(shards.size());
-    for (size_t i = 0; i < num_keys; ++i)
-        positions_by_shard[shardIndex(Key{column_identity, first_stripe + i})].push_back(i);
-
     std::vector<Key> keys;
+    keys.reserve(end_stripe - first_stripe);
+    for (size_t stripe = first_stripe; stripe < end_stripe; ++stripe)
+        keys.push_back(Key{column_identity, stripe});
+    return getMany(keys);
+}
+
+std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const std::vector<Key> & keys)
+{
+    std::vector<MappedPtr> result(keys.size());
+
+    /// The keys spread over the shards; each shard is locked once for its keys.
+    std::vector<std::vector<size_t>> positions_by_shard(shards.size());
+    for (size_t i = 0; i < keys.size(); ++i)
+        positions_by_shard[shardIndex(keys[i])].push_back(i);
+
+    std::vector<Key> shard_keys;
     for (size_t shard = 0; shard < shards.size(); ++shard)
     {
         const auto & positions = positions_by_shard[shard];
         if (positions.empty())
             continue;
 
-        keys.clear();
+        shard_keys.clear();
         for (size_t i : positions)
-            keys.push_back(Key{column_identity, first_stripe + i});
+            shard_keys.push_back(keys[i]);
 
-        auto entries = shards[shard]->getMany(keys);
+        auto entries = shards[shard]->getMany(shard_keys);
         for (size_t j = 0; j < positions.size(); ++j)
         {
             if (entries[j])
@@ -428,7 +462,10 @@ size_t ColumnsCache::setManyImpl(
             if (existing && existing->coversMarks(entry->first_mark, entry->end_mark))
             {
                 if (from_shard)
+                {
                     already_resident[entry_idx] = true;
+                    ProfileEvents::increment(ProfileEvents::ColumnsCacheRedundantWrites);
+                }
                 else
                     stored_at[entry_idx] = position->second;
             }
@@ -491,12 +528,17 @@ size_t ColumnsCache::setManyImpl(
     std::vector<bool> resident(keys.size());
     for (size_t i = 0; i < keys.size(); ++i)
     {
-        resident[i] = shardOf(keys[i]).setAndContains(keys[i], to_store[i], [&]
-        {
-            auto & entry = *to_store[i];
-            if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
-                bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
-        });
+        resident[i] = shardOf(keys[i]).setAndContains(
+            keys[i],
+            to_store[i],
+            [](const MappedPtr & replaced) { replaced->dictionary_bytes.changeTo(0); },
+            [&]
+            {
+                auto & entry = *to_store[i];
+                if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
+                    bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
+                entry.dictionary_bytes.changeTo(static_cast<CurrentMetrics::Value>(dictionaryBytesOfColumn(*entry.column)));
+            });
     }
 
     if (on_entries_inserted_for_test)
@@ -560,6 +602,8 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
     if (!mapped)
         return;
 
+    mapped->dictionary_bytes.changeTo(0);
+
     if (!mapped->used.load(std::memory_order_relaxed))
     {
         parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
@@ -595,7 +639,13 @@ void ColumnsCache::forgetStripe(const PartIdentifier & part, const UInt128 & col
 void ColumnsCache::removeFromShards(const std::vector<Key> & keys)
 {
     for (const auto & key : keys)
-        shardOf(key).remove(key);
+    {
+        shardOf(key).removeIfMatches(key, [](const MappedPtr & resident)
+        {
+            resident->dictionary_bytes.changeTo(0);
+            return true;
+        });
+    }
 }
 
 void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::vector<MappedPtr> & entries)
@@ -616,6 +666,8 @@ void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::
         {
             if (resident != entries[i])
                 return false;
+
+            resident->dictionary_bytes.changeTo(0);
 
             std::lock_guard lock(index_mutex);
             forgetStripe(PartIdentifier{entries[i]->table_uuid, entries[i]->part_name}, keys[i].column_identity, keys[i].stripe);
@@ -641,6 +693,121 @@ void ColumnsCache::removeEntries(const std::vector<MappedPtr> & entries)
 bool ColumnsCache::containsAll(const std::vector<Key> & keys) const
 {
     return std::ranges::all_of(keys, [&](const Key & key) { return shards[shardIndex(key)]->contains(key); });
+}
+
+ColumnsCacheFillClaims ColumnsCache::claimFills(
+    const std::vector<Key> & needed, const std::vector<Key> & to_claim, std::vector<ColumnsCacheFillPtr> & in_progress)
+{
+    in_progress.clear();
+    ColumnsCacheFillClaims result;
+    result.cache = this;
+    if (needed.empty() && to_claim.empty())
+        return result;
+
+    std::lock_guard lock(fills_mutex);
+    for (const auto & key : needed)
+    {
+        auto it = fills.find(key);
+        if (it != fills.end() && std::ranges::find(in_progress, it->second) == in_progress.end())
+            in_progress.push_back(it->second);
+    }
+
+    if (!in_progress.empty() || to_claim.empty())
+        return result;
+
+    /// Allocated before claiming anything: a key claimed but not recorded in `result` would never be released.
+    result.fill = std::allocate_shared<ColumnsCacheFill>(ServerOwnedAllocator<ColumnsCacheFill>{});
+    result.keys.reserve(to_claim.size());
+
+    /// The registry is the server's, whichever query grows it.
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    for (const auto & key : to_claim)
+    {
+        if (fills.try_emplace(key, result.fill).second)
+        {
+            result.keys.push_back(key);
+            ++claimed_keys;
+        }
+    }
+    return result;
+}
+
+void ColumnsCache::releaseFills(ColumnsCacheFillClaims & claims)
+{
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    {
+        std::lock_guard lock(fills_mutex);
+        for (const auto & key : claims.keys)
+        {
+            chassert(fills.contains(key) && fills.at(key) == claims.fill);
+            fills.erase(key);
+        }
+        claimed_keys -= claims.keys.size();
+        ++released_fills;
+    }
+
+    {
+        std::lock_guard lock(claims.fill->mutex);
+        claims.fill->done = true;
+    }
+    claims.fill->done_cv.notify_all();
+}
+
+void ColumnsCache::waitForFills(const std::vector<ColumnsCacheFillPtr> & fills_to_wait, std::optional<UInt64> max_wait_ns)
+{
+    ProfileEvents::increment(ProfileEvents::ColumnsCacheFillWaits);
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ColumnsCacheFillWaitMicroseconds);
+    CPULeaseParkGuard cpu_park;
+
+    QueryStatusPtr query_status;
+    if (auto query_context = CurrentThread::tryGetQueryContext())
+        query_status = query_context->getProcessListElementSafe();
+
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = max_wait_ns ? Clock::now() + std::chrono::nanoseconds(*max_wait_ns) : Clock::time_point::max();
+
+    for (const auto & fill : fills_to_wait)
+    {
+        std::unique_lock lock(fill->mutex);
+        /// In slices, to notice cancellation. Does not throw: the reader would take it for a broken part.
+        while (!fill->done_cv.wait_until(lock, std::min(Clock::now() + std::chrono::milliseconds(100), deadline), [&] { return fill->done; }))
+        {
+            if (Clock::now() >= deadline)
+            {
+                ProfileEvents::increment(ProfileEvents::ColumnsCacheFillWaitTimeouts);
+                return;
+            }
+            if (query_status && query_status->isKilled())
+                return;
+        }
+    }
+}
+
+double ColumnsCache::readNanosecondsPerValue() const
+{
+    const double nanoseconds = read_nanoseconds_average.load(std::memory_order_relaxed);
+    const double values = read_values_average.load(std::memory_order_relaxed);
+    return nanoseconds > 0 && values > 0 ? nanoseconds / values : DEFAULT_READ_NANOSECONDS_PER_VALUE;
+}
+
+void ColumnsCache::recordRead(double nanoseconds, double values)
+{
+    read_nanoseconds_average.store(
+        updateRunningAverage(read_nanoseconds_average.load(std::memory_order_relaxed), nanoseconds, 16), std::memory_order_relaxed);
+    read_values_average.store(
+        updateRunningAverage(read_values_average.load(std::memory_order_relaxed), values, 16), std::memory_order_relaxed);
+}
+
+ColumnsCacheFillClaims::ColumnsCacheFillClaims(ColumnsCacheFillClaims && other) noexcept
+    : cache(other.cache), fill(std::move(other.fill)), keys(std::move(other.keys))
+{
+    other.keys.clear();
+}
+
+ColumnsCacheFillClaims::~ColumnsCacheFillClaims()
+{
+    if (!keys.empty())
+        cache->releaseFills(*this);
 }
 
 void ColumnsCache::removeTable(const UUID & table_uuid)
@@ -749,7 +916,13 @@ void ColumnsCache::clearAll()
     /// A write that started before the stamp was advanced cannot land after this point:
     /// `setMany` checks the stamp again once its entries are in and removes them if it changed.
     for (auto & shard : shards)
-        shard->clear();
+    {
+        shard->remove([](const Key &, const MappedPtr & resident)
+        {
+            resident->dictionary_bytes.changeTo(0);
+            return true;
+        });
+    }
 }
 
 void ColumnsCache::setShardsMaxSize(size_t total_max_size_in_bytes)
@@ -790,6 +963,18 @@ size_t ColumnsCache::sizeInBytes() const
     for (const auto & shard : shards)
         sum += shard->sizeInBytes();
     return sum;
+}
+
+size_t ColumnsCache::releasableSizeInBytes() const
+{
+    /// Nothing done under the mutex of a shard may reach `autoResize` from `MemoryTracker`: it takes the same mutex.
+    MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+
+    /// Read on both sides of the size, so that an entry inserted or removed in between is not counted without its dictionaries.
+    const auto dictionary_bytes_before = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    const size_t size = sizeInBytes();
+    const auto dictionary_bytes_after = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    return size - std::min(size, static_cast<size_t>(std::max<CurrentMetrics::Value>({dictionary_bytes_before, dictionary_bytes_after, 0})));
 }
 
 size_t ColumnsCache::count() const

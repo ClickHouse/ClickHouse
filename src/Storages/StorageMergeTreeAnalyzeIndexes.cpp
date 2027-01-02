@@ -92,17 +92,23 @@ protected:
         {
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(ranges_in_part.data_part->name);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(ranges_in_part.data_part->name);
+                ++res_index;
+            }
+            ++src_index;
 
             /// ranges
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
             {
                 Array field;
                 for (const auto & range : ranges_in_part.ranges)
                     field.push_back(Tuple{range.begin, range.end});
-                res_columns[res_index++]->insert(std::move(field));
+                res_columns[res_index]->insert(std::move(field));
+                ++res_index;
             }
+            ++src_index;
 
             processed_parts.insert(ranges_in_part.data_part->name);
         }
@@ -115,10 +121,18 @@ protected:
 
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(part->name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insertDefault();
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(part->name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
         }
 
         size_t rows = res_columns.front()->size();
@@ -132,7 +146,7 @@ protected:
         auto reader_settings = MergeTreeReaderSettings::createForQuery(context, *table_settings, query_info);
 
         const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
-        const auto * merge_tree_data = castStorage<MergeTreeData>(storage, DeferredTable::Load).get();
+        const auto merge_tree_data = castStorage<const MergeTreeData>(storage, DeferredTable::Load);
         if (!merge_tree_data)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: {}", storage->getName());
 
@@ -215,6 +229,7 @@ protected:
         indexes->use_skip_indexes_if_final_exact_mode = false; /// not supported in distributed index analysis
         MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
         {
+            .data = *merge_tree_data,
             .metadata_snapshot = metadata_snapshot,
             .mutations_snapshot = snapshot_data.mutations_snapshot,
             .query_info = query_info,
@@ -321,7 +336,7 @@ StorageMergeTreeAnalyzeIndexes::StorageMergeTreeAnalyzeIndexes(
     , predicate(predicate_)
     , vector_search_parameters(vector_search_parameters_)
 {
-    const auto * merge_tree_data = castStorage<MergeTreeData>(source_table, DeferredTable::Load).get();
+    const auto merge_tree_data = castStorage<const MergeTreeData>(source_table, DeferredTable::Load);
     if (!merge_tree_data)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: {}", source_table->getName());
 

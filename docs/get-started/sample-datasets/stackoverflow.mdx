@@ -288,7 +288,7 @@ clickhouse local --query "SELECT * FROM file('posts.json', JSONEachRow, 'Id Int3
 
 ## Example queries {#example-queries}
 
-A few simple questions to you get started.
+Try these queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To use your own tables, replace `datasets.stackoverflow_` with `stackoverflow.` in the table names.
 
 ### Most popular tags on Stack Overflow {#most-popular-tags-on-stack-overflow}
 
@@ -296,7 +296,7 @@ A few simple questions to you get started.
 SELECT
     arrayJoin(arrayFilter(t -> (t != ''), splitByChar('|', Tags))) AS Tags,
     count() AS c
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 GROUP BY Tags
 ORDER BY c DESC
 LIMIT 10
@@ -329,7 +329,7 @@ SELECT
     any(OwnerUserId) UserId,
     OwnerDisplayName,
     count() AS c
-FROM stackoverflow.posts WHERE OwnerDisplayName != '' AND PostTypeId='Answer' AND OwnerUserId != 0
+FROM datasets.stackoverflow_posts WHERE OwnerDisplayName != '' AND PostTypeId='Answer' AND OwnerUserId != 0
 GROUP BY OwnerDisplayName
 ORDER BY c DESC
 LIMIT 5
@@ -356,7 +356,7 @@ SELECT
     Title,
     ViewCount,
     AnswerCount
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE Title ILIKE '%ClickHouse%'
 ORDER BY ViewCount DESC
 LIMIT 10
@@ -389,14 +389,14 @@ SELECT
     UpVotes,
     DownVotes,
     abs(UpVotes - DownVotes) AS Controversial_ratio
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts AS posts
 INNER JOIN
 (
     SELECT
         PostId,
         countIf(VoteTypeId = 2) AS UpVotes,
         countIf(VoteTypeId = 3) AS DownVotes
-    FROM stackoverflow.votes
+    FROM datasets.stackoverflow_votes
     GROUP BY PostId
     HAVING (UpVotes > 10) AND (DownVotes > 10)
 ) AS votes ON posts.Id = votes.PostId

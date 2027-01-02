@@ -49,12 +49,15 @@ namespace Setting
 /// The serialized plan may come from a client, and the deserialization is recursive.
 static constexpr size_t MAX_SUBQUERY_PLAN_NESTING_DEPTH = 1000;
 
+namespace
+{
 enum class SetSerializationKind : UInt8
 {
     StorageSet = 1,
     TupleValues = 2,
     SubqueryPlan = 3,
 };
+}
 
 QueryPlanAndSets::QueryPlanAndSets() = default;
 QueryPlanAndSets::~QueryPlanAndSets() = default;
@@ -271,6 +274,11 @@ QueryPlanAndSets QueryPlan::deserializeSets(
                     MAX_SUBQUERY_PLAN_NESTING_DEPTH);
 
             auto plan_for_set = QueryPlan::deserialize(in, context, nested_flags, max_type_complexity);
+
+            /// A step is added on top of the plan, and it reads the output of the plan of the set.
+            if (res.plan.isCompleted() || plan_for_set.plan.isCompleted())
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Serialized set {}_{} is a subquery plan, but the root step of {} has no output",
+                    hash.low64, hash.high64, res.plan.isCompleted() ? "the plan that uses it" : "its plan");
 
             res.sets_from_subquery.emplace_back(QueryPlanAndSets::SetFromSubquery{
                 {hash, std::move(columns)},

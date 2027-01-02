@@ -13,6 +13,17 @@ namespace DB
 
 class ColumnString;
 
+/// Where the direct-read virtual column of a text search query gets its values from in a part.
+enum class TextIndexColumnSource : uint8_t
+{
+    /// Filled from the posting lists of the index.
+    Postings,
+    AlwaysTrue,
+    AlwaysFalse,
+    /// The index cannot answer the query or it is not worth it, so the predicate is evaluated on the table columns.
+    Predicate,
+};
+
 /// Drives text-index analysis during a granule's dictionary scan: folds per-query
 /// token postings and row ranges, then bypasses queries that have failed or are no
 /// longer worth evaluating (low-selectivity hints, pattern bypass).
@@ -120,7 +131,9 @@ public:
     /// DFA accepts it, and `lower_bound` is the smallest lower bound of all DFAs.
     TextIndexDictionaryDFA::Cursor::Result nextPatternToken(std::string_view token, String & lower_bound);
     /// Appends, ascending, the tokens `addTokenToPatterns` accepts, running it only on those holding a pattern's literal.
-    void matchTokensByLiterals(const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices);
+    /// Stops once there are more than `max_matches` of them.
+    void matchTokensByLiterals(
+        const ColumnString & tokens, size_t max_matches, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices);
     /// Marks all pattern queries as bypassed (e.g. dictionary scan budget exhausted).
     void bypassPatternQueries();
     /// The number of queries with patterns, which `bypassPatternQueries` leaves to be evaluated on the rows.
@@ -129,6 +142,9 @@ public:
     /// Discards `Hint`-mode queries whose estimated cardinality (read postings + `cardinality`
     /// estimates for unread multi-block tokens) exceeds `selectivity_threshold * total_rows`.
     void analyzeCardinalitiesAndBypassHints(double selectivity_threshold, size_t total_rows);
+
+    /// `Predicate` is returned only for an `Exact` query: a hint that the index does not answer is always true.
+    [[nodiscard]] TextIndexColumnSource getColumnSource(const TextSearchQuery & query, size_t num_rows_in_part, double hint_max_selectivity) const;
 
 private:
     using QueryHashes = AbslFlatHashSet<UInt128>;

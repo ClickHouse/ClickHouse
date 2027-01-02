@@ -142,8 +142,7 @@ ReplicatedMergeTreeSink::ReplicatedMergeTreeSink(
         {
             /// Sync and async inserts share the unified deduplication_hashes directory;
             /// replicated_deduplication_window governs both enabling and retention.
-            const auto & mt_settings = *storage.getSettings();
-            return mt_settings[MergeTreeSetting::replicated_deduplication_window] != 0;
+            return (*storage.getSettings())[MergeTreeSetting::replicated_deduplication_window] != 0;
         }())
     , log(getLogger(storage.getLogName() + " (Replicated OutputStream)"))
     , context(context_)
@@ -1071,6 +1070,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         /// It will simultaneously add information about the part to all the necessary places in ZooKeeper and remove block_number_lock.
         Coordination::Requests ops;
 
+        size_t commit_check_ops_id_begin = ops.size();
+        addCommitChecks(*part, ops);
+        size_t commit_check_ops_id_end = ops.size();
+
         get_logs_ops(ops);
 
         /// Deletes the information that the block number is used for writing.
@@ -1141,10 +1144,9 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             /// we can't delete the local part, as if the changes were applied then inserted block appeared in
             /// `/blocks/`, and it can not be inserted again.
             ///
-            /// `actionAfterLastFailedRetry` is deliberately not used here: it only runs when the retry
-            /// controller itself terminates the loop (the retry limit is reached or `stopRetries` is called),
-            /// while this site must keep control on every unsuccessful exit (query timeout, `KILL QUERY`,
-            /// non-retryable errors). Instead, any exception leaving the recovery loop is treated as
+            /// `onGiveUp` is deliberately not used here: it does not run on every unsuccessful exit
+            /// (e.g. non-hardware `KeeperException` rethrows), while this site must keep control on every
+            /// unsuccessful exit (query timeout, `KILL QUERY`, non-retryable errors). Instead, any exception leaving the recovery loop is treated as
             /// "the commit status is unknown", and the local part is preserved - rolling it back could
             /// lose data that Keeper has committed.
             auto preserve_part_and_throw_unknown_status = [&](const String & recovery_failure)
@@ -1299,6 +1301,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         transaction.rollback();
 
+        /// Must stay before the errors below: the last one would report a failed check as an unexpected logical error.
+        if (commit_check_ops_id_begin <= failed_op_idx && failed_op_idx < commit_check_ops_id_end)
+            throwCommitCheckFailed(*part);
+
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
                             "Insert query (for block {}) was canceled by concurrent ALTER PARTITION or TRUNCATE",
@@ -1413,6 +1419,11 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     }
 
     return {std::move(retry_context.conflict_deduplication_hashes), deduplication_cache_min_version};
+}
+
+void ReplicatedMergeTreeSink::throwCommitCheckFailed(const IMergeTreeDataPart & part) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "A commit check of part {} failed, but this sink adds no checks", part.name);
 }
 
 void ReplicatedMergeTreeSink::onStart()
@@ -1601,7 +1612,7 @@ void ReplicatedMergeTreeSink::resolveQuorum(const ZooKeeperWithFaultInjectionPtr
             context->getProcessListElement()
         });
 
-    quorum_retries_ctl.actionAfterLastFailedRetry([&]
+    quorum_retries_ctl.onGiveUp([&]
     {
         ProfileEvents::increment(ProfileEvents::QuorumFailedInserts);
         /// We do not know whether or not data has been inserted in other replicas

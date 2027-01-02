@@ -56,7 +56,17 @@ ColumnPtr castRowsNotInNullMap(
     auto & index_data = indexes->getData();
     size_t visible_index = 0;
     for (size_t i = 0; i < null_map.size(); ++i)
-        index_data[i] = null_map[i] ? default_index : visible_index++;
+    {
+        if (null_map[i])
+        {
+            index_data[i] = default_index;
+        }
+        else
+        {
+            index_data[i] = visible_index;
+            ++visible_index;
+        }
+    }
     return converted->index(*indexes, 0);
 }
 
@@ -328,8 +338,8 @@ ColumnPtr createMissingColumn(
 
 void matchTupleElementsByName(ColumnWithTypeAndName & column, const DataTypePtr & requested_type)
 {
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(column.type).get());
-    const auto * requested_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(requested_type).get());
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&removeNullable(*column.type));
+    const auto * requested_tuple_type = typeid_cast<const DataTypeTuple *>(&removeNullable(*requested_type));
     if (!tuple_type || !requested_tuple_type || !tuple_type->hasExplicitNames() || !requested_tuple_type->hasExplicitNames())
         return;
 

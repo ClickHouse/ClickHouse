@@ -158,19 +158,20 @@ public:
             });
         }
 
-        return arena.allocatedBytes() + sizeof(Cell) * configuration.max_size_in_cells + attributes_size_in_bytes;
+        return arena.allocatedBytes() + nullable_strings_bytes + sizeof(Cell) * configuration.max_size_in_cells + attributes_size_in_bytes;
     }
 
 private:
 
     struct FetchedKey
     {
-        FetchedKey(size_t element_index_, bool is_default_)
-            : element_index(element_index_)
+        FetchedKey(size_t value_index_, bool is_default_)
+            : value_index(value_index_)
             , is_default(is_default_)
         {}
 
-        size_t element_index;
+        /// Index into the request defaults for a cached miss, or into the attribute storage for a hit.
+        size_t value_index;
         bool is_default;
     };
 
@@ -210,7 +211,7 @@ private:
             result.expired_keys_size += static_cast<size_t>(key_state == KeyState::expired);
 
             result.key_index_to_state[key_index] = {key_state, fetched_columns_index};
-            fetched_keys[fetched_columns_index] = FetchedKey(cell.element_index, cell.is_default);
+            fetched_keys[fetched_columns_index] = FetchedKey(cell.is_default ? key_index : cell.element_index, cell.is_default);
             ++fetched_columns_index;
 
             result.key_index_to_state[key_index].setDefaultValue(cell.is_default);
@@ -399,17 +400,14 @@ private:
             size_t cell_index = getCellIndexForInsert(key);
             auto & cell = cells[cell_index];
 
-            bool cell_was_default = cell.is_default;
             cell.is_default = false;
 
             bool was_inserted = cell.deadline == 0;
 
             if (was_inserted)
             {
-                if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    cell.key = copyStringInArena(arena, key);
-                else
-                    cell.key = key;
+                /// Every container has `size` or `size + 1` elements: an insert that threw may have grown only some of them.
+                cell.element_index = size;
 
                 for (size_t attribute_index = 0; attribute_index < columns.size(); ++attribute_index)
                 {
@@ -417,8 +415,8 @@ private:
 
                     getAttributeContainer(attribute_index, [&](auto & container)
                     {
-                        container.emplace_back();
-                        cell.element_index = container.size() - 1;
+                        if (container.size() == size)
+                            container.emplace_back();
 
                         using ElementType = std::decay_t<decltype(container[0])>;
 
@@ -426,13 +424,12 @@ private:
 
                         if constexpr (std::is_same_v<ElementType, Field>)
                         {
-                            container.back() = column_value;
+                            replaceField(container.back(), column_value);
                         }
                         else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
                             const String & string_value = column_value.safeGet<String>();
-                            std::string_view inserted_value = copyStringInArena(arena, string_value);
-                            container.back() = inserted_value;
+                            replaceStringInArena(container.back(), string_value);
                         }
                         else
                         {
@@ -441,18 +438,22 @@ private:
                     });
                 }
 
+                if constexpr (std::is_same_v<KeyType, std::string_view>)
+                    cell.key = copyStringInArena(arena, key);
+                else
+                    cell.key = key;
+
                 ++size;
             }
             else
             {
+                /// Not readable until all attributes are written.
+                cell.deadline = std::numeric_limits<time_t>::min();
+
                 if (cell.key != key)
                 {
                     if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    {
-                        char * data = const_cast<char *>(cell.key.data());
-                        arena.free(data, cell.key.size());
-                        cell.key = copyStringInArena(arena, key);
-                    }
+                        replaceStringInArena(cell.key, key);
                     else
                         cell.key = key;
                 }
@@ -472,20 +473,12 @@ private:
 
                         if constexpr (std::is_same_v<ElementType, Field>)
                         {
-                            container[index_to_use] = column_value;
+                            replaceField(container[index_to_use], column_value);
                         }
                         else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
                             const String & string_value = column_value.safeGet<String>();
-                            std::string_view inserted_value = copyStringInArena(arena, string_value);
-
-                            if (!cell_was_default)
-                            {
-                                std::string_view previous_value = container[index_to_use];
-                                arena.free(const_cast<char *>(previous_value.data()), previous_value.size());
-                            }
-
-                            container[index_to_use] = inserted_value;
+                            replaceStringInArena(container[index_to_use], string_value);
                         }
                         else
                         {
@@ -513,55 +506,56 @@ private:
             auto & cell = cells[cell_index];
 
             bool was_inserted = cell.deadline == 0;
-            bool cell_was_default = cell.is_default;
 
             cell.is_default = true;
 
             if (was_inserted)
             {
-                if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    cell.key = copyStringInArena(arena, key);
-                else
-                    cell.key = key;
+                cell.element_index = size;
 
                 for (size_t attribute_index = 0; attribute_index < attributes.size(); ++attribute_index)
                 {
                     getAttributeContainer(attribute_index, [&](auto & container)
                     {
-                        container.emplace_back();
-                        cell.element_index = container.size() - 1;
+                        if (container.size() == size)
+                            container.emplace_back();
+
+                        using ElementType = std::decay_t<decltype(container[0])>;
+                        if constexpr (std::is_same_v<ElementType, std::string_view>)
+                            resetStringInArena(container.back());
+                        else if constexpr (std::is_same_v<ElementType, Field>)
+                            replaceField(container.back(), Field());
                     });
                 }
+
+                if constexpr (std::is_same_v<KeyType, std::string_view>)
+                    cell.key = copyStringInArena(arena, key);
+                else
+                    cell.key = key;
 
                 ++size;
             }
             else
             {
+                cell.deadline = std::numeric_limits<time_t>::min();
+
                 for (size_t attribute_index = 0; attribute_index < attributes.size(); ++attribute_index)
                 {
-                    getAttributeContainer(attribute_index, [&](const auto & container)
+                    getAttributeContainer(attribute_index, [&](auto & container)
                     {
                         using ElementType = std::decay_t<decltype(container[0])>;
 
                         if constexpr (std::is_same_v<ElementType, std::string_view>)
-                        {
-                            if (!cell_was_default)
-                            {
-                                std::string_view previous_value = container[cell.element_index];
-                                arena.free(const_cast<char *>(previous_value.data()), previous_value.size());
-                            }
-                        }
+                            resetStringInArena(container[cell.element_index]);
+                        else if constexpr (std::is_same_v<ElementType, Field>)
+                            replaceField(container[cell.element_index], Field());
                     });
                 }
 
                 if (cell.key != key)
                 {
                     if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    {
-                        char * data = const_cast<char *>(cell.key.data());
-                        arena.free(data, cell.key.size());
-                        cell.key = copyStringInArena(arena, key);
-                    }
+                        replaceStringInArena(cell.key, key);
                     else
                         cell.key = key;
                 }
@@ -588,6 +582,41 @@ private:
         }
 
         return result;
+    }
+
+    /// A String attribute value or a complex key is either empty or a copy in `arena` owned by the storage.
+    void replaceStringInArena(std::string_view & place, std::string_view value)
+    {
+        std::string_view copy = copyStringInArena(arena, value);
+        if (place.data())
+            arena.free(const_cast<char *>(place.data()), place.size());
+        place = copy;
+    }
+
+    void resetStringInArena(std::string_view & place)
+    {
+        if (place.data())
+            arena.free(const_cast<char *>(place.data()), place.size());
+        place = {};
+    }
+
+    /// Short strings are stored inside the `Field`.
+    static size_t getStringHeapBytes(const Field & value)
+    {
+        if (value.getType() != Field::Types::String)
+            return 0;
+
+        const size_t capacity = value.safeGet<String>().capacity();
+        return capacity > String().capacity() ? capacity + 1 : 0;
+    }
+
+    /// A string in a `Field` is allocated outside of `arena`.
+    void replaceField(Field & place, const Field & value)
+    {
+        const size_t old_bytes = getStringHeapBytes(place);
+        place = value;
+        nullable_strings_bytes -= old_bytes;
+        nullable_strings_bytes += getStringHeapBytes(place);
     }
 
     template <typename GetContainerFunc>
@@ -683,7 +712,7 @@ private:
 
             if (unlikely(fetched_key.is_default))
             {
-                auto default_value = default_value_provider.getDefaultValue(fetched_key_index);
+                Field default_value = default_value_provider.getDefaultValue(fetched_key.value_index);
 
                 if constexpr (std::is_same_v<ValueType, Field>)
                 {
@@ -701,7 +730,7 @@ private:
             }
             else
             {
-                value_setter(container[fetched_key.element_index]);
+                value_setter(container[fetched_key.value_index]);
             }
         }
     }
@@ -730,7 +759,7 @@ private:
             else
             {
                 default_mask[fetched_key_index] = 0;
-                value_setter(container[fetched_key.element_index]);
+                value_setter(container[fetched_key.value_index]);
             }
         }
     }
@@ -788,6 +817,8 @@ private:
     PaddedPODArray<Cell> cells;
 
     ArenaWithFreeLists arena;
+
+    size_t nullable_strings_bytes = 0;
 
     VectorWithMemoryTracking<Attribute> attributes;
 

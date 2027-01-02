@@ -54,8 +54,8 @@ public:
         if (sample_columns.size() != 2)
             return false;
 
-        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(
-            removeNullable(recursiveRemoveLowCardinality(sample_columns[0].type)).get());
+        const auto source_type = removeNullable(recursiveRemoveLowCardinality(sample_columns[0].type));
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(source_type.get());
         if (!fixed_string)
             return false;
 

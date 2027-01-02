@@ -28,6 +28,10 @@ struct GetSetElementParams
 /// `Nullable(Tuple(...))` column anyway.
 DataTypes getInKeyColumnTypes(const DataTypePtr & lhs_type);
 
+/// Whether a NULL of an `IN` key column of this type is an ordinary key value with either `transform_null_in`, as in
+/// `Set`: a `Variant` or `Dynamic` keeps its NULL in a discriminator, not in a null map.
+bool inKeyKeepsNullAsValue(const DataTypePtr & key_type);
+
 /// Whether a `Nullable(Tuple(...))` key with the tuple type `key_tuple_type` can hold the tuple value of an explicit
 /// all-NULL right-hand tuple of `rhs_tuple_size` elements: the sizes match and every element can hold NULL (see
 /// `canContainNull`). For example, `Nullable(Tuple(Nullable(UInt8), Nullable(UInt8)))` and

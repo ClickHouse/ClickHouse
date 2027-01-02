@@ -197,7 +197,7 @@ Treat inserted enum values in TSV formats as enum indices.
 )", 0) \
     DECLARE(Bool, input_format_null_as_default, true, R"(
 Enables or disables the initialization of [NULL](/reference/syntax#literals) fields with [default values](/reference/statements/create/table#default_values), if data type of these fields is not [nullable](/reference/data-types/nullable).
-If column type is not nullable and this setting is disabled, then inserting `NULL` causes an exception. If column type is nullable, then `NULL` values are inserted as is, regardless of this setting.
+If column type is not nullable and this setting is disabled, then inserting `NULL` causes an exception. If column type is nullable, or is [Dynamic](/reference/data-types/dynamic) or [Variant](/reference/data-types/variant), which store `NULL` themselves, then `NULL` values are inserted as is, regardless of this setting.
 
 This setting is applicable for most input formats.
 
@@ -325,6 +325,14 @@ Allow missing columns while reading Parquet input formats
     DECLARE(UInt64, input_format_parquet_local_file_min_bytes_for_seek, 8192, R"(
 Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format
 )", 0) \
+    DECLARE(Bool, input_format_parquet_adaptive_remote_min_bytes_for_seek, true, R"(
+Lets the Parquet reader skip gaps on S3 that cost more to read than a new request.
+
+The reader measures the time to first byte and the transfer rate of its own S3 requests. Their product is the number of bytes that take as long to transfer as a new request takes to start. When it is below `remote_read_min_bytes_for_seek`, it is used instead as the longest gap that is read through, with a minimum of 64 KiB.
+
+In that case the first read of a file's tail, which holds the footer, is also limited to this size. It is never cut below 128 KiB.
+)", 0, \
+        {"27.1", false, true, "New setting: lower the Parquet read coalescing gap on S3 to the measured cost of a request."}) \
     DECLARE(UInt64, input_format_parquet_filesystem_cache_min_bytes_for_seek, 8192, R"(
 Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped. A value not lower than `remote_read_min_bytes_for_seek` skips gaps in such files as if they were not cached. Column chunks are split into pages by `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
 )", 0, \
@@ -445,6 +453,10 @@ The maximum number of packets (rows) in one block produced by the `PCAP` input f
 The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
+    DECLARE(Bool, input_format_mcap_allow_truncated_file, false, R"(
+Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAPMetadata` input format returns `true` in the `is_truncated` column for such a file, `NULL` for its counts and times, and empty arrays. If the setting is disabled, such a file causes an exception.
+)", 0, \
+        {"27.1", false, false, "New setting: read an `MCAP` file that is truncated."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \
@@ -1573,7 +1585,9 @@ To keep the records a streaming engine cannot parse, remove this setting and set
 - `handle_error_mode` for `FileLog`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
-Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.
+Controls what happens when a valid `GeoJSON` geometry that cannot be represented in the type of the `geometry` column must be stored in it while reading `GeoJSON` input.
+
+The `Geometry` type represents every `GeoJSON` geometry type, so the setting has no effect for it. It applies to a `GeometryCollection` when the `geometry` column is a `Variant` of geo types written explicitly without the `GeometryCollection` alternative.
 
 Possible values:
 - `'throw'` (default) — throw an exception.
@@ -1679,6 +1693,33 @@ Write statistics about read rows, bytes, time elapsed in suitable output formats
 
 Enabled by default
 )", 0) \
+    DECLARE(Bool, output_format_write_utf8_bom, false, R"(
+Write the UTF-8 byte order mark (the bytes `EF BB BF`) once, at the start of the output of a text format.
+
+Microsoft Excel needs it to show non-ASCII characters of a CSV file correctly.
+
+If a client writes the results of several queries to the same stream, every result starts with the mark.
+
+The setting has no effect on:
+
+- Binary formats, `RawBLOB` and `Null`.
+- Data appended to a non-empty file.
+- The results of the functions `formatRow`, `formatRowNoNewline` and `groupFormat`.
+- Messages of `Kafka` and the other message queue engines.
+- Data sent to executable and WebAssembly functions, to HTTP dictionaries and to MySQL.
+- `COPY ... TO` over the PostgreSQL protocol.
+
+RFC 8259 does not allow the mark in JSON sent over a network, so some parsers reject such JSON.
+
+ClickHouse skips the mark when it reads most text formats. The exceptions are:
+
+- `CSV`, `TabSeparated`, `TabSeparatedRaw` and `CustomSeparated` without a header, if the header detection is disabled, and the structure is not specified or the first column is a `String`.
+- `JSONCompactEachRow` and `JSONCompactStringsEachRow` without a header, if the structure is not specified or the first column is a `String`.
+- `GeoJSON`, `JSONColumns`, `JSONCompactColumns`, `JSONObjectEachRow`, `LineAsString` and `Template`.
+
+This setting is available since version 27.1.
+)", 0, \
+        {"27.1", false, false, "New setting to write the UTF-8 byte order mark at the start of the output of text formats."}) \
     DECLARE(Bool, output_format_pretty_row_numbers, true, R"(
 Add row numbers before each row for pretty output format
 )", 0, \
@@ -1854,6 +1895,10 @@ Buffering blocks can increase memory use and delay the first record batch until 
 `0` (the default) disables the byte target. Try `1048576` (1 MiB) as a starting value.
 )", 0, \
         {"26.9", 0, 0, "New setting to combine small blocks in `Arrow` and `ArrowStream` output using a target size in bytes of accumulated data. The default `0` preserves one record batch per block."}) \
+    DECLARE(UInt64, output_format_arrow_row_group_size, 1000000, R"(
+Maximum number of rows per record batch for Arrow and ArrowStream output formats. It may split larger incoming blocks into multiple Arrow record batches, but it does not combine smaller incoming blocks into larger record batches.
+)", 0, \
+        {"27.1", 1000000, 1000000, "New setting controlling the maximum number of rows per record batch from each ClickHouse block in Arrow and ArrowStream output formats."}) \
     DECLARE(UInt64, output_format_arrow_max_record_batch_size_bytes, 2147483646, R"(
 Upper bound on the `Utf8`, `Binary` and `List` buffers of a single record batch in the `Arrow` and `ArrowStream` output formats, and in the Arrow record batches the `Vortex` output format is written from. A block whose strings, binary values or list elements exceed this is written as several record batches.
 
@@ -2124,6 +2169,8 @@ Possible values:
 - `line` — a line per series.
 - `bar` — bars. They are horizontal if the X column is neither a number nor a date or time, and vertical otherwise.
 - `scatter` — a point per row.
+- `sparkline` — a compact line for each series, scaled to the range of that series. The rows share the same X scale.
+- `horizon` — a row for each series. Three overlapping bands show the distance from zero on a common scale. Blue shows positive values and orange shows negative values.
 - `heatmap` — a grid of tiles whose colors show the number of rows, or the sum of the values, in every tile. It is never chosen automatically. The first column that is a number, a date or a time is the X axis. The next column is the Y axis: the second coordinate if it is numeric, and a row for each of its values otherwise; without it, the heatmap is a horizontal stripe. The rest of the numeric columns are the values (see `chart_value`), and the other column is the series (see `chart_series`).
 
 The `chart_*` settings describe a chart independently of the way it is drawn. An application that draws charts by itself can request the data in another format and read the same settings.
@@ -2146,6 +2193,8 @@ The name of the column for the X axis of the [`Chart`](/reference/formats/Chart)
 A comma-separated list of the names of the columns to draw along the Y axis by the [`Chart`](/reference/formats/Chart) output format, each as a separate series. The names are written as identifiers, so a name with special characters is quoted with backticks. If empty, all numeric columns that have no other role are used.
 
 For a heatmap, it is the name of a single column: a numeric one is the second coordinate, and every distinct value of a column of another type is a row. If empty, the first column of the result that has no other role is used.
+
+For `sparkline` and `horizon`, if `chart_value` is set, `chart_y` names the column that identifies the rows.
 )", 0, \
         {"26.12", "", "", "New setting: the columns for the Y axis of the `Chart` output format."}) \
     DECLARE(String, chart_series, "", R"(
@@ -2158,6 +2207,8 @@ In a heatmap, every series has a color, and the colors are mixed in the tiles. I
 A comma-separated list of the names of the numeric columns whose values are added up in the tiles of a heatmap drawn by the [`Chart`](/reference/formats/Chart) output format (`chart_type = 'heatmap'`). If empty, the numeric columns after the X column and the Y column are used, and if there are none, the tiles show the number of rows. With several columns, every column has a color, and the colors are mixed in the tiles. The values cannot be negative.
 
 Name the column explicitly to draw a heatmap with a single coordinate and a value, such as `SELECT hour, count()`: by default, the column after the X column is the Y column.
+
+For `sparkline` and `horizon`, this setting can name the measurements to plot. In this case, name the column that identifies the rows with `chart_y` or `chart_series`. The measurements can be negative.
 )", 0, \
         {"26.12", "", "", "New setting: the columns of the values of a heatmap drawn by the `Chart` output format."}) \
     DECLARE(String, chart_title, "", R"(
@@ -2169,7 +2220,7 @@ The width in characters of the chart drawn by the [`Chart`](/reference/formats/C
 )", 0, \
         {"26.12", 0, 0, "New setting: the width in characters of the chart drawn by the `Chart` output format as text."}) \
     DECLARE(UInt64, chart_text_height, 0, R"(
-The height in lines of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means a height chosen by the width and limited by the height of the terminal. Otherwise, the value is from 5 to 1000. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+The height in lines of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means a height chosen by the width and limited by the height of the terminal. Otherwise, the value is from 5 to 1000. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column. With automatic height, a sparkline takes one line per series and a horizon chart takes two.
 )", 0, \
         {"26.12", 0, 0, "New setting: the height in lines of the chart drawn by the `Chart` output format as text."}) \
     DECLARE(UInt64, chart_image_width, 0, R"(
@@ -2177,7 +2228,7 @@ The width in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart
 )", 0, \
         {"26.12", 0, 0, "New setting: the width in pixels of the chart drawn by the `Chart` output format as an image."}) \
     DECLARE(UInt64, chart_image_height, 0, R"(
-The height in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 400 pixels. Otherwise, the value is from 60 to 16384. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+The height in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 400 pixels. Otherwise, the value is from 60 to 16384. For horizontal bars, heatmaps with a row per category, sparklines and horizon charts, the automatic height depends on the number of rows.
 )", 0, \
         {"26.12", 0, 0, "New setting: the height in pixels of the chart drawn by the `Chart` output format as an image."}) \
     DECLARE(UInt64, chart_grid_size, 0, R"(
@@ -2249,7 +2300,7 @@ Allow to write information about geo columns in parquet metadata and encode colu
 )", 0, \
         {"25.7", false, true, "A new setting to allow to write information about geo columns in parquet metadata and encode columns in WKB format."}) \
     DECLARE(Bool, output_format_parquet_geometry_logical_type, false, R"(
-Annotate geo columns written as WKB (see `output_format_parquet_geometadata`) with the Parquet `GEOMETRY` logical type, and write `GeospatialStatistics` (bounding box and geometry types) for them instead of min/max statistics. Readers that support the logical type recognize such columns as geometries even without the GeoParquet `geo` metadata. Has no effect if `output_format_parquet_geometadata` is disabled. A `Geometry` column is also described in the GeoParquet `geo` metadata, with an empty list of geometry types. If disabled, these columns are written as `BYTE_ARRAY` without a geospatial annotation and with min/max statistics, and a `Geometry` column is not described in the `geo` metadata. Disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file.
+Annotate geo columns written as WKB (see `output_format_parquet_geometadata`) with the Parquet `GEOMETRY` logical type and write `GeospatialStatistics` (bounding box and geometry types) instead of min/max statistics. When disabled, geo columns are written as unannotated `BYTE_ARRAY` with min/max statistics. Regardless of this setting, `output_format_parquet_geometadata` writes the GeoParquet `geo` metadata for supported geo types, including a `Geometry` column with an empty list of geometry types, so it is read back as `Geometry` by default. Readers that support the logical type can recognize geo columns even without the `geo` metadata. Has no effect if `output_format_parquet_geometadata` is disabled. Disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file.
 )", 0, \
         {"26.11", false, false, "New setting"}) \
     DECLARE(Bool, output_format_parquet_write_file_logical_type, false, R"(
@@ -2271,7 +2322,14 @@ Supported modes:
 )", 0, \
         {"26.5", "match_case", "auto", "Match input column names case-sensitively first and fall back to case-insensitive matching, instead of requiring an exact case match."}, \
         {"26.4", "match_case", "match_case", "New setting."}) \
-
+    DECLARE(Bool, input_format_detect_utf_bom, true, R"(
+Detect UTF-16 and UTF-32 Byte Order Marks (BOM) in text input formats (such as CSV, TSV, and JSONEachRow) and convert the input to UTF-8 on the fly.
+)", 0, \
+        {"27.1", false, true, "New setting to detect UTF-16/32 BOM in text input formats."}) \
+    DECLARE(Bool, input_format_utf_replace_invalid_sequences, true, R"(
+When converting UTF-16 or UTF-32 input to UTF-8, replace invalid byte sequences with Unicode replacement character (U+FFFD). If false, an exception is thrown upon encountering invalid sequences.
+)", 0, \
+        {"27.1", false, true, "New setting to control whether invalid UTF sequences are replaced with U+FFFD or throw an exception."}) \
 
 // End of FORMAT_FACTORY_SETTINGS
 

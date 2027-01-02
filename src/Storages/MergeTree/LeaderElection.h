@@ -31,8 +31,9 @@ inline void checkNoOldLeaders(LoggerPtr log, ZooKeeper & zookeeper, const String
     constexpr auto persistent_identifier = "all (multiple leaders Ok)";
 
     size_t num_tries = 1000;
-    while (num_tries--)
+    while (num_tries != 0)
     {
+        --num_tries;
         Strings potential_leaders;
         Coordination::Error code = zookeeper.tryGetChildren(path, potential_leaders);
         /// NOTE zookeeper_path/leader_election node must exist now, but maybe we will remove it in future versions.

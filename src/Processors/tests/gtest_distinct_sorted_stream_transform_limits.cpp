@@ -3,7 +3,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
-#include <Core/Names.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Chunk.h>
@@ -46,10 +46,10 @@ SharedHeader makeHeader()
     return std::make_shared<const Block>(std::move(header));
 }
 
-SortDescription makeSortDescription()
+PositionalSortDescription makeSortDescription()
 {
-    SortDescription description;
-    description.push_back(SortColumnDescription("a"));
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
     return description;
 }
 
@@ -79,7 +79,7 @@ size_t countDistinctOutputRows(UInt64 num_runs, UInt64 run_rows, const SizeLimit
     auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
 
     auto transform
-        = std::make_shared<DistinctSortedStreamTransform>(header, set_size_limits, limit_hint, makeSortDescription(), Names{"a", "b"});
+        = std::make_shared<DistinctSortedStreamTransform>(header, set_size_limits, limit_hint, makeSortDescription(), ColumnNumbers{0, 1});
 
     connect(source->getPort(), transform->getInputPort());
     auto * output_port = &transform->getOutputPort();
@@ -125,7 +125,7 @@ TEST(DistinctSortedStreamTransform, ThrowLimitIsNotMaskedByLimitHint)
     /// query has to fail with SET_SIZE_LIMIT_EXCEEDED, not stop silently as if it were 'break'.
     SizeLimits set_size_limits(/*max_rows_=*/ 25, /*max_bytes_=*/ 0, OverflowMode::THROW);
     DistinctSortedStreamTransform transform(
-        makeHeader(), set_size_limits, /*limit_hint_=*/ 25, makeSortDescription(), Names{"a", "b"});
+        makeHeader(), set_size_limits, /*limit_hint_=*/ 25, makeSortDescription(), ColumnNumbers{0, 1});
 
     for (UInt64 run = 0; run < 2; ++run)
     {
@@ -161,7 +161,7 @@ TEST(DistinctSortedStreamTransform, ThrowLimitIsCumulativeAcrossSortPrefixRanges
     /// even though its own range (and therefore the per-range set) holds only 5 rows.
     SizeLimits set_size_limits(/*max_rows_=*/ 25, /*max_bytes_=*/ 0, OverflowMode::THROW);
     DistinctSortedStreamTransform transform(
-        makeHeader(), set_size_limits, /*limit_hint_=*/ 0, makeSortDescription(), Names{"a", "b"});
+        makeHeader(), set_size_limits, /*limit_hint_=*/ 0, makeSortDescription(), ColumnNumbers{0, 1});
 
     for (UInt64 run = 0; run < 5; ++run)
     {
