@@ -57,6 +57,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <ranges>
 #include <vector>
 
 
@@ -700,6 +701,15 @@ namespace
         return makeASTFunction("arrayConcat", std::move(args));
     }
 
+    /// Prepends underscores to `alias` until it differs from the names of the tag columns (see `tags_to_columns`):
+    /// an alias hides a column of the table with the same name.
+    String makeAliasDifferentFromTagColumns(String alias, const std::unordered_map<String, String> & column_name_by_tag_name)
+    {
+        while (std::ranges::contains(column_name_by_tag_name | std::views::values, alias))
+            alias = "_" + alias;
+        return alias;
+    }
+
     /// Makes the query selecting the time series matching at least one of `selectors` and the time range from the tags table:
     ///
     /// SELECT [DISTINCT] [id] [, tags, metric_name, <tag_column>, ...] [, <name of a tag> AS tag_name] [, <value of the tag> AS tag_value]
@@ -713,7 +723,7 @@ namespace
     /// `select_all_tags` returns the columns holding the tags (see makeTagsArguments).
     /// `select_tag_names` returns the names of the tags, one row per name (see makeTagNamesExpression).
     /// `select_tag_values` returns the non-empty values of the tag `tag_name`.
-    /// The last two use the aliases `tag_name` and `tag_value`, so a tags table with a column of such a name isn't supported.
+    /// The last two use the aliases `tag_name` and `tag_value` (see makeAliasDifferentFromTagColumns).
     /// `distinct` returns each time series once (the tags table can have several rows of it), or each name or value once.
     ASTPtr makeSelectQueryFromTagsTable(
         const StorageID & tags_table_id,
@@ -774,13 +784,13 @@ namespace
                 if (distinct)
                     tag_names = makeASTFunction("groupUniqArrayArray", std::move(tag_names));
                 select_list.push_back(makeASTFunction("arrayJoin", std::move(tag_names)));
-                select_list.back()->setAlias(TimeSeriesColumnNames::TagName);
+                select_list.back()->setAlias(makeAliasDifferentFromTagColumns(TimeSeriesColumnNames::TagName, column_name_by_tag_name));
             }
 
             if (select_tag_values)
             {
                 select_list.push_back(tagNameToAST(tag_name, column_name_by_tag_name));
-                select_list.back()->setAlias(TimeSeriesColumnNames::TagValue);
+                select_list.back()->setAlias(makeAliasDifferentFromTagColumns(TimeSeriesColumnNames::TagValue, column_name_by_tag_name));
             }
 
             select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
@@ -1114,8 +1124,8 @@ namespace
     /// which keeps its WHERE conditions on the bare primary key columns. The internal `_CAST` returns exactly the specified type
     /// and is free when the type already matches.
     ///
-    /// For 'tag_name' and 'tag_value' `select_query` returns the column with that name already, with each name or value once
-    /// (see makeSelectQueryFromTagsTable); here it gets the type `String`.
+    /// For 'tag_name' and 'tag_value' `select_query` returns that column already (see makeAliasDifferentFromTagColumns),
+    /// with each name or value once (see makeSelectQueryFromTagsTable); here it gets the type `String`.
     ///
     /// The bounds of `time_range_to_filter_samples` have the scale of `config.table_timestamp_type`, `samples_bucket_step_seconds`
     /// is the step of the buckets of the table being read, zero for a table storing one sample per row.
@@ -1170,7 +1180,8 @@ namespace
         else if (config.return_columns == ReturnColumns::TagName)
         {
             /// _CAST(tag_name, 'String') AS tag_name
-            select_list.push_back(make_cast(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagName), make_intrusive<DataTypeString>()));
+            auto tag_name = makeAliasDifferentFromTagColumns(TimeSeriesColumnNames::TagName, column_name_by_tag_name);
+            select_list.push_back(make_cast(make_intrusive<ASTIdentifier>(tag_name), make_intrusive<DataTypeString>()));
             select_list.back()->setAlias(TimeSeriesColumnNames::TagName);
         }
         else if (config.return_columns == ReturnColumns::TagValue)
@@ -1179,7 +1190,8 @@ namespace
             /// The column can be Nullable or LowCardinality. The cast goes first: `ifNull` on a LowCardinality column
             /// would make a new dictionary for every block.
             auto tag_value = make_cast(
-                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagValue), makeNullable(make_intrusive<DataTypeString>()));
+                make_intrusive<ASTIdentifier>(makeAliasDifferentFromTagColumns(TimeSeriesColumnNames::TagValue, column_name_by_tag_name)),
+                makeNullable(make_intrusive<DataTypeString>()));
             select_list.push_back(makeASTFunction("ifNull", std::move(tag_value), make_intrusive<ASTLiteral>(String{})));
             select_list.back()->setAlias(TimeSeriesColumnNames::TagValue);
         }

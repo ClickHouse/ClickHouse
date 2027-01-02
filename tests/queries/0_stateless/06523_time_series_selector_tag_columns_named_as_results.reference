@@ -1,0 +1,14 @@
+-- tag_value: matchers on the columns `tag_value` and `_tag_value`
+a
+-- tag_value: the matcher is not applied to the returned values
+0
+-- tag_value: with a time range
+a
+-- tag_value: the values of the column `tag_value`
+x
+-- tag_name: a matcher on the column `tag_name`
+__name__
+env
+job
+tag_name
+zone
