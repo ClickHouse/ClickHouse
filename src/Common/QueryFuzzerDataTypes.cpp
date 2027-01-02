@@ -577,7 +577,8 @@ DataTypePtr QueryFuzzer::getRandomType()
                                                         TypeIndex::Nullable,   TypeIndex::LowCardinality, TypeIndex::Map,
                                                         TypeIndex::IPv4,       TypeIndex::IPv6,           TypeIndex::Variant,
                                                         TypeIndex::Dynamic,    TypeIndex::Time,           TypeIndex::Time64,
-                                                        TypeIndex::Object,     TypeIndex::QBit,           TypeIndex::AggregateFunction};
+                                                        TypeIndex::Object,     TypeIndex::QBit,           TypeIndex::AggregateFunction,
+                                                        TypeIndex::MacAddress};
 
     /// Geo types are custom-named aliases with no TypeIndex of their own,
     /// so they are appended after the TypeIndex vector in a unified selection.

@@ -58,6 +58,7 @@ namespace
     {TypeIndex::DateTime64, "uint64"},
     {TypeIndex::IPv4, "uint32"},
     {TypeIndex::IPv6, "bytes"},
+    {TypeIndex::MacAddress, "uint64"},
 };
 
 void writeProtobufHeader(WriteBuffer & buf)

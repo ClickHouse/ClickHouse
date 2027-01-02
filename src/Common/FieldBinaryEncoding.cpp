@@ -45,6 +45,7 @@ enum class FieldBinaryTypeIndex: uint8_t
     Decimal512 = 0x16,
     UInt512 = 0x17,
     Int512 = 0x18,
+    MacAddress = 0x19,
 
     NegativeInfinity = 0xFE,
     PositiveInfinity = 0xFF,
@@ -65,6 +66,7 @@ public:
     void operator() (const UUID & x, WriteBuffer & buf) const;
     void operator() (const IPv4 & x, WriteBuffer & buf) const;
     void operator() (const IPv6 & x, WriteBuffer & buf) const;
+    void operator() (const MacAddress & x, WriteBuffer & buf) const;
     void operator() (const Float64 & x, WriteBuffer & buf) const;
     void operator() (const String & x, WriteBuffer & buf) const;
     void operator() (const Array & x, WriteBuffer & buf) const;
@@ -168,6 +170,12 @@ void FieldVisitorEncodeBinary::operator() (const IPv6 & x, WriteBuffer & buf) co
 {
     writeBinary(UInt8(FieldBinaryTypeIndex::IPv6), buf);
     writeBinaryLittleEndian(x, buf);
+}
+
+void FieldVisitorEncodeBinary::operator() (const MacAddress & x, WriteBuffer & buf) const
+{
+    writeBinary(UInt8(FieldBinaryTypeIndex::MacAddress), buf);
+    writeBinaryLittleEndian(x.toUInt64(), buf);
 }
 
 void FieldVisitorEncodeBinary::operator() (const DecimalField<Decimal32> & x, WriteBuffer & buf) const
@@ -396,6 +404,12 @@ Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexi
             return decodeValueLittleEndian<IPv4>(buf);
         case FieldBinaryTypeIndex::IPv6:
             return decodeValueLittleEndian<IPv6>(buf);
+        case FieldBinaryTypeIndex::MacAddress:
+        {
+            UInt64 value = 0;
+            readBinaryLittleEndian(value, buf);
+            return MacAddress(value);
+        }
         case FieldBinaryTypeIndex::Bool:
         {
             bool value = false;
