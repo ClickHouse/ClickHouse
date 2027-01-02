@@ -959,6 +959,19 @@ void checkAccessRightsForColumnsResolvedAway(
         table_node.getStorage(), table_node.getStorageID(), table_node.getStorageSnapshot(), column_names, query_context);
 }
 
+/// The block pushed to a materialized view over an `Alias` replaces a read through it, so it needs the grants that read would check on each hop.
+void checkAccessRightsForPushThroughAlias(
+    const QueryTreeNodePtr & table_expression, const Names & column_names, const ContextPtr & query_context)
+{
+    const auto * table_node = table_expression->as<TableNode>();
+    if (!table_node)
+        return;
+
+    if (const auto alias = tryGetAliasOfViewSource(table_node->getStorage()))
+        alias->as<StorageAlias &>().checkSelectThroughChain(
+            query_context, table_node->getStorageSnapshot()->metadata->getColumns(), column_names);
+}
+
 void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expression, const SelectQueryOptions & select_query_options, PlannerContextPtr & planner_context)
 {
     const auto & query_context = planner_context->getQueryContext();
@@ -1006,6 +1019,10 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
         checkAccessRightsForSubquery(table_expression, query_context);
     }
 
+    /// The column added below to count the rows of a trivial query needs no grant on the hops of an `Alias`:
+    /// `checkAccessRights` checked such a query on every hop.
+    const bool is_trivial_query = columns_names.empty() && table_expression_data.getSelectedColumnsNames().empty();
+
     if (columns_names.empty())
     {
         NameAndTypePair additional_column_to_read;
@@ -1045,6 +1062,9 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
             table_expression_data.setRowCountOnlyColumnIdentifier(column_identifier);
         }
     }
+
+    if (!is_trivial_query)
+        checkAccessRightsForPushThroughAlias(table_expression, columns_names, query_context);
 
     /// Limitation on the number of columns to read
     if (settings[Setting::max_columns_to_read] && columns_names.size() > settings[Setting::max_columns_to_read])
@@ -1405,6 +1425,8 @@ std::optional<FilterDAGInfo> buildAdditionalFiltersIfNeeded(
 
     auto filter_info = buildFilterInfo(
         additional_filter_ast, table_expression_query_info.table_expression, planner_context, {}, /*check_access_rights=*/ true);
+    if (const auto filter_columns = filter_info.actions.getRequiredColumnsNames(); !filter_columns.empty())
+        checkAccessRightsForPushThroughAlias(table_expression_query_info.table_expression, filter_columns, planner_context->getQueryContext());
     if (prewhere_info)
     {
         for (const auto * input : filter_info.actions.getInputs())

@@ -689,11 +689,13 @@ private:
             for (const auto & column : *skipped_source_columns)
                 data_block.erase(column);
 
-        local_context->addViewSource(std::make_shared<StorageValues>(
+        auto view_source = std::make_shared<StorageValues>(
             source_id,
             source_metadata->getColumns(),
             std::move(data_block),
-            source_metadata->virtuals));
+            source_metadata->virtuals);
+        view_source->setSourceTable(source_storage);
+        local_context->addViewSource(view_source);
         if (view_metadata->sql_security_type != SQLSecurityType::DEFINER && view_metadata->sql_security_type != SQLSecurityType::NONE)
             local_context->ignoreCallerFiltersForViewSource();
 
