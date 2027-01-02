@@ -31,15 +31,16 @@ public:
     {
     }
 
-    DB::OTLPHostLookup::Lookup function() const
+    [[nodiscard]] DB::OTLPHostLookup::Lookup function() const
     {
         return [first_answer = answer, no_answer = never, calls = count]
         {
-            return ++*calls == 1 ? first_answer.get() : no_answer.get();
+            auto call = calls->fetch_add(1);
+            return call == 0 ? first_answer.get() : no_answer.get();
         };
     }
 
-    size_t calls() const { return count->load(); }
+    [[nodiscard]] size_t calls() const { return count->load(); }
 
     void answerWith(const std::string & address) { promise.set_value(Poco::Net::IPAddress(address)); }
 
@@ -91,8 +92,9 @@ TEST(OTLPHostLookup, TheNextCallerAwaitsTheSameSlowLookup)
         (void)lookup.resolve(Clock::now() + 10ms);
         FAIL() << "the lookup was awaited";
     }
-    catch (const DB::Exception &)
+    catch (const DB::Exception & e)
     {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::TIMEOUT_EXCEEDED);
     }
 
     /// The lookup of the first caller is still the one of the second, wherever it is.
@@ -126,7 +128,10 @@ TEST(OTLPHostLookup, TheErrorOfALookupIsRethrownAndTheNextLookupIsNew)
     size_t calls = 0;
     DB::OTLPHostLookup lookup([&calls]() -> Poco::Net::IPAddress
     {
-        if (++calls == 1)
+        /// The first lookup fails, the others succeed.
+        const bool first = calls == 0;
+        ++calls;
+        if (first)
             throw Poco::Net::DNSException("DNS error");
         return Poco::Net::IPAddress("127.0.0.1");
     });
@@ -136,8 +141,9 @@ TEST(OTLPHostLookup, TheErrorOfALookupIsRethrownAndTheNextLookupIsNew)
         (void)lookup.resolve(Clock::now() + 5s);
         FAIL() << "the error of the lookup was not rethrown";
     }
-    catch (const Poco::Net::DNSException &)
+    catch (const Poco::Net::DNSException & e)
     {
+        EXPECT_STREQ(e.what(), "DNS error");
     }
     EXPECT_EQ(lookup.resolve(Clock::now() + 5s).toString(), "127.0.0.1");
     EXPECT_EQ(calls, 2);
