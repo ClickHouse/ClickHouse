@@ -5,6 +5,8 @@
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, force_optimize_projection = 0,
     enable_parallel_replicas = 0, optimize_aggregation_in_order = 0;
 -- an insert that gets the states in more blocks copies them into memory of their own, as with two-level aggregation
+-- Spilling also merges the states into owned memory and changes the insert to a wide part.
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET max_block_size = 65409, group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000;
 
 -- the implicit minmax indices of add_minmax_index_for_numeric_columns would prune the marks of the base table and change

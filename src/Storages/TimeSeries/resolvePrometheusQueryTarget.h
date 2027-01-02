@@ -1,8 +1,11 @@
 #pragma once
 
 #include <DataTypes/DataTypePtr_fwd.h>
+#include <Access/Common/AccessType.h>
 #include <Interpreters/Context_fwd.h>
+#include <Parsers/ASTViewTargets.h>
 #include <Parsers/StorageID.h>
+#include <Storages/IStorage_fwd.h>
 #include <base/types.h>
 
 #include <optional>
@@ -11,6 +14,7 @@
 namespace DB
 {
 class IStorage;
+class StorageTimeSeries;
 struct StorageInMemoryMetadata;
 
 /// A prometheus query target which is a Distributed table over per-shard TimeSeries tables.
@@ -39,5 +43,13 @@ void checkPrometheusQueryDistributedRead(const StorageID & storage_id, const Con
 
 /// Refuses a row policy or a table filter on the source, as the inner tables are read directly.
 void checkTimeSeriesSelectorSource(const StorageID & storage_id, const ContextPtr & context);
+
+/// Checks an external target and its Alias chain; inner targets belong to the TimeSeries table.
+void checkTimeSeriesTargetAccess(
+    const StorageTimeSeries & time_series_storage,
+    ViewTarget::Kind target_kind,
+    const StoragePtr & target_table,
+    AccessType access_type,
+    const ContextPtr & context);
 
 }

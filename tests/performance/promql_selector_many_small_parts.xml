@@ -47,12 +47,12 @@
         WHERE active AND database = 'promql_small_parts_db' AND table = '.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000003'
     </fill_query>
 
-    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) (rate(http_requests_7_total{{job="apiserver"}}[5m]))', 1700000100) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) (rate(http_requests_7_total{{code=~"5.."}}[5m])) / sum by (namespace) (rate(http_requests_7_total[5m]))', 1700000100) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'rate(http_requests_7_total{{pod="pod-17"}}[5m])', 1700000100) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) ({{__name__=~"http_requests_(1|2|3|4|5|6|7|8|9|10)_total"}})', 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) (rate(http_requests_7_total{{job="apiserver"}}[5m]))', time = 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) (rate(http_requests_7_total{{code=~"5.."}}[5m])) / sum by (namespace) (rate(http_requests_7_total[5m]))', time = 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'rate(http_requests_7_total{{pod="pod-17"}}[5m])', time = 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) ({{__name__=~"http_requests_(1|2|3|4|5|6|7|8|9|10)_total"}})', time = 1700000100) FORMAT Null</query>
     <!-- Few series in many granules: most of the rows read are of other series. -->
-    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) ({{pod="pod-17"}})', 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) ({{pod="pod-17"}})', time = 1700000100) FORMAT Null</query>
 
     <drop_query>DROP DATABASE IF EXISTS promql_small_parts_db SYNC</drop_query>
 </test>

@@ -46,6 +46,10 @@ PER_TEST_COVERAGE_SKIP_PREFIXES = [
     # `max_memory_usage_soft_limit` of the test, so it refuses every write and the
     # test times out.
     "test_keeper_memory_soft_limit/",
+    # A server of this build loads the coverage map of the whole binary when it exits,
+    # which takes it to 1.5 GiB. The container of the test has 1 GiB, so the kernel
+    # kills the server and the module gets no coverage.
+    "test_tcp_query_body_oversized_read/",
 ]
 
 TEST_CONFIGS = [

@@ -124,9 +124,9 @@ void StorageSystemRoleGrants::fillData(MutableColumns & res_columns, ContextPtr 
 
         const GrantedRoles * granted_roles = nullptr;
         const RolesOrUsersSet * default_roles = nullptr;
-        if (auto role = typeid_cast<RolePtr>(entity))
+        if (const auto * role = typeid_cast<const Role *>(entity.get()))
             granted_roles = &role->granted_roles;
-        else if (auto user = typeid_cast<UserPtr>(entity))
+        else if (const auto * user = typeid_cast<const User *>(entity.get()))
         {
             granted_roles = &user->granted_roles;
             default_roles = &user->default_roles;

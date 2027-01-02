@@ -889,7 +889,8 @@ InterpreterSelectQuery::InterpreterSelectQuery(
 
         /// Check number of calls of 'analyze' function.
         /// If it is too big, we will not analyze the query again not to have exponential blowup.
-        std::atomic<size_t> & current_query_analyze_count = context->getQueryContext()->kitchen_sink.analyze_counter;
+        const auto query_context = context->getQueryContext();
+        std::atomic<size_t> & current_query_analyze_count = query_context->kitchen_sink.analyze_counter;
         ++current_query_analyze_count;
         can_analyze_again = settings[Setting::max_analyze_depth] == 0 || current_query_analyze_count < settings[Setting::max_analyze_depth];
     }
@@ -1131,8 +1132,7 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
         if (row_policy_info && from_stage > QueryProcessingStage::FetchColumns && !shouldPushRowLevelFilterToStorage())
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Row policy filter for {} cannot be pushed into the storage read, and the storage processes "
-                "the query remotely, so the filter cannot be applied. Define the policy on the underlying tables "
-                "instead; note that such a policy is not applied to reads shipped with `serialize_query_plan = 1`",
+                "the query remotely, so the filter cannot be applied. Define the policy on the underlying tables instead",
                 storage->getStorageID().getNameForLogs());
     }
 

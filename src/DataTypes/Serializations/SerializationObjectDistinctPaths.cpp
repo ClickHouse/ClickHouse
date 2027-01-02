@@ -9,7 +9,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
+    extern const int CORRUPTED_DATA;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -313,7 +313,7 @@ void SerializationObjectDistinctPaths::deserializeBinaryBulkWithMultipleStreams(
                 /// the number of rows of the result.
                 else if (bucket_shared_data_paths_column->size() != num_new_rows)
                     throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
+                        ErrorCodes::CORRUPTED_DATA,
                         "Bucket {} of Object shared data has {} rows, but bucket 0 has {} rows",
                         bucket,
                         bucket_shared_data_paths_column->size(),

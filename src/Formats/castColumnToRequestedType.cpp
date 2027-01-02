@@ -338,8 +338,8 @@ ColumnPtr createMissingColumn(
 
 void matchTupleElementsByName(ColumnWithTypeAndName & column, const DataTypePtr & requested_type)
 {
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(column.type).get());
-    const auto * requested_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(requested_type).get());
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&removeNullable(*column.type));
+    const auto * requested_tuple_type = typeid_cast<const DataTypeTuple *>(&removeNullable(*requested_type));
     if (!tuple_type || !requested_tuple_type || !tuple_type->hasExplicitNames() || !requested_tuple_type->hasExplicitNames())
         return;
 

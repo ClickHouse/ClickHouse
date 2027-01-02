@@ -1,15 +1,22 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <functional>
 
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentMetrics.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeString.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 
 namespace CurrentMetrics
 {
     extern const Metric ColumnsCacheBytes;
+    extern const Metric ColumnsCacheDictionaryBytes;
     extern const Metric ColumnsCacheEntries;
 }
 
@@ -63,6 +70,16 @@ ColumnsCache::MappedPtr makeSparseEntry(const TestColumn & c, size_t stripe, siz
     sparse->insertRangeFrom(*entry->column, 0, entry->column->size());
     entry->column = std::move(sparse);
     return entry;
+}
+
+/// A dictionary of `LowCardinality(String)` with three values of 100000 bytes each.
+ColumnPtr makeDictionary()
+{
+    auto keys = ColumnString::create();
+    keys->insertDefault();
+    for (char c : {'a', 'b', 'c'})
+        keys->insert(String(100000, c));
+    return DataTypeLowCardinality::createColumnUnique(DataTypeString(), std::move(keys));
 }
 
 ColumnsCache::MappedPtr getOne(ColumnsCache & cache, const TestColumn & c, size_t stripe)
@@ -597,4 +614,138 @@ TEST(ColumnsCache, AutoResizeYieldsMemoryAndGrowsBack)
     /// reports that it is not enough.
     EXPECT_FALSE(cache.autoResize(static_cast<Int64>(2 * limit), limit));
     EXPECT_EQ(cache.count(), 0u);
+}
+
+TEST(ColumnsCache, SharedDictionariesAreNotReleasable)
+{
+    auto cache = makeCache();
+    TestColumn low_cardinality(UUIDHelpers::generateV4(), "part_1", "low_cardinality");
+    TestColumn array(low_cardinality.table_uuid, "part_1", "array");
+    TestColumn numbers(low_cardinality.table_uuid, "part_2", "numbers");
+    const auto generation = cache.getInvalidationGeneration(low_cardinality.table_uuid);
+
+    const ColumnPtr dictionary = makeDictionary();
+    const size_t dictionary_bytes = dictionary->allocatedBytes();
+    ASSERT_GT(dictionary_bytes, 300000u);
+
+    /// Entries of the granules [first_mark, end_mark) of stripe 0, with the same value in every row.
+    auto make_low_cardinality = [&](size_t first_mark, size_t end_mark)
+    {
+        auto entry = makeEntry(low_cardinality, 0, first_mark, end_mark);
+        entry->column = ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(1)), /*is_shared=*/ true);
+        return entry;
+    };
+    auto make_array = [&](size_t first_mark, size_t end_mark)
+    {
+        auto entry = makeEntry(array, 0, first_mark, end_mark);
+        auto offsets = ColumnArray::ColumnOffsets::create();
+        for (size_t row = 1; row <= entry->rows; ++row)
+            offsets->insertValue(row);
+        entry->column = ColumnArray::create(
+            ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(2)), /*is_shared=*/ true), std::move(offsets));
+        return entry;
+    };
+
+    EXPECT_GT(cache.setMany({makeEntry(numbers, 0, 0, 8)}, generation), 0u);
+    EXPECT_GT(cache.sizeInBytes(), 0u);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes());
+
+    /// Both entries are charged for the dictionary, and evicting one of them does not free it.
+    EXPECT_GT(cache.setMany({make_low_cardinality(0, 4), make_array(0, 4)}, generation), 0u);
+    EXPECT_EQ(cache.count(), 3u);
+    EXPECT_GT(cache.sizeInBytes(), 2 * dictionary_bytes);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes() - 2 * dictionary_bytes);
+
+    /// A longer run of the same stripe replaces the entry.
+    EXPECT_GT(cache.setMany({make_low_cardinality(0, 8)}, generation), 0u);
+    EXPECT_EQ(cache.count(), 3u);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes() - 2 * dictionary_bytes);
+
+    cache.removePart(low_cardinality.table_uuid, "part_1");
+    EXPECT_EQ(cache.count(), 1u);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes());
+
+    cache.clearAll();
+    EXPECT_EQ(cache.releasableSizeInBytes(), 0u);
+}
+
+TEST(ColumnsCache, EvictedDictionariesOfAHeldEntryAreNotCounted)
+{
+    const auto metric_before = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+
+    const size_t cache_size = 2 << 20;
+    ASSERT_EQ(ColumnsCache::numberOfShards(cache_size), 1u);
+    auto cache = makeCache(cache_size);
+    TestColumn low_cardinality(UUIDHelpers::generateV4(), "part_1", "low_cardinality");
+    TestColumn numbers(low_cardinality.table_uuid, "part_2", "numbers");
+    const auto generation = cache.getInvalidationGeneration(low_cardinality.table_uuid);
+
+    const ColumnPtr dictionary = makeDictionary();
+    const size_t dictionary_bytes = dictionary->allocatedBytes();
+    {
+        auto entry = makeEntry(low_cardinality, 0, 0, 8);
+        entry->column = ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(1)), /*is_shared=*/ true);
+        EXPECT_GT(cache.setMany({entry}, generation), 0u);
+    }
+
+    /// A query reads the entry and holds it while other columns take its place in the cache.
+    auto held = getOne(cache, low_cardinality, 0);
+    ASSERT_TRUE(held);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes() - dictionary_bytes);
+
+    for (size_t stripe = 0; stripe < 400; ++stripe)
+        EXPECT_GT(cache.setMany({makeEntry(numbers, stripe, stripe * 8, stripe * 8 + 8)}, generation), 0u);
+
+    ASSERT_FALSE(getOne(cache, low_cardinality, 0));
+    EXPECT_GT(cache.sizeInBytes(), dictionary_bytes);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes());
+
+    /// The amount is subtracted once, not again with the entry.
+    held.reset();
+    EXPECT_EQ(CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes), metric_before);
+}
+
+TEST(ColumnsCache, DictionariesOfAHeldEntryAreNotCountedOnceItLeftTheCache)
+{
+    auto cache = makeCache();
+    TestColumn low_cardinality(UUIDHelpers::generateV4(), "part_1", "low_cardinality");
+    const ColumnPtr dictionary = makeDictionary();
+    const auto dictionary_bytes = static_cast<CurrentMetrics::Value>(dictionary->allocatedBytes());
+
+    /// The metric and not `releasableSizeInBytes`, which hides an excess when the cache is empty.
+    const auto metric_before = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    auto counted_bytes = [&] { return CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes) - metric_before; };
+
+    /// An entry of the granules [0, end_mark) of stripe 0.
+    auto insert = [&](size_t end_mark)
+    {
+        auto entry = makeEntry(low_cardinality, 0, 0, end_mark);
+        entry->column = ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(1)), /*is_shared=*/ true);
+        EXPECT_GT(cache.setMany({entry}, cache.getInvalidationGeneration(low_cardinality.table_uuid)), 0u);
+    };
+
+    auto check = [&](const char * name, CurrentMetrics::Value counted_after, const std::function<void(const ColumnsCache::MappedPtr &)> & take_out)
+    {
+        SCOPED_TRACE(name);
+        insert(4);
+        auto held = getOne(cache, low_cardinality, 0);
+        ASSERT_TRUE(held);
+        EXPECT_EQ(counted_bytes(), dictionary_bytes);
+
+        take_out(held);
+        EXPECT_NE(getOne(cache, low_cardinality, 0), held);
+        EXPECT_EQ(counted_bytes(), counted_after);
+
+        /// The amount is subtracted once, not again with the entry.
+        held.reset();
+        EXPECT_EQ(counted_bytes(), counted_after);
+    };
+
+    check("replaced by a longer run", dictionary_bytes, [&](const auto &) { insert(8); });
+    cache.removePart(low_cardinality.table_uuid, low_cardinality.part);
+
+    check("part removed", 0, [&](const auto &) { cache.removePart(low_cardinality.table_uuid, low_cardinality.part); });
+    check("table removed", 0, [&](const auto &) { cache.removeTable(low_cardinality.table_uuid); });
+    check("entry taken back", 0, [&](const auto & held) { cache.removeEntries({held}); });
+    check("cache dropped", 0, [&](const auto &) { cache.clearAll(); });
 }

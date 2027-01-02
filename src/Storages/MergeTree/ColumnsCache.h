@@ -13,11 +13,17 @@
 #include <base/arithmeticOverflow.h>
 #include <Access/Common/AccessType.h>
 #include <Common/CacheBase.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/IMemoryReleasableCache.h>
 #include <Columns/IColumn.h>
 #include <Core/Defines.h>
 #include <Core/UUID.h>
+
+namespace CurrentMetrics
+{
+    extern const Metric ColumnsCacheDictionaryBytes;
+}
 
 namespace DB
 {
@@ -155,6 +161,10 @@ struct ColumnsCacheEntry
     /// credited with memory it was never charged for. The rest of the entry is the server's from the
     /// start, see `makeColumnsCacheEntry`.
     std::atomic<bool> owned_by_server{false};
+
+    /// The memory of the `LowCardinality` dictionaries in `column` while the cache holds the entry, otherwise zero: a reader can
+    /// hold the entry long after it left the cache. Changed under the mutex of the shard, see `ColumnsCache::releasableSizeInBytes`.
+    CurrentMetrics::Increment dictionary_bytes{CurrentMetrics::ColumnsCacheDictionaryBytes, 0};
 
     ColumnsCacheEntry() = default;
     ~ColumnsCacheEntry();
@@ -419,6 +429,8 @@ public:
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
     size_t configuredMaxSizeInBytes() const { return configured_max_size_in_bytes.load(std::memory_order_relaxed); }
     size_t sizeInBytes() const;
+    /// Without the `LowCardinality` dictionaries: every entry that shares one is charged for it, but it is freed only once.
+    [[nodiscard]] size_t releasableSizeInBytes() const override;
     size_t count() const;
 
     /// Metadata for a cache entry, used by system.columns_cache.

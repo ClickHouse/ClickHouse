@@ -83,4 +83,7 @@
 <!-- 46. Запрос, требующий много бесполезных копирований. -->
 <query>SELECT count() FROM zeros(1000000) WHERE NOT ignore(materialize('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx') AS s, concat(s,s,s,s,s,s,s,s,s,s) AS t, concat(t,t,t,t,t,t,t,t,t,t) AS u) SETTINGS max_block_size = 1000</query>
 
+<!-- The cast exercises all 256 slots of the `UInt8` map. The result of `number % 256` is `UInt16`. -->
+<query>SELECT toUInt8(number) AS k FROM numbers_mt(1600000000) GROUP BY k FORMAT Null</query>
+
 </test>

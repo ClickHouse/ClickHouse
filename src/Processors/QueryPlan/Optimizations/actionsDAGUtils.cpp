@@ -199,8 +199,10 @@ static bool constantsMatch(
         if (!outer_set || max_set_size == 0)
             return false;
 
-        const auto * inner_tuple = typeid_cast<const FutureSetFromTuple *>(inner_set->getData().get());
-        const auto * outer_tuple = typeid_cast<const FutureSetFromTuple *>(outer_set->getData().get());
+        const auto inner_future_set = inner_set->getData();
+        const auto outer_future_set = outer_set->getData();
+        const auto * inner_tuple = typeid_cast<const FutureSetFromTuple *>(inner_future_set.get());
+        const auto * outer_tuple = typeid_cast<const FutureSetFromTuple *>(outer_future_set.get());
         if (!inner_tuple || !outer_tuple)
             return false;
 
@@ -1060,9 +1062,7 @@ bool allOutputsDependsOnlyOnAllowedNodes(
                 res = allOutputsDependsOnlyOnAllowedNodes(irreducible_nodes, matches, node->children.at(0), visited);
                 break;
             case ActionsDAG::ActionType::ARRAY_JOIN:
-                /// An exploded array element is not a per-row function of its source row, so the key
-                /// value it feeds is not determined by the allowed nodes.
-                break;
+                UNREACHABLE();
             case ActionsDAG::ActionType::COLUMN:
                 /// Constants doesn't matter, so let's always consider them matched.
                 res = true;

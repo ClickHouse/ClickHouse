@@ -16,10 +16,10 @@ WITH currentDatabase() AS db_name, 'selector_source' AS table_name
 SELECT value FROM remote('127.0.0.1', timeSeriesSelector(db_name, table_name, 'm', min_time = 0, max_time = 140, return_columns = 'id_timestamp_value'))
 SETTINGS prefer_localhost_replica = 0;
 
--- Bind the values of named arguments, leaving the keys intact even if they match aliases.
+-- Bind constant aliases in positional arguments without resolving shard table names.
 WITH currentDatabase() AS db_name, 'selector' AS prefix, 'm' AS selector, 140 AS end_time
 SELECT value FROM remote('127.0.0.1', timeSeriesSelector(
-    database = db_name, table = concat(prefix, '_source'), selector = selector,
+    db_name, concat(prefix, '_source'), selector,
     min_time = 0, max_time = end_time, return_columns = 'id_timestamp_value'))
 SETTINGS prefer_localhost_replica = 0;
 

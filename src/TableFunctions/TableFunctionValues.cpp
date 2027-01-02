@@ -90,7 +90,8 @@ void parseAndInsertValues(
 
             /// Convert each tuple element to the corresponding column's type independently (same
             /// per-element semantics as the previous `Field` path), without materializing a `Field`.
-            const ColumnTuple & value_tuple = assert_cast<const ColumnTuple &>(*value_column->convertToFullColumnIfConst());
+            const auto full_column = value_column->convertToFullColumnIfConst();
+            const ColumnTuple & value_tuple = assert_cast<const ColumnTuple &>(*full_column);
             for (size_t j = 0; j < value_types_tuple.size(); ++j)
             {
                 ColumnPtr converted = convertColumnToTypeOrThrow(

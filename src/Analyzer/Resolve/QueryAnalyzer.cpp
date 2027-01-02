@@ -684,11 +684,11 @@ std::optional<JoinTableSide> QueryAnalyzer::getColumnSideFromJoinTree(const Quer
     if (!column_node)
         return {};
 
-    const auto * column_src = column_node->getColumnSource().get();
+    const auto column_source = column_node->getColumnSource();
 
-    if (isFromJoinTree(column_src, join_node.getLeftTableExpressionNode().get()))
+    if (isFromJoinTree(column_source.get(), join_node.getLeftTableExpressionNode().get()))
         return JoinTableSide::Left;
-    if (isFromJoinTree(column_src, join_node.getRightTableExpressionNode().get()))
+    if (isFromJoinTree(column_source.get(), join_node.getRightTableExpressionNode().get()))
         return JoinTableSide::Right;
     return {};
 }
@@ -3265,13 +3265,13 @@ static const IQueryTreeNode * findInnermostJoinCombiningTableExpressions(
 /// (`getSubcolumn`, `nested`) over the actual columns, and the column is not necessarily the first argument.
 /// The column source of an array-joined column is the `ArrayJoinNode` itself, while the other columns of the same table
 /// expression keep the wrapped table expression as their source, hence the unwrapping.
-static const IQueryTreeNode * getMatchedColumnSource(const QueryTreeNodePtr & node)
+static QueryTreeNodePtr getMatchedColumnSource(const QueryTreeNodePtr & node)
 {
     if (const auto * column_node = node->as<ColumnNode>())
     {
-        const IQueryTreeNode * column_source = column_node->getColumnSourceOrNull().get();
+        QueryTreeNodePtr column_source = column_node->getColumnSourceOrNull();
         while (const auto * array_join_node = column_source ? column_source->as<ArrayJoinNode>() : nullptr)
-            column_source = array_join_node->getTableExpressionNode().get();
+            column_source = array_join_node->getTableExpressionNode();
         return column_source;
     }
 
@@ -3279,7 +3279,7 @@ static const IQueryTreeNode * getMatchedColumnSource(const QueryTreeNodePtr & no
     {
         for (const auto & argument : function_node->getArguments().getNodes())
         {
-            if (const auto * column_source = getMatchedColumnSource(argument))
+            if (auto column_source = getMatchedColumnSource(argument))
                 return column_source;
         }
     }
@@ -3439,15 +3439,15 @@ void QueryAnalyzer::validateMatchedColumnsFromJoinCanBeQualified(
 
         const auto & first_node = matched_columns[it->second].node;
         const auto & second_node = matched_columns[i].node;
-        const auto * first_column_source = getMatchedColumnSource(first_node);
-        const auto * second_column_source = getMatchedColumnSource(second_node);
+        const auto first_column_source = getMatchedColumnSource(first_node);
+        const auto second_column_source = getMatchedColumnSource(second_node);
         if (first_column_source == second_column_source)
             continue;
 
         /// `PASTE JOIN` concatenates its operands positionally and allows equally named columns of unaliased subqueries (see
         /// IdentifierResolver::getUnaliasedTableExpressionRequiringAlias). Only the join that actually combines these two
         /// columns matters: a `PASTE JOIN` elsewhere in the tree says nothing about them.
-        const auto * combining_join = findInnermostJoinCombiningTableExpressions(join_tree_node, first_column_source, second_column_source);
+        const auto * combining_join = findInnermostJoinCombiningTableExpressions(join_tree_node, first_column_source.get(), second_column_source.get());
         const auto * combining_join_node = combining_join ? combining_join->as<JoinNode>() : nullptr;
 
         auto unaliased_table_expression = IdentifierResolver::getUnaliasedTableExpressionRequiringAlias(
@@ -5471,7 +5471,8 @@ bool convertNestedGroupByKeysToNullable(
     }
     else if (auto * lambda_node = node->as<LambdaNode>())
     {
-        const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
+        const auto lambda_result_type = lambda_node->getResultType();
+        const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_result_type.get());
         if (!lambda_type)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Lambda node {} result type is not a function type",
@@ -5674,7 +5675,8 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
             continue;
 
         const auto * new_lambda_type = typeid_cast<const DataTypeFunction *>(argument_types[i].get());
-        const auto * old_lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
+        const auto old_lambda_result_type = lambda_node->getResultType();
+        const auto * old_lambda_type = typeid_cast<const DataTypeFunction *>(old_lambda_result_type.get());
         if (!new_lambda_type || !old_lambda_type || new_lambda_type->getArgumentTypes().size() != old_lambda_type->getArgumentTypes().size())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Cannot recalculate the types of the arguments of lambda {} of function {}",
@@ -5802,7 +5804,8 @@ bool restoreNullableGroupByKeysImpl(
             if (!is_changed)
                 return false;
 
-            const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node.getResultType().get());
+            const auto lambda_result_type = lambda_node.getResultType();
+            const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_result_type.get());
             if (!lambda_type)
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Lambda node {} result type is not a function type",
@@ -6613,6 +6616,68 @@ static bool findIdentifier(const FunctionNode & function)
 }
 
 /// Resolve table function node in scope
+/** Resolve the first argument of a special wrapper argument of a table function (for example, `body` of `url`)
+  * in the enclosing scope, keeping the wrapper itself unresolved. A subquery is resolved as a table expression,
+  * so it is not evaluated as a scalar. After resolution, references to `WITH` aliases and CTEs are replaced by
+  * their definitions, so the argument is self-contained. A resolved subquery is handed over to the table function,
+  * which plans it later directly, see `ITableFunction::setResolvedSubqueryOfWrapper`.
+  */
+void QueryAnalyzer::resolveFirstArgumentOfTableFunctionWrapper(FunctionNode & wrapper_function, ITableFunction & table_function, IdentifierResolveScope & scope)
+{
+    const auto & table_function_name = table_function.getName();
+    auto & argument = wrapper_function.getArguments().getNodes().front();
+    const auto argument_node_type = argument->getNodeType();
+    const bool is_subquery = argument_node_type == QueryTreeNodeType::QUERY || argument_node_type == QueryTreeNodeType::UNION;
+
+    /// The argument is resolved as a separate expression, so the diagnostics of the analyzer print it (e.g. the scope
+    /// of an unknown identifier) without the enclosing wrapper, and the masking of secret arguments of the table function
+    /// does not apply to them. The argument may contain secrets (e.g. the request body of `url`), so hide the message,
+    /// keeping the error code.
+    try
+    {
+        resolveExpressionNode(argument, scope, false /*allow_lambda_expression*/, is_subquery /*allow_table_expression*/);
+    }
+    catch (const Exception & e)
+    {
+        throw Exception(e.code(),
+            "Cannot analyze the first argument of `{}` in table function {}. The error message is hidden, because the argument "
+            "may contain secrets. Run the expression separately to see the error",
+            wrapper_function.getFunctionName(), table_function_name);
+    }
+
+    if (is_subquery)
+    {
+        bool is_correlated = argument_node_type == QueryTreeNodeType::QUERY
+            ? argument->as<QueryNode &>().isCorrelated()
+            : argument->as<UnionNode &>().isCorrelated();
+        if (is_correlated)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The subquery in the argument `{}` of table function {} cannot reference columns of the enclosing query",
+                wrapper_function.getFunctionName(), table_function_name);
+
+        /// The subquery is executed later, as a standalone pipeline. A `MATERIALIZED` CTE is materialized by the gate
+        /// that the planner of the enclosing query adds for the CTEs it sees, but the traversals of the enclosing query
+        /// do not descend into the unresolved wrapper, and a CTE shared with the enclosing query cannot be materialized
+        /// separately for the subquery either.
+        traverseQueryTree(argument, Everything{}, [&](const QueryTreeNodePtr & node)
+        {
+            if (const auto * table_node = node->as<TableNode>(); table_node && table_node->getMaterializedCTE())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "`MATERIALIZED` CTEs are not supported in the subquery in the argument `{}` of table function {}",
+                    wrapper_function.getFunctionName(), table_function_name);
+        });
+
+        table_function.setResolvedSubqueryOfWrapper(wrapper_function.getFunctionName(), argument);
+        return;
+    }
+
+    /// Do not print the argument: it may contain secrets (e.g. the request body of `url` is masked in logs).
+    if (argument->getNodeType() != QueryTreeNodeType::CONSTANT)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The first argument of `{}` in table function {} must be a constant expression or a subquery",
+            wrapper_function.getFunctionName(), table_function_name);
+}
+
 void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     IdentifierResolveScope & scope,
     QueryExpressionsAliasVisitor & expressions_visitor,
@@ -6886,14 +6951,23 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             table_function_argument_index);
         if (skip_argument_index_it != skip_analysis_arguments_indexes.end())
         {
-            try
+            auto * wrapper_function = table_function_argument->as<FunctionNode>();
+            if (wrapper_function && table_function_ptr->isWrapperWithResolvedFirstArgument(wrapper_function->getFunctionName())
+                && !wrapper_function->getArguments().getNodes().empty())
             {
-                fold_key_value_argument(table_function_argument);
+                resolveFirstArgumentOfTableFunctionWrapper(*wrapper_function, *table_function_ptr, scope);
             }
-            catch (const Exception & exception)
+            else
             {
-                if (exception.code() != ErrorCodes::UNKNOWN_IDENTIFIER)
-                    throw;
+                try
+                {
+                    fold_key_value_argument(table_function_argument);
+                }
+                catch (const Exception & exception)
+                {
+                    if (exception.code() != ErrorCodes::UNKNOWN_IDENTIFIER)
+                        throw;
+                }
             }
 
             result_table_function_arguments.push_back(table_function_argument);
@@ -7330,7 +7404,7 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
 
             if (!is_array_type && !is_map_type)
                 throw Exception(ErrorCodes::TYPE_MISMATCH,
-                    "ARRAY JOIN {} requires expression {} with Array or Map type. Actual: {}. In scope {}",
+                    "{} requires expression {} with Array or Map type. Actual: {}. In scope {}",
                     array_join_node_typed.formatASTForErrorMessage(),
                     expression->formatASTForErrorMessage(),
                     result_type->getName(),
@@ -7363,7 +7437,7 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
 
             if (array_join_column_names.contains(array_join_column_name))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "ARRAY JOIN {} multiple columns with name {}. In scope {}",
+                    "{} multiple columns with name {}. In scope {}",
                     array_join_node_typed.formatASTForErrorMessage(),
                     array_join_column_name,
                     scope.scope_node->formatASTForErrorMessage());
@@ -7909,7 +7983,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             auto * identifier_node = join_using_node->as<IdentifierNode>();
             if (!identifier_node)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "JOIN {} USING clause expected identifier. Actual: {}",
+                    "{} USING clause expected identifier. Actual: {}",
                     join_node_typed.formatASTForErrorMessage(),
                     join_using_node->formatASTForErrorMessage());
 
@@ -7917,7 +7991,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             if (join_using_identifiers.contains(identifier_full_name))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "JOIN {} identifier '{}' appears more than once in USING clause",
+                    "{} identifier '{}' appears more than once in USING clause",
                     join_node_typed.formatASTForErrorMessage(),
                     identifier_full_name);
 
@@ -7999,7 +8073,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 }
 
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
-                    "JOIN {} using identifier '{}' cannot be resolved from left table expression{}. In scope {}",
+                    "{} using identifier '{}' cannot be resolved from left table expression{}. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     identifier_full_name,
                     extra_message,
@@ -8028,7 +8102,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             if (result_table_expressions.empty())
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                    "JOIN {} using identifier '{}' must be resolved into column node from left table expression. In scope {}",
+                    "{} using identifier '{}' must be resolved into column node from left table expression. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     identifier_full_name,
                     scope.scope_node->formatASTForErrorMessage());
@@ -8041,14 +8115,14 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             auto result_right_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope).resolved_identifier;
             if (!result_right_table_expression)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
-                    "JOIN {} using identifier '{}' cannot be resolved from right table expression. In scope {}",
+                    "{} using identifier '{}' cannot be resolved from right table expression. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     right_name,
                     scope.scope_node->formatASTForErrorMessage());
 
             if (result_right_table_expression->getNodeType() != QueryTreeNodeType::COLUMN)
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                    "JOIN {} using identifier '{}' must be resolved into column node from right table expression. In scope {}",
+                    "{} using identifier '{}' must be resolved into column node from right table expression. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     right_name,
                     scope.scope_node->formatASTForErrorMessage());
@@ -8085,7 +8159,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             if (!common_type)
                 throw Exception(ErrorCodes::NO_COMMON_TYPE,
-                    "JOIN {} cannot infer common type for {} and {} in USING for identifier '{}'. In scope {}",
+                    "{} cannot infer common type for {} and {} in USING for identifier '{}'. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     result_left_table_expression->getResultType()->getName(),
                     result_right_table_expression->getResultType()->getName(),

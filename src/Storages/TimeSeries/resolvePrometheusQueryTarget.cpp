@@ -16,6 +16,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/Distributed/DistributedSettings.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
@@ -182,6 +183,19 @@ void checkTimeSeriesSelectorSource(const StorageID & storage_id, const ContextPt
             "Reading the target tables of TimeSeries table {} is not supported with an additional_table_filters entry for it: "
             "they are read directly and the filter would not be applied",
             storage_id.getNameForLogs());
+}
+
+void checkTimeSeriesTargetAccess(
+    const StorageTimeSeries & time_series_storage,
+    ViewTarget::Kind target_kind,
+    const StoragePtr & target_table,
+    AccessType access_type,
+    const ContextPtr & context)
+{
+    if (time_series_storage.isInnerTable(target_kind))
+        return;
+    context->checkAccess(access_type, target_table->getStorageID());
+    StorageAlias::checkTargetGrantedIfAlias(target_table, context, access_type, target_table->getStorageID());
 }
 
 }

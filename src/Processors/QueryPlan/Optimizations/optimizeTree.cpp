@@ -284,6 +284,8 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+void tryMakeDistributedProjectionUnion(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+bool isPartialAggregationInProjectionUnion(const Stack & stack);
 void optimizeExchanges(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
 void materializeConstantsForSetOperationBranches(QueryPlan::Node & root, QueryPlan::Nodes & nodes);
 bool planContainsLogicalExchange(const QueryPlan::Node & root);
@@ -609,6 +611,69 @@ void optimizeTreeSecondPass(
         }
     }
 
+    /// Replaces the read on top of the stack with a normal projection. Returns true if it did: the stack is updated, and the
+    /// new steps are to be traversed again.
+    auto try_use_normal_projection = [&]
+    {
+        if (!optimization_settings.optimize_projection || !typeid_cast<const ReadFromMergeTree *>(stack.back().node->step.get()))
+            return false;
+
+        auto result = optimizeUseNormalProjections(stack, nodes, optimization_settings);
+        projection_reject_reasons.merge(result.projection_reject_reasons);
+        if (!result.applied_projection)
+            return false;
+
+        applied_projection_names.insert(*result.applied_projection);
+
+        if (max_optimizations_to_apply && max_optimizations_to_apply < applied_projection_names.size())
+        {
+            /// Limit only first pass in EXPLAIN mode.
+            if (!optimization_settings.is_explain)
+                throw Exception(
+                    ErrorCodes::TOO_MANY_QUERY_PLAN_OPTIMIZATIONS,
+                    "Too many projection optimizations applied to query plan. Current limit {}",
+                    max_optimizations_to_apply);
+        }
+
+        /// Stack is updated after this optimization and frame is not valid anymore.
+        /// Try to apply optimizations again to newly added plan steps.
+        --stack.back().next_child;
+        return true;
+    };
+
+    /// The traversal below buckets the reads of a distributed plan and splits its aggregations, and a bucketed read
+    /// takes no projection, so choose the projections first.
+    if (make_distributed_plan && !cascades_active)
+    {
+        chassert(stack.empty());
+        stack.push_back({.node = &root});
+        while (!stack.empty())
+        {
+            auto & frame = stack.back();
+            if (frame.next_child == 0 && optimization_settings.optimize_projection
+                && (typeid_cast<const AggregatingStep *>(frame.node->step.get()) || typeid_cast<const DistinctStep *>(frame.node->step.get())))
+            {
+                auto result = optimizeUseAggregateProjections(*frame.node, nodes, optimization_settings);
+                projection_reject_reasons.merge(result.projection_reject_reasons);
+                if (result.applied_projection)
+                    applied_projection_names.insert(*result.applied_projection);
+            }
+
+            if (frame.next_child < frame.node->children.size())
+            {
+                auto next_frame = Frame{.node = frame.node->children[frame.next_child]};
+                ++frame.next_child;
+                stack.push_back(next_frame);
+                continue;
+            }
+
+            if (try_use_normal_projection())
+                continue;
+
+            stack.pop_back();
+        }
+    }
+
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
@@ -624,9 +689,11 @@ void optimizeTreeSecondPass(
             if (make_distributed_plan && !optimization_settings.enable_cascades_optimizer)
             {
                 tryMakeDistributedJoin(frame_node, nodes, optimization_settings);
-                tryMakeDistributedAggregation(frame_node, nodes, optimization_settings);
+                if (!isPartialAggregationInProjectionUnion(stack))
+                    tryMakeDistributedAggregation(frame_node, nodes, optimization_settings);
                 tryMakeDistributedSorting(stack, frame_node, nodes, optimization_settings);
                 tryMakeDistributedRead(frame_node, nodes, optimization_settings);
+                tryMakeDistributedProjectionUnion(frame_node, nodes, optimization_settings);
             }
         });
 
@@ -693,7 +760,8 @@ void optimizeTreeSecondPass(
                 has_reading_from_mt |= typeid_cast<const ReadFromMergeTree *>(frame.node->step.get()) != nullptr;
                 const bool is_aggregation_step = typeid_cast<const AggregatingStep *>(frame.node->step.get()) || typeid_cast<const DistinctStep *>(frame.node->step.get());
 
-                if (optimization_settings.optimize_projection && is_aggregation_step)
+                /// A distributed plan chooses its aggregate projections before it is distributed, see above.
+                if (optimization_settings.optimize_projection && !optimization_settings.make_distributed_plan && is_aggregation_step)
                 {
                     auto result = optimizeUseAggregateProjections(*frame.node, nodes, optimization_settings);
                     projection_reject_reasons.merge(result.projection_reject_reasons);
@@ -724,31 +792,8 @@ void optimizeTreeSecondPass(
             }
         }
 
-        const auto * reading = typeid_cast<const ReadFromMergeTree *>(stack.back().node->step.get());
-        if (reading && optimization_settings.optimize_projection)
-        {
-            auto result = optimizeUseNormalProjections(stack, nodes, optimization_settings);
-            projection_reject_reasons.merge(result.projection_reject_reasons);
-            if (result.applied_projection)
-            {
-                applied_projection_names.insert(*result.applied_projection);
-
-                if (max_optimizations_to_apply && max_optimizations_to_apply < applied_projection_names.size())
-                {
-                    /// Limit only first pass in EXPLAIN mode.
-                    if (!optimization_settings.is_explain)
-                        throw Exception(
-                            ErrorCodes::TOO_MANY_QUERY_PLAN_OPTIMIZATIONS,
-                            "Too many projection optimizations applied to query plan. Current limit {}",
-                            max_optimizations_to_apply);
-                }
-
-                /// Stack is updated after this optimization and frame is not valid anymore.
-                /// Try to apply optimizations again to newly added plan steps.
-                --stack.back().next_child;
-                continue;
-            }
-        }
+        if (try_use_normal_projection())
+            continue;
 
         stack.pop_back();
     }
@@ -844,6 +889,8 @@ void optimizeTreeSecondPass(
             /// replicas reads for now, but takes the subquery's value so that this stays correct once it does
             /// not). If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
+            /// It builds a plan of the whole query, while the local plan is only a part of it.
+            local_optimization_settings.query_plan_with_parallel_replicas_builder = nullptr;
             if (auto local_context = read_from_local->getContext())
             {
                 const QueryPlanOptimizationSettings subquery_optimization_settings(local_context);

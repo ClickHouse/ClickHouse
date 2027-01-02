@@ -131,6 +131,8 @@ public:
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
+    void checkTableCanBeRenamed(const StorageID & new_name) const override;
+
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
     /// in the sub-tables, you need to manually add and delete columns
@@ -154,8 +156,8 @@ public:
     std::string getRemoteTableName() const { return remote_table; }
     /// Returns "<remote>" for a table created over remote()/cluster(), which has no cluster name.
     std::string getClusterName() const { return cluster_name.empty() ? "<remote>" : cluster_name; }
-    ClusterPtr getCluster() const;
     const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
+    ClusterPtr getCluster() const;
     /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
     ClusterPtr tryGetCluster() const;
 
@@ -259,6 +261,7 @@ private:
     bool hasShardingKeyForReads() const { return has_sharding_key && !is_remote_database_proxy; }
 
     size_t getRandomShardIndex(const Cluster::ShardsInfo & shards);
+
     void delayInsertOrThrowIfNeeded(const std::function<bool()> & is_cancelled) const;
 
     std::optional<QueryPipeline>

@@ -27,7 +27,6 @@ struct ConverterContext
 
     /// Set when the target is a Distributed table, see PrometheusQueryEvaluationSettings.
     const std::optional<PrometheusQueryDistributedTarget> distributed;
-
     UInt64 time_series_version = TimeSeriesVersion::LATEST;
 
     /// Data type of the column `timestamp` returned by the query built by the converter.

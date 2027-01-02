@@ -266,10 +266,10 @@ void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_desc
     aggregation_in_order_enforced = true;
 }
 
-static ASTSelectQuery & getSelectQuery(ASTPtr ast)
+static ASTSelectQuery & getSelectQuery(const ASTPtr & ast)
 {
     if (const auto * explain = ast->as<ASTExplainQuery>())
-        ast = explain->getExplainedQuery();
+        return explain->getExplainedQuery()->as<ASTSelectQuery &>();
 
     return ast->as<ASTSelectQuery &>();
 }
@@ -1048,7 +1048,7 @@ void ReadFromRemote::addPipe(
 
             pipes.emplace_back(
                 createRemoteSourcePipe(remote_query_executor, add_agg_info, add_totals, add_extremes, async_read, async_query_sending, parallel_marshalling_threads));
-            addConvertingActions(pipes.back(), *output_header, context);
+            addConvertingActions(pipes.back(), *out_header, context);
         }
     }
     else

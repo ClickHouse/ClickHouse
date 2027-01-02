@@ -146,7 +146,7 @@ protected:
         auto reader_settings = MergeTreeReaderSettings::createForQuery(context, *table_settings, query_info);
 
         const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
-        const auto * merge_tree_data = castStorage<MergeTreeData>(storage, DeferredTable::Load).get();
+        const auto merge_tree_data = castStorage<const MergeTreeData>(storage, DeferredTable::Load);
         if (!merge_tree_data)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: {}", storage->getName());
 
@@ -336,7 +336,7 @@ StorageMergeTreeAnalyzeIndexes::StorageMergeTreeAnalyzeIndexes(
     , predicate(predicate_)
     , vector_search_parameters(vector_search_parameters_)
 {
-    const auto * merge_tree_data = castStorage<MergeTreeData>(source_table, DeferredTable::Load).get();
+    const auto merge_tree_data = castStorage<const MergeTreeData>(source_table, DeferredTable::Load);
     if (!merge_tree_data)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeAnalyzeIndexes expected MergeTree table, got: {}", source_table->getName());
 

@@ -1723,7 +1723,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             /// A transactional target commits the cursor with its data and is the source of truth on resume.
             stream_cursor = execution.znode.cursor;
             StoragePtr target_table = view->getTargetTable();
-            if (auto * object_storage = castStorage<StorageObjectStorage>(target_table, DeferredTable::Load).get();
+            if (auto object_storage = castStorage<StorageObjectStorage>(target_table, DeferredTable::Load);
                 object_storage && object_storage->isTransactionalRefreshTarget())
             {
                 cursor_persisted_by_target = true;

@@ -818,6 +818,7 @@ TEST_F(FileCacheTest, LRUPolicy)
             bool lets_start_download = false;
             std::mutex mutex;
             std::condition_variable cv;
+            std::promise<void> holder_destroyed;
 
             std::thread other_1([&]
             {
@@ -845,6 +846,9 @@ TEST_F(FileCacheTest, LRUPolicy)
                 file_segment2->wait(file_segment2->range().left, TEST_WAIT_FOR_DOWNLOAD_TIMEOUT_MS);
                 ASSERT_EQ(file_segment2->state(), DB::FileSegment::State::EMPTY);
                 ASSERT_EQ(file_segment2->getOrSetDownloader(), DB::FileSegment::getCallerId());
+                /// The destructor of `holder` wakes this thread while it still holds the key lock,
+                /// and an eviction skips the file segments of a locked key.
+                holder_destroyed.get_future().wait();
                 download(file_segment2);
             });
 
@@ -854,9 +858,13 @@ TEST_F(FileCacheTest, LRUPolicy)
             }
 
             holder = nullptr;
+            holder_destroyed.set_value();
             other_1.join();
             ASSERT_TRUE(file_segment->state() == DB::FileSegment::State::DOWNLOADED);
         }
+
+        assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(2, 4), Range(5, 23), Range(24, 26), Range(27, 27), Range(28, 29) });
+        assertEqual(cache.dumpQueue(), { Range(2, 4), Range(24, 26), Range(27, 27), Range(28, 29), Range(5, 23) });
     }
 
     /// Current cache:    [___][        ][___][_][__]
@@ -5989,11 +5997,11 @@ TEST_F(FileCacheTest, EfficiencyShrinkWithinWindow)
 
     /// A hit before the shrink starts the window while the segment is still `S` bytes.
     auto key = FileCacheKey::fromPath("efficiency_shrink_key");
-    const FileSegment * before_shrink = nullptr;
+    uintptr_t before_shrink = 0;
     {
         auto holder = cache.getOrSet(key, 0, S, /*file_size=*/4 * S, {}, 0, user);
         auto segment = get(holder, 0);
-        before_shrink = segment.get();
+        before_shrink = reinterpret_cast<uintptr_t>(segment.get());
         ASSERT_EQ(segment->range().size(), S);
         ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
         std::string failure_reason;
@@ -6009,7 +6017,7 @@ TEST_F(FileCacheTest, EfficiencyShrinkWithinWindow)
     /// same window counts only the bytes up to the new end.
     auto holder = cache.getOrSet(key, 0, 2 * G + 100, /*file_size=*/4 * S, {}, 0, user);
     auto segment = get(holder, 0);
-    ASSERT_EQ(segment.get(), before_shrink);
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(segment.get()), before_shrink);
     ASSERT_EQ(segment->range().size(), 2 * G + 100);
     segment->markRead(2 * G, 100);
     EXPECT_EQ(FileSegment::getInfo(segment).efficiency->active_bytes, G + 100);
