@@ -464,13 +464,21 @@ void Block::eraseImpl(size_t position)
     for (auto it = index_by_name.begin(); it != index_by_name.end();)
     {
         if (it->second == position)
-            it = index_by_name.erase(it);
-        else
         {
-            if (it->second > position)
-                --it->second;
-            ++it;
+            /// Names can repeat, and a name refers to the first column that has it.
+            auto remaining = std::ranges::find(data, it->first, &ColumnWithTypeAndName::name);
+            if (remaining == data.end())
+            {
+                it = index_by_name.erase(it);
+                continue;
+            }
+            it->second = static_cast<size_t>(remaining - data.begin());
         }
+        else if (it->second > position)
+        {
+            --it->second;
+        }
+        ++it;
     }
 }
 
