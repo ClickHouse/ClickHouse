@@ -8,7 +8,9 @@
 
 -- `toDateTime(val)` is a moment about 100 seconds after the epoch, and the TTL expressions add 130 years
 -- to it, so they point to the year 2100: later than any clock the tests run with (the `clock offset` CI job
--- shifts it up to the year 2080), so nothing expires, and still inside the range of `DateTime`.
+-- shifts it up to the year 2080), so nothing expires, and still inside the range of `DateTime`. The TTLs
+-- over the `DateTime` column `d` use the same moment: `d` holds 100 seconds after the epoch rather than
+-- `now`, because `now` plus a long interval can overflow `DateTime` under the shifted clock and expire the rows.
 
 SET allow_recompress_column = 1;
 SET enable_sz3_codec = 1;
@@ -44,10 +46,10 @@ CREATE TABLE t_recompress_lossy_rows_where_ttl
     val Float64 CODEC(SZ3('ALGO_INTERP', 'ABS', 0.01))
 )
 ENGINE = MergeTree ORDER BY key
-TTL d + INTERVAL 100 YEAR DELETE WHERE val > 0
+TTL d + INTERVAL 130 YEAR DELETE WHERE val > 0
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO t_recompress_lossy_rows_where_ttl (key, d, val) SELECT number, now(), sin(number / 100.) * 50 + 100 FROM numbers(1000);
+INSERT INTO t_recompress_lossy_rows_where_ttl (key, d, val) SELECT number, toDateTime(100, 'UTC'), sin(number / 100.) * 50 + 100 FROM numbers(1000);
 
 ALTER TABLE t_recompress_lossy_rows_where_ttl RECOMPRESS COLUMN val; -- { serverError SUPPORT_IS_DISABLED }
 
@@ -101,10 +103,10 @@ CREATE TABLE t_recompress_lossy_unrelated_ttl
     d DateTime
 )
 ENGINE = MergeTree ORDER BY key
-TTL d + INTERVAL 50 YEAR
+TTL d + INTERVAL 130 YEAR
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO t_recompress_lossy_unrelated_ttl (key, val, d) SELECT number, sin(number / 100.) * 50 + 100, now() FROM numbers(1000);
+INSERT INTO t_recompress_lossy_unrelated_ttl (key, val, d) SELECT number, sin(number / 100.) * 50 + 100, toDateTime(100, 'UTC') FROM numbers(1000);
 
 ALTER TABLE t_recompress_lossy_unrelated_ttl RECOMPRESS COLUMN val;
 SELECT 'unrelated ttl', count(), sum(key) FROM t_recompress_lossy_unrelated_ttl;

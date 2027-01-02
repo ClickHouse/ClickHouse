@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: zookeeper
+# zookeeper: `ON CLUSTER` queries need the distributed DDL worker.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

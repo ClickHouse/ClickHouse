@@ -64,7 +64,9 @@ CREATE TABLE t_recompress_lossy_size0_ttl
     arr Array(Float64) CODEC(SZ3('ALGO_INTERP', 'ABS', 0.01))
 )
 ENGINE = MergeTree ORDER BY d
-TTL d + toIntervalDay(arr.size0 * 3650)
+-- A fixed deadline rather than one relative to `today`: it stays in the future under the shifted clock of
+-- the `clock offset` CI job (up to the year 2080) and inside the range of `Date`.
+TTL toDate('2140-01-01') + toIntervalDay(arr.size0)
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_recompress_lossy_size0_ttl

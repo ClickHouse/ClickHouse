@@ -36,6 +36,9 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES r2"
 ${CLICKHOUSE_CLIENT} --alter_sync 1 --query "ALTER TABLE r1 MODIFY COLUMN s UInt64"
 ${CLICKHOUSE_CLIENT} --alter_sync 1 --query "ALTER TABLE r1 ADD PROJECTION p (SELECT key, val ORDER BY val)"
 
+# A merge of the two parts on r1 would drop the projection, which the older part lacks.
+${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES r1"
+
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO r1 SELECT number, sin(number / 100.) * 100, 0 FROM numbers(1000)"
 
 # r2 fetches the new part before it has the projection.
@@ -44,7 +47,6 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM START MERGES r2"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM SYNC REPLICA r2"
 
 # r2 executes the recompression itself.
-${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES r1"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES r2"
 
 ${CLICKHOUSE_CLIENT} --mutations_sync 0 --query "ALTER TABLE r2 RECOMPRESS COLUMN val"
