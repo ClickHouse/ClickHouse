@@ -25,7 +25,7 @@ public:
 
     /// Whether the tree contains an aggregation that is step-invariant due to its vector argument while its parameter
     /// is not, e.g. `topk(time() / 3600, vector(1))`, whose parameter is read at the first step of the converted range.
-    bool hasStepInvariantAggregationWithVaryingParameter() const { return has_step_invariant_aggregation_with_varying_parameter; }
+    [[nodiscard]] bool hasStepInvariantAggregationWithVaryingParameter() const { return has_step_invariant_aggregation_with_varying_parameter; }
 
 private:
     /// Returns whether `node` is step-invariant, and adds the roots below it. Whether `node` itself is a root depends on
