@@ -37,7 +37,7 @@ namespace DB
 
 namespace TimeSeriesSetting
 {
-    extern const TimeSeriesSettingsMap tags_to_columns;
+    extern const TimeSeriesSettingsMapOrKeysAsValues tags_to_columns;
 }
 
 namespace
