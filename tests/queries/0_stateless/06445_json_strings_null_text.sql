@@ -36,3 +36,12 @@ SELECT 'the charset of Pretty formats does not change NULL';
 SELECT formatRowNoNewline('JSONStringsEachRow', NULL::Nullable(String) AS s, 'NULL' AS t), formatRowNoNewline('JSONCompactStringsEachRow', NULL::Nullable(String), 'NULL')
 SETTINGS output_format_pretty_grid_charset = 'ASCII' FORMAT TSVRaw;
 SELECT NULL::Nullable(String) AS s FORMAT JSONCompactStringsEachRow SETTINGS output_format_pretty_grid_charset = 'ASCII';
+
+SET input_format_null_as_default = 0;
+SELECT isNull(s), dynamicType(s)
+FROM format(JSONStringsEachRow, 's Dynamic', (
+    SELECT formatRowNoNewline('JSONStringsEachRow', NULL::Dynamic AS s)));
+SELECT isNull(s), dynamicType(s)
+FROM format(JSONCompactStringsEachRow, 's Dynamic', (
+    SELECT formatRowNoNewline('JSONCompactStringsEachRow', NULL::Dynamic)));
+SELECT isNull(s), dynamicType(s), s FROM format(JSONStringsEachRow, 's Dynamic', '{"s":"null"}');
