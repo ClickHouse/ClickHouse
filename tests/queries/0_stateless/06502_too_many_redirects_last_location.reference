@@ -1,0 +1,15 @@
+--- url
+Too many redirects while trying to access 'http://127.0.0.1:PORT/plain'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/plain'.
+Too many redirects while trying to access 'http://127.0.0.1:PORT/relative'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/second/data.csv?x=\'1\''.
+Too many redirects while trying to access 'http://127.0.0.1:PORT/unusual'. The last redirect, which was not followed, is to 'http://[HIDDEN]@127.0.0.1:PORT/third?a=\'b\\c\x1B[31m\xFF\xE2\x80\xAE\n&sig=[HIDDEN]'.
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/echo?sig=[HIDDEN]'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/[HIDDEN]/[HIDDEN]'.
+Too many redirects while trying to access 'http://[HIDDEN]@127.0.0.1:PORT/password'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/second/third/[HIDDEN]'.
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/signed'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/[HIDDEN]'.
+--- s3
+Too many redirects while trying to access 'http://127.0.0.1:PORT/unusual/key.csv'. The last redirect, which was not followed, is to 'http://[HIDDEN]@127.0.0.1:PORT/third?a=\'b\\c\x1B[31m\xFF\xE2\x80\xAE\n&sig=[HIDDEN]'
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/echo'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/[HIDDEN]/'
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/signed'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/[HIDDEN]'
+--- azureBlobStorage
+Too many redirects while trying to access 'http://127.0.0.1:PORT/unusual/cont/key.csv'. The last redirect, which was not followed, is to 'http://[HIDDEN]@127.0.0.1:PORT/third?a=\'b\\c\x1B[31m\xFF\xE2\x80\xAE\n&sig=[HIDDEN]'
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/echo/key.csv?sig=[HIDDEN]'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third//[HIDDEN]'
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/unsigned/key.csv?sig=[HIDDEN]'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/[HIDDEN]'

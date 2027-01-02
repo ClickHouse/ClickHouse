@@ -20,6 +20,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/Throttler.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/re2.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <base/sleep.h>
@@ -681,7 +682,10 @@ void PocoHTTPClient::makeRequestInternalImpl(
         if (per_request_configuration)
             proxy_configuration = per_request_configuration();
 
-        for (size_t attempt = 0; attempt <= s3_max_redirects; ++attempt)
+        /// The credentials in the URLs that redirected before `uri`: a later location can repeat them.
+        Strings previous_url_secrets;
+
+        for (size_t attempt = 0;; ++attempt)
         {
             Poco::URI target_uri(uri.c_str());
 
@@ -862,13 +866,24 @@ void PocoHTTPClient::makeRequestInternalImpl(
 
             if (poco_response.getStatus() == Poco::Net::HTTPResponse::HTTP_TEMPORARY_REDIRECT)
             {
-                auto location = poco_response.get("location");
+                const auto location = poco_response.get("location");
+                addMetric(request, S3MetricType::Redirects);
+                if (attempt == s3_max_redirects)
+                {
+                    Strings request_secrets = requestCredentialSecrets(poco_request);
+                    request_secrets.append_range(previous_url_secrets);
+                    throw Exception(
+                        ErrorCodes::TOO_MANY_REDIRECTS,
+                        "Too many redirects while trying to access {}. The last redirect, which was not followed, is to {}",
+                        quoteURIForMessage(request.GetUri().GetURIString()),
+                        quoteURIForMessage(scrubRequestCredentials(location, std::string(uri), request_secrets)));
+                }
+
                 remote_host_filter.checkURL(Poco::URI(location));
+                previous_url_secrets.append_range(urlCredentials(uri));
                 uri = location;
                 if (enable_s3_requests_logging)
                     LOG_TEST(log, "Redirecting request to new location: {}", location);
-
-                addMetric(request, S3MetricType::Redirects);
                 continue;
             }
 
@@ -971,7 +986,6 @@ void PocoHTTPClient::makeRequestInternalImpl(
 
             return;
         }
-        throw Exception(ErrorCodes::TOO_MANY_REDIRECTS, "Too many redirects while trying to access {}", request.GetUri().GetURIString());
     }
     catch (Poco::Net::NetException &)
     {

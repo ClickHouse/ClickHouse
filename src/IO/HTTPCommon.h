@@ -97,6 +97,9 @@ Strings requestCredentialSecrets(const Poco::Net::HTTPRequest & request);
 /// in a text its server sent back, as `HTTPException` does with the reason phrase and the body.
 std::string scrubRequestCredentials(std::string_view text, const std::string & uri, const Strings & request_secrets);
 
+/// `uri` in quotes for an exception message, with credentials hidden and unusual characters escaped.
+String quoteURIForMessage(std::string_view uri);
+
 /// `response_secrets` are credential strings to scrub from the reflected reason phrase and body (see
 /// `requestCredentialSecrets`): a remote error response can echo the request's own credentials.
 void assertResponseIsOk(

@@ -8,7 +8,9 @@
 #include <Common/NetException.h>
 #include <Common/Throttler.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <IO/WriteBufferFromString.h>
@@ -200,7 +202,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::Send(
 
     size_t redirects_left = max_redirects;
     // Just make a single request attempt, retries will be handled by the caller
-    return makeRequestInternalImpl(request, context, redirects_left);
+    return makeRequestInternalImpl(request, request.GetUrl(), /*previous_url_secrets=*/ {}, context, redirects_left);
 }
 
 void PocoAzureHTTPClient::addMetric(const std::string & method, AzureMetricType type, ProfileEvents::Count amount) const
@@ -356,9 +358,14 @@ static size_t getCHRetryAttempt(const Azure::Core::Context & context)
 
 std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequestInternalImpl(
     Azure::Core::Http::Request & request,
+    const Azure::Core::Url & url,
+    Strings previous_url_secrets,
     const Azure::Core::Context & context,
     size_t redirects_left)
 {
+    /// Each redirect is a recursive call, and `azure_max_redirects` can be any number.
+    checkStackSize();
+
     size_t sdk_retry_attempt = getSDKRetryAttempt(context);
     size_t ch_retry_attempt = getCHRetryAttempt(context);
 
@@ -371,7 +378,6 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
 
     const auto & headers = request.GetHeaders();
     const auto & method = request.GetMethod().ToString();
-    const auto url = request.GetUrl();
     const bool server_side_copy = headers.contains("x-ms-copy-source");
 
     /// Enforce remote_url_allow_hosts on the host actually used: only redirects
@@ -554,25 +560,38 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
                 {
                     // Check if the redirect URL is allowed by the remote host filter
                     remote_host_filter.checkURL(Poco::URI(location));
-                    // Update request URL and retry. The Azure SDK Url parser calls
+                    // Follow the redirect, but keep the URL of `request`: the SDK retries with it. The Azure SDK Url parser calls
                     // std::stoi on the port substring and throws std::invalid_argument /
                     // std::out_of_range for malformed ports — translate to DB::Exception
                     // so a malicious or buggy redirect target does not abort the server
                     // in debug/sanitizer builds via getCurrentExceptionMessageAndPattern.
+                    Azure::Core::Url redirect_url;
                     try
                     {
-                        request.GetUrl() = Azure::Core::Url(location);
+                        redirect_url = Azure::Core::Url(location);
                     }
                     catch (const std::logic_error & e)
                     {
                         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS,
                             "Azure HTTP redirect Location header has malformed URL '{}': {}", location, e.what());
                     }
-                    return makeRequestInternalImpl(request, context, redirects_left - 1);
+                    /// A later location can repeat the credentials of this URL.
+                    previous_url_secrets.append_range(urlCredentials(url.GetAbsoluteUrl()));
+                    return makeRequestInternalImpl(request, redirect_url, std::move(previous_url_secrets), context, redirects_left - 1);
                 }
             }
 
-            throw Exception(ErrorCodes::TOO_MANY_REDIRECTS, "Too many redirects while trying to access {}", request.GetUrl().GetAbsoluteUrl());
+            Strings request_secrets = requestCredentialSecrets(poco_request);
+            request_secrets.append_range(previous_url_secrets);
+            const String last_location = poco_response.get("location", "");
+            throw Exception(
+                ErrorCodes::TOO_MANY_REDIRECTS,
+                "Too many redirects while trying to access {}{}",
+                quoteURIForMessage(request.GetUrl().GetAbsoluteUrl()),
+                last_location.empty()
+                    ? ""
+                    : ". The last redirect, which was not followed, is to "
+                        + quoteURIForMessage(scrubRequestCredentials(last_location, url.GetAbsoluteUrl(), request_secrets)));
         }
 
         if (status == Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS || status == Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE)

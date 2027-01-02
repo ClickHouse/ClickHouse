@@ -107,6 +107,8 @@ private:
 
     std::unique_ptr<Azure::Core::Http::RawResponse> makeRequestInternalImpl(
         Azure::Core::Http::Request & request,
+        const Azure::Core::Url & url,
+        Strings previous_url_secrets,
         const Azure::Core::Context & context,
         size_t redirects_left);
 

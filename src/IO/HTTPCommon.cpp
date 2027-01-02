@@ -5,8 +5,10 @@
 #include <Common/Exception.h>
 #include <Common/HiddenSecret.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/escapeString.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
+#include <Common/quoteString.h>
 
 #include <Poco/Net/AcceptCertificateHandler.h>
 #include <Poco/Net/Context.h>
@@ -184,6 +186,14 @@ Strings collectRequestCredentials(const std::string & uri, const Strings & reque
 std::string scrubRequestCredentials(std::string_view text, const std::string & uri, const Strings & request_secrets)
 {
     return scrubSecrets(text, collectRequestCredentials(uri, request_secrets));
+}
+
+String quoteURIForMessage(std::string_view uri)
+{
+    /// Hide the credentials before the escaping: `maskSecretsInText` ends a URL at the backslash of an escape.
+    String masked(uri);
+    maskURICredentials(masked);
+    return escapeNonPrintableCharacters(quoteString(masked));
 }
 
 Exception HTTPException::makeExceptionMessage(
