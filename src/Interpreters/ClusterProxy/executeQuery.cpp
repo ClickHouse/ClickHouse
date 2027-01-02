@@ -9,6 +9,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <base/scope_guard.h>
+#include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnConst.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
@@ -902,6 +903,7 @@ static ContextMutablePtr updateContextForParallelReplicas(const LoggerPtr & logg
     {
         Settings new_settings = context_mutable->getSettingsCopy();
         stripInitiatorOnlySettings(new_settings);
+        markParallelReplicasFollowerSettingsChanged(new_settings);
         context_mutable->setSettings(new_settings);
     }
 
@@ -1592,9 +1594,16 @@ bool canUseParallelReplicasOnInitiator(const ContextPtr & context)
     return false;
 }
 
+const Settings & getParallelReplicasLocalPlanSettings(const ContextPtr & context)
+{
+    if (context->getClientInfo().collaborate_with_initiator && context->hasQueryContext())
+        return context->getQueryContext()->getSettingsRef();
+    return context->getSettingsRef();
+}
+
 bool canUseLocalPlanForParallelReplicas(const ContextPtr & context)
 {
-    const auto & settings = context->getSettingsRef();
+    const auto & settings = getParallelReplicasLocalPlanSettings(context);
     if (!settings[Setting::parallel_replicas_local_plan] || !settings[Setting::parallel_replicas_prefer_local_replica])
         return false;
 

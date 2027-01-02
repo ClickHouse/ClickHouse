@@ -96,7 +96,7 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     {
         /// The replicas leave what a projection answers without reading to the initiator's local plan.
         bool support_projection = ClusterProxy::canUseLocalPlanForParallelReplicas(reading->getContext())
-            && query_settings[Setting::parallel_replicas_support_projection];
+            && ClusterProxy::getParallelReplicasLocalPlanSettings(reading->getContext())[Setting::parallel_replicas_support_projection];
 
         if (!support_projection)
             return std::unexpected("parallel replicas are enabled without projection support");

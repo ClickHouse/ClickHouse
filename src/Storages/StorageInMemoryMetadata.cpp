@@ -12,6 +12,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
@@ -340,6 +341,18 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         /// After the constraints: the definer's profile must not be able to keep the invoker's key alive.
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
+    }
+
+    /// After the definer's constraints: what a follower leaves to the local plan of the initiator does not depend on them.
+    if (new_context->getClientInfo().collaborate_with_initiator)
+    {
+        const auto & initiator_settings = ClusterProxy::getParallelReplicasLocalPlanSettings(context);
+        for (const auto * name :
+             {"parallel_replicas_local_plan",
+              "parallel_replicas_prefer_local_replica",
+              "parallel_replicas_support_projection",
+              "parallel_replicas_index_analysis_only_on_coordinator"})
+            new_context->setSetting(name, initiator_settings.get(name));
     }
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
