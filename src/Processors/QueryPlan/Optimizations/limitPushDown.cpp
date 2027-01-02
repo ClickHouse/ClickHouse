@@ -205,7 +205,7 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     if (!limit_by)
         return;
 
-    /// There is a ExpressionStep before LimitBy. Skip it.
+    /// Check the expression between the sort and `LIMIT BY` before moving the cap below it.
     QueryPlan::Node * expr_node = node.children.front();
     auto * expr_step = typeid_cast<ExpressionStep *>(expr_node->step.get());
     if (!expr_step || expr_node->children.size() != 1)
@@ -242,6 +242,17 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     if (getCollationAwareSortPrefixInColumns(sort->getSortDescription(), limit_by_columns, *limit_by->getInputHeaders().front()).size()
         != limit_by_columns.size())
         return;
+
+    /// A view can compute a different value under the name of a sort key. Limiting
+    /// the raw groups would then discard rows belonging to distinct output groups.
+    for (const auto & name : limit_by_columns)
+    {
+        const auto * key = expr_step->getExpression().tryFindInOutputs(name);
+        while (key && key->type == ActionsDAG::ActionType::ALIAS)
+            key = key->children.front();
+        if (!key || key->type != ActionsDAG::ActionType::INPUT || key->result_name != name)
+            return;
+    }
 
     const UInt64 length = limit_by->getGroupLength();
     const UInt64 offset = limit_by->getGroupOffset();
