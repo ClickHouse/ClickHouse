@@ -43,4 +43,6 @@ Join Left UNSPECIFIED secondary INCORRECT_DATA
 Join Right UNSPECIFIED secondary INCORRECT_DATA
 Join Full UNSPECIFIED secondary INCORRECT_DATA
 Join Full ANTI with a key secondary INCORRECT_DATA
+Join over a join whose residual filter drops the row executed 0
+Join over a join whose residual filter keeps the row executed 1
 server alive	1
