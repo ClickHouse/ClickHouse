@@ -1270,12 +1270,24 @@ auto Aggregator::AdaptiveMergeUnit<Method>::countCompact(CountFirst & counts) co
     const StagedFixedKeyFixedArgumentRecord<Key, StagedMultiplicity::from_layout, NoStagedRecordSlots> format(
         layout, stagedFixedKeyBytes<Method>(aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys));
     const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()];
-    /// The indexed cells and the routed copies both own their fixed-width keys through this pass.
+    /// The compact table points at the keys. Cells and routed copies own theirs through this pass, except in a
+    /// table that puts the key together from the cell and its key class: those keys are copied here.
     using IteratedKey = decltype(Table::template iteratedKey<0>(std::declval<const typename Table::cell_type &>()));
-    static_assert(std::is_same_v<IteratedKey, const Key &>);
+    constexpr bool cells_own_keys = std::is_same_v<IteratedKey, const Key &>;
+    static_assert(cells_own_keys || is_nullable_fixed_key<Key>);
+    PaddedPODArray<Key> key_copies;
+    if constexpr (!cells_own_keys)
+        key_copies.reserve(inputs - record_count);
     forEachCell([&](const Key & key, AggregateDataPtr * mapped, size_t hash)
     {
-        auto & count = table.add(format.fixed_key, reinterpret_cast<const char *>(&key), hash, getCountState(*mapped + rank_offset));
+        const Key * owned_key = &key;
+        if constexpr (!cells_own_keys)
+        {
+            /// Within the reserved size, so the earlier copies stay in place.
+            key_copies.push_back(key);
+            owned_key = &key_copies.back();
+        }
+        auto & count = table.add(format.fixed_key, reinterpret_cast<const char *>(owned_key), hash, getCountState(*mapped + rank_offset));
         top.template update</*copy_key=*/false>(count, key, hash);
     });
     forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
@@ -1297,7 +1309,8 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
     auto & top_k = counts.top_k;
     const auto & order = aggregator.params.bucket_top_k;
     std::optional<size_t> compact_groups;
-    if constexpr (std::is_same_v<AdaptiveRecordKey<Method>, UInt128> || std::is_same_v<AdaptiveRecordKey<Method>, UInt256>)
+    using Key = AdaptiveRecordKey<Method>;
+    if constexpr (std::is_same_v<Key, UInt128> || std::is_same_v<Key, UInt256> || is_nullable_fixed_key<Key>)
     {
         if (top_k && !order.keepsTies() && !selection.alive_bins)
             compact_groups = countCompact(counts);

@@ -128,6 +128,26 @@ SELECT a, b, count() FROM t_top_k GROUP BY a, b ORDER BY a, b LIMIT 5 SETTINGS e
 SELECT a, b, count() FROM t GROUP BY a, b ORDER BY a, b LIMIT 5 SETTINGS enable_group_by_top_k_optimization = 1, max_threads = 4;
 SELECT a, b FROM t GROUP BY a, b ORDER BY a DESC, b DESC LIMIT 5 SETTINGS enable_group_by_top_k_optimization = 1, max_threads = 4;
 
+-- Almost every key occurs once, so the merge counts the groups in a compact table that points at the keys. The keys `k`
+-- and `k + 1` have the same `b`, and only one of them has a NULL. Keys 0 and 1 are in the frozen table and in staged
+-- rows; a wrong comparison of the two counts more than `max_rows_to_group_by` groups.
+SELECT 'most frequent of many unique keys';
+SELECT * FROM
+(
+    SELECT if(k % 2 = 0, NULL, intDiv(k, 2)) AS a, intDiv(k, 2) AS b, count() AS cnt, sum(number) AS s
+    FROM
+    (
+        SELECT number, if(number < 5000000, number, (number % 2) + if(number < 5000004, 0, 4999998)) AS k
+        FROM numbers(5000010)
+    )
+    GROUP BY a, b ORDER BY cnt DESC LIMIT 10
+    SETTINGS max_threads = 1, max_block_size = 8192, enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 8192,
+        adaptive_aggregator_freeze_threshold_bytes = 0, max_bytes_before_external_group_by = 0,
+        max_bytes_ratio_before_external_group_by = 0, collect_hash_table_stats_during_aggregation = 0,
+        query_plan_aggregation_bucket_top_k = 1, max_rows_to_group_by = 5000000, group_by_overflow_mode = 'throw'
+)
+WHERE cnt > 1 ORDER BY b, a;
+
 DROP TABLE t;
 DROP TABLE t_top_k;
 DROP TABLE t_ordered;
