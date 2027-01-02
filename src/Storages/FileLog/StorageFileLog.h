@@ -9,11 +9,14 @@
 #include <Core/StreamingHandleErrorMode.h>
 #include <Storages/IStorage.h>
 #include <Common/SettingsChanges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <optional>
 
@@ -97,6 +100,8 @@ public:
         String file_name;
         UInt64 last_writen_position = 0;
         UInt64 last_open_end = 0;
+        /// Since the table was loaded, not stored on disk.
+        UInt64 num_records_read = 0;
         bool operator!() const { return file_name.empty(); }
     };
 
@@ -148,6 +153,26 @@ public:
 
     const auto & getFileLogSettings() const { return filelog_settings; }
 
+    /// Read state of one file, shown in `system.filelog_files`.
+    struct FileStatistics
+    {
+        String file_name;
+        UInt64 offset = 0;
+        UInt64 num_records_read = 0;
+        UInt64 last_poll_time = 0;
+        /// All files of a failed round share one copy of the message.
+        std::shared_ptr<const String> last_exception;
+        UInt64 last_exception_time = 0;
+        bool stuck = false;
+        bool open_failed = false;
+    };
+    using InodeToFileStatistics = UnorderedMapWithMemoryTracking<UInt64, FileStatistics>;
+
+    InodeToFileStatistics getFileStatistics() const;
+
+    /// A file smaller than its stored offset was truncated in place and is read again from its start.
+    static UInt64 getReadOffset(UInt64 stored_offset, UInt64 file_size) { return file_size < stored_offset ? 0 : stored_offset; }
+
     const LoggerPtr & getLog() const { return log; }
 
     void setReadMoreAfterSkippedRecords() { read_more_after_skipped_records = true; }
@@ -193,6 +218,10 @@ private:
 
     std::mutex file_infos_mutex;
 
+    /// Separate from `file_infos_mutex`, which a read round holds for its whole duration.
+    mutable std::mutex file_statistics_mutex;
+    InodeToFileStatistics file_statistics TSA_GUARDED_BY(file_statistics_mutex);
+
     /// Written by openFilesAndSetPos under file_infos_mutex, read by threadFunc without it.
     std::atomic<bool> has_files_to_reopen = false;
 
@@ -232,8 +261,17 @@ private:
     size_t getMaxBlockSize() const;
     size_t getPollTimeoutMillisecond() const;
 
-    bool streamToViews();
+    bool streamToViews(VectorWithMemoryTracking<UInt64> & round_inodes);
     bool checkDependencies(const StorageID & table_id);
+
+    void syncFileStatistics();
+    void eraseFileStatistics(UInt64 inode);
+    void setFileProgress(UInt64 inode, const FileMeta & meta);
+    void setFilePolled(UInt64 inode);
+    void setFileOpenFailed(UInt64 inode, String error);
+    void setFileOpened(UInt64 inode);
+    void setFilesException(VectorWithMemoryTracking<UInt64> inodes, String exception);
+    void setFilesConsuming(const VectorWithMemoryTracking<UInt64> & inodes);
 
     bool updateFileInfos();
 

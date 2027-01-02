@@ -1,0 +1,15 @@
+stuck	1	1	1	8
+consuming	1	2	16
+1
+-- a round that fails before it reads the file
+stuck	1	8
+-- a file truncated in place while the rounds fail before reading it
+c.jsonl	stuck	1	0	8
+x.jsonl	stuck	1	8	16
+-- the exception text needs SELECT on the table and on system.errors, and is hidden under a row policy of either
+show	stuck	1	0	0
+column	stuck	1	0	0
+policy	stuck	1	0	0
+no_errors	stuck	1	0	0
+errors_policy	stuck	1	0	0
+select	stuck	1	1	1
