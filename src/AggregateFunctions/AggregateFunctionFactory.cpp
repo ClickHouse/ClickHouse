@@ -24,6 +24,8 @@
 #include <Common/assert_cast.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 
 static constexpr size_t MAX_AGGREGATE_FUNCTION_NAME_LENGTH = 1000;
 
@@ -130,6 +132,187 @@ static DataTypePtr convertVariantArgument(const DataTypePtr & type, const String
     return makeNullable(removeSimpleAggregateFunction(supertype));
 }
 
+bool AggregateFunctionFactory::hasOrderByCombinator(const String & name) const
+{
+    /// The same order of lookup as in `getImpl`: a function name takes precedence over a combinator suffix.
+    String nested_name = getAliasToOrName(name);
+    while (!aggregate_functions.contains(nested_name) && !case_insensitive_aggregate_functions.contains(Poco::toLower(nested_name)))
+    {
+        auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(nested_name);
+        if (!combinator)
+            return false;
+
+        const auto & combinator_name = combinator->getName();
+        if (combinator_name == "OrderBy")
+            return true;
+
+        nested_name = getAliasToOrName(nested_name.substr(0, nested_name.size() - combinator_name.size()));
+    }
+    return false;
+}
+
+String AggregateFunctionFactory::getNameWithOrderByCombinator(const String & name, size_t & outer_trailing_arguments) const
+{
+    auto is_registered = [this](const String & function_name)
+    {
+        if (aggregate_functions.contains(function_name) || isAlias(function_name))
+            return true;
+        String function_name_lowercase = Poco::toLower(function_name);
+        return case_insensitive_aggregate_functions.contains(function_name_lowercase) || isAlias(function_name_lowercase);
+    };
+
+    auto is_state_combinator = [](const String & combinator_name)
+    {
+        return combinator_name == "State" || combinator_name == "SimpleState";
+    };
+
+    /// The combinators from the outermost one, e.g. `State`, `If` for `sumIfState`.
+    VectorWithMemoryTracking<String> combinator_names;
+    String nested_name = name;
+    while (!is_registered(nested_name))
+    {
+        auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(nested_name);
+        if (!combinator)
+            break;
+        combinator_names.push_back(combinator->getName());
+        nested_name.resize(nested_name.size() - combinator_names.back().size());
+    }
+
+    /// The outermost `If` combinators also stay outside, so the rows that do not satisfy the condition are filtered out
+    /// before they are ordered and limited, e.g. for `groupArray(v ORDER BY k LIMIT 2) FILTER (WHERE c)`,
+    /// which is parsed as `groupArrayIf(v, c ORDER BY k LIMIT 2)` and becomes `groupArrayOrderByIf('0 ASC LIMIT 2')(v, k, c)`.
+    auto is_outer_combinator = [&](const String & combinator_name)
+    {
+        return is_state_combinator(combinator_name) || combinator_name == "If";
+    };
+
+    size_t outer_combinators = 0;
+    while (outer_combinators < combinator_names.size() && is_outer_combinator(combinator_names[outer_combinators]))
+        ++outer_combinators;
+
+    for (size_t i = outer_combinators; i < combinator_names.size(); ++i)
+        if (is_state_combinator(combinator_names[i]))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "ORDER BY inside the arguments of aggregate function {} is not supported, because the {} combinator "
+                "is applied under another combinator. Use the {} combinator directly instead",
+                backQuote(name), backQuote(combinator_names[i]), backQuote("OrderBy"));
+
+    String suffix;
+    outer_trailing_arguments = 0;
+    for (size_t i = outer_combinators; i > 0; --i)
+    {
+        suffix += combinator_names[i - 1];
+        if (combinator_names[i - 1] == "If")
+            ++outer_trailing_arguments;
+    }
+
+    return name.substr(0, name.size() - suffix.size()) + "OrderBy" + suffix;
+}
+
+AggregateFunctionPtr AggregateFunctionFactory::tryGetWithNullableOwnArgumentsOfOuterCombinator(
+    const String & name,
+    NullsAction action,
+    const DataTypes & argument_types,
+    const Array & parameters,
+    AggregateFunctionProperties & out_properties) const
+{
+    /// `hasOrderByCombinator` is true, so the name is not a registered function and ends with a combinator suffix.
+    auto outer_combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(getAliasToOrName(name));
+    if (!outer_combinator || outer_combinator->getName() == "OrderBy")
+        return nullptr;
+
+    auto null_combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix("Null");
+    if (!null_combinator)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find aggregate function combinator "
+                        "to apply a function to Nullable arguments.");
+
+    /// Find the positions of the sort keys of `OrderBy` among the arguments. The combinators above it that do not
+    /// transform the types of the arguments pass a prefix of them to the nested function, and the rest are their own
+    /// arguments, e.g. the condition of `-If` or the key of `-ArgMin`. Otherwise, the adapter is not applied.
+    String nested_name = getAliasToOrName(name);
+    DataTypes nested_types = null_combinator->transformArguments(argument_types);
+    Array nested_parameters = parameters;
+    size_t sort_keys_begin = 0;
+    size_t sort_keys_end = 0;
+    bool is_outermost = true;
+    while (true)
+    {
+        auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(nested_name);
+        if (!combinator)
+            return nullptr;
+
+        if (combinator->getName() == "OrderBy")
+        {
+            sort_keys_begin = combinator->getNumberOfNestedArguments(nested_types, nested_parameters);
+            sort_keys_end = nested_types.size();
+            break;
+        }
+
+        if (combinator->transformsArgumentTypes() || combinator->transformsMultipleNestedFunctions())
+            return nullptr;
+
+        DataTypes transformed_types = combinator->transformArguments(nested_types);
+        if (transformed_types.size() > nested_types.size())
+            return nullptr;
+
+        /// If the outermost combinator has no arguments of its own, e.g. `-State` or `-Distinct`, the function
+        /// nested in it is created by a recursive call with the same arguments, which applies this adapter if needed.
+        if (is_outermost && transformed_types.size() == nested_types.size())
+            return nullptr;
+        is_outermost = false;
+
+        nested_types = std::move(transformed_types);
+        nested_parameters = combinator->transformParameters(nested_parameters);
+        nested_name = getAliasToOrName(nested_name.substr(0, nested_name.size() - combinator->getName().size()));
+    }
+
+    /// The rows where an argument other than a sort key is NULL are skipped, as for the same combinators over
+    /// a function without `OrderBy`: the payload of the nested function as well as the own arguments of the outer combinators.
+    /// Then the result is the same as of the equivalent `groupArrayArgMinOrderBy('0 ASC')(v, m, k)`,
+    /// where the `Null` adapter is applied to the function under `OrderBy` with the arguments `v` and `m`.
+    bool has_nullable_checked_arguments = false;
+    bool has_null_checked_arguments = false;
+    UInt64 unchecked_arguments_mask = 0;
+    for (size_t i = 0; i < argument_types.size(); ++i)
+    {
+        if (i >= sort_keys_begin && i < sort_keys_end)
+        {
+            if (i < 64)
+                unchecked_arguments_mask |= (1ULL << i);
+            continue;
+        }
+        has_nullable_checked_arguments |= argument_types[i]->isNullable();
+        has_null_checked_arguments |= argument_types[i]->onlyNull();
+    }
+
+    if (!has_nullable_checked_arguments)
+        return nullptr;
+
+    /// An argument of the type `Nullable(Nothing)` is processed by the `Null` combinator as usual,
+    /// so the result is `NULL` or a default value, e.g. for `groupArrayOrderByArgMin('0 ASC')(v, k, NULL)`.
+    if (has_null_checked_arguments)
+    {
+        AggregateFunctionPtr nested_function = getImpl(
+            name, action, null_combinator->transformArguments(argument_types), null_combinator->transformParameters(parameters),
+            out_properties, /* has_null_arguments = */ true);
+        return null_combinator->transformAggregateFunction(nested_function, out_properties, argument_types, parameters);
+    }
+
+    DataTypes checked_types = argument_types;
+    for (size_t i = 0; i < checked_types.size(); ++i)
+        if (i < sort_keys_begin || i >= sort_keys_end)
+            checked_types[i] = removeNullable(checked_types[i]);
+
+    auto nested_function = getImpl(name, action, checked_types, parameters, out_properties, false);
+    if (!nested_function)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionFactory returned nullptr");
+
+    bool return_type_is_nullable = !out_properties.returns_default_when_only_null && nested_function->getResultType()->canBeInsideNullable();
+    if (return_type_is_nullable)
+        return std::make_shared<AggregateFunctionNullVariadic<true, true>>(nested_function, argument_types, parameters, unchecked_arguments_mask);
+    return std::make_shared<AggregateFunctionNullVariadic<false, true>>(nested_function, argument_types, parameters, unchecked_arguments_mask);
+}
+
 /// Whether the function is `nothing`, `nothingNull` or `nothingUInt64`, possibly with combinators, e.g. `nothingNullArray`.
 static bool isNothingPlaceholder(String name)
 {
@@ -210,15 +393,35 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
     auto properties = tryGetProperties(name, action, types_without_low_cardinality);
     bool is_window_function = properties.has_value() && properties->is_window_function;
 
+    /// The `OrderBy` combinator handles Nullable arguments itself: the `Null` wrapper is not applied on top of it,
+    /// because that would drop the rows where only a sort key is NULL (they must be ordered according to
+    /// NULLS FIRST/LAST instead). This also holds when `OrderBy` is not the outermost combinator,
+    /// e.g. `groupArrayOrderByIf('0 ASC NULLS FIRST')(v, k, cond)` or `groupArrayOrderByState('0 ASC')(v, k)`:
+    /// the outer combinators cannot tell the sort keys from the other arguments. Every nested function is created
+    /// by a recursive call with its own arguments only, and the call for the function under `OrderBy`
+    /// applies the `Null` wrapper to it. So the state under `-State` is the same as the state of the function without it.
+    bool is_order_by_combinator = hasOrderByCombinator(name);
+
+    /// But the outermost combinator may consume trailing arguments of its own, which do not reach `OrderBy`,
+    /// e.g. the key of `-ArgMin` in `groupArrayOrderByArgMin('0 ASC')(v, k, m)` or the condition of `-If`.
+    /// Then the rows where an argument other than a sort key is NULL are skipped, as for the same combinator over
+    /// a function without `OrderBy`, so the result is the same as of the equivalent `groupArrayArgMinOrderBy('0 ASC')(v, m, k)`.
+    if (is_order_by_combinator && !is_window_function)
+    {
+        if (auto function = tryGetWithNullableOwnArgumentsOfOuterCombinator(name, action, types_without_low_cardinality, parameters, out_properties))
+            return function;
+    }
+
+    /// The same applies to the adapter for `Variant` and `Dynamic` arguments, which store `NULL` as one of their values.
     auto wrap_internal_nulls = [&](AggregateFunctionPtr function, const DataTypes & types, const Array & params)
     {
-        if (function && !is_window_function && std::any_of(types.begin(), types.end(),
+        if (function && !is_window_function && !is_order_by_combinator && std::any_of(types.begin(), types.end(),
                 [](const auto & type) { return canContainNull(*type) && !type->isNullable(); }))
             function = wrapInternalNulls(function, types, params);
         return function;
     };
 
-    if (!is_window_function && std::any_of(types_without_low_cardinality.begin(), types_without_low_cardinality.end(),
+    if (!is_window_function && !is_order_by_combinator && std::any_of(types_without_low_cardinality.begin(), types_without_low_cardinality.end(),
         [](const auto & type) { return type->isNullable(); }))
     {
         AggregateFunctionCombinatorPtr combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix("Null");
@@ -696,7 +899,9 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
         }
         else
         {
-            DataTypes nested_types = combinator->transformArguments(argument_types);
+            size_t nested_args_count = combinator->getNumberOfNestedArguments(argument_types, parameters);
+            DataTypes types_for_nested(argument_types.begin(), argument_types.begin() + nested_args_count);
+            DataTypes nested_types = combinator->transformArguments(types_for_nested);
 
             AggregateFunctionPtr nested_function = get(nested_name, action, nested_types, nested_parameters, out_properties);
             combined_function = combinator->transformAggregateFunction(nested_function, out_properties, argument_types, parameters);
@@ -725,6 +930,11 @@ std::optional<AggregateFunctionProperties> AggregateFunctionFactory::tryGetPrope
     if (name.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
         throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too long name of aggregate function, maximum: {}", MAX_AGGREGATE_FUNCTION_NAME_LENGTH);
 
+    /// The `OrderBy` combinator with `LIMIT` passes only a part of the rows to the nested function,
+    /// and duplicate rows take the places of other rows, so the function does not ignore identical values anymore,
+    /// e.g. `minOrderByDistinct('0 ASC LIMIT 2')(v, k)` differs from `minOrderBy('0 ASC LIMIT 2')(v, k)`.
+    bool has_order_by_combinator = false;
+
     while (true)
     {
         name = getAliasToOrName(name);
@@ -748,9 +958,12 @@ std::optional<AggregateFunctionProperties> AggregateFunctionFactory::tryGetPrope
 
         if (found)
         {
+            AggregateFunctionProperties properties = found->properties;
             if (const auto * associated = getAssociatedFunctionByNullsAction(is_case_insensitive ? lower_case_name : name, action))
-                return associated->properties;
-            return found->properties;
+                properties = associated->properties;
+            if (has_order_by_combinator)
+                properties.ignores_identical_values = false;
+            return properties;
         }
 
         /// Combinators of aggregate functions.
@@ -761,6 +974,8 @@ std::optional<AggregateFunctionProperties> AggregateFunctionFactory::tryGetPrope
         {
             if (combinator->isForInternalUsageOnly())
                 return {};
+
+            has_order_by_combinator |= combinator->getName() == "OrderBy";
 
             /// NOTE: It's reasonable to also allow to transform properties by combinator.
             name = name.substr(0, name.size() - combinator->getName().size());
