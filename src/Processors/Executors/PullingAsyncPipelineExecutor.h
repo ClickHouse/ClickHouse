@@ -29,6 +29,7 @@ public:
 
     /// Set a callback that is polled every interactive_timeout_ms during pull().
     /// When set, pull() uses the timeout internally and calls the callback on each iteration.
+    /// Returning true stops the sources and lets the pipeline drain its partial result.
     void setCancelCallback(std::function<bool()> callback, uint64_t interactive_timeout_ms_);
 
     /// See `IExecutor::setExceptionCallback`. Must be called before the first `pull`.
