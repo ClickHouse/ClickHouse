@@ -46,12 +46,13 @@ static std::pair<Block, Block> getHeaders(const StorageSnapshotPtr & storage_sna
     return {non_virtual_header, virtual_header};
 }
 
-static Block getSampleBlock(const Block & non_virtual_header, const Block & virtual_header)
+static Block getSampleBlock(const Block & non_virtual_header, const Block & virtual_header, const ColumnsDescription & columns)
 {
     auto header = non_virtual_header;
-    /// A physical column overrides the virtual column with the same name.
+    /// A physical column overrides the virtual column with the same name. `StorageRabbitMQ` computes a MATERIALIZED one after the source.
     for (const auto & column : virtual_header)
-        header.insertUnique(column);
+        if (!columns.tryGetColumn(GetColumnsOptions::Materialized, column.name))
+            header.insertUnique(column);
 
     return header;
 }
@@ -100,7 +101,7 @@ RabbitMQSource::RabbitMQSource(
     LoggerPtr log_,
     std::optional<UInt64> cancel_epoch_,
     bool wait_on_worker_)
-    : ISource(std::make_shared<const Block>(getSampleBlock(headers.first, headers.second)))
+    : ISource(std::make_shared<const Block>(getSampleBlock(headers.first, headers.second, storage_snapshot_->metadata->getColumns())))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
     , context(context_)
@@ -514,9 +515,13 @@ Chunk RabbitMQSource::generateImpl()
     }
 
     auto result_columns = executor.getResultColumns();
+    const auto & header = getPort().getHeader();
     for (size_t i = 0; i < virtual_columns.size(); ++i)
-        if (!non_virtual_header.has(virtual_header.getByPosition(i).name))
+    {
+        const auto & name = virtual_header.getByPosition(i).name;
+        if (header.has(name) && !non_virtual_header.has(name))
             result_columns.push_back(std::move(virtual_columns[i]));
+    }
 
     return Chunk(std::move(result_columns), total_rows);
 }

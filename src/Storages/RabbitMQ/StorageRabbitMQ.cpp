@@ -11,10 +11,14 @@
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Interpreters/addMissingDefaults.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/RabbitMQ/RabbitMQ_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -104,6 +108,7 @@ static const auto PUBLISHER_CLEANUP_INTERVAL_MS = 5000;
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -402,8 +407,10 @@ VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMo
         desc.addEphemeral("_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
-    /// The table's own column `_headers` (also a `Nested` one) shadows this virtual column.
-    if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers"))
+    /// The table's own column `_headers` (also a `Nested` one) shadows this virtual column. A MATERIALIZED one overrides it
+    /// like the other virtual columns: it is computed from its expression, see `addMaterializedColumns`.
+    if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers")
+        || columns.tryGetColumn(GetColumnsOptions::Materialized, "_headers"))
         desc.addEphemeral("_headers", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return desc;
@@ -768,6 +775,52 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
 }
 
 
+/// Computes the columns of `header` that the source does not return: the MATERIALIZED columns that override virtual columns.
+static void addMaterializedColumns(Pipe & pipe, const Block & header, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
+{
+    auto source_header = pipe.getHeader();
+    NamesAndTypesList missing_columns;
+    for (const auto & column : header)
+        if (!source_header.has(column.name))
+            missing_columns.emplace_back(column.name, column.type);
+
+    if (missing_columns.empty())
+        return;
+
+    /// The expressions of the other MATERIALIZED and EPHEMERAL columns are ignored, so the computed columns see the default values
+    /// of their types. The source returns such a column only if the query reads it, so its value is not used here.
+    auto columns = metadata.getColumns();
+    auto ignored_columns = columns.getMaterialized();
+    ignored_columns.splice(ignored_columns.end(), columns.getEphemeral());
+    for (const auto & column : ignored_columns)
+    {
+        if (metadata.virtuals.tryGet(column.name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+            continue;
+
+        if (source_header.has(column.name))
+            source_header.erase(column.name);
+        columns.modify(column.name, [](ColumnDescription & description)
+        {
+            description.default_desc.expression
+                = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(description.type->getName()));
+        });
+    }
+
+    auto required_columns = source_header.getNamesAndTypesList();
+    required_columns.splice(required_columns.end(), missing_columns);
+
+    auto adding_missing_defaults_dag = addMissingDefaults(source_header, required_columns, columns, context);
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
+        source_header, adding_missing_defaults_dag.getRequiredColumnsNames(), context, &columns);
+    auto actions = std::make_shared<ExpressionActions>(
+        ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(adding_missing_defaults_dag)),
+        ExpressionActionsSettings(context));
+
+    pipe.addSimpleTransform(
+        [&](const SharedHeader & stream_header) { return std::make_shared<ExpressionTransform>(stream_header, actions); });
+}
+
+
 void StorageRabbitMQ::read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -812,17 +865,18 @@ void StorageRabbitMQ::read(
             max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode], reject_unhandled_messages,
             /* ack_in_suffix */(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_commit_on_select], log);
 
+        Pipe pipe(std::move(rabbit_source));
+        addMaterializedColumns(pipe, sample_block, *storage_snapshot->metadata, local_context);
+
         auto converting_dag = ActionsDAG::makeConvertingActions(
-            rabbit_source->getPort().getHeader().getColumnsWithTypeAndName(),
+            pipe.getHeader().getColumnsWithTypeAndName(),
             sample_block.getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Name,
             local_context);
 
         auto converting = std::make_shared<ExpressionActions>(std::move(converting_dag));
-        auto converting_transform = std::make_shared<ExpressionTransform>(rabbit_source->getPort().getSharedHeader(), std::move(converting));
-
-        pipes.emplace_back(std::move(rabbit_source));
-        pipes.back().addTransform(std::move(converting_transform));
+        pipe.addSimpleTransform([&](const SharedHeader & header) { return std::make_shared<ExpressionTransform>(header, converting); });
+        pipes.emplace_back(std::move(pipe));
     }
 
     LOG_DEBUG(log, "Starting reading {} streams", pipes.size());
@@ -1248,20 +1302,37 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         const auto & header = sources[0]->getPort().getHeader();
         for (const auto & column : header)
             column_list->children.emplace_back(make_intrusive<ASTIdentifier>(column.name));
+        for (const auto & column : metadata_snapshot->getColumns().getMaterialized())
+        {
+            if (!metadata_snapshot->virtuals.tryGet(column.name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+                continue;
+
+            /// A context without a user has full access, so nothing would limit what the expression can read.
+            if (!parsing_context->getUserID())
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Cannot compute the MATERIALIZED column {}, which overrides a virtual column, without a user. "
+                    "The table needs SQL SECURITY DEFINER to compute it for materialized views with the rights of the definer",
+                    backQuote(column.name));
+            column_list->children.emplace_back(make_intrusive<ASTIdentifier>(column.name));
+        }
         insert->columns = std::move(column_list);
     }
 
     // Only insert into dependent views and expect that input blocks contain virtual columns
+    // and the MATERIALIZED columns that override them
     InterpreterInsertQuery interpreter(
         insert,
         new_context,
-        /* allow_materialized */ false,
+        /* allow_materialized */ true,
         /* no_squash */ true,
         /* no_destination */ true,
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
 
-    const bool skip_headers = interpreter.trySkipVirtualColumn("_headers");
+    /// A MATERIALIZED `_headers` does not need the headers of the messages, but the views may read it, so it is not skipped for them.
+    const bool skip_headers = metadata_snapshot->getColumns().tryGetColumn(GetColumnsOptions::Materialized, "_headers")
+        || interpreter.trySkipVirtualColumn("_headers");
     for (auto & source : sources)
         source->setSkipHeaders(skip_headers);
 
@@ -1269,7 +1340,10 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     parsing_context->setInsertionTable(
         new_context->getInsertionTable(), new_context->getInsertionTableColumnNames(), new_context->getInsertionTableColumnsDescription());
 
-    block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
+    auto pipe = Pipe::unitePipes(std::move(pipes));
+    if (!pipe.empty())
+        addMaterializedColumns(pipe, block_io.pipeline.getHeader(), *metadata_snapshot, parsing_context);
+    block_io.pipeline.complete(std::move(pipe));
     /// Read all consumers in parallel, as Kafka does: with `parallel_view_processing = 0` the pipeline has one thread, and
     /// sources that share the flush deadline would run one after another, the later ones finding it already spent.
     block_io.pipeline.setNumThreads(std::max(block_io.pipeline.getNumThreads(), num_created_consumers));
@@ -1798,6 +1872,8 @@ Note: `_raw_message` and `_error` virtual columns are filled only in case of exc
 ## Caveats {#caveats}
 
 Even though you may specify [default column expressions](/reference/statements/create/table#default_values) (such as `DEFAULT`, `MATERIALIZED`, `ALIAS`) in the table definition, these will be ignored. Instead, the columns will be filled with their respective default values for their types.
+
+The exception is a `MATERIALIZED` column with the name of a [virtual column](#virtual-columns): it overrides the virtual column and is computed from its expression. In this expression, other `MATERIALIZED` and `EPHEMERAL` columns have the default values of their types. A direct `SELECT` computes it with the rights of the user who runs it. Materialized views get it computed with the rights of the definer, so the table needs `SQL SECURITY DEFINER` (see [SQL security](#sql-security)). Without it, the consumption fails with `ACCESS_DENIED`.
 
 ## Data formats support {#data-formats-support}
 
