@@ -604,12 +604,14 @@ private:
     /// cleanup iteration re-checks it to fail closed even when the stop callback is delayed.
     bool canRunDestructiveCleanup() const override;
 
+    /// Makes the result `part` of a merge or mutation Active under `txn`, retiring `source_parts`.
+    void publishUniqueKeyMerge(
+        MutableDataPartPtr & part, const DataPartsVector & source_parts, const MergeTreeTransactionPtr & txn);
+
     friend class MergeTreeSink;
     friend class MergeTreeSinkPatch;
     friend class MergeTreeData;
     friend class MergePlainMergeTreeTask;
-    /// Publishes a unique-key merge, so it needs the same reach as `MergePlainMergeTreeTask`:
-    /// the rename runs inside the commit's critical section.
     friend class UniqueKeyTxnCommit;
     friend class MutatePlainMergeTreeTask;
     friend class MergeTreeCleanupThread;

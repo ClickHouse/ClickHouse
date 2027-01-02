@@ -564,29 +564,6 @@ namespace adaptive_producer_detail
         return probes;
     }
 
-    /// Stages the misses of the rows from `row_begin` to `row_end` of a block whose keys are all one constant
-    /// key, of `hash`, that missed the frozen table, through the tails of the producer's partitions (see
-    /// `ConstantKeyMissProbe`). `selection` is the aggregation's row selection, which a row selection
-    /// requires.
-    template <typename RecordKey, AdaptiveMissCombine kind, typename KeepKeyBytes>
-    void ALWAYS_INLINE stageConstantKeyMisses(
-        AdaptiveAggregationProducer & adaptive,
-        KeepKeyBytes keep_key_bytes,
-        const AdaptiveRowSelection * selection,
-        UInt64 hash,
-        const RecordKey & key,
-        size_t row_begin,
-        size_t row_end)
-    {
-        const bool counts_rows = kind.selectsRows() && selection->countsRows();
-        const ConstantKeyMissProbe<RecordKey, kind> probe(
-            hash,
-            key,
-            kind.ordering == AdaptiveMissOrdering::one ? &adaptive.ordering_ranks.front() : nullptr,
-            counts_rows ? size_t{staged_multiplicity_max} : row_end - row_begin);
-        combineRowMisses<RecordKey, kind, KeepKeyBytes>(adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
-    }
-
     /// Starts the producer's state of `selection` for the rows from `row_begin` to `row_end` of a block,
     /// whose arguments `aggregate_instructions` hold, at the header positions `aggregates_positions`: the
     /// ranks of each ordering column, and the argument columns of the compared aggregates.
@@ -683,6 +660,41 @@ AdaptiveLocalProbes ALWAYS_INLINE Aggregator::collectArgumentMisses(
     return probe.probeRows(stager, row_begin, row_end);
 }
 
+template <typename RecordKey, typename KeepKeyBytes>
+void NO_INLINE Aggregator::collectConstantKeyMisses(
+    AdaptiveAggregationProducer & adaptive,
+    KeepKeyBytes keep_key_bytes,
+    UInt64 hash,
+    const RecordKey & key,
+    size_t row_begin,
+    size_t row_end) const
+{
+    auto & misses = adaptive.misses;
+    misses.setKeysConst();
+    const auto * selection = adaptive_row_selection.get();
+    const auto combine = [&]<AdaptiveMissCombine kind>() ALWAYS_INLINE
+    {
+        const bool counts_rows = kind.selectsRows() && selection->countsRows();
+        const adaptive_producer_detail::ConstantKeyMissProbe<RecordKey, kind> probe(
+            hash,
+            key,
+            kind.ordering == AdaptiveMissOrdering::one ? &adaptive.ordering_ranks.front() : nullptr,
+            counts_rows ? size_t{staged_multiplicity_max} : row_end - row_begin);
+        adaptive_producer_detail::combineRowMisses<RecordKey, kind, KeepKeyBytes>(
+            adaptive, keep_key_bytes, selection, row_begin, row_end, probe);
+    };
+
+    if (is_simple_count)
+        combine.template operator()<AdaptiveMissCombine::counts()>();
+    else if (selection)
+        withRowSelectionCombine(*selection, combine);
+    else if (!params.aggregates_size)
+        combine.template operator()<AdaptiveMissCombine::keys()>();
+    else
+        for (size_t i = row_begin; i < row_end; ++i)
+            misses.add<RecordKey>(static_cast<UInt32>(i), hash, key, keep_key_bytes);
+}
+
 template <typename LocalMethod, typename SharedMethod, typename FindState>
 requires MapAggregationMethod<LocalMethod>
 void NO_INLINE Aggregator::executeFrozenImpl(
@@ -723,12 +735,13 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     /// blocks, so the reference stays valid for the whole block.
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
     const bool bypass_local_probe = frozen.bypassLocalProbe();
-    auto & misses = adaptive.misses;
     const auto stage_misses = [&]
     {
         accountStagedBatch(
             columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
     };
+
+    const bool has_aggregates = AggregationMethodWithKeyOnlyTwin<LocalMethod> || params.aggregates_size != 0;
 
     /// Returns the slot of the NULL key, which takes the rows of the key without a lookup (see
     /// `AdaptiveAggregationProducer::FrozenState`). The first of them fills the slot as the ordinary
@@ -741,7 +754,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         {
             data.hasNullKeyData() = true;
             data.getNullKeyData() = nullptr;
-            if (params.aggregates_size == 0)
+            if (!has_aggregates)
             {
                 data.getNullKeyData() = keyOnlyMarker();
             }
@@ -779,7 +792,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             {
                 getInlineCountState(place) += row_end - row_begin;
             }
-            else if (params.aggregates_size)
+            else if (has_aggregates)
             {
                 /// Local state growth belongs to this table, while the staging runs under the aggregator's tracker.
                 std::optional<MemoryTrackerSwitcher> local_scope;
@@ -816,29 +829,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         }
         else
         {
-            misses.setKeysConst();
-            /// When the records combine, the block's misses go through the tails of the producer's partitions
-            /// or past them, as one chunk (see `ConstantKeyMissProbe`): a count record counts the block's
-            /// rows, a record without aggregate functions carries the key alone, and the record of a row
-            /// selection stands for the rows of the block that the selection lets it take.
-            using KeepKeyBytes = std::remove_cv_t<decltype(keep_key_bytes)>;
-            if (is_simple_count)
-                adaptive_producer_detail::stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::counts(), KeepKeyBytes>(
-                    adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
-            else if (selection)
-                withRowSelectionCombine(*selection, [&]<AdaptiveMissCombine kind>() ALWAYS_INLINE
-                {
-                    adaptive_producer_detail::stageConstantKeyMisses<RecordKey, kind, KeepKeyBytes>(
-                        adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
-                });
-            else if (params.aggregates_size == 0)
-                adaptive_producer_detail::stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::keys(), KeepKeyBytes>(
-                    adaptive, keep_key_bytes, selection, hash, key, row_begin, row_end);
-            else
-            {
-                for (size_t i = row_begin; i < row_end; ++i)
-                    misses.add<RecordKey>(static_cast<UInt32>(i), hash, key, keep_key_bytes);
-            }
+            collectConstantKeyMisses<RecordKey>(adaptive, keep_key_bytes, hash, key, row_begin, row_end);
             stage_misses();
         }
         frozen.recordLocalProbeResults(found ? row_end - row_begin : 0, row_end - row_begin);
@@ -848,7 +839,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
 
     /// The records of a lone `count` and those without aggregate functions carry no arguments, so a miss of
     /// the key of its partition's tail combines into the tail (see `AdaptivePartitionTails`).
-    if (is_simple_count || params.aggregates_size == 0)
+    if (is_simple_count || !has_aggregates)
     {
         const AdaptiveLocalProbes probes = is_simple_count
             ? collectCombinedMisses</*with_count=*/true, RecordKey>(

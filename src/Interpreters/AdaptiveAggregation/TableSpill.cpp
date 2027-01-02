@@ -400,7 +400,7 @@ Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & 
         case AggregatedDataVariants::Type::NAME##_two_level: \
             written = TableGroupsWriter<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>(*this, table, adaptive).write(); \
             break;
-        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
         default:
             throw Exception(

@@ -8,6 +8,7 @@
 
 #include <base/scope_guard.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -15,8 +16,7 @@ namespace DB
 {
 
 class StorageMergeTree;
-class MergedPartOffsets;
-class DeleteBitmapSnapshot;
+class MergeTask;
 
 struct UniqueKeyInsertOutcome
 {
@@ -52,17 +52,16 @@ public:
     struct MergeRequest
     {
         MergeTreeTransactionHolder & transaction;
-        /// `merged_part_offsets` numbers the sources in this order.
         const MergeTreeData::DataPartsVector & source_parts;
         MergeTreeMutableDataPartPtr merged_part;
-        /// The snapshot the merge's input filter read the sources' bitmaps at.
-        const DeleteBitmapSnapshot & read_snapshot;
-        /// Where each row the input filter let through landed in `merged_part`.
-        const MergedPartOffsets & merged_part_offsets;
+        /// The merge that wrote `merged_part`; null for a mutation.
+        const MergeTask * merge_task = nullptr;
+        /// Makes `merged_part` Active under the commit transaction, retiring `source_parts`.
+        std::function<void(const MergeTreeTransactionPtr &)> publish;
     };
 
-    /// MERGE:
-    /// 1. Create the snapshot, and run regular merge
+    /// MERGE and mutation:
+    /// 1. The caller merges or mutates the sources
     /// 2. Commit: Reconciles the rows killed by concurrent operations into the merged part's self-bitmap
     static void merge(StorageMergeTree & storage, MergeRequest request);
 

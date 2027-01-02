@@ -14,6 +14,10 @@ SELECT length(samples) FROM prometheusQuery(ts, 'vector(1)', start_time = 0, end
 SELECT length(samples) FROM prometheusQuery(ts, 'vector(1)', start_time = 0, end_time = 11, step = 1) SETTINGS promql_max_points_per_series = 10; -- { serverError BAD_ARGUMENTS }
 SELECT length(samples) FROM prometheusQuery(ts, 'vector(1)', start_time = 0, end_time = 20000, step = 1) SETTINGS promql_max_points_per_series = 0;
 
+-- The limit works the same way for a range which starts before 1970 and ends after it.
+SELECT length(samples) FROM prometheusQuery(ts, 'vector(1)', start_time = -2, end_time = 8, step = 1) SETTINGS promql_max_points_per_series = 10;
+SELECT length(samples) FROM prometheusQuery(ts, 'vector(1)', start_time = -2, end_time = 9, step = 1) SETTINGS promql_max_points_per_series = 10; -- { serverError BAD_ARGUMENTS }
+
 -- A table created `AS prometheusQuery(...)` uses the setting of the query reading it, not of the query which created it.
 DROP TABLE IF EXISTS ts_query;
 SET promql_max_points_per_series = 10;

@@ -67,7 +67,7 @@ namespace
         f(*variants.NAME);
 
         if (false) {} /// NOLINT
-        APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
         else
             throw DB::Exception(
@@ -401,6 +401,9 @@ class Aggregator::AdaptiveMergeUnit
     using Table = AdaptiveBucketTable<Method>;
     using TopK = GrowingCountTopK<typename Table::key_type, BucketTopK::max_limit>;
 
+    /// Both passes must copy keys that point into a spill block before the reader reuses the buffer.
+    static constexpr bool copy_spilled_keys = adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>;
+
 public:
     /// Splits the claimed buckets into equal runs of partitions, aiming for
     /// `adaptive_merge_unit_records` records and source cells per unit. A skipped bucket stays whole.
@@ -492,8 +495,10 @@ public:
         template <typename F>
         size_t withFilter(F && f) const
         {
-            if (alive_bins)
-                return f(AliveBinRecords{*alive_bins});
+            /// A set has no aggregate to rank by, so all its records reach the merge.
+            if constexpr (MapAggregationMethod<Method>)
+                if (alive_bins)
+                    return f(AliveBinRecords{*alive_bins});
             return f(AllStagedRecords{});
         }
     };
@@ -986,14 +991,11 @@ size_t Aggregator::drainAdaptivePartition(
                 /// multiplicity. The walk has just read the record's key, which follows the multiplicity,
                 /// so the multiplicity costs no wait on memory here, while a pass over the records
                 /// afterwards would wait on each of them once more.
-                if constexpr (Record::with_multiplicity)
+                const UInt32 further_rows = format.multiplicity(record) - 1;
+                if (further_rows)
                 {
-                    const UInt32 further_rows = format.multiplicity(record) - 1;
-                    if (further_rows)
-                    {
-                        for (const size_t aggregate : adaptive_row_selection->count_aggregates)
-                            getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
-                    }
+                    for (const size_t aggregate : adaptive_row_selection->count_aggregates)
+                        getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
                 }
             });
 
@@ -1056,7 +1058,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                skipped += drainRecords<adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>>(table, arena, ranges, filter);
+                skipped += drainRecords<copy_spilled_keys>(table, arena, ranges, filter);
                 break;
             case BlockKind::Groups:
                 skipped += aggregator.drainSpilledGroups(group_format, nonNullTable(table), arena, ranges, filter, task, streamed);
@@ -1147,7 +1149,6 @@ template <typename Destination, typename Filter>
 size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     Destination & counting_table, TopK * top_k, Arena * arena, const Filter & filter, bool keep_null_key) const
 {
-    using Key = AdaptiveRecordKey<Method>;
     const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()];
     size_t pruned_records = 0;
 
@@ -1192,16 +1193,15 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     if (!session.spill_streams.hasSpilled())
         return pruned_records;
 
-    constexpr bool copy_keys = adaptive_key_stages_bytes<Key>;
     forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format, SpilledGroupStream *)
     {
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                count_staged.template operator()<copy_keys>(ranges);
+                count_staged.template operator()<copy_spilled_keys>(ranges);
                 break;
             case BlockKind::Groups:
-                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, filter, group_format, top_k);
+                pruned_records += countPartitionGroups<copy_spilled_keys>(counting_table, arena, ranges, filter, group_format, top_k);
                 break;
             case BlockKind::NullGroup:
                 if (!keep_null_key)
@@ -1516,8 +1516,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         work = collectAdaptiveTableStatistics(*variants.NAME, variants.aggregates_pool, bins, max_rank_per_bucket, table_threshold);
 
     if (variants.empty()) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
-    APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
     else
         throw Exception(
