@@ -40,9 +40,7 @@ void reserveOrThrowTooMany(Container & container, size_t count, const char * wha
     container.reserve(std::min(count, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS));
 }
 
-/// The chunks and the sizes stream describe the same rows: covering more would index the
-/// offsets out of bounds, fewer would leave the paths short. Reported as a short read, like
-/// a truncated elements stream in SerializationArray.
+/// The chunks and the sizes stream describe the same rows. A mismatch is a short read, as in SerializationArray.
 void checkChunksMatchOffsets(const std::vector<size_t> & chunks_num_rows, size_t num_offsets_rows)
 {
     size_t num_chunks_rows = std::accumulate(chunks_num_rows.begin(), chunks_num_rows.end(), size_t(0));
@@ -1122,8 +1120,7 @@ std::shared_ptr<SerializationObjectSharedData::ChunkStructures> SerializationObj
 {
     auto chunks = std::make_shared<ChunkStructures>();
     size_t rows_left = limit;
-    /// A Compact granule always contains at least one chunk, and an empty (0-row) granule still
-    /// writes one empty chunk. Read at least one chunk so its structure bytes are always consumed.
+    /// A Compact granule is always read fully, and even an empty (0-row) one contains a chunk whose bytes must be consumed.
     do
     {
         auto & chunk = chunks->emplace_back();
@@ -1137,7 +1134,6 @@ std::shared_ptr<SerializationObjectSharedData::ChunkStructures> SerializationObj
                 rows_left,
                 limit);
 
-        /// All chunks of a Compact granule are read fully.
         chunk.limit = chunk.num_rows;
         rows_left -= chunk.num_rows;
     } while (rows_left != 0);

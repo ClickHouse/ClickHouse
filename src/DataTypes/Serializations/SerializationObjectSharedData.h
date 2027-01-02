@@ -233,7 +233,6 @@ private:
         ChunkStructure & chunk_structure,
         const DeserializeBinaryBulkStateObjectSharedDataStructure & structure_state);
 
-    /// Deserialize prefixes of all chunks of one granule of a Compact part, `limit` is the number of rows in the granule.
     static std::shared_ptr<ChunkStructures> deserializeCompactGranuleStructurePrefix(
         ReadBuffer & buf, size_t limit, const DeserializeBinaryBulkStateObjectSharedDataStructure & structure_state);
 

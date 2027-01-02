@@ -3000,7 +3000,7 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset, bo
                     new_it->second->reserve(size);
                 }
 
-                /// The dynamic path has one value per row, a second one would shift the values of the next rows.
+                /// A dynamic path has exactly one value per row.
                 if (new_it->second->size() != i)
                     throw Exception(
                         native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA,
