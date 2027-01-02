@@ -154,15 +154,14 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     /// The parameters of this execution: the values below are not a part of the plan.
     Aggregator::Params params = makeAggregatorParams();
-    const GroupingSetsParamsList grouping_sets_params = getGroupingSetsParamsList();
     const bool final = description.final;
 
     /// Update values from settings if plan was deserialized.
     /// An optimizer rewrite can build this step from the params of a deserialized `AggregatingStep`,
     /// which carries the "resolve locally later" sentinel 0 for both thread counts.
-    if (params.max_threads == 0)
-        params.max_threads = settings.max_threads;
-    const size_t max_threads = params.max_threads;
+    if (params.settings.max_threads == 0)
+        params.settings.max_threads = settings.max_threads;
+    const size_t max_threads = params.settings.max_threads;
 
     /// Read only under `memory_efficient_aggregation`, which `applyParallelReplicas` hardcodes off
     /// and `makeDistributed` forwards from the setting.
@@ -177,7 +176,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     if (memoryBoundMergingWillBeUsed())
     {
-        if (input_headers.front()->has("__grouping_set") || !grouping_sets_params.empty())
+        if (input_headers.front()->has("__grouping_set") || !description.grouping_sets.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                  "Memory bound merging of aggregated results is not supported for grouping sets.");
 
@@ -221,13 +220,13 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
         pipeline.resize(1);
 
         /// Now merge the aggregated blocks
-        auto transform = std::make_shared<MergingAggregatedTransform>(pipeline.getSharedHeader(), params, final, grouping_sets_params,
-        should_produce_results_in_order_of_bucket_number ? 1 : max_threads);
+        auto transform = std::make_shared<MergingAggregatedTransform>(pipeline.getSharedHeader(), params, final, description.grouping_sets,
+            should_produce_results_in_order_of_bucket_number ? 1 : max_threads);
         pipeline.addTransform(std::move(transform));
     }
     else
     {
-        if (input_headers.front()->has("__grouping_set") || !grouping_sets_params.empty())
+        if (input_headers.front()->has("__grouping_set") || !description.grouping_sets.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                  "Memory efficient merging of aggregated results is not supported for grouping sets.");
 
@@ -240,7 +239,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
 void MergingAggregatedStep::describeActions(FormatSettings & settings) const
 {
-    makeAggregatorParams().explain(settings);
+    description.explain(settings);
 
     /// The memory-efficient mode merges bucket by bucket via `GroupingAggregatedTransform`
     /// instead of collecting everything into one hash table; make the planned mode visible.
@@ -258,7 +257,7 @@ void MergingAggregatedStep::describeActions(FormatSettings & settings) const
 
 void MergingAggregatedStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    makeAggregatorParams().explain(map);
+    description.explain(map);
     if (memory_efficient_aggregation)
         map.add("Mode", "memory-efficient");
     if (!key_order.empty())
@@ -276,7 +275,7 @@ SharedHeader MergingAggregatedStep::makeOutputHeader() const
     /// As in the constructor of `MergingAggregatedTransform`.
     const auto & in_header = *input_headers.front();
     return std::make_shared<const Block>(MergingAggregatedTransform::appendGroupingIfNeeded(
-        in_header, makeAggregatorParams().getHeader(in_header, description.final)));
+        in_header, description.getAggregatedHeader()));
 }
 
 QueryPlanStepPtr MergingAggregatedStep::clone() const
