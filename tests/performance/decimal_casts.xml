@@ -32,4 +32,6 @@
     <query>SELECT toInt64(d128w), toInt128(d128w) FROM t_wide FORMAT Null</query>
     <query>SELECT toInt64(d128s20), toInt128(d128s20) FROM t_wide FORMAT Null</query>
     <query>SELECT toInt32(d128s0), toInt64(d128s0) FROM t_wide FORMAT Null</query>
+    <query>SELECT toInt32(d128s20), toUInt64(d128s20) FROM t_wide FORMAT Null</query>
+    <query>SELECT toInt64(toNullable(d128s20)) FROM t_wide FORMAT Null</query>
 </test>

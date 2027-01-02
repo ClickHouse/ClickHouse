@@ -73,3 +73,52 @@ SELECT d, -d, toInt128(d), toInt128(-d), toInt64(d), toInt64(-d), toDecimalStrin
 FROM (SELECT arrayJoin([
     toDecimal128('1.5', 37),
     toDecimal128('9.9999999999999999999999999999999999999', 37)]) AS d);
+
+-- All the integer types against a division in 256 bits: the number of mismatches for each type. The types that do not hold
+-- every whole part get zero in place of the values out of their range; the last column checks that enough values are left.
+SELECT 20, count(), countIf(toInt64(d) != w), countIf(toInt128(d) != w), countIf(toInt256(d) != w), countIf(toInt512(d) != w),
+    countIf(toInt8(if(i8, d, z)) != if(i8, w, 0)), countIf(toInt16(if(i16, d, z)) != if(i16, w, 0)), countIf(toInt32(if(i32, d, z)) != if(i32, w, 0)),
+    countIf(toUInt8(if(u8, d, z)) != if(u8, w, 0)), countIf(toUInt16(if(u16, d, z)) != if(u16, w, 0)), countIf(toUInt32(if(u32, d, z)) != if(u32, w, 0)),
+    countIf(toUInt64(if(u, d, z)) != if(u, w, 0)), countIf(toUInt128(if(u, d, z)) != if(u, w, 0)),
+    countIf(toUInt256(if(u, d, z)) != if(u, w, 0)), countIf(toUInt512(if(u, d, z)) != if(u, w, 0)),
+    least(countIf(i8), countIf(i16), countIf(i32), countIf(u8), countIf(u16), countIf(u32), countIf(u)) > 50000
+FROM (SELECT if(number % 2, x, -x) AS d, toDecimal128(0, 20) AS z, intDiv(toInt256(reinterpret(d, 'Int128')), toInt256('1' || repeat('0', 20))) AS w,
+    w BETWEEN -128 AND 127 AS i8, w BETWEEN -32768 AND 32767 AS i16, w BETWEEN -2147483648 AND 2147483647 AS i32,
+    w BETWEEN 0 AND 255 AS u8, w BETWEEN 0 AND 65535 AS u16, w BETWEEN 0 AND 4294967295 AS u32, w >= 0 AS u
+    FROM (SELECT number, reinterpret(bitShiftRight(reinterpretAsUInt128(sipHash128(number)), number % 127 + 1), 'Decimal128(20)') AS x FROM numbers(100000)));
+SELECT 29, count(), countIf(toInt64(d) != w), countIf(toInt128(d) != w), countIf(toInt256(d) != w), countIf(toInt512(d) != w),
+    countIf(toInt8(if(i8, d, z)) != if(i8, w, 0)), countIf(toInt16(if(i16, d, z)) != if(i16, w, 0)), countIf(toInt32(if(i32, d, z)) != if(i32, w, 0)),
+    countIf(toUInt8(if(u8, d, z)) != if(u8, w, 0)), countIf(toUInt16(if(u16, d, z)) != if(u16, w, 0)), countIf(toUInt32(if(u32, d, z)) != if(u32, w, 0)),
+    countIf(toUInt64(if(u, d, z)) != if(u, w, 0)), countIf(toUInt128(if(u, d, z)) != if(u, w, 0)),
+    countIf(toUInt256(if(u, d, z)) != if(u, w, 0)), countIf(toUInt512(if(u, d, z)) != if(u, w, 0)),
+    least(countIf(i8), countIf(i16), countIf(i32), countIf(u8), countIf(u16), countIf(u32), countIf(u)) > 50000
+FROM (SELECT if(number % 2, x, -x) AS d, toDecimal128(0, 29) AS z, intDiv(toInt256(reinterpret(d, 'Int128')), toInt256('1' || repeat('0', 29))) AS w,
+    w BETWEEN -128 AND 127 AS i8, w BETWEEN -32768 AND 32767 AS i16, w BETWEEN -2147483648 AND 2147483647 AS i32,
+    w BETWEEN 0 AND 255 AS u8, w BETWEEN 0 AND 65535 AS u16, w BETWEEN 0 AND 4294967295 AS u32, w >= 0 AS u
+    FROM (SELECT number, reinterpret(bitShiftRight(reinterpretAsUInt128(sipHash128(number)), number % 127 + 1), 'Decimal128(29)') AS x FROM numbers(100000)));
+SELECT 38, count(), countIf(toInt64(d) != w), countIf(toInt128(d) != w), countIf(toInt256(d) != w), countIf(toInt512(d) != w),
+    countIf(toInt8(if(i8, d, z)) != if(i8, w, 0)), countIf(toInt16(if(i16, d, z)) != if(i16, w, 0)), countIf(toInt32(if(i32, d, z)) != if(i32, w, 0)),
+    countIf(toUInt8(if(u8, d, z)) != if(u8, w, 0)), countIf(toUInt16(if(u16, d, z)) != if(u16, w, 0)), countIf(toUInt32(if(u32, d, z)) != if(u32, w, 0)),
+    countIf(toUInt64(if(u, d, z)) != if(u, w, 0)), countIf(toUInt128(if(u, d, z)) != if(u, w, 0)),
+    countIf(toUInt256(if(u, d, z)) != if(u, w, 0)), countIf(toUInt512(if(u, d, z)) != if(u, w, 0)),
+    least(countIf(i8), countIf(i16), countIf(i32), countIf(u8), countIf(u16), countIf(u32), countIf(u)) > 50000
+FROM (SELECT if(number % 2, x, -x) AS d, toDecimal128(0, 38) AS z, intDiv(toInt256(reinterpret(d, 'Int128')), toInt256('1' || repeat('0', 38))) AS w,
+    w BETWEEN -128 AND 127 AS i8, w BETWEEN -32768 AND 32767 AS i16, w BETWEEN -2147483648 AND 2147483647 AS i32,
+    w BETWEEN 0 AND 255 AS u8, w BETWEEN 0 AND 65535 AS u16, w BETWEEN 0 AND 4294967295 AS u32, w >= 0 AS u
+    FROM (SELECT number, reinterpret(bitShiftRight(reinterpretAsUInt128(sipHash128(number)), number % 127 + 1), 'Decimal128(38)') AS x FROM numbers(100000)));
+
+-- The smallest and the largest `Int128` under the decimal.
+SELECT toInt64(materialize(reinterpret(toInt128('-170141183460469231731687303715884105728'), 'Decimal128(20)'))),
+    toInt256(materialize(reinterpret(toInt128('170141183460469231731687303715884105727'), 'Decimal128(20)'))),
+    toInt64(materialize(reinterpret(toInt128('-170141183460469231731687303715884105728'), 'Decimal128(38)')));
+
+-- The limits of the destination types.
+SELECT d, toInt8(d) FROM (SELECT arrayJoin([toDecimal128('127.99', 20), toDecimal128('-128.99', 20)]) AS d);
+SELECT toInt8(materialize(toDecimal128('128', 20))); -- { serverError DECIMAL_OVERFLOW }
+SELECT toUInt64(materialize(toDecimal128('-0.99', 20))), toUInt256(materialize(toDecimal128('-0.99', 20)));
+SELECT toUInt64(materialize(toDecimal128('-1', 20))); -- { serverError DECIMAL_OVERFLOW }
+SELECT toUInt256(materialize(toDecimal128('-1', 20))); -- { serverError DECIMAL_OVERFLOW }
+
+-- A value out of range is an error, except under a NULL.
+SELECT CAST(if(number = 1, NULL, toDecimal128(number * 1000, 20)) AS Nullable(Int8)) FROM numbers(2);
+SELECT CAST(toNullable(toDecimal128(number * 1000, 20)) AS Nullable(Int8)) FROM numbers(2); -- { serverError DECIMAL_OVERFLOW }
