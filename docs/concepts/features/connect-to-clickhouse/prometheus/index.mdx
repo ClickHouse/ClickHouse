@@ -283,7 +283,7 @@ SELECT *
 FROM prometheusQuery(
     prometheus.metrics,
     'rate(http_requests_total[5m])',
-    now()
+    time = now()
 );
 ```
 
@@ -356,7 +356,7 @@ REFRESH EVERY 1 MINUTE APPEND TO prometheus.metrics (tags, samples) AS
 SELECT
     mapUpdate(CAST(tags, 'Map(String, String)'), map('__name__', 'job:http_requests:rate5m')) AS tags,
     [(timestamp, value)] AS samples
-FROM prometheusQuery(prometheus.metrics, 'sum by (job) (rate(http_requests_total[5m]))', toStartOfMinute(now()));
+FROM prometheusQuery(prometheus.metrics, 'sum by (job) (rate(http_requests_total[5m]))', time = toStartOfMinute(now()));
 ```
 
 Each refresh evaluates the expression at the start of the current minute, sets the metric name with `mapUpdate`, and appends one sample for each series of the result. Extra labels can be added to the same map, for example `map('__name__', 'job:http_requests:rate5m', 'team', 'web')`. The recorded series is queried like any other metric:

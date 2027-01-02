@@ -21,7 +21,7 @@ Traefik Proxy has built-in OpenTelemetry exporters for traces, metrics, access l
 
 - **Version:** Traefik Proxy 3.0 or later for traces and metrics. Access logs and Traefik's own logs over OTLP need 3.3 or later.
 - **Status:** OTLP logs and access logs are experimental in Traefik and need `experimental.otlpLogs`. Traces and metrics don't.
-- **Tested with:** Traefik Proxy 3.8.3, December 2026.
+- **Tested with:** Traefik Proxy 3.8.3, and 3.0.4 for traces and metrics, December 2026.
 - Access to Traefik's install configuration (formerly the static configuration), whether you set it in a file, with CLI flags, or through Helm chart values.
 
 ## Connection details {#connection-details}
@@ -36,7 +36,7 @@ Traefik Proxy has built-in OpenTelemetry exporters for traces, metrics, access l
 </Tab>
 <Tab title="Self-managed" id="self-managed">
 
-Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header.
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
 
 </Tab>
 </Tabs>
@@ -44,6 +44,8 @@ Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST
 ## Configure the exporters {#configure-exporters}
 
 Each signal has its own OTLP exporter with an `http` block for the endpoint and headers. Keep the blocks for the signals you want to send. Use the configuration method you already use for Traefik: it doesn't combine a configuration file with CLI flags or environment variables.
+
+On Traefik 3.0 to 3.2, leave out `experimental`, `accessLog`, and `log`. Those versions don't have the OTLP options for logs, so Traefik stops with a `field not found` error.
 
 <Tabs>
 <Tab title="Configuration file">

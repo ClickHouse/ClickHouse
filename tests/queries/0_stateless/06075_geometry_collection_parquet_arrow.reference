@@ -1,6 +1,6 @@
 --- Parquet: GeoParquet metadata
 id	UInt64					
-geom	Nullable(String)					
+geom	Geometry					
 gc	GeometryCollection					
 0	POINT(1 2)	GEOMETRYCOLLECTION EMPTY
 1	GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))	GEOMETRYCOLLECTION(POINT(3 4))
@@ -46,6 +46,7 @@ geom	true	(0,30,0,30,NULL,NULL,NULL,NULL,[1,4,7])
 gc	true	(-9,11,-12,10,NULL,NULL,NULL,NULL,[7])
 --- GeoParquet metadata
 gc WKB ['GeometryCollection']
+geom WKB []
 gc WKB ['GeometryCollection']
 geom WKB []
 --- Files of another writer: WKB and WKT, with and without the types of geometries

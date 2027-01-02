@@ -47,6 +47,10 @@ private:
         if (!table_node && !table_function_node)
             return;
 
+        const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
+        if (modifiers && modifiers->hasStream())
+            return;
+
         const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
         bool is_final_supported = storage && !storage->isRemote() && storage->supportsFinal();
         if (!is_final_supported)
