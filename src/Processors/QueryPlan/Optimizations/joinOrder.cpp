@@ -146,8 +146,8 @@ void QueryGraph::buildColumnEquivalences()
         if (!lhs_resolved || !rhs_resolved)
             continue;
 
-        /// Only an exact equality is transitive: for `FixedString` x and `String` y, z, `x = y AND x = z` does not imply `y = z`.
-        if (!JoinCommon::isExactJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
+        /// Only types in the same equivalence domain form transitive equalities that can be safely joined.
+        if (!JoinCommon::isTransitiveJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
             continue;
 
         auto lhs_rel = lhs_resolved->getSourceRelations().getSingleBit();
@@ -256,7 +256,7 @@ static void cleanupJoinPredicates(
                 return false;
 
             /// Same rule as in `buildColumnEquivalences`: such a predicate is neither redundant nor a source of equivalences.
-            if (!JoinCommon::isExactJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
+            if (!JoinCommon::isTransitiveJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
                 return false;
 
             auto lhs_class = equiv.getClass(*lhs_resolved);

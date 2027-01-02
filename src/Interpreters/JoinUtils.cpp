@@ -19,6 +19,8 @@
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/getMostSubtype.h>
 
+#include <Functions/ComparisonOrderDomain.h>
+
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/JoinParameters.h>
 
@@ -607,6 +609,25 @@ bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & r
     if (isDateOrDate32OrDateTimeOrDateTime64(left) && isDateOrDate32OrDateTimeOrDateTime64(right))
         return true;
     return isFixedString(left) && isFixedString(right);
+}
+
+bool isTransitiveJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type)
+{
+    auto left = removeLowCardinalityAndNullable(left_type);
+    auto right = removeLowCardinalityAndNullable(right_type);
+    auto left_domain = ComparisonOrderDomain::fromType(left);
+    if (!left_domain.isValid() || left_domain != ComparisonOrderDomain::fromType(right))
+        return false;
+
+    /// `ComparisonOrderDomain::Kind::Number` groups integers, floats, and enums because `=`
+    /// compares them accurately without casting. A JOIN casts both keys to a common type, so
+    /// cross-family pairs (e.g. `Int64` vs `Float64`, `Enum8` vs `UInt64`) can throw `NO_COMMON_TYPE`.
+    if (left_domain.kind == ComparisonOrderDomain::Kind::Number)
+        return (isInteger(left) && isInteger(right))
+            || (isFloat(left) && isFloat(right))
+            || left->equals(*right);
+
+    return true;
 }
 
 static ColumnPtr castToBoolColumn(ColumnPtr column)

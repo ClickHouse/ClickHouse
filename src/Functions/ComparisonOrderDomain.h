@@ -43,6 +43,8 @@ struct ComparisonOrderDomain
         return kind != Kind::None;
     }
     bool operator==(const ComparisonOrderDomain & other) const;
+
+    static ComparisonOrderDomain fromType(const DataTypePtr & type);
 };
 
 }
