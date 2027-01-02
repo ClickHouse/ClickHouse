@@ -80,11 +80,15 @@ static MergeTreeDataPartsVector getPartsVisibleForMerge(const StorageMergeTree &
 }
 
 MergeTreeMergePredicate::MergeTreeMergePredicate(
-    const StorageMergeTree & storage_, const MergeTreeTransactionPtr & tx_, std::unique_lock<std::mutex> & merge_mutate_lock_)
+    const StorageMergeTree & storage_,
+    const MergeTreeTransactionPtr & tx_,
+    std::unique_lock<std::mutex> & merge_mutate_lock_,
+    UInt64 max_postpone_time_for_failed_merges_ms_)
     : storage(storage_)
     , merge_mutate_lock(merge_mutate_lock_)
     , committing_blocks(storage.getCommittingBlocks())
     , min_update_block(getMinUpdateBlockNumber(committing_blocks))
+    , max_postpone_time_for_failed_merges_ms(max_postpone_time_for_failed_merges_ms_)
 {
     /// The wider set is used only to find the data versions that a merge of patch parts must not span.
     /// A version that only a rollbackable outdated part has still has to be seen here, otherwise the
@@ -186,6 +190,9 @@ std::expected<void, PreformattedMessage> MergeTreeMergePredicate::canUsePartInMe
 
     if (storage.currently_merging_mutating_parts.contains(part->info))
         return std::unexpected(PreformattedMessage::create("Part {} currently in a merging or mutating process", part->name));
+
+    if (!storage.merge_backoff_policy.partCanBeProcessed(part->name, max_postpone_time_for_failed_merges_ms))
+        return std::unexpected(PreformattedMessage::create("Part {} is postponed after a failed merge", part->name));
 
     if (min_update_block && part->info.getDataVersion() >= *min_update_block)
     {
