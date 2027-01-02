@@ -63,7 +63,6 @@
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackupCoordination.h>
-#include <Backups/IBackupEntriesLazyBatch.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryReference.h>
 #include <Backups/IBackup.h>
@@ -77,7 +76,6 @@
 
 #include <base/types.h>
 
-#include <boost/core/noncopyable.hpp>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
@@ -1251,90 +1249,57 @@ namespace
 /// contains serialized key value pairs for all the data nodes used by this KeeperMap table
 constexpr std::string_view backup_data_filename = "data.bin";
 
-class KeeperMapBackup : public IBackupEntriesLazyBatch, boost::noncopyable
+/// Reads all the rows of the table from Keeper into a temporary file.
+BackupEntryPtr readKeeperMapData(const String & data_zookeeper_path, const TemporaryDataOnDiskScopePtr & tmp_data, const WithRetries & with_retries)
 {
-public:
-    KeeperMapBackup(
-        const std::string & data_zookeeper_path_,
-        const std::string & data_path_in_backup,
-        const TemporaryDataOnDiskScopePtr & tmp_data_,
-        std::shared_ptr<WithRetries> with_retries_)
-        : data_zookeeper_path(data_zookeeper_path_)
-        , tmp_data(tmp_data_)
-        , with_retries(std::move(with_retries_))
+    auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
+    std::vector<std::string> data_children;
+    with_retries.retryLoop("getKeeperMapDataKeys",
+    [&](const WithRetries::FaultyKeeper & zk)
     {
-        file_path = joinBackupPath(data_path_in_backup, backup_data_filename);
-    }
+        data_children = zk->getChildren(data_zookeeper_path);
+    });
 
-private:
-    size_t getSize() const override
+    const auto write_rows = [&](std::span<std::string> keys)
     {
-        return 1;
-    }
+        std::vector<std::string> keys_full_path;
+        keys_full_path.reserve(keys.size());
 
-    const String & getName(size_t i) const override
-    {
-        chassert(i == 0);
-        return file_path;
-    }
+        for (const auto & key : keys)
+            keys_full_path.push_back(zkutil::joinZooKeeperPath(data_zookeeper_path, key));
 
-    BackupEntries generate() override
-    {
-        auto component_guard = Coordination::setCurrentComponent("KeeperMapBackup::generate");
-        auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
-        std::vector<std::string> data_children;
-        with_retries->retryLoop("getKeeperMapDataKeys",
+        zkutil::ZooKeeper::MultiTryGetResponse data;
+        with_retries.retryLoop("getKeeperMapDataKeys",
         [&](const WithRetries::FaultyKeeper & zk)
         {
-            data_children = zk->getChildren(data_zookeeper_path);
+            data = zk->tryGet(keys_full_path);
+            data.waitForResponses();
         });
 
-        const auto write_rows = [&](std::span<std::string> keys)
+        for (size_t i = 0; i < keys.size(); ++i)
         {
-            std::vector<std::string> keys_full_path;
-            keys_full_path.reserve(keys.size());
+            auto & child_data = data[i];
+            if (child_data.error != Coordination::Error::ZOK)
+                continue;
 
-            for (const auto & key : keys)
-                keys_full_path.push_back(zkutil::joinZooKeeperPath(data_zookeeper_path, key));
-
-            zkutil::ZooKeeper::MultiTryGetResponse data;
-            with_retries->retryLoop("getKeeperMapDataKeys",
-            [&](const WithRetries::FaultyKeeper & zk)
-            {
-                data = zk->tryGet(keys_full_path);
-                data.waitForResponses();
-            });
-
-            for (size_t i = 0; i < keys.size(); ++i)
-            {
-                auto & child_data = data[i];
-                if (child_data.error != Coordination::Error::ZOK)
-                    continue;
-
-                writeStringBinary(keys[i], *data_out);
-                writeStringBinary(child_data.data, *data_out);
-            }
-        };
-
-        auto max_multiread_size = with_retries->getKeeperSettings().batch_size_for_multiread;
-
-        auto keys_it = data_children.begin();
-        while (keys_it != data_children.end())
-        {
-            auto step = std::min(static_cast<UInt64>(std::distance(keys_it, data_children.end())), max_multiread_size);
-            write_rows(std::span{keys_it, keys_it + step});
-            keys_it = keys_it + step;
+            writeStringBinary(keys[i], *data_out);
+            writeStringBinary(child_data.data, *data_out);
         }
+    };
 
-        data_out->finishWriting();
-        return {{file_path, std::make_shared<BackupEntryFromAppendOnlyFile>(std::move(data_out))}};
+    auto max_multiread_size = with_retries.getKeeperSettings().batch_size_for_multiread;
+
+    auto keys_it = data_children.begin();
+    while (keys_it != data_children.end())
+    {
+        auto step = std::min(static_cast<UInt64>(std::distance(keys_it, data_children.end())), max_multiread_size);
+        write_rows(std::span{keys_it, keys_it + step});
+        keys_it = keys_it + step;
     }
 
-    String data_zookeeper_path;
-    TemporaryDataOnDiskScopePtr tmp_data;
-    String file_path;
-    std::shared_ptr<WithRetries> with_retries;
-};
+    data_out->finishWriting();
+    return std::make_shared<BackupEntryFromAppendOnlyFile>(std::move(data_out));
+}
 }
 
 void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /*partitions*/)
@@ -1362,19 +1327,15 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
 
         auto tmp_data = std::make_shared<TemporaryDataOnDiskScope>(backup_entries_collector.getContext()->getTempDataOnDisk(), tmp_data_settings);
 
-        auto self = std::static_pointer_cast<StorageKeeperMap>(shared_from_this());
-        auto with_retries = std::make_shared<WithRetries>
-        (
+        WithRetries with_retries(
             getLogger(fmt::format("StorageKeeperMapBackup ({})", getStorageID().getNameForLogs())),
-            [self] { return self->getClient(); },
+            [this] { return getClient(); },
             BackupKeeperSettings(backup_entries_collector.getContext()),
-            backup_entries_collector.getContext()->getProcessListElement()
-        );
+            backup_entries_collector.getContext()->getProcessListElement());
 
-        backup_entries_collector.addBackupEntries(
-            std::make_shared<KeeperMapBackup>(
-                this->zk_data_path, path_with_data, tmp_data, std::move(with_retries))
-                ->getBackupEntries());
+        /// Keeper has no snapshots, so the rows are read now, while the backup still holds the lock on the table.
+        backup_entries_collector.addBackupEntry(
+            joinBackupPath(path_with_data, backup_data_filename), readKeeperMapData(zk_data_path, tmp_data, with_retries));
     };
 
     backup_entries_collector.addPostTask(post_collecting_task);
