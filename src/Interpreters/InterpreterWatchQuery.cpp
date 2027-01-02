@@ -77,7 +77,10 @@ QueryPipelineBuilder InterpreterWatchQuery::buildQueryPipeline()
     /// List of columns to read to execute the query.
     auto metadata_snapshot = storage->getInMemoryMetadataPtr(getContext(), false);
     Names required_columns = metadata_snapshot->getColumns().getNamesOfPhysical();
-    getContext()->checkAccess(AccessType::SELECT, table_id, required_columns);
+    getContext()->checkAccess(
+        AccessType::SELECT,
+        table_id,
+        metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(required_columns, getContext(), table_id));
 
     /// Get context settings for this query
     const Settings & settings = getContext()->getSettingsRef();
