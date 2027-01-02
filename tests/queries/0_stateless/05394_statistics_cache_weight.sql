@@ -3,9 +3,9 @@
 -- Tag no-parallel-replicas: the statistics are loaded on the initiator only.
 
 -- The weight of a statistics cache entry is the memory retained by the statistics, not their serialized size:
--- a `uniq_v2` sketch of a column with a single value is serialized in a few bytes, but its aggregate function
--- state lives in an arena with a 4 KiB chunk. The `basic` statistics have no arena, but the entry retains the ASTs
--- of their descriptions: one in the description of the column statistics and one in the statistics object.
+-- a `uniq` or `uniq_v2` sketch of a column with a single value is serialized in a few bytes, but the entry also
+-- retains the state of its aggregate function (allocated by its size, not in a 4 KiB chunk of an arena) and the ASTs
+-- of the descriptions: one in the description of the column statistics and one in the statistics object.
 
 SET min_marks_per_part_to_load_statistics = 0;
 SET use_statistics = 1;
@@ -30,7 +30,24 @@ SELECT count() FROM t_05394 WHERE c = 1 AND id < 5 FORMAT Null;
 -- 10 parts, 2 columns.
 SELECT
     (SELECT value FROM system.metrics WHERE metric = 'StatisticsCacheCells') AS cells,
-    (SELECT value FROM system.metrics WHERE metric = 'StatisticsCacheBytes') / cells >= 4096 AS weight_includes_arena;
+    (SELECT value FROM system.metrics WHERE metric = 'StatisticsCacheBytes') / cells BETWEEN 1024 AND 4095 AS weight_without_arena_chunk;
+
+DROP TABLE t_05394;
+
+CREATE TABLE t_05394 (id UInt64 STATISTICS(uniq), c UInt8 STATISTICS(uniq))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = '';
+
+SYSTEM STOP MERGES t_05394;
+INSERT INTO t_05394 SELECT number, 1 FROM numbers(10) SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0;
+
+SYSTEM DROP STATISTICS CACHE;
+
+SELECT count() FROM t_05394 WHERE c = 1 AND id < 5 FORMAT Null;
+
+SELECT
+    (SELECT value FROM system.metrics WHERE metric = 'StatisticsCacheCells') AS cells,
+    (SELECT value FROM system.metrics WHERE metric = 'StatisticsCacheBytes') / cells BETWEEN 1024 AND 4095 AS weight_without_arena_chunk;
 
 DROP TABLE t_05394;
 

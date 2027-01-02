@@ -14,6 +14,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_STATISTICS;
+    extern const int LOGICAL_ERROR;
 }
 
 /// Use uniqCombined64 with K=12: Small(16 exact) → HashSet(up to 256) → HLL(~3 KB).
@@ -23,11 +24,17 @@ static constexpr UInt64 UNIQ_COMBINED_PRECISION = 12;
 StatisticsUniqV2::StatisticsUniqV2(const SingleStatisticsDescription & description, const DataTypePtr & data_type)
     : IStatistics(description)
 {
-    arena = std::make_unique<Arena>();
     AggregateFunctionProperties properties;
     collector = AggregateFunctionFactory::instance().get(
         "uniqCombined64", NullsAction::IGNORE_NULLS, {data_type}, Array{UNIQ_COMBINED_PRECISION}, properties);
-    data = arena->alignedAlloc(collector->sizeOfData(), collector->alignOfData());
+    if (collector->allocatesMemoryInArena())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Aggregate function {} for {} statistics allocates memory in arena",
+            collector->getName(), "uniq_v2");
+
+    state.reset(collector->sizeOfData(), collector->alignOfData());
+    data = state.data();
     collector->create(data);
 }
 
@@ -63,19 +70,19 @@ void StatisticsUniqV2::build(const ColumnPtr & column)
 void StatisticsUniqV2::merge(const StatisticsPtr & other_stats)
 {
     const StatisticsUniqV2 * other = typeid_cast<const StatisticsUniqV2 *>(other_stats.get());
-    collector->merge(data, other->data, arena.get());
+    collector->merge(data, other->data, nullptr);
 }
 
 size_t StatisticsUniqV2::allocatedBytes() const
 {
-    /// The aggregate function state keeps its hash table or HyperLogLog counters on the heap, outside of the arena,
+    /// The aggregate function state keeps its hash table or HyperLogLog counters on the heap,
     /// and there is no interface to get their size. A hash table is kept between a quarter and a half full, so its
     /// buffer is up to four times larger than the serialized elements; the HyperLogLog counters take about as much
     /// memory as their serialized form. Take the upper bound, so the cache does not grow over its limit.
     NullWriteBuffer serialized;
     collector->serialize(data, serialized);
     serialized.finalize();
-    return sizeof(*this) + sizeof(Arena) + arena->allocatedBytes() + 4 * serialized.count();
+    return sizeof(*this) + collector->sizeOfData() + 4 * serialized.count();
 }
 
 bool StatisticsUniqV2::isCompatibleWith(const IStatistics & other) const

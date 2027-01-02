@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/Arena.h>
+#include <Common/AlignedBuffer.h>
 #include <Storages/Statistics/Statistics.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -25,8 +25,8 @@ public:
     [[nodiscard]] String getNameForLogs() const override { return "Uniq : " + std::to_string(estimateCardinality()); }
     [[nodiscard]] size_t allocatedBytes() const override;
 private:
-    std::unique_ptr<Arena> arena;
     AggregateFunctionPtr collector;
+    AlignedBuffer state;
     AggregateDataPtr data;
 
 };

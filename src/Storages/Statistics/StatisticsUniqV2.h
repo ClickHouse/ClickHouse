@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/Arena.h>
+#include <Common/AlignedBuffer.h>
 #include <Storages/Statistics/Statistics.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -28,8 +28,8 @@ public:
     size_t allocatedBytes() const override;
 
 private:
-    std::unique_ptr<Arena> arena;
     AggregateFunctionPtr collector;
+    AlignedBuffer state;
     AggregateDataPtr data;
 
     /// Cached result of estimateCardinality + 1. Zero (0) means "not computed yet".
