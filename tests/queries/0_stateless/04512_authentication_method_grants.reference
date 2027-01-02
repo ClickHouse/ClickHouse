@@ -80,3 +80,29 @@ ACCESS_DENIED
 ACCESS_DENIED
 1
 ACCESS_DENIED
+-- A limited session cannot read the protected table
+ACCESS_DENIED
+-- An INVOKER view of a limited session is limited too, also when its own user is named as the definer
+ACCESS_DENIED
+ACCESS_DENIED
+-- A limited session cannot make its own user the definer without SET DEFINER
+SET DEFINER
+SET DEFINER
+SET DEFINER
+SET DEFINER
+SET DEFINER
+SET DEFINER
+SET DEFINER
+-- A limited session cannot rewrite the query of a materialized view that runs as its own user without SET DEFINER
+SET DEFINER
+-- The unlimited credential makes its own user the definer without any grant
+-- An existing definer object runs with the rights of its definer for a limited session too
+hidden
+-- A limited session cannot restore a view that runs as its own user without SET DEFINER
+SET DEFINER
+-- With SET DEFINER on its own user granted and listed, a limited session makes its own user the definer
+hidden
+1
+-- The refused statements created and rewrote nothing
+0
+0

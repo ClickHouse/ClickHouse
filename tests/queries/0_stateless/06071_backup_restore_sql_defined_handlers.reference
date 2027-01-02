@@ -66,3 +66,9 @@ QUERY_IS_PROHIBITED
 RESTORED
 h_DB_a_plain	CREATE HANDLER h_DB_a_plain URL \'/h_DB/plain\' METHODS (GET) TYPE query AS SELECT \'plain\' FORMAT TSV
 h_DB_b_definer	CREATE HANDLER h_DB_b_definer URL \'/h_DB/definer\' METHODS (GET) TYPE query DEFINER = u_definer_DB SQL SECURITY DEFINER AS SELECT x FROM DB.t FORMAT TSV
+--- a session limited by GRANTS needs SET DEFINER to restore a handler that runs as its own user ---
+BACKUP_CREATED
+SET DEFINER
+0
+RESTORED
+1
