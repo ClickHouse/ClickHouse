@@ -93,11 +93,12 @@ public:
         char * existing_memory = nullptr,
         size_t alignment = 0,
         std::optional<size_t> file_size_ = std::nullopt,
-        ThrottlerPtr throttler_ = {})
+        ThrottlerPtr throttler_ = {},
+        OpenedFileCache::OpenedFilePtr opened_file = nullptr) /// If set, read this file instead of opening `file_name_`.
         : ReadBufferFromFileDescriptorPRead(-1, buf_size, existing_memory, alignment, file_size_, throttler_)
         , file_name(file_name_)
     {
-        file = OpenedFileCache::instance().get(file_name, flags);
+        file = opened_file ? std::move(opened_file) : OpenedFileCache::instance().get(file_name, flags);
         fd = file->getFD();
         enableOSPageCacheReadsDetection(flags);
     }

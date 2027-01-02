@@ -11,6 +11,7 @@
 #include <IO/ReadBufferFromEncryptedFile.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromFileDecorator.h>
+#include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReaderExecutor.h>
 #include <IO/DiskCacheProvider.h>
@@ -72,12 +73,17 @@ void ReadPipeline::setSource(ObjectStoragePtr object_storage, StoredObjects obje
         .read_settings = read_settings};
 }
 
-void ReadPipeline::setLocalFileSource(String path, StoredObjects objects, const ReadSettings & read_settings, std::optional<size_t> read_hint)
+void ReadPipeline::setLocalFileSource(
+    String path,
+    StoredObjects objects,
+    const ReadSettings & read_settings,
+    std::optional<size_t> read_hint,
+    std::optional<PlatformFileVersion> version)
 {
     chassert(!source.has_value(), "ReadPipeline: source is already set");
     source = SourceStage{
         .objects = std::move(objects),
-        .source = LocalFileSource{.path = std::move(path), .read_hint = read_hint},
+        .source = LocalFileSource{.path = std::move(path), .read_hint = read_hint, .version = version},
         .read_settings = read_settings};
 }
 
@@ -246,11 +252,29 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
     std::shared_ptr<IFileBasedSourceReader> source_reader;
     /// Read-through cache chain (front = fastest); populated below, once the source is chosen.
     CacheChain cache_chain;
+    StoredObjects objects = source->objects;
+    bool use_memory_cache = memory_cache && memory_cache->page_cache_settings.cache;
     if (const auto * local_src = std::get_if<LocalFileSource>(&source->source))
     {
+        /// The executor needs the size of the file and positional reads, a pipe has neither.
+        if (!local_src->version)
+        {
+            LOG_DEBUG(log, "use_reader_executor: falling back to the legacy read path (not a regular file)");
+            return nullptr;
+        }
+
         LOG_DEBUG(log, "build: using ReaderExecutor for local file, {} objects, path={}",
-            source->objects.size(), local_src->path);
-        source_reader = std::make_shared<LocalSourceReader>(settings);
+            objects.size(), local_src->path);
+        auto local_reader = std::make_shared<LocalSourceReader>(settings);
+
+        /// Another file can replace the one that `prepareRead` saw at the path. All requests of the executor read the
+        /// file opened here, so its size ends the read, and the memory cache has its data only for the same version.
+        chassert(objects.size() == 1);
+        const PlatformFileVersion & version = local_reader->openFile(objects.front(), local_src->version);
+        objects.front().bytes_size = version.is_regular_file ? version.size : StoredObject::UnknownSize;
+        use_memory_cache = use_memory_cache && local_src->version == version;
+
+        source_reader = std::move(local_reader);
     }
     else if (const auto * obj_src = std::get_if<ObjectStorageSource>(&source->source))
     {
@@ -268,7 +292,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         /// `bytes_size` 0 — indistinguishable from a genuinely empty object — and
         /// the executor cannot stream to EOF yet, so fall back rather than read it
         /// as empty.
-        for (const auto & object : source->objects)
+        for (const auto & object : objects)
         {
             if (object.bytes_size == 0 || object.bytes_size == StoredObject::UnknownSize)
             {
@@ -279,7 +303,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         }
 
         LOG_DEBUG(log, "build: using ReaderExecutor for object storage, {} objects, gather={}",
-            source->objects.size(), gather);
+            objects.size(), gather);
         source_reader = std::make_shared<ObjectStorageSourceReader>(obj_src->storage, settings);
     }
 
@@ -297,7 +321,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
     /// back above; this guard also covers any future unknown-size source.
     bool any_unknown_size = false;
     size_t total_file_size = 0;
-    for (const auto & object : source->objects)
+    for (const auto & object : objects)
     {
         if (object.bytes_size == StoredObject::UnknownSize)
         {
@@ -307,12 +331,12 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         total_file_size += object.bytes_size;
     }
 
-    if (memory_cache && memory_cache->page_cache_settings.cache && !any_unknown_size)
+    if (use_memory_cache && !any_unknown_size)
     {
         const auto & page_cache_settings = memory_cache->page_cache_settings;
         PageCacheFile cache_file;
         cache_file.path = memory_cache->custom_cache_path.value_or(
-            memory_cache->cache_path_prefix + source->objects.front().remote_path);
+            memory_cache->cache_path_prefix + objects.front().remote_path);
         cache_file.file_version = memory_cache->custom_file_version.value_or("");
         cache_chain.push_back(std::make_shared<PageCacheProvider>(
             page_cache_settings.cache,
@@ -334,7 +358,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
     }
 
     auto executor = std::make_unique<ReaderExecutor>(
-        source_reader, source->objects, ReaderExecutor::Options{
+        source_reader, objects, ReaderExecutor::Options{
             .window_size = settings.reader_executor.window_size,
             .min_bytes_for_seek = settings.reader_executor.min_bytes_for_seek,
             .block_size = settings.reader_executor.block_size,
@@ -724,11 +748,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
             if (object.bytes_size != StoredObject::UnknownSize && object.bytes_size != 0)
                 file_size = object.bytes_size;
 
-            /// The known size is forwarded only for the reader's EOF guard (the O_DIRECT read
-            /// past EOF issue). Reader selection (mmap / Direct I/O) must keep the previous
-            /// behavior: it is driven by the caller's read_hint, and a missing hint must not
-            /// turn file_size into the estimate - otherwise no-hint reads would start using
-            /// different readers and caches, which is a separate behavior change.
+            /// `file_size` is a hint: the file can be replaced before it is opened. Only the caller's
+            /// read_hint selects the reader (mmap / Direct I/O), `file_size` must not stand in for it.
             const auto selection_hint = s.read_hint.value_or(0);
             return createReadBufferFromFileBase(
                 s.path, settings, selection_hint, file_size);
@@ -772,6 +793,15 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapMemoryCache(std::uniqu
     /// -- Stage 4: Memory cache --
     if (!usesMemoryCache())
         return impl;
+
+    /// The key has the version of the file that `prepareRead` saw, and another file could replace it before the open.
+    if (const auto * local_src = std::get_if<LocalFileSource>(&source->source))
+    {
+        const auto * file = dynamic_cast<const ReadBufferFromFileDescriptor *>(impl.get());
+        PlatformFileVersion version;
+        if (!file || 0 != platformFileVersionOfDescriptor(file->getFD(), version) || local_src->version != version)
+            return impl;
+    }
 
     PageCacheFile cache_file;
     if (memory_cache->custom_cache_path)

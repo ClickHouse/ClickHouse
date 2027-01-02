@@ -8,13 +8,15 @@
 namespace DB
 {
 
+class OpenedFile;
+
 class MMapReadBufferFromFileWithCache : public ReadBufferFromFileBase
 {
 public:
-    MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const std::string & file_name, size_t offset, size_t length);
+    MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const std::string & file_name);
 
-    /// Map till end of file.
-    MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const std::string & file_name, size_t offset);
+    /// Maps the opened file, also when another file is at its path now.
+    MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const OpenedFile & file);
 
     off_t getPosition() override;
     std::string getFileName() const override;
@@ -32,6 +34,7 @@ private:
     MMappedFileCache::MappedPtr mapped;
 
     void init();
+    void map(MMappedFileCache & cache, const OpenedFile & file);
 };
 
 }

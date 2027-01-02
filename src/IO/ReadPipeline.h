@@ -4,6 +4,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
+#include <IO/PlatformFileIO.h>
 #include <IO/ReadSettings.h>
 #include <Common/Logger.h>
 #include <Common/SecretString.h>
@@ -73,6 +74,7 @@ public:
     {
         String path;
         std::optional<size_t> read_hint;
+        std::optional<PlatformFileVersion> version;
     };
 
     /// Backup storage source.
@@ -111,7 +113,13 @@ public:
     void setSource(ObjectStoragePtr storage, StoredObjects objects, const ReadSettings & read_settings, std::optional<size_t> read_hint = {});
 
     /// Set source from a local file path.
-    void setLocalFileSource(String path, StoredObjects objects, const ReadSettings & read_settings, std::optional<size_t> read_hint = {});
+    /// @param version  The version of the file that the key of the memory cache is made of. Not set if it is not a regular file.
+    void setLocalFileSource(
+        String path,
+        StoredObjects objects,
+        const ReadSettings & read_settings,
+        std::optional<size_t> read_hint = {},
+        std::optional<PlatformFileVersion> version = {});
 
     /// Set source from a backup.
     void setBackupSource(std::shared_ptr<IBackup> backup, String path, StoredObjects objects, const ReadSettings & read_settings);
