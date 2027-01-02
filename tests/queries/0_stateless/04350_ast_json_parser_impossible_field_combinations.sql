@@ -14,6 +14,10 @@ SELECT formatQueryFromJSON(parseQueryToJSON('KILL QUERY WHERE 1 SYNC'));
 SELECT formatQueryFromJSON(parseQueryToJSON('KILL QUERY WHERE 1 ASYNC'));
 SELECT formatQueryFromJSON(parseQueryToJSON('KILL MUTATION WHERE 1 TEST'));
 SELECT formatQueryFromJSON(parseQueryToJSON('KILL PART_MOVE_TO_SHARD WHERE 1 TEST'));
+SELECT formatQueryFromJSON(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM TABLE db.t'));
+SELECT formatQueryFromJSON(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM DATABASE db'));
+SELECT formatQueryFromJSON(parseQueryToJSON('SYSTEM DROP DATABASE REPLICA \'r\' FROM DATABASE db'));
+SELECT formatQueryFromJSON(parseQueryToJSON('SYSTEM DROP DATABASE REPLICA \'r\' FROM ZKPATH \'/clickhouse/db\''));
 SELECT formatQueryFromJSON(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM ZKPATH \'/clickhouse/tables/foo\''));
 SELECT formatQueryFromJSON(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM ZKPATH \'aux:/clickhouse/foo\''));
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t MODIFY TTL d GROUP BY x SET y = max(y)'));
@@ -53,6 +57,11 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('CHECK TABLE t PART \'all_1_
 -- `InterpreterKillQueryQuery` executes the unsupported sync variant.
 -- ---------------------------------------------------------------------------
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('KILL PART_MOVE_TO_SHARD WHERE 1 SYNC'), '"sync":true', '"sync":true,"test":true')); -- { serverError BAD_ARGUMENTS }
+
+-- A ZooKeeper path is mutually exclusive with a database or table target.
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM ZKPATH \'/foo\''), '"replica":', '"database":{"type":"Identifier","name":"db"},"replica":')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SYSTEM DROP DATABASE REPLICA \'r\' FROM ZKPATH \'aux:/foo\''), '"replica":', '"database":{"type":"Identifier","name":"db"},"replica":')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM ZKPATH \'/foo\''), '"replica":', '"table":{"type":"Identifier","name":"t"},"replica":')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------
 -- SYSTEM DROP REPLICA ... FROM ZKPATH: `zk_name` and `replica_zk_path` are derived from
