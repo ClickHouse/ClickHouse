@@ -1,0 +1,6 @@
+fixture	2	1500	['Wide']	['Full']
+fixture	live_rows	1000
+postponed	1	no_failure	1
+pending	0	failed	0
+indices_left	0
+live_rows	1000	500
