@@ -1,6 +1,7 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 
 cluster = ClickHouseCluster(__file__)
@@ -14,6 +15,11 @@ expanded_ast_node = cluster.add_instance(
     "expanded_ast_node",
     main_configs=["configs/expanded_ast_profile.xml"],
     user_configs=["configs/expanded_ast_users.xml"],
+)
+short_circuit_node = cluster.add_instance(
+    "short_circuit_node",
+    main_configs=["configs/short_circuit_profile.xml"],
+    user_configs=["configs/short_circuit_users.xml"],
 )
 
 
@@ -356,3 +362,80 @@ def test_rollup_subquery_is_not_coalesced():
         )
         assert replicated_node.query(f"SELECT n FROM {table} ORDER BY n") == ""
         assert int(replicated_node.count_in_log("Coalesced row-mask updates for part")) == coalesced_count
+
+
+def test_typed_set_union_respects_background_set_limit():
+    node.query("DROP TABLE IF EXISTS t_typed_union_limit")
+    node.query(
+        "CREATE TABLE t_typed_union_limit (n UInt64) ENGINE = MergeTree ORDER BY n "
+        "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+        "min_bytes_for_full_part_storage = 0, enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1"
+    )
+    node.query("INSERT INTO t_typed_union_limit VALUES (1), (2), (3), (4), (5)")
+    node.query(
+        "ALTER TABLE t_typed_union_limit "
+        "UPDATE _row_exists = 0 WHERE n IN (1), "
+        "UPDATE _row_exists = 0 WHERE n IN (2) "
+        "SETTINGS mutations_sync = 2"
+    )
+    node.query(
+        "ALTER TABLE t_typed_union_limit "
+        "UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(3)), "
+        "UPDATE _row_exists = 0 WHERE n IN (SELECT toUInt64(4)) "
+        "SETTINGS mutations_sync = 2"
+    )
+    assert node.query("SELECT n FROM t_typed_union_limit ORDER BY n") == "5\n"
+    # Wait for both ALTERs on this incarnation of the table before checking zero counters.
+    assert_eq_with_retry(
+        node,
+        """
+        SYSTEM FLUSH LOGS part_log;
+        SELECT count() >= 2,
+               sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches'])
+        FROM system.part_log
+        WHERE table_uuid = (SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't_typed_union_limit')
+          AND event_type = 'MutatePart' AND error = 0
+        """,
+        "1\t0\n",
+    )
+
+
+def test_typed_set_union_preserves_short_circuit_throwing_guards():
+    for enabled in (0, 1):
+        table = f"t_short_circuit_guard_{enabled}"
+        short_circuit_node.query(f"DROP TABLE IF EXISTS {table}")
+        short_circuit_node.query(
+            f"CREATE TABLE {table} (k UInt64, z UInt8, a Decimal64(0)) "
+            "ENGINE = MergeTree ORDER BY k "
+            "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, "
+            "min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, "
+            f"enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = {enabled}"
+        )
+        short_circuit_node.query(
+            f"INSERT INTO {table} VALUES (1, 1, 1), (2, 1, 1), (3, 1, 1), (4, 1, 1)"
+        )
+        short_circuit_node.query(
+            f"ALTER TABLE {table} "
+            "UPDATE _row_exists = 0 WHERE z = 0 AND a = toUInt64(9223372036854775808) AND k IN (SELECT toUInt64(1)), "
+            "UPDATE _row_exists = 0 WHERE z = 0 AND a = toUInt64(9223372036854775808) AND k IN (SELECT toUInt64(2)), "
+            "UPDATE _row_exists = 0 WHERE k IN (SELECT toUInt64(99)) AND a = toUInt64(9223372036854775808), "
+            "UPDATE _row_exists = 0 WHERE k IN (SELECT toUInt64(100)) AND a = toUInt64(9223372036854775808), "
+            "UPDATE _row_exists = 0 WHERE z = 1 AND a = toDecimal64(1, 0) AND k IN (SELECT toUInt64(2)), "
+            "UPDATE _row_exists = 0 WHERE a = toDecimal64(1, 0) AND z = 1 AND k IN (SELECT toUInt64(3)) "
+            "SETTINGS mutations_sync = 2"
+        )
+        assert short_circuit_node.query(f"SELECT k, z, a FROM {table} ORDER BY k") == "1\t1\t1\n4\t1\t1\n"
+        assert short_circuit_node.query(
+            "SELECT countIf(NOT is_done), countIf(latest_fail_reason != '') "
+            f"FROM system.mutations WHERE database = currentDatabase() AND table = '{table}'"
+        ) == "0\t0\n"
+
+    short_circuit_node.query("SYSTEM FLUSH LOGS part_log")
+    assert short_circuit_node.query(
+        "SELECT "
+        "sumIf(ProfileEvents['RowMaskReadySubquerySetUnionBatches'], table = 't_short_circuit_guard_0') = 0, "
+        "sumIf(ProfileEvents['RowMaskReadySubquerySetUnionBatches'], table = 't_short_circuit_guard_1') >= 1 "
+        "FROM system.part_log "
+        "WHERE database = currentDatabase() AND table IN ('t_short_circuit_guard_0', 't_short_circuit_guard_1') "
+        "AND event_type = 'MutatePart' AND error = 0"
+    ) == "1\t1\n"
