@@ -363,11 +363,14 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
             if (!format_settings.csv.use_best_effort_in_schema_inference)
                 return make_intrusive<DataTypeString>();
 
-            if (field.empty())
+            if (field.empty() && format_settings.csv.empty_as_default)
                 return nullptr;
 
             if (field == format_settings.csv.null_representation)
                 return makeNullable(make_intrusive<DataTypeNothing>());
+
+            if (field.empty())
+                return make_intrusive<DataTypeString>();
 
             if (field == format_settings.bool_false_representation || field == format_settings.bool_true_representation)
                 return DataTypeFactory::instance().get("Bool");
@@ -546,12 +549,14 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
         case FormatSettings::EscapingRule::CSV:
             result += fmt::format(
                 ", use_best_effort_in_schema_inference={}, bool_true_representation={}, bool_false_representation={},"
-                " null_representation={}, delimiter={}, tuple_delimiter={}, try_infer_numbers_from_strings={}, try_infer_strings_from_quoted_tuples={},"
+                " null_representation={}, empty_as_default={}, delimiter={}, tuple_delimiter={},"
+                " try_infer_numbers_from_strings={}, try_infer_strings_from_quoted_tuples={},"
                 " input_format_try_infer_exponent_floats={}, allow_single_quotes={}, allow_double_quotes={}, allow_cr_end_of_line={}, trim_whitespaces={}",
                 settings.csv.use_best_effort_in_schema_inference,
                 settings.bool_true_representation,
                 settings.bool_false_representation,
                 settings.csv.null_representation,
+                settings.csv.empty_as_default,
                 settings.csv.delimiter,
                 settings.csv.tuple_delimiter,
                 settings.csv.try_infer_numbers_from_strings,

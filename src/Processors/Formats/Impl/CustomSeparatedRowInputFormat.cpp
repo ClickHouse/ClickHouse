@@ -162,6 +162,9 @@ CustomSeparatedFormatReader::CustomSeparatedFormatReader(
     , is_row_end_exact(isRowEndExact(format_settings_))
     , default_csv_delimiter(format_settings_.csv.delimiter)
 {
+    /// `CustomSeparated` uses the escaping rules but never substitutes defaults for empty fields.
+    format_settings.csv.empty_as_default = false;
+    format_settings.tsv.empty_as_default = false;
 }
 
 void CustomSeparatedFormatReader::skipPrefixBeforeHeader()

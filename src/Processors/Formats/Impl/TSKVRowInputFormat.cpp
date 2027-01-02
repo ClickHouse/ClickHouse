@@ -245,6 +245,8 @@ size_t TSKVRowInputFormat::countRows(size_t max_block_size)
 TSKVSchemaReader::TSKVSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
     : IRowWithNamesSchemaReader(in_, format_settings_, getDefaultDataTypeForEscapingRule(FormatSettings::EscapingRule::Escaped))
 {
+    /// `TSKV` deserializes empty values without applying `input_format_tsv_empty_as_default`.
+    format_settings.tsv.empty_as_default = false;
 }
 
 NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
