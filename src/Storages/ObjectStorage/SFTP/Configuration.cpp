@@ -522,7 +522,7 @@ void StorageSFTPConfiguration::check(ContextPtr context)
 }
 
 ObjectStoragePtr StorageSFTPConfiguration::createObjectStorage(
-    ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback /* refresh_credentials_callback */)
+    ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr /* credentials_provider */)
 {
     assertInitialized();
     const auto & settings = context->getSettingsRef();

@@ -7,6 +7,7 @@
 
 #include <Access/ContextAccess.h>
 #include <Common/Logger.h>
+#include <Common/logger_useful.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -78,6 +79,7 @@ bool DatabaseS3::checkUrl(const std::string & url, ContextPtr context_, bool thr
     try
     {
         S3::URI uri(url);
+        uri.checkNoUserInfo();
         uri.checkRemoteHostFilter(context_->getGlobalContext()->getRemoteHostFilter());
     }
     catch (...)
@@ -338,6 +340,20 @@ void registerDatabaseS3(DatabaseFactory & factory)
         {
             ASTs & engine_args = engine->arguments->children;
             config = DatabaseS3::parseArguments(engine_args, args.context, args.database_name);
+        }
+
+        /// A definition stored by an older version may have user information in the URL prefix, and must keep its tables. It is
+        /// removed here, so table lookups and the `s3` table function get the URL without it. New SQL may not have it.
+        if (S3::URI::removeUserInfo(config.url_prefix))
+        {
+            if (!args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+
+            LOG_WARNING(
+                getLogger("DatabaseS3"),
+                "The URL of database {} has user information. User information is not supported in an S3 URL, so it is ignored. "
+                "Remove it from the database definition or from its named collection.",
+                backQuoteIfNeed(args.database_name));
         }
 
         return std::make_shared<DatabaseS3>(args.database_name, config, args.context);

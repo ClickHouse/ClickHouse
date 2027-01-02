@@ -21,9 +21,6 @@ public:
         std::optional<String> metric_family;
     };
 
-    /// Reads the arguments of the table function.
-    static Configuration getConfiguration(ASTs & args, const ContextPtr & context);
-
     /// The columns the table function returns: `metric_family`, `type`, `unit` and `help` of type `String`.
     static ColumnsDescription getColumnsDescription();
 

@@ -47,6 +47,27 @@ namespace Setting
     extern const SettingsFileLikeEngineDefaultPartitionStrategy file_like_engine_default_partition_strategy;
 }
 
+namespace
+{
+
+/// `body(...)` is supported only by the `url` table function (it forms the HTTP request body). Object
+/// storages have no request-body semantics. The positional argument parsers reject it, but the
+/// named-collection path silently ignores non-`equals` function arguments (with the default
+/// `allow_named_collection_override_by_default = 1`), so reject it explicitly before that branch.
+void rejectBodyArgument(const ASTs & args)
+{
+    for (const auto & arg : args)
+    {
+        const auto * function = arg->as<ASTFunction>();
+        if (function && function->name == "body")
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The 'body' argument is supported only by the 'url' table function.");
+    }
+}
+
+}
+
 std::optional<String> StorageObjectStorageConfiguration::tryGetDiskConfigurationPrefix(
     const Poco::Util::AbstractConfiguration & config, const String & disk_name)
 {
@@ -219,6 +240,9 @@ void StorageObjectStorageConfiguration::initialize(
                  used_named_collection_name,
                  configuration_to_initialize.is_replayed_definition))
     {
+        /// `fromNamedCollection` does not see the raw arguments, so an unsupported `body(...)` would be
+        /// silently dropped here. Reject it before taking the named-collection branch.
+        rejectBodyArgument(engine_args);
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
         configuration_to_initialize.named_collection_name = *getNamedCollectionName(engine_args);
         configuration_to_initialize.named_collection = std::move(named_collection);
@@ -239,6 +263,21 @@ void StorageObjectStorageConfiguration::initialize(
     }
     else
         configuration_to_initialize.fromAST(engine_args, local_context, with_table_structure);
+
+    /// A definition stored by an older version may have user information in its S3 URL, and must still load. A named collection
+    /// gives its URL at each load, so this also applies to a URL that `ALTER NAMED COLLECTION` set later.
+    /// The messages have no URL, because the user information is a secret.
+    if (configuration_to_initialize.isURLUserInfoIgnored())
+    {
+        if (!configuration_to_initialize.is_replayed_definition && !configuration_to_initialize.arguments_from_stored_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+
+        LOG_WARNING(
+            getLogger("StorageObjectStorageConfiguration"),
+            "The S3 URL of {} has user information. User information is not supported in an S3 URL, so it is ignored. "
+            "Remove it from the table definition or from its named collection.",
+            table_id ? "table " + table_id->getNameForLogs() : String("a stored table definition"));
+    }
 
     if (configuration_to_initialize.isNamespaceWithGlobs())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
