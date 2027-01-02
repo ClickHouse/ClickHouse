@@ -159,8 +159,10 @@ SELECT 'frozen',
         SETTINGS max_threads = 1, max_block_size = 1000, group_by_top_k_optimization_observation_rows = 20000))
     = (SELECT groupArray((w, c)) FROM (SELECT CAST(w AS String) AS w, count() AS c FROM t_top_k_lc_count GROUP BY w ORDER BY w LIMIT 2900 SETTINGS max_rows_to_group_by = 1000000000));
 
+-- A spill to disk starts a new heap, and with a small spill limit, which CI randomizes, no heap sees the 20000 rows.
 SELECT w, count() AS c FROM t_top_k_lc_count GROUP BY w ORDER BY w LIMIT 2900
-SETTINGS max_threads = 1, max_block_size = 1000, group_by_top_k_optimization_observation_rows = 20000, log_queries = 1, log_comment = '05900_frozen'
+SETTINGS max_threads = 1, max_block_size = 1000, group_by_top_k_optimization_observation_rows = 20000,
+    max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, log_queries = 1, log_comment = '05900_frozen'
 FORMAT Null;
 
 -- A key packed with another one, and a single 16-byte key, take the packed method, which keeps the count state.
