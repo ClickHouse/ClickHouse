@@ -15,6 +15,7 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <Poco/String.h>
 
 
@@ -22,6 +23,43 @@ namespace DB
 {
 
 using TableLoadingDependenciesVisitor = DDLLoadingDependencyVisitor::Visitor;
+
+namespace
+{
+
+/// `Remote('addresses', f(...), ...)` or `Remote(collection, database = f(...), ...)`, as `parseRemoteFunctionArguments` reads them
+bool isTargetTableFunctionOfRemoteEngine(const ASTs & args, size_t arg_idx)
+{
+    if (arg_idx == 0)
+        return false;
+
+    const auto * function = args[arg_idx]->as<ASTFunction>();
+
+    /// Only the form with a named collection has `key = value` as the second argument.
+    /// In the other one `database = f(x)` can be the sharding key.
+    if (const auto * second_arg = args[1]->as<ASTFunction>(); second_arg && second_arg->name == "equals")
+    {
+        if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
+            return false;
+
+        const auto & key_ast = function->arguments->children[0];
+        String key;
+        if (const auto * literal = key_ast->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            key = literal->value.safeGet<String>();
+        else
+            tryGetIdentifierNameInto(key_ast, key);
+        if (key != "database" && key != "db")
+            return false;
+
+        function = function->arguments->children[1]->as<ASTFunction>();
+    }
+    else if (arg_idx != 1)
+        return false;
+
+    return function && TableFunctionFactory::instance().isTableFunctionName(function->name);
+}
+
+}
 
 TableNamesSet getLoadingDependenciesFromCreateQuery(ContextPtr global_context, const QualifiedTableName & table, const ASTPtr & ast, bool can_throw)
 {
@@ -150,6 +188,18 @@ void DDLLoadingDependencyVisitor::visit(const ASTStorage & storage, Data & data)
         extractTableNameFromArgument(*storage.engine, data, 3);
     else if (storage.engine->name == "Dictionary")
         extractTableNameFromArgument(*storage.engine, data, 0);
+    else if (storage.engine->name == "Remote" || storage.engine->name == "RemoteSecure")
+    {
+        /// The sharding key, built when the table is loaded, has no fixed position among the arguments.
+        /// The target is not executed then, and its functions can name objects of the remote server.
+        if (storage.engine->arguments)
+        {
+            const auto & args = storage.engine->arguments->children;
+            for (size_t i = 0; i < args.size(); ++i)
+                if (!isTargetTableFunctionOfRemoteEngine(args, i))
+                    TableLoadingDependenciesVisitor{data}.visit(args[i]);
+        }
+    }
 #if USE_LIBPQXX
     else if (storage.engine->name == "MaterializedPostgreSQL")
     {

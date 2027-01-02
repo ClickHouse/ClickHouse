@@ -798,7 +798,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                                      create.as_table_function->ptr(),
                                      table_function_context,
                                      /*is_replayed_definition=*/ false,
-                                     LoadingStrictnessLevel::RESTORE))
+                                     LoadingStrictnessLevel::RESTORE,
+                                     /*is_restore_with_known_structure=*/ create.columns_list && create.columns_list->columns
+                                         && !create.columns_list->columns->children.empty()))
                             required_access.push_back(std::move(*access));
                     }
 
@@ -1513,11 +1515,35 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
 
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).
+        const IAST * table_function_from_backup = create_table_query->as_table_function;
         database->createTableRestoredFromBackup(
             create_table_query,
             create_query_context,
             restore_coordination,
             std::chrono::duration_cast<std::chrono::milliseconds>(create_table_timeout).count());
+
+        /// `InterpreterCreateQuery` has replaced the table function in `create_table_query` with the one it stored. A replica
+        /// of a `Replicated` database that has not created the table itself leaves it as it was in the backup.
+        if (create_table_query->as_table_function)
+        {
+            ASTPtr created_table_function;
+            if (create_table_query->as_table_function != table_function_from_backup)
+            {
+                created_table_function = create_table_query->as_table_function->clone();
+            }
+            else
+            {
+                /// Hosts get the same UUID from `generateUUIDForTable` only for the same definition in the backup, so a table
+                /// with this UUID was created from this definition by another host.
+                auto created_table_query = database->getCreateTableQuery(table_name.table, create_query_context);
+                const auto & created = created_table_query->as<const ASTCreateQuery &>();
+                if (created.uuid == create_table_query->uuid && created.as_table_function)
+                    created_table_function = created.as_table_function->clone();
+            }
+
+            std::lock_guard lock{mutex};
+            table_infos.at(table_name).created_table_function = created_table_function;
+        }
     }
     catch (Exception & e)
     {
@@ -1552,6 +1578,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
         ASTPtr table_def_from_backup;
+        ASTPtr created_table_function;
         bool is_predefined_table = false;
         bool has_data = false;
         String data_path_in_backup;
@@ -1564,6 +1591,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             table_info.storage = storage;
             table_info.table_lock = table_lock;
             table_def_from_backup = table_info.create_table_query;
+            created_table_function = table_info.created_table_function;
             is_predefined_table = table_info.is_predefined_table;
             has_data = table_info.has_data;
             data_path_in_backup = table_info.data_path_in_backup;
@@ -1573,7 +1601,8 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             !context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
-            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName()))
+            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName())
+                && !compareWithEvaluatedArgumentsOfTableFunction(*existing_table_def, *table_def_from_backup, created_table_function))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
@@ -1597,6 +1626,39 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         e.addMessage("While checking {}", tableNameWithTypeToString(table_name.database, table_name.table, false));
         throw;
     }
+}
+
+bool RestorerFromBackup::compareWithEvaluatedArgumentsOfTableFunction(
+    const IAST & existing_table_def, const IAST & table_def_from_backup, const ASTPtr & created_table_function) const
+{
+    /// `CREATE TABLE ... AS f(...)` stores the values of the arguments of the table function instead of their expressions
+    /// (see `ITableFunction::evaluateArgumentsOfTableDefinition`), and so does the table that this `RESTORE` has created.
+    /// A backup made before that still has the expressions.
+    const auto * create_from_backup = table_def_from_backup.as<ASTCreateQuery>();
+    if (!create_from_backup || !create_from_backup->as_table_function)
+        return false;
+
+    /// E.g. `restore_replace_external_table_functions_to_null` replaced the function with `Null`. The arguments may have no value here.
+    const auto * existing_create = existing_table_def.as<ASTCreateQuery>();
+    if (!existing_create || !existing_create->as_table_function)
+        return false;
+
+    auto evaluated = boost::static_pointer_cast<ASTCreateQuery>(create_from_backup->clone());
+    if (created_table_function)
+    {
+        /// The values that the table was created with: an expression can give a new value at each evaluation (`randConstant`).
+        evaluated->set(evaluated->as_table_function, created_table_function->clone());
+    }
+    else
+    {
+        /// This `RESTORE` has not created the table from this definition, so the expressions are evaluated as the creation
+        /// would do it, with the context of this `RESTORE`.
+        auto table_function = TableFunctionFactory::instance().tryGet(create_from_backup->as_table_function->as<ASTFunction &>().name, context);
+        if (!table_function)
+            return false;
+        table_function->evaluateArgumentsOfTableDefinition(evaluated->as_table_function->as<ASTFunction &>(), context);
+    }
+    return BackupUtils::compareRestoredTableDef(existing_table_def, *evaluated, context->getGlobalContext(), context->getUserName());
 }
 
 bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const

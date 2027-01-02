@@ -596,7 +596,10 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         else
         {
             if (with_structure)
+            {
                 structure = fourth_arg;
+                structure_argument_position = 3;
+            }
             else
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
@@ -639,6 +642,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
                 if (with_structure)
                 {
                     structure = sixth_arg;
+                    structure_argument_position = 5;
                 }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown partition strategy {}", sixth_arg);
@@ -656,7 +660,10 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             else
             {
                 if (with_structure)
+                {
                     structure = sixth_arg;
+                    structure_argument_position = 5;
+                }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown format {}", sixth_arg);
             }
@@ -688,6 +695,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
                 if (with_structure)
                 {
                     structure = seventh_arg.value();
+                    structure_argument_position = 6;
                 }
                 else
                 {
@@ -721,14 +729,9 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
     {
         auto fourth_arg = checkAndGetLiteralArgument<String>(engine_args[3], "format/account_name");
 
-        if (is_format_arg(fourth_arg))
+        /// A connection string has 8 arguments only with a `structure`.
+        if (with_structure && is_format_arg(fourth_arg))
         {
-            if (!with_structure)
-            {
-                /// If the fourth argument is a format, then it means a connection string is being used.
-                /// When using a connection string, the function only accepts 8 arguments in case `with_structure=true`
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid sequence / combination of arguments");
-            }
             format = fourth_arg;
             compression_method = checkAndGetLiteralArgument<String>(engine_args[4], "compression");
             compression_method_user_provided = true;
@@ -745,6 +748,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             partition_columns_in_data_file = checkAndGetLiteralArgument<bool>(engine_args[6], "partition_columns_in_data_file");
             partition_columns_in_data_file_was_set = true;
             structure = checkAndGetLiteralArgument<String>(engine_args[7], "structure");
+            structure_argument_position = 7;
         }
         else
         {
@@ -769,6 +773,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
                 if (with_structure)
                 {
                     structure = eighth_arg;
+                    structure_argument_position = 7;
                 }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown partition strategy {}", eighth_arg);
@@ -802,6 +807,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             if (with_structure)
             {
                 structure = nineth_arg.value();
+                structure_argument_position = 8;
             }
             else
             {
@@ -838,6 +844,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         partition_columns_in_data_file = checkAndGetLiteralArgument<bool>(engine_args[8], "partition_columns_in_data_file");
         partition_columns_in_data_file_was_set = true;
         structure = checkAndGetLiteralArgument<String>(engine_args[9], "structure");
+        structure_argument_position = 9;
     }
 
     if (auto it = key_value_args.find("partition_strategy"); it != key_value_args.end())

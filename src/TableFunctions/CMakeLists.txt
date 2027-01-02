@@ -6,15 +6,18 @@ if (TARGET ch_contrib::hivemetastore)
     add_headers_and_sources(clickhouse_table_functions Hive)
 endif ()
 
-# TableFunctionFactory::instance(), TableFunctionFactory::get(), DB::ITableFunction::execute(), TableFunctionView::getSelectQuery()
+# TableFunctionFactory::instance(), TableFunctionFactory::get(), DB::ITableFunction::execute(), TableFunctionView::getSelectQuery(),
+# TableFunctionRemote::evaluateArgumentsOfRemoteEngine(), TableFunctionRemote::checkAccessToTargetFunction()
 # Used by different storages and analyzer
 extract_into_parent_list(clickhouse_table_functions_sources dbms_sources
     ITableFunction.cpp
+    TableFunctionRemote.cpp
     TableFunctionView.cpp
     TableFunctionFactory.cpp
 )
 extract_into_parent_list(clickhouse_table_functions_headers dbms_headers
     ITableFunction.h
+    TableFunctionRemote.h
     TableFunctionView.h
     TableFunctionFactory.h
 )
