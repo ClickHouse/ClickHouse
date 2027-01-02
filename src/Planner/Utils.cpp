@@ -63,6 +63,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <deque>
@@ -73,7 +74,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsString additional_result_filter;
+    extern const SettingsMap additional_table_filters;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
@@ -1090,6 +1093,42 @@ ASTPtr parseAdditionalResultFilter(const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
     return additional_result_filter_ast;
+}
+
+std::optional<String> getAdditionalTableFilter(const IStorage & storage, const String & table_expression_alias, const ContextPtr & context)
+{
+    /// A synthetic data source is not a table of the catalog, and it may borrow the name of one,
+    /// so the filters keyed by that name must not be applied to it.
+    if (storage.isSyntheticDataSource())
+        return std::nullopt;
+
+    auto const & additional_filters = context->getSettingsRef()[Setting::additional_table_filters].value;
+    if (additional_filters.empty())
+        return std::nullopt;
+
+    auto const & storage_id = storage.getStorageID();
+
+    /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
+    /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
+    const bool ignore_case = context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+    auto names_equal = [ignore_case](std::string_view a, std::string_view b)
+    {
+        return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
+    };
+
+    for (const auto & additional_filter : additional_filters)
+    {
+        const auto & tuple = additional_filter.safeGet<Tuple>();
+        auto const & table = tuple.at(0).safeGet<String>();
+        auto const & filter = tuple.at(1).safeGet<String>();
+
+        if (names_equal(table, table_expression_alias) ||
+            (names_equal(table, storage_id.getTableName()) && names_equal(context->getCurrentDatabase(), storage_id.getDatabaseName())) ||
+            (names_equal(table, storage_id.getFullNameNotQuoted())))
+            return filter;
+    }
+
+    return std::nullopt;
 }
 
 bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name)

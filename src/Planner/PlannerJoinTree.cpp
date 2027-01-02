@@ -136,7 +136,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
@@ -1243,9 +1242,8 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     SelectQueryInfo & table_expression_query_info,
     const ContextPtr & query_context)
 {
-    /// A synthetic data source is not a table of the catalog, and it may borrow the name of one,
-    /// so the filters keyed by that name must not be applied to it.
-    if (storage->isSyntheticDataSource())
+    auto filter = getAdditionalTableFilter(*storage, table_expression_alias, query_context);
+    if (!filter)
         return;
 
     /// The inserted block that a materialized view reads is not the table of the caller's filters.
@@ -1254,42 +1252,15 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
 
     const auto & settings = query_context->getSettingsRef();
 
-    auto const & additional_filters = settings[Setting::additional_table_filters].value;
-    if (additional_filters.empty())
-        return;
-
-    auto const & storage_id = storage->getStorageID();
-
-    /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
-    /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
-    const bool ignore_case = query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
-    auto names_equal = [ignore_case](std::string_view a, std::string_view b)
-    {
-        return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
-    };
-
-    for (const auto & additional_filter : additional_filters)
-    {
-        const auto & tuple = additional_filter.safeGet<Tuple>();
-        auto const & table = tuple.at(0).safeGet<String>();
-        auto const & filter = tuple.at(1).safeGet<String>();
-
-        if (names_equal(table, table_expression_alias) ||
-            (names_equal(table, storage_id.getTableName()) && names_equal(query_context->getCurrentDatabase(), storage_id.getDatabaseName())) ||
-            (names_equal(table, storage_id.getFullNameNotQuoted())))
-        {
-            ParserExpression parser;
-            table_expression_query_info.additional_filter_ast = parseQuery(
-                parser,
-                filter.data(),
-                filter.data() + filter.size(),
-                "additional filter",
-                settings[Setting::max_query_size],
-                settings[Setting::max_parser_depth],
-                settings[Setting::max_parser_backtracks]);
-            return;
-        }
-    }
+    ParserExpression parser;
+    table_expression_query_info.additional_filter_ast = parseQuery(
+        parser,
+        filter->data(),
+        filter->data() + filter->size(),
+        "additional filter",
+        settings[Setting::max_query_size],
+        settings[Setting::max_parser_depth],
+        settings[Setting::max_parser_backtracks]);
 }
 
 /// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
