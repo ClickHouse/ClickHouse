@@ -10,5 +10,8 @@ max_parser_depth=1000	local_time_as_utc=true	allow_geoparquet_parser=true	skip_c
 -- JSON key carries the array_of_dynamic field, once per setting value
 infer_array_of_dynamic_from_array_of_different_values=false
 infer_array_of_dynamic_from_array_of_different_values=true
+-- JSON key carries the make_json_columns_nullable field, once per setting value
+schema_inference_make_json_columns_nullable=false
+schema_inference_make_json_columns_nullable=true
 -- Template key follows the row format's rule, not format_regexp_escaping_rule
 1	0
