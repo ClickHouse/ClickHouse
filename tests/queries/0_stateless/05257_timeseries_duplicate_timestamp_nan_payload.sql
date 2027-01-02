@@ -15,8 +15,8 @@ INSERT INTO ts_marker_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), reinterpretAsFloat64(0x7ff0000000000002)), (toDateTime64(95, 3), nan)]);
 INSERT INTO ts_nan_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), nan), (toDateTime64(95, 3), reinterpretAsFloat64(0x7ff0000000000002))]);
-SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_marker_first, 'm', 100);
-SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_nan_first, 'm', 100);
+SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_marker_first, 'm', time = 100);
+SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_nan_first, 'm', time = 100);
 DROP TABLE ts_marker_first;
 DROP TABLE ts_nan_first;
 
@@ -30,8 +30,8 @@ INSERT INTO ts_minus_zero_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), -0.), (toDateTime64(95, 3), 0.)]);
 INSERT INTO ts_plus_zero_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), 0.), (toDateTime64(95, 3), -0.)]);
-SELECT 1 / value FROM prometheusQuery(ts_minus_zero_first, 'm', 100);
-SELECT 1 / value FROM prometheusQuery(ts_plus_zero_first, 'm', 100);
+SELECT 1 / value FROM prometheusQuery(ts_minus_zero_first, 'm', time = 100);
+SELECT 1 / value FROM prometheusQuery(ts_plus_zero_first, 'm', time = 100);
 DROP TABLE ts_minus_zero_first;
 DROP TABLE ts_plus_zero_first;
 
