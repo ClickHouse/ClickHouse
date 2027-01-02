@@ -319,7 +319,8 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
             .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
             .explanation = PreformattedMessage::create(
                 "Cannot merge parts from {} to {}: the mutations of ALTER queries are not applied to them yet, "
-                "and the default value or the type of the column {}, which some of the parts do not have, was changed after that",
+                "and the default value or the type of the column {}, which some of the parts do not have or which the merge combines, "
+                "was changed after that",
                 future_part->parts.front()->name, future_part->parts.back()->name, unfillable_column),
         });
 

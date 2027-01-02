@@ -15,6 +15,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/AlterCommands.h>
@@ -1502,9 +1503,41 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         return name;
     };
 
-    /// The expression of the current metadata with the previous names of the columns.
-    auto rename_to_previous_names = [&](const ASTPtr & current_expression)
+    /// The names that the renaming can give to an identifier or take from it.
+    NameSet renamed_names;
+    for (const auto & [from, to] : renames_since_previous_metadata)
     {
+        renamed_names.insert(from);
+        renamed_names.insert(to);
+    }
+
+    /// Whether a lambda function in the expression has a parameter with one of these names. The renaming does not know
+    /// which identifiers are the parameters of lambda functions: a column renamed to the name of a parameter would be
+    /// captured by the parameter (`arrayMap(a -> a + b, ...)` with the column `b` that was `a` becomes `arrayMap(a -> a + a, ...)`),
+    /// and a parameter with the name of a renamed column would be renamed.
+    std::function<bool(const ASTPtr &)> has_lambda_parameter_with_renamed_name = [&](const ASTPtr & ast) -> bool
+    {
+        if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda" && function->arguments
+            && !function->arguments->children.empty())
+        {
+            if (const auto * parameters = function->arguments->children.front()->as<ASTFunction>())
+            {
+                for (const auto & parameter : parameters->arguments ? parameters->arguments->children : ASTs{})
+                    if (const auto * identifier = parameter->as<ASTIdentifier>(); identifier && renamed_names.contains(identifier->name()))
+                        return true;
+            }
+        }
+
+        return std::ranges::any_of(ast->children, has_lambda_parameter_with_renamed_name);
+    };
+
+    /// The expression of the current metadata with the previous names of the columns,
+    /// or nullptr if it cannot be renamed faithfully (see `has_lambda_parameter_with_renamed_name`).
+    auto rename_to_previous_names = [&](const ASTPtr & current_expression) -> ASTPtr
+    {
+        if (!renamed_names.empty() && has_lambda_parameter_with_renamed_name(current_expression))
+            return nullptr;
+
         ASTPtr expression = current_expression->clone();
         for (const auto & [from, to] : renames_since_previous_metadata | std::views::reverse)
         {
@@ -1553,7 +1586,8 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             return true;
 
         const ASTPtr current_expression = rename_to_previous_names(current_column.default_desc.expression);
-        return format_expression(current_expression) == format_expression(previous_column.default_desc.expression)
+        return current_expression
+            && format_expression(current_expression) == format_expression(previous_column.default_desc.expression)
             && gives_same_values(current_expression);
     };
 
@@ -1688,6 +1722,22 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         const size_t num_parts_with_column = static_cast<size_t>(
             std::ranges::count_if(source_parts, [&](const auto & part) { return part->getColumns().contains(column.name); }));
 
+        /// A summing or an aggregating merge combines the values of the column with its type as of the metadata of the merge.
+        /// If the type was changed later (for example, widened), the queries combine the values with the current type:
+        /// the sum of `UInt8` values `200` and `201` is `145`, and the sum of the same values as `UInt16` is `401`.
+        /// Then the parts are merged after the mutations are applied to them.
+        if (!merge_keeps_values && num_parts_with_column > 0 && unfillable_column && unfillable_column->empty())
+        {
+            const String current_name = get_current_name(column.name);
+            if (current_metadata->columns.hasPhysical(current_name)
+                && !current_metadata->columns.get(current_name).type->equals(*column.type))
+            {
+                LOG_DEBUG(log, "The type of the column {} was changed after the metadata of version {}, and the merge would combine "
+                    "its values with the previous type", column.name, alter_version - 1);
+                *unfillable_column = column.name;
+            }
+        }
+
         /// All values of the column are read from the parts.
         if (num_parts_with_column == source_parts.size())
             continue;
@@ -1762,7 +1812,7 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         const ASTPtr expression = rename_to_previous_names(current_default.expression);
 
         /// The same expression can give other values as well: for example, if the type of a column that it refers to was changed.
-        if (!gives_same_values(expression))
+        if (!expression || !gives_same_values(expression))
         {
             if (!try_leave_out())
                 cannot_fill();
