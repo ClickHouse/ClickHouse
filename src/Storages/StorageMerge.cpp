@@ -111,6 +111,7 @@
 #include <Common/FailPoint.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Core/NamesAndTypes.h>
 #include <Functions/FunctionFactory.h>
@@ -3366,9 +3367,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
     }
 
     /// A child read above `FetchColumns` is planned as a query of its own, which numbers its table qualifiers from 1,
-    /// while the header is named with this query's alias of the `Merge` table. A child header of the same width is
-    /// paired by position below, so it is renamed only when it returns a read column that the header does not have:
-    /// the parent of a subcolumn, which the extraction below looks up by the header's name.
+    /// while the header is named with this query's alias of the `Merge` table.
     if (processed_stage != QueryProcessingStage::FetchColumns && outer_query_info.table_expression
         && !outer_query_info.table_expression->getAlias().empty())
     {
@@ -3379,19 +3378,14 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
         /// `__tableN.` is the child's qualifier only when its tail is a column the child reads, else user text (a lambda argument).
         std::unordered_set<String> genuine_tails;
-        NameSet read_columns_with_qualifier;
         for (const auto & column_name : column_names_read)
-        {
             genuine_tails.insert(backQuoteIfNeed(column_name));
-            read_columns_with_qualifier.insert(backQuoteIfNeed(qualifier) + "." + backQuoteIfNeed(column_name));
-        }
 
         std::unordered_set<String> header_qualifiers;
         for (const auto & column : header)
             collectGeneratedTableQualifiers(column.name, genuine_tails, header_qualifiers);
 
         bool requalified = false;
-        bool needs_header_names = child_header->columns() != header.columns();
         for (auto & output : requalify_dag.getOutputs())
         {
             if (header.has(output->result_name))
@@ -3401,12 +3395,11 @@ void ReadFromMerge::convertAndFilterSourceStream(
             if (!names.insert(requalified_name).second)
                 continue;
 
-            needs_header_names |= read_columns_with_qualifier.contains(requalified_name) && !header.has(requalified_name);
             output = &requalify_dag.addAlias(*output, std::move(requalified_name));
             requalified = true;
         }
 
-        if (requalified && needs_header_names)
+        if (requalified)
         {
             auto requalify_step = std::make_unique<ExpressionStep>(child_header, std::move(requalify_dag));
             requalify_step->setStepDescription("Name the columns with the qualifier of the Merge table");
@@ -3458,6 +3451,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
         std::unordered_map<String, const ActionsDAG::Node *> converted_columns;
         ActionsDAG::NodeRawConstPtrs extracted_subcolumns;
         NameSet columns_to_drop;
+        NameSet subcolumns_next_to_parent;
 
         /// Above `FetchColumns` the header is named by column identifiers, `table_alias.column`, at `FetchColumns` by storage names.
         const TableExpressionData * outer_table_expression_data = processed_stage != QueryProcessingStage::FetchColumns
@@ -3536,16 +3530,25 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 /// The column itself is not in the result unless the query asked for it too.
                 if (!header.has(parent_name))
                     columns_to_drop.insert(parent_name);
+                else if (merge_name && !outer_alias.empty())
+                    subcolumns_next_to_parent.insert(required_column.name);
 
                 break;
             }
         }
+
+        /// Above `FetchColumns` the child may have computed a subcolumn itself, under the name of its own expression: extracting it again
+        /// makes the stream wider than the header. This is never a subcolumn whose parent the child returned in its place.
+        const size_t width_with_extracted = child_header.columns() - columns_to_drop.size() + extracted_subcolumns.size();
+        if (width_with_extracted == header.columns() + subcolumns_next_to_parent.size())
+            std::erase_if(extracted_subcolumns, [&](const auto * node) { return subcolumns_next_to_parent.contains(node->result_name); });
 
         if (!extracted_subcolumns.empty())
         {
             auto & outputs = extract_subcolumns_dag.getOutputs();
             std::erase_if(outputs, [&](const auto * output) { return columns_to_drop.contains(output->result_name); });
             outputs.insert(outputs.end(), extracted_subcolumns.begin(), extracted_subcolumns.end());
+            extract_subcolumns_dag.removeUnusedActions(/* allow_remove_inputs= */ false, /* allow_constant_folding= */ false);
 
             auto extract_subcolumns_step = std::make_unique<ExpressionStep>(child_header_ptr, std::move(extract_subcolumns_dag));
             extract_subcolumns_step->setStepDescription("Extract subcolumns of the columns converted to the Merge table types");
@@ -3580,6 +3583,28 @@ void ReadFromMerge::convertAndFilterSourceStream(
     const bool has_columns_read_only_for_child = std::ranges::any_of(current_step_columns, [&](const auto & column)
         { return !header.has(column.name) && column_names_read_set.contains(column.name); });
 
+    /// The columns that only the child has are paired with the columns that only the header has, in order. Their absolute positions
+    /// can differ: the child can return the columns it reads in another order, and the extraction above appends the subcolumns.
+    std::vector<size_t> positions_in_header(size);
+    iota(positions_in_header.data(), positions_in_header.size(), size_t{0});
+    if (header.columns() == size)
+    {
+        const auto current_step_header = child.plan.getCurrentHeader();
+        std::vector<size_t> only_in_child;
+        std::vector<size_t> only_in_header;
+        for (size_t i = 0; i < size; ++i)
+        {
+            if (!header.has(current_step_columns[i].name))
+                only_in_child.push_back(i);
+            if (!current_step_header->has(header.getByPosition(i).name))
+                only_in_header.push_back(i);
+        }
+
+        if (only_in_child.size() == only_in_header.size())
+            for (size_t i = 0; i < only_in_child.size(); ++i)
+                positions_in_header[only_in_child[i]] = only_in_header[i];
+    }
+
     for (size_t i = 0; i < size; ++i)
     {
         const auto & source_elem = current_step_columns[i];
@@ -3594,8 +3619,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
         }
         else if (!has_columns_read_only_for_child && header.columns() == current_step_columns.size())
         {
-            /// Virtual columns and columns read from Distributed tables (having different name but matched by position).
-            converted_columns.push_back(materializeIfSourceIsNotConst(header.getByPosition(i), source_elem));
+            /// Virtual columns and columns read from Distributed tables (having different name but matched by order).
+            converted_columns.push_back(materializeIfSourceIsNotConst(header.getByPosition(positions_in_header[i]), source_elem));
         }
         else
         {

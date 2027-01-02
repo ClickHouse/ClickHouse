@@ -11,14 +11,14 @@ DROP TABLE IF EXISTS t_m;
 DROP TABLE IF EXISTS t_ms;
 DROP VIEW IF EXISTS v_window;
 
-CREATE TABLE t_r (id UInt64, b UInt8, n Nullable(UInt8), `x.y` UInt8) ENGINE = MergeTree ORDER BY id;
-CREATE TABLE t_s (id UInt64, n UInt8) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE t_r (id UInt64, b UInt8, n Nullable(UInt8), `x.y` UInt8, m Nullable(UInt8)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE t_s (id UInt64, n UInt8, m UInt8) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE t_x (k UInt64) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_r VALUES (1, 5, NULL, 7);
-INSERT INTO t_s VALUES (10, 1), (11, 2);
+INSERT INTO t_r VALUES (1, 5, NULL, 7, NULL);
+INSERT INTO t_s VALUES (10, 1, 8), (11, 2, 9);
 INSERT INTO t_x VALUES (1), (10);
 CREATE TABLE t_dist_s AS t_s ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_s);
-CREATE TABLE t_m (id UInt64, b UInt8, n Nullable(UInt8)) ENGINE = Merge(currentDatabase(), '^t_(r|dist_s)$');
+CREATE TABLE t_m (id UInt64, b UInt8, n Nullable(UInt8), m Nullable(UInt8)) ENGINE = Merge(currentDatabase(), '^t_(r|dist_s)$');
 CREATE TABLE t_ms (id UInt64, n UInt8) ENGINE = Merge(currentDatabase(), '^t_dist_s$');
 CREATE VIEW v_window AS SELECT id, b, count() OVER () AS c FROM t_m;
 
@@ -45,6 +45,13 @@ SELECT * FROM (SELECT id, n.null AS x, n, count() OVER () AS c FROM t_m) ORDER B
 SELECT * FROM (SELECT id, n.null AS x, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT n.null AS x, id, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT * FROM (SELECT id, `x.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|dist_s)$')) ORDER BY id;
+SELECT * FROM (SELECT id, n.null AS x, NOT m.null AS y, sum(toUInt64(y)) OVER () AS c FROM t_m) ORDER BY id;
+SELECT * FROM (SELECT n.null AS x, id, sum(toUInt64(x)) OVER () AS c FROM t_m) ORDER BY id;
+SELECT * FROM (SELECT id, m, n.null + m.null AS x, NOT m.null AS y, sum(toUInt64(y)) OVER () AS c FROM t_m) ORDER BY id;
+
+-- The child returns its columns in another order, or computes the subcolumn itself, at top level.
+SELECT id, n.null AS x, NOT m.null AS y, sum(toUInt64(y)) OVER () AS c FROM t_m ORDER BY id;
+SELECT id, n, n.null, n.null + 1 AS x FROM t_m ORDER BY id;
 
 -- Already right before the fix.
 SELECT id, b, count() OVER () AS c FROM t_m ORDER BY id;
