@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
 
+#include <base/arithmeticOverflow.h>
 #include <Common/checkStackSize.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -67,8 +68,10 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
 
         if (is_query_range && settings_.max_points_per_series)
         {
-            UInt64 num_steps = (static_cast<UInt64>(settings_.end_time.value) - static_cast<UInt64>(settings_.start_time.value))
-                / static_cast<UInt64>(settings_.step.value);
+            /// Exact in UInt64 because `start_time <= end_time`. It wraps around if only `start_time` is negative.
+            const UInt64 duration = common::subIgnoreOverflow(
+                static_cast<UInt64>(settings_.end_time.value), static_cast<UInt64>(settings_.start_time.value));
+            const UInt64 num_steps = duration / static_cast<UInt64>(settings_.step.value);
             if (num_steps > settings_.max_points_per_series)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "exceeded maximum resolution of {} points per timeseries. "
