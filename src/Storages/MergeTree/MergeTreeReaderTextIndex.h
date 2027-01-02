@@ -100,6 +100,8 @@ private:
     [[nodiscard]] MergeTreeDataPartPtr getDataPart() const;
 
     void readGranule();
+    /// True if the granule's analyzer holds a query builder for every one of `search_queries`.
+    [[nodiscard]] bool granuleAnalyzedSearchQueries(const MergeTreeIndexGranuleText & index_granule) const;
     /// Fills `column_sources` and builds the fallback path if it is needed.
     void initializeColumnSources();
     void fillColumn(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
