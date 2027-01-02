@@ -1,5 +1,6 @@
 #include <Storages/SelectQueryDescription.h>
 
+#include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Interpreters/getTableExpressions.h>
@@ -89,6 +90,12 @@ StorageID extractDependentTableFromSelectQuery(ASTSelectQuery & query, ContextPt
 }
 
 
+void checkClauses(const ASTSelectQuery & query)
+{
+    if (query.prewhere() || query.final() || query.sampleSize())
+        throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW cannot have PREWHERE, SAMPLE or FINAL.");
+}
+
 void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
 {
     for (const auto & children : select.list_of_selects->children)
@@ -98,8 +105,7 @@ void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
         if (query == nullptr)
             throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW support query with multiple simple UNION [ALL] only");
 
-        if (query->prewhere() || query->final() || query->sampleSize())
-            throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW cannot have PREWHERE, SAMPLE or FINAL.");
+        checkClauses(*query);
 
         ASTPtr subquery = extractTableExpression(*query, 0);
         if (!subquery)
@@ -109,6 +115,26 @@ void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
         {
             checkAllowedQueries(*ast_select_with_union);
         }
+    }
+}
+
+void checkClausesOfEverySelect(const ASTPtr & select)
+{
+    if (const auto * query = select->as<ASTSelectQuery>())
+    {
+        checkClauses(*query);
+        if (auto table_expression = extractTableExpression(*query, 0))
+            checkClausesOfEverySelect(table_expression);
+    }
+    else if (const auto * union_query = select->as<ASTSelectWithUnionQuery>())
+    {
+        for (const auto & child : union_query->list_of_selects->children)
+            checkClausesOfEverySelect(child);
+    }
+    else if (const auto * intersect_or_except = select->as<ASTSelectIntersectExceptQuery>())
+    {
+        for (const auto & child : intersect_or_except->getListOfSelects())
+            checkClausesOfEverySelect(child);
     }
 }
 
@@ -135,6 +161,11 @@ SelectQueryDescription SelectQueryDescription::getSelectQueryFromASTForMatView(c
     result.inner_query = new_inner_query.clone();
 
     return result;
+}
+
+void SelectQueryDescription::checkNewDefinition() const
+{
+    checkClausesOfEverySelect(select_query);
 }
 
 }

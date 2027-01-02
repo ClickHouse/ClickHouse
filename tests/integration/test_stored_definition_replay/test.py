@@ -163,3 +163,28 @@ def test_new_replica_loads_refreshable_view_whose_target_was_replaced():
 
     for instance in (node, replica):
         instance.query(f"DROP DATABASE {database} SYNC")
+
+
+def test_union_view_refused_as_new_definition_loads_and_restores():
+    # Older versions accepted FINAL, PREWHERE and SAMPLE in a SELECT of a union that comes after a SELECT without FROM.
+    for table in ("union_mv", "union_dst", "union_src"):
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query("CREATE TABLE union_src (x UInt64) ENGINE = ReplacingMergeTree ORDER BY x")
+    node.query("CREATE TABLE union_dst (x UInt64) ENGINE = MergeTree ORDER BY x")
+    create = (
+        "CREATE MATERIALIZED VIEW union_mv TO union_dst AS SELECT x FROM "
+        "(SELECT x FROM union_src UNION ALL SELECT toUInt64(0) UNION ALL SELECT x + 100 FROM union_src AS s{})"
+    )
+    assert "QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW" in node.query_and_get_error(create.format(" FINAL"))
+    node.query(create.format(""))
+    edit_stored_table("union_mv", "s/ AS s$/ AS s FINAL/")
+    assert node.query("SELECT create_table_query LIKE '% AS s FINAL%' FROM system.tables WHERE database = 'default' AND name = 'union_mv'") == "1\n"
+    node.query("INSERT INTO union_src VALUES (1)")
+    assert node.query("SELECT x FROM union_dst ORDER BY x") == "0\n1\n101\n"
+
+    # One call, because a `Memory` backup lives in the session.
+    node.query("BACKUP TABLE union_mv TO Memory('b'); DROP TABLE union_mv SYNC; RESTORE TABLE union_mv FROM Memory('b')")
+    node.query("INSERT INTO union_src VALUES (2)")
+    assert node.query("SELECT x FROM union_dst ORDER BY x") == "0\n0\n1\n2\n101\n102\n"
+    for table in ("union_mv", "union_dst", "union_src"):
+        node.query(f"DROP TABLE {table} SYNC")

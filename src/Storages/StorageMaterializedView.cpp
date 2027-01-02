@@ -21,6 +21,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
@@ -345,6 +346,8 @@ StorageMaterializedView::StorageMaterializedView(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot select from itself", table_id_.getFullTableName());
     if (isFreshDefinition(mode) && !query.refresh_strategy && selectReadsStream(*select.select_query))
         throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "STREAM is not supported in the query of a materialized view that is filled by inserts");
+    if (!isReplayedTableDefinition(mode, query, local_context) && !query.refresh_strategy && !is_restore_from_backup)
+        select.checkNewDefinition();
     if (select.select_table_id)
     {
         auto select_table_dependent_views = DatabaseCatalog::instance().getDependentViews(select.select_table_id);
@@ -1125,6 +1128,8 @@ void StorageMaterializedView::alter(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot select from itself", table_id.getFullTableName());
         if (selectReadsStream(*new_select.select_query))
             throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "STREAM is not supported in the query of a materialized view that is filled by inserts");
+        if (!isSecondaryDDLReplay(local_context))
+            new_select.checkNewDefinition();
     }
     new_metadata.setSelectQuery(new_select);
 
