@@ -650,6 +650,13 @@ void BackupEntriesCollector::gatherTablesMetadata()
 
         const auto & database_info = database_infos.at(qualified_name.database);
 
+        /// A source that ignores the part filter could stream its entire table for a `PART` request.
+        if (!backup_settings.backup_part_name.empty()
+            && (!res_table_info.should_backup_data || !res_table_info.storage || !res_table_info.storage->isMergeTree()))
+            throw Exception(ErrorCodes::CANNOT_BACKUP_TABLE,
+                "Cannot back up part {} of {}. A MergeTree table with data backup enabled is required",
+                backup_settings.backup_part_name, qualified_name.getFullName());
+
         /// Only a single-table element can name partitions, so the engines that cannot back them up are
         /// validated against those elements alone.
         ///

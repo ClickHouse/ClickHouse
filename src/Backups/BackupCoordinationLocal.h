@@ -11,6 +11,7 @@
 #include <base/defines.h>
 #include <cstddef>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 
 
@@ -23,10 +24,14 @@ namespace DB
 class BackupCoordinationLocal : public IBackupCoordination
 {
 public:
+    /// `is_stored_` is false for a backup that is sent to its reader while it is made (`BACKUP ... TO Client`):
+    /// it is a part of a transfer of data, such as `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`, not
+    /// a backup of its own, so it neither needs the server setting `allow_concurrent_backups` nor counts for it.
     explicit BackupCoordinationLocal(
         const BackupSettings & backup_settings_,
         bool allow_concurrent_backup_,
-        BackupConcurrencyCounters & concurrency_counters_);
+        BackupConcurrencyCounters & concurrency_counters_,
+        bool is_stored_ = true);
 
     ~BackupCoordinationLocal() override;
 
@@ -90,7 +95,7 @@ public:
 
 private:
     LoggerPtr const log;
-    BackupConcurrencyCheck concurrency_check;
+    std::optional<BackupConcurrencyCheck> concurrency_check;
 
     BackupCoordinationReplicatedTables replicated_tables TSA_GUARDED_BY(replicated_tables_mutex);
     BackupCoordinationReplicatedAccess replicated_access TSA_GUARDED_BY(replicated_access_mutex);

@@ -171,6 +171,7 @@ SecretArgumentsSpec credentialFreeBackupSecretArguments(size_t arity)
 void registerBackupEnginesFileAndDisk(BackupFactory &);
 void registerBackupEngineMemory(BackupFactory &);
 void registerBackupEngineNull(BackupFactory &);
+void registerBackupEngineClient(BackupFactory &);
 void registerBackupEngineS3(BackupFactory &);
 void registerBackupEngineAzureBlobStorage(BackupFactory &);
 
@@ -181,6 +182,7 @@ void registerBackupEngines(BackupFactory & factory)
     registerBackupEnginesFileAndDisk(factory);
     registerBackupEngineMemory(factory);
     registerBackupEngineNull(factory);
+    registerBackupEngineClient(factory);
     registerBackupEngineS3(factory);
     registerBackupEngineAzureBlobStorage(factory);
 }

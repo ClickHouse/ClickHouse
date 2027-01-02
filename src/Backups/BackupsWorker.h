@@ -22,6 +22,7 @@ namespace DB
 class ASTBackupQuery;
 struct BackupSettings;
 struct RestoreSettings;
+struct RemoteTableData;
 struct BackupInfo;
 class IBackupCoordination;
 class IRestoreCoordination;
@@ -72,6 +73,15 @@ public:
     /// The function returns immediately if the operation is already finished.
     BackupStatus wait(const BackupOperationID & backup_or_restore_id, bool rethrow_exception = true);
 
+    /// Waits for a backup `TO Client`, which is sent through the connection of the query `query_context` while the thread
+    /// of the query waits here. The thread sends an empty chunk to the client now and then: the client gets nothing
+    /// else while the backup waits for a free thread or collects its files, and it must not take the silence
+    /// for a server that has stopped answering.
+    /// The record of such a backup is not kept after it has ended: it is one of the many transfers of data to another
+    /// server (`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`), and `system.backup_log` has it.
+    /// It is kept if the server is waiting for the operations or is canceling them, which it does by their IDs.
+    BackupStatus waitForBackupToClient(const BackupOperationID & backup_id, const ContextPtr & query_context);
+
     /// Waits until all running backup and restore operations finish or stop.
     void waitAll();
 
@@ -88,6 +98,18 @@ public:
 
     BackupOperationInfo getInfo(const BackupOperationID & id) const;
     std::vector<BackupOperationInfo> getAllInfos() const;
+
+    /// Restore a remote table's data into an existing table or its `detached` directory.
+    /// Run the tasks sequentially so `BackupStreamReader` can supply files in stream order.
+    /// This is part of `ATTACH` or `FETCH` and has no separate entry in `system.backups`.
+    void restoreTableDataFromOpenedBackup(
+        const BackupPtr & backup,
+        const String & database_name_in_backup,
+        const String & table_name_in_backup,
+        const String & database_name,
+        const String & table_name,
+        const RemoteTableData & remote_table_data,
+        const ContextMutablePtr & context);
 
 #if CLICKHOUSE_CLOUD
     void unlockSnapshot(ASTPtr unlock_query, ContextPtr context);
@@ -143,7 +165,7 @@ private:
         const ClusterPtr & cluster);
 
     std::shared_ptr<IBackupCoordination>
-    makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context) const;
+    makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context, bool is_stored = true) const;
     std::shared_ptr<IRestoreCoordination> makeRestoreCoordination(bool on_cluster, const RestoreSettings & restore_settings, const ContextPtr & context) const;
 
     /// Sends a BACKUP or RESTORE query to other hosts.
@@ -201,6 +223,11 @@ private:
     /// Guarded by `infos_mutex`, so that it is read in the same critical section as the `infos`
     /// insertion it gates: once set, nothing can be added to `infos` afterwards.
     bool refuse_new_operations = false;
+
+    /// Guarded by `infos_mutex`. The number of callers that have taken the list of the unfinished operations
+    /// and are going to wait for them or to cancel them by their IDs (`waitAll`, `cancelAll`).
+    /// No record is removed from `infos` meanwhile, see `waitForBackupToClient`.
+    size_t num_holders_of_unfinished_operations = 0;
 
     std::condition_variable status_changed;
     std::atomic<size_t> num_active_backups = 0;

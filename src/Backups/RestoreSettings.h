@@ -47,6 +47,14 @@ using RestoreNamedCollectionCreationMode = RestoreAccessCreationMode;
 using RestoreWorkloadsAndResourcesCreationMode = RestoreAccessCreationMode;
 using RestoreHandlerCreationMode = RestoreAccessCreationMode;
 
+/// What to restore from the stream of a remote `ATTACH` or `FETCH`. These are not SQL settings.
+struct RemoteTableData
+{
+    String time_zone;
+    String part_name;  /// Empty for a partition or the whole table.
+    bool detached = false;
+};
+
 /// Settings specified in the "SETTINGS" clause of a RESTORE query.
 struct RestoreSettings
 {
@@ -191,6 +199,9 @@ struct RestoreSettings
     /// If it's true RESTORE won't stop on broken parts while restoring, instead they will be restored as detached parts
     /// to the `detached` folder with names starting with `broken-from-backup'.
     bool restore_broken_parts_as_detached = false;
+
+    /// Validate the source definition and adapt partitions for a transfer from another server.
+    std::optional<RemoteTableData> remote_table_data;
 
     /// Internal, should not be specified by user.
     bool internal = false;

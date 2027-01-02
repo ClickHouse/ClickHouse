@@ -1,9 +1,11 @@
 #pragma once
 
+#include <Core/Range.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
 
+#include <functional>
 #include <optional>
 
 namespace DB
@@ -38,6 +40,19 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
     const MergeTreeData::DataPartsVector & src_parts,
     const MergeTreeData & src_data,
     const StorageMetadataPtr & src_metadata,
+    const StorageMetadataPtr & dst_metadata,
+    ContextPtr context,
+    String & reason);
+
+/// Returns the range of the values of a column of the partition key of the destination table in the adopted data parts,
+/// as their min-max index tells it. Returns `std::nullopt` and fills the reason if the range is not known.
+using RangeOfAdoptedPartsGetter = std::function<std::optional<Range>(const NameAndTypePair & column, String & reason)>;
+
+/// The same for data parts whose min-max index the caller reads by itself. This is how the data parts that came from
+/// another server are adopted: they are not parts of a table of this server, and they cannot be loaded as the parts
+/// of the destination table before they have got its partition.
+std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
+    const RangeOfAdoptedPartsGetter & get_range,
     const StorageMetadataPtr & dst_metadata,
     ContextPtr context,
     String & reason);

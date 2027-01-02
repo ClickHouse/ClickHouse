@@ -11,10 +11,12 @@ namespace DB
 {
 
 RestoreCoordinationLocal::RestoreCoordinationLocal(
-    bool allow_concurrent_restore_, BackupConcurrencyCounters & concurrency_counters_)
+    bool allow_concurrent_restore_, BackupConcurrencyCounters & concurrency_counters_, bool is_restore_query_)
     : log(getLogger("RestoreCoordinationLocal"))
-    , concurrency_check(/* is_restore = */ true, /* on_cluster = */ false, /* zookeeper_path = */ "", allow_concurrent_restore_, concurrency_counters_)
 {
+    if (is_restore_query_)
+        concurrency_check.emplace(
+            /* is_restore = */ true, /* on_cluster = */ false, /* zookeeper_path = */ "", allow_concurrent_restore_, concurrency_counters_);
 }
 
 RestoreCoordinationLocal::~RestoreCoordinationLocal() = default;

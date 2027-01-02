@@ -1614,6 +1614,14 @@ public:
         IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
         bool allow_different_partition_key = false) const;
 
+    /// Checks that the data parts of a table with the metadata `src_snapshot` can become data parts of this table:
+    /// the columns, the keys, the indices and the projections fit. `src_data` is the table of the parts, or nullptr
+    /// if the parts came from another server (see `restorePartsFromBackup`). The secondary indices are not checked
+    /// if `check_secondary_indices` is false: the caller drops the files of the indices that do not fit.
+    void checkStructureOfAdoptedParts(
+        const MergeTreeData * src_data, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+        bool allow_different_partition_key, bool check_secondary_indices = true) const;
+
     /// Whether the partition keys of two tables have the same definition.
     static bool hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs);
 
@@ -1630,6 +1638,18 @@ public:
     {
         return merging_params.hasSameMergeSemantics(source_data.merging_params) ? source_level : 0;
     }
+
+    /// Gives the partition `adopted_partition` of this table to a data part of a table with a different partition key:
+    /// replaces `partition.dat`, removes the min-max index of the columns which are only in the partition key of the
+    /// other table (`src_minmax_columns` are the columns of its index), and writes `checksums.txt` for that.
+    /// `part_storage` has the files of the part, and `src_checksums` are its checksums. The part is not loaded yet.
+    void replacePartitionOfAdoptedPart(
+        IDataPartStorage & part_storage,
+        const MergeTreeDataPartChecksums & src_checksums,
+        const NamesAndTypesList & src_minmax_columns,
+        const MergeTreePartition & adopted_partition,
+        const StorageMetadataPtr & metadata_snapshot,
+        const WriteSettings & write_settings) const;
 
     /// `adopted_partition` is the partition of this table for a part of a table with a different partition key
     /// (see `getPartitionOfAdoptedParts`). It replaces the partition of the source part in the clone.
@@ -2507,6 +2527,9 @@ protected:
     };
     using PartsBackupEntries = std::vector<PartBackupEntries>;
 
+    DataPartsVector getDataPartsForBackup(
+        const std::optional<ASTs> & partitions, const BackupSettings & backup_settings, const ContextPtr & local_context) const;
+
     /// Makes backup entries to backup the parts of this table.
     PartsBackupEntries backupParts(const DataPartsVector & data_parts, const String & data_path_in_backup, const BackupSettings & backup_settings, const ContextPtr & local_context);
 
@@ -2516,6 +2539,20 @@ protected:
     void restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions);
     void restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> restored_parts_holder, const MergeTreePartInfo & part_info, const String & part_path_in_backup, bool detach_if_broken) const;
     MutableDataPartPtr loadPartRestoredFromBackup(const String & part_name, const DiskPtr & disk, const String & temp_part_dir, bool detach_if_broken) const;
+
+    /// Makes a data part of another table, whose files are in `temp_part_dir` and which is not loaded yet, a part
+    /// of a partition of this table. `src_metadata` is the metadata of the other table (see `getMetadataOfAdoptedParts`),
+    /// which has a different partition key. All rows of the part have to belong to one partition of this table.
+    /// Returns the new name of the part, or `std::nullopt` if the part has no rows: there is nothing to adopt then.
+    std::optional<String> adoptPartRestoredFromBackup(
+        const StorageMetadataPtr & src_metadata, const MergeTreePartInfo & part_info, const DiskPtr & disk, const String & temp_part_dir) const;
+
+    /// A data part of another table (see `RestoreSettings::remote_table_data`) keeps the files of the secondary indices
+    /// that this table has with the same definition, and loses the files of the other indices: the indices that this
+    /// table does not have, and the indices that it defines in another way. The part has no data of such an index of
+    /// this table, as if the index was added after the part was written, until `MATERIALIZE INDEX` or a merge.
+    void dropIndicesOfAdoptedPartThatDoNotFit(
+        const StorageMetadataPtr & src_metadata, const MergeTreePartInfo & part_info, const DiskPtr & disk, const String & temp_part_dir) const;
 
     /// Attaches restored parts to the storage.
     virtual void attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info) = 0;

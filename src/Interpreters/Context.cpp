@@ -10123,6 +10123,7 @@ void Context::resetClientRequestCallbacks()
     merge_tree_read_task_callback.reset();
     merge_tree_all_ranges_callback.reset();
     block_marshalling_callback = {};
+    client_binary_data_callback = {};
 }
 
 void Context::clearTableFunctionResults()
@@ -10609,6 +10610,16 @@ BlockMarshallingCallback Context::getBlockMarshallingCallback() const
 void Context::setBlockMarshallingCallback(BlockMarshallingCallback && callback)
 {
     block_marshalling_callback = std::move(callback);
+}
+
+ClientBinaryDataCallback Context::getClientBinaryDataCallback() const
+{
+    return client_binary_data_callback;
+}
+
+void Context::setClientBinaryDataCallback(ClientBinaryDataCallback && callback)
+{
+    client_binary_data_callback = std::move(callback);
 }
 
 void Context::setParallelReplicasGroupUUID(UUID uuid)

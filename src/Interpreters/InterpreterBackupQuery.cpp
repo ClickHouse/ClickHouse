@@ -5,6 +5,7 @@
 #include <Backups/BackupSettings.h>
 #include <Backups/RestoreSettings.h>
 #include <Parsers/ASTBackupQuery.h>
+#include <Parsers/ASTFunction.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -51,7 +52,12 @@ BlockIO InterpreterBackupQuery::execute()
 
     /// Wait if it's a synchronous operation.
     if (!async)
-        status = backups_worker.wait(id);
+    {
+        /// A backup `TO Client` is sent through the connection of this query while it waits here.
+        const bool to_client = backup_query.kind == ASTBackupQuery::Kind::BACKUP && backup_query.backup_name
+            && backup_query.backup_name->name == "Client";
+        status = to_client ? backups_worker.waitForBackupToClient(id, context) : backups_worker.wait(id);
+    }
 
     BlockIO res_io;
     res_io.pipeline = QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(getResultRow(id, status))));

@@ -1,0 +1,6 @@
+<clickhouse>
+    <timezone>America/New_York</timezone>
+    <merge_tree>
+        <share_nested_offsets>0</share_nested_offsets>
+    </merge_tree>
+</clickhouse>
