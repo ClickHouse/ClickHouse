@@ -34,6 +34,7 @@
 #include <arpa/inet.h>
 #endif
 #include <array>
+#include <bit>
 #include <optional>
 
 #include <base/simd.h>
@@ -1028,6 +1029,55 @@ public:
     }
 };
 
+class FunctionIPv4RangeToCIDR final : public IFunction
+{
+public:
+    static constexpr auto name = "IPv4RangeToCIDR";
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionIPv4RangeToCIDR>(); }
+
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 2; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    String getSignatureString() const override { return "(IPv4 | UInt32, IPv4 | UInt32) -> Tuple(IPv4, UInt8)"; }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t rows) const override
+    {
+        auto networks = ColumnIPv4::create(rows);
+        auto prefixes = ColumnUInt8::create(rows);
+        auto & network = networks->getData();
+        auto & prefix = prefixes->getData();
+
+        withAddresses(*arguments[0].column, [&](const auto & left, bool left_const)
+        {
+            withAddresses(*arguments[1].column, [&](const auto & right, bool right_const)
+            {
+                for (size_t i = 0; i < rows; ++i)
+                {
+                    const UInt32 a = left[left_const ? 0 : i];
+                    const UInt32 b = right[right_const ? 0 : i];
+                    /// The first differing bit ends the common prefix. A /0 has no network bits.
+                    const auto bits = std::countl_zero(a ^ b);
+                    prefix[i] = static_cast<UInt8>(bits);
+                    network[i] = bits == 0 ? 0U : a & (~UInt32{0} << (32 - bits));
+                }
+            });
+        });
+        return ColumnTuple::create(Columns{std::move(networks), std::move(prefixes)});
+    }
+
+private:
+    static void withAddresses(const IColumn & column, auto && apply)
+    {
+        const auto * constant = checkAndGetColumn<ColumnConst>(&column);
+        const auto & data = constant ? constant->getDataColumn() : column;
+        if (const auto * ipv4 = checkAndGetColumn<ColumnIPv4>(&data))
+            apply(ipv4->getData(), constant != nullptr);
+        else
+            apply(assert_cast<const ColumnUInt32 &>(data).getData(), constant != nullptr);
+    }
+};
+
 class FunctionIsIPv4String final : public IFunction
 {
 public:
@@ -1329,6 +1379,25 @@ SELECT IPv4CIDRToRange(toIPv4('192.168.5.2'), 16);
     FunctionDocumentation documentation_ipv4cidr = {description_ipv4cidr, syntax_ipv4cidr, arguments_ipv4cidr, {}, returned_value_ipv4cidr, examples_ipv4cidr, introduced_ipv4cidr, category_ipv4cidr};
 
     factory.registerFunction<FunctionIPv4CIDRToRange>(documentation_ipv4cidr);
+
+    FunctionDocumentation documentation_ipv4_range_to_cidr{
+        .description = R"(
+Returns the smallest IPv4 subnet containing both endpoints and every address between them.
+The endpoints can be in either order. The subnet may include addresses outside the input range.
+Use [`IPv4CIDRToRange`](#IPv4CIDRToRange) to get the first and last addresses of the subnet.
+)",
+        .syntax = "IPv4RangeToCIDR(ip1, ip2)",
+        .arguments = {
+            {"ip1", "First IPv4 address.", {"IPv4", "UInt32"}},
+            {"ip2", "Second IPv4 address.", {"IPv4", "UInt32"}}},
+        .returned_value = {"The network address and prefix length in bits.", {"Tuple(IPv4, UInt8)"}},
+        .examples = {{"Cover a range with one subnet",
+                      "SELECT IPv4RangeToCIDR(toIPv4('192.168.1.10'), toIPv4('192.168.1.20'))",
+                      "('192.168.1.0',27)"}},
+        .introduced_in = {27, 1},
+        .category = FunctionDocumentation::Category::IPAddress,
+    };
+    factory.registerFunction<FunctionIPv4RangeToCIDR>(documentation_ipv4_range_to_cidr);
 
     /// isIPv4String function
     FunctionDocumentation::Description description_isipv4 = R"(
