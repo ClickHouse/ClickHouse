@@ -2,6 +2,7 @@
 #include <Formats/NativeWriter.h>
 
 #include <Formats/FormatFactory.h>
+#include <Formats/checkEnumValue.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
@@ -45,6 +46,8 @@ public:
 
         assertBlocksHaveEqualStructure(getPort().getHeader(), block, getName());
         block.checkNumberOfRows();
+        if (settings.check_conversion_from_numbers_to_enum)
+            checkEnumValues(getPort().getHeader(), block.getColumns());
 
         size_t num_rows = block.rows();
         return Chunk(block.getColumns(), num_rows);

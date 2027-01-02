@@ -1,0 +1,32 @@
+RowBinary
+a
+7
+c
+y
+RowBinary, nested
+\N
+hello
+\N
+\N
+RowBinaryWithNamesAndTypes, RowBinaryWithDefaults
+a
+Native
+a
+7
+\N
+\N
+c
+\N
+c
+a	x
+\N
+\N
+(NULL)
+\N
+Buffers
+a
+7
+INSERT
+0
+Sparse
+103
