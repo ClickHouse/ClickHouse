@@ -174,39 +174,42 @@ main()
     EXIT_STATUS=0
     case "$1" in
     start)
-        service_or_func start && enable_cron
+        service_or_func start || EXIT_STATUS=$?
+        [ $EXIT_STATUS -eq 0 ] && enable_cron
         ;;
     stop)
         disable_cron
-        service_or_func stop
+        service_or_func stop || EXIT_STATUS=$?
         ;;
     restart)
-        service_or_func restart && enable_cron
+        service_or_func restart || EXIT_STATUS=$?
+        [ $EXIT_STATUS -eq 0 ] && enable_cron
         ;;
     forcestop)
         disable_cron
-        forcestop
+        forcestop || EXIT_STATUS=$?
         ;;
     forcerestart)
-        forcerestart && enable_cron
+        forcerestart || EXIT_STATUS=$?
+        [ $EXIT_STATUS -eq 0 ] && enable_cron
         ;;
     reload)
-        service_or_func restart
+        service_or_func restart || EXIT_STATUS=$?
         ;;
     condstart)
-        service_or_func start
+        service_or_func start || EXIT_STATUS=$?
         ;;
     condstop)
-        service_or_func stop
+        service_or_func stop || EXIT_STATUS=$?
         ;;
     condrestart)
-        service_or_func restart
+        service_or_func restart || EXIT_STATUS=$?
         ;;
     condreload)
-        service_or_func restart
+        service_or_func restart || EXIT_STATUS=$?
         ;;
     initdb)
-        initdb
+        initdb || EXIT_STATUS=$?
         ;;
     enable_cron)
         enable_cron
