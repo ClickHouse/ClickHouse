@@ -15,13 +15,16 @@ from bottle import request, response, route, run
 # So MinIO enforces the policy, as AWS does.
 # The server sends every STS request to `AWS_ENDPOINT_URL_STS`, so the `AssumeRole` requests of the warehouses come here too.
 # They go on to the mock STS of `AssumeRole`, which listens on port 80 of the same host.
-# Arguments: port, role ARN, token, MinIO host:port, name and secret key of the MinIO user that plays the role.
+# But a request signed with the static key of a warehouse goes on to MinIO, which checks the signature and enforces the session policy.
+# Arguments: port, role ARN, token, MinIO host:port, name and secret key of the MinIO user that plays the role,
+# access key ID of the `static_key` warehouses.
 port = int(sys.argv[1])
 expected_role_arn = sys.argv[2]
 expected_token = sys.argv[3]
 minio_host = sys.argv[4]
 minio_user = sys.argv[5]
 minio_user_secret = sys.argv[6]
+warehouse_access_key = sys.argv[7]
 
 REGION = "us-east-1"
 NAMESPACE = "https://sts.amazonaws.com/doc/2011-06-15/"
@@ -90,14 +93,16 @@ def ping():
     return "OK"
 
 
-# Passes an `AssumeRole` request to the mock STS of `AssumeRole` and returns its answer.
+# Passes an `AssumeRole` request to the mock STS of `AssumeRole` or to MinIO, and returns the answer.
 def forward_assume_role():
-    forwarded = urllib.request.Request(
-        f"http://127.0.0.1:{ASSUME_ROLE_STS_PORT}/",
-        data=request.body.read(),
-        method="POST",
-        headers={"Content-Type": request.content_type or "application/x-www-form-urlencoded"},
-    )
+    if f"Credential={warehouse_access_key}/" in request.get_header("Authorization", ""):
+        url = f"http://{minio_host}/"
+        # The signature covers the headers, `Host` too, so they stay the same.
+        headers = dict(request.headers)
+    else:
+        url = f"http://127.0.0.1:{ASSUME_ROLE_STS_PORT}/"
+        headers = {"Content-Type": request.content_type or "application/x-www-form-urlencoded"}
+    forwarded = urllib.request.Request(url, data=request.body.read(), method="POST", headers=headers)
     try:
         with urllib.request.urlopen(forwarded, timeout=10) as forwarded_response:
             status, body = forwarded_response.status, forwarded_response.read()

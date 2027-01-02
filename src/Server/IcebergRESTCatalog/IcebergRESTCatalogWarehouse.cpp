@@ -35,6 +35,7 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString access_key_id;
     extern const S3AuthSettingsUInt64 expiration_window_seconds;
     extern const S3AuthSettingsString external_id;
+    extern const S3AuthSettingsBool no_sign_request;
     extern const S3AuthSettingsString role_arn;
     extern const S3AuthSettingsString role_session_name;
     extern const S3AuthSettingsSecretString secret_access_key;
@@ -80,6 +81,7 @@ bool isCatalogTableLocation(const String & location, const String & uuid)
 
 #if USE_AWS_S3
 /// STS client for credential vending. It signs requests as server, with keys from `<s3>` server config or with environment credentials.
+/// For `static_key`, `auth_settings` have the key of the warehouse, so it signs requests with this key.
 /// Vendor uses it to assume warehouse role.
 std::shared_ptr<S3::AWSAssumeRoleClient> createVendingSTSClient(
     const S3::Client & warehouse_s3_client, const S3::S3AuthSettings & auth_settings, const String & sts_endpoint_override)
@@ -165,6 +167,18 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
         web_identity_token_file = web_identity.token_file;
         s3_settings->auth_settings.use_server_web_identity = true;
     }
+    else if (credential.usesStaticKey())
+    {
+        auto & auth_settings = s3_settings->auth_settings;
+        auth_settings[S3AuthSetting::access_key_id] = credential.access_key_id;
+        auth_settings[S3AuthSetting::secret_access_key] = credential.secret_access_key;
+        /// Set even if it is empty. A token from `<s3>` server config belongs to another key.
+        auth_settings[S3AuthSetting::session_token] = credential.session_token;
+        /// These settings from `<s3>` server config would replace the key of the warehouse.
+        auth_settings[S3AuthSetting::no_sign_request] = false;
+        auth_settings.clearRoleArn();
+        auth_settings.clearServerManagedGcpOAuth();
+    }
     else
     {
         /// The server signs the STS `AssumeRole` call with its own identity, then uses the assumed role for S3.
@@ -174,10 +188,15 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
     }
 
     auto client = getClient(url, *s3_settings, context, /*for_disk_s3*/ false);
-    /// Empty for `aws_role`. The STS client then takes the region of the S3 client.
-    const String sts_endpoint_override = credential.usesServerIdentity() ? getSTSEndpointForWebIdentity(*client) : String();
-    /// Uses `client` and `s3_settings` before object storage takes them.
-    auto sts_client = createVendingSTSClient(*client, s3_settings->auth_settings, sts_endpoint_override);
+    /// Null for `static_key` without a role.
+    std::shared_ptr<S3::AWSAssumeRoleClient> sts_client;
+    if (credential.canVendCredentials())
+    {
+        /// Empty for `aws_role` and `static_key`. The STS client then takes the region of the S3 client.
+        const String sts_endpoint_override = credential.usesServerIdentity() ? getSTSEndpointForWebIdentity(*client) : String();
+        /// Uses `client` and `s3_settings` before object storage takes them.
+        sts_client = createVendingSTSClient(*client, s3_settings->auth_settings, sts_endpoint_override);
+    }
 
     auto object_storage = std::make_shared<S3ObjectStorage>(
         std::move(client),
@@ -190,8 +209,10 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
         /*credentials_provider*/ nullptr,
         /*client_restricts_server_credentials*/ context->shouldRestrictUserQueryS3Credentials());
 
-    auto credential_vendor = std::make_shared<const IcebergRESTCatalog::CredentialVendor>(
-        sts_client, vending_role, web_identity_token_file, object_storage->getS3StorageClient());
+    IcebergRESTCatalog::CredentialVendorPtr credential_vendor;
+    if (sts_client)
+        credential_vendor = std::make_shared<const IcebergRESTCatalog::CredentialVendor>(
+            sts_client, vending_role, web_identity_token_file, object_storage->getS3StorageClient());
 
     return WarehouseStorage{.object_storage = std::move(object_storage), .credential_vendor = std::move(credential_vendor)};
 }
@@ -387,6 +408,12 @@ IcebergRESTCatalogWarehouse::UpdateTablesResult IcebergRESTCatalogWarehouse::upd
 
 IcebergRESTCatalog::VendedCredentials IcebergRESTCatalogWarehouse::vendCredentials(const String & location, IcebergRESTCatalog::VendedAccessLevel access) const
 {
+    if (!credential_vendor)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Warehouse {} cannot vend credentials, because its credential of the type '{}' has no 'role_arn'",
+            name,
+            IcebergRESTCatalogWarehouseCredential::TYPE_STATIC_KEY);
     validateLocation(location);
     return credential_vendor->vend(location, access);
 }
