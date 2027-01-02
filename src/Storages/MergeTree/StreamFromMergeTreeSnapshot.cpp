@@ -2,6 +2,8 @@
 
 #include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSourceSnapshot.h>
 
+#include <Core/Streaming/QuerySnapshots/CursorSnapshot.h>
+
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 
@@ -35,7 +37,10 @@ CursorTreeNodePtr getStreamCursor(const QuerySnapshot & snapshot)
     if (snapshot.steps.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a query snapshot of one stream read, got {} steps", snapshot.steps.size());
 
-    return typeid_cast<const StreamFromMergeTreeSnapshot &>(*snapshot.steps.begin()->second).cursor;
+    const auto & step_snapshot = *snapshot.steps.begin()->second;
+    if (const auto * cursor_step_snapshot = typeid_cast<const CursorStepSnapshot *>(&step_snapshot))
+        return cursor_step_snapshot->cursor;
+    return typeid_cast<const StreamFromMergeTreeSnapshot &>(step_snapshot).cursor;
 }
 
 }
