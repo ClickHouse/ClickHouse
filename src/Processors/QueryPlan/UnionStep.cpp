@@ -70,6 +70,7 @@ static SharedHeader checkHeaders(const SharedHeaders & input_headers, int error_
 UnionStep::UnionStep(SharedHeaders input_headers_, size_t max_threads_, bool allow_narrowing_)
     : max_threads(max_threads_)
     , allow_narrowing(allow_narrowing_)
+    , is_union_of_query(allow_narrowing_)
 {
     updateInputHeaders(std::move(input_headers_));
 }
@@ -220,7 +221,9 @@ QueryPlanStepPtr UnionStep::deserialize(Deserialization & ctx)
 
 QueryPlanStepPtr UnionStep::clone() const
 {
-    return std::make_unique<UnionStep>(input_headers, max_threads, allow_narrowing);
+    auto result = std::make_unique<UnionStep>(input_headers, max_threads, allow_narrowing);
+    result->is_union_of_query = is_union_of_query;
+    return result;
 }
 
 void registerUnionStep(QueryPlanStepRegistry & registry);

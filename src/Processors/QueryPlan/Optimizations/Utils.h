@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
+#include <functional>
 #include <optional>
 #include <type_traits>
 #include <unordered_map>
@@ -16,6 +17,7 @@ namespace DB
 {
 
 class ActionsDAG;
+class JoinStepLogical;
 class ReadFromMergeTree;
 class SourceStepWithFilter;
 
@@ -86,6 +88,9 @@ enum class FilterResult
 /// True if the subtree reads an exchange. Its producers wait until it is read, so it must not be dropped.
 [[nodiscard]] bool readsExchange(const QueryPlan::Node & root);
 
+/// Whether the plan has a logical exchange step, so it is a distributed plan that is not cut into parts yet.
+[[nodiscard]] bool hasExchange(const QueryPlan::Node & root);
+
 /// True for a step that sends or receives the data of an exchange of a distributed plan.
 [[nodiscard]] bool isExchangeEndpointStep(const IQueryPlanStep & step);
 
@@ -102,8 +107,26 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
 /// server creates the function again from the plan and gets another value.
 [[nodiscard]] bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag);
 
+/// True if `predicate` holds for any expression that the step computes: an expression, a filter, the `ON` conditions of a
+/// join, a `HAVING` over totals, a filter inside `ARRAY JOIN`, the conditions of `LIMIT ... AFTER`, `INTERPOLATE`, or the
+/// row-level filter and `PREWHERE` of a read. A new step with an expression must be added here, otherwise it escapes every
+/// check that uses this function.
+[[nodiscard]] bool anyExpressionOfStep(const IQueryPlanStep & step, const std::function<bool(const ActionsDAG &)> & predicate);
+
+/// Whether the step computes a value that depends on which rows a task has, for example with `rowNumberInAllBlocks`. If
+/// several tasks shared the rows of such a step, the result would differ from the result on one node.
+[[nodiscard]] bool dependsOnRowsOfTask(const IQueryPlanStep & step);
+
 /// Whether each run of the read over the same parts gives the same rows, so more than one task can run it, each for itself.
 [[nodiscard]] bool givesSameRowsInEachRun(const SourceStepWithFilter & read);
+
+/// Whether a run of the join over the same input rows always gives the same rows. Then each task of a distributed plan
+/// can run the join for itself. An `ANY` join, for example, takes one of the rows that match, and which one depends on
+/// the order of the rows.
+[[nodiscard]] bool givesSameRowsInEachRun(const JoinStepLogical & join);
+
+/// Whether an exchange that hashes the keys with these types brings all rows that match in the join into one task.
+[[nodiscard]] bool hashBringsMatchingRowsTogether(const JoinStepLogical & join, const DataTypePtr & left_key, const DataTypePtr & right_key);
 
 [[nodiscard]] bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag);
 

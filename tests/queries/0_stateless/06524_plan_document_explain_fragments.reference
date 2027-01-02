@@ -1,0 +1,193 @@
+-- fragments of a join with two shuffles
+Query fragment 3 (main) · tasks=1
+GatherSend (final_result)
+  GatherReceive (exchange_2)
+
+Query fragment 2 (stage_2) · tasks=3
+GatherSend (exchange_2)
+  Expression (Project names)
+    Expression (Projection)
+      JoinLogical
+        Expression (Change column names to column identifiers)
+          ShuffleReceive (exchange_0)
+        Expression (Change column names to column identifiers)
+          ShuffleReceive (exchange_1)
+
+Query fragment 1 (stage_1) · tasks=3
+ShuffleSend (exchange_1)
+  Expression
+    ReadFromMergeTree (default.t_doc_customers)
+
+Query fragment 0 (stage_0) · tasks=3
+ShuffleSend (exchange_0)
+  Expression
+    ReadFromMergeTree (default.t_doc_orders)
+
+Exchanges:
+  exchange_0: hash(o_cust), streaming, F0 -> F2, buckets 3 -> 3
+  exchange_1: hash(c_id), streaming, F1 -> F2, buckets 3 -> 3
+  exchange_2: gather, streaming, F2 -> F3, buckets 3 -> 1
+Levels: [F0, F1] -> [F2] -> [F3]
+-- tree
+Output: dummy
+
+┌─ F2 · main ────────────────────┐
+│                                │
+│  ┌───────────────────────────┐ │
+│  │ GatherSend (final_result) │ │
+│  └─────────────▲─────────────┘ │
+│                │               │
+│ ┌──────────────┴─────────────┐ │
+│ │ GatherReceive (exchange_1) │ │
+│ └──────────────▲─────────────┘ │
+└────────────────┼───────────────┘
+                 │ exchange_1 · gather
+                 │ streaming · 3 → 1
+┌─ F1 · stage_1 ─┼────────────────┐
+│                │                │
+│   ┌────────────┴────────────┐   │
+│   │ GatherSend (exchange_1) │   │
+│   └────────────▲────────────┘   │
+│                │                │
+│ ┌──────────────┴──────────────┐ │
+│ │ ShuffleReceive (exchange_0) │ │
+│ └──────────────▲──────────────┘ │
+└────────────────┼────────────────┘
+                 │ exchange_0 · hash(dummy)
+                 │ streaming · 1 → 3
+ ┌─ F0 · stage_0 ┼──────────────┐
+ │               │              │
+ │ ┌─────────────┴────────────┐ │
+ │ │ ShuffleSend (exchange_0) │ │
+ │ └─────────────▲────────────┘ │
+ │               │              │
+ │     ┌─────────┴─────────┐    │
+ │     │ ReadFromSystemOne │    │
+ │     └───────────────────┘    │
+ └──────────────────────────────┘
+
+Exchanges:
+  exchange_0: hash(dummy), streaming, F0 -> F1, buckets 1 -> 3
+  exchange_1: gather, streaming, F1 -> F2, buckets 3 -> 1
+Levels: [F0] -> [F1] -> [F2]
+-- JSON
+[
+  {
+    "resultFragment": 2,
+    "fragments": [
+      {
+        "id": 0,
+        "stage": "stage_0",
+        "tasks": 1,
+        "root": "ShuffleSend_8",
+        "steps": [
+          {
+            "nodeType": "ShuffleSend",
+            "nodeId": "ShuffleSend_8",
+            "exchangeId": 0,
+            "description": "exchange_0",
+            "children": ["Expression_5"]
+          },
+          {
+            "nodeType": "Expression",
+            "nodeId": "Expression_5",
+            "children": ["ReadFromSystemOne_0"]
+          },
+          {
+            "nodeType": "ReadFromSystemOne",
+            "nodeId": "ReadFromSystemOne_0",
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "stage": "stage_1",
+        "tasks": 3,
+        "root": "GatherSend_10",
+        "steps": [
+          {
+            "nodeType": "GatherSend",
+            "nodeId": "GatherSend_10",
+            "exchangeId": 1,
+            "description": "exchange_1",
+            "children": ["ShuffleReceive_9"]
+          },
+          {
+            "nodeType": "ShuffleReceive",
+            "nodeId": "ShuffleReceive_9",
+            "exchangeId": 0,
+            "description": "exchange_0",
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "stage": "main",
+        "tasks": 1,
+        "root": "GatherSend_12",
+        "steps": [
+          {
+            "nodeType": "GatherSend",
+            "nodeId": "GatherSend_12",
+            "description": "final_result",
+            "children": ["GatherReceive_11"]
+          },
+          {
+            "nodeType": "GatherReceive",
+            "nodeId": "GatherReceive_11",
+            "exchangeId": 1,
+            "description": "exchange_1",
+            "children": []
+          }
+        ]
+      }
+    ],
+    "exchanges": [
+      {
+        "id": 0,
+        "name": "exchange_0",
+        "from": 0,
+        "to": 1,
+        "kind": "hash",
+        "keys": ["dummy"],
+        "mode": "streaming",
+        "sourceBuckets": 1,
+        "destinationBuckets": 3
+      },
+      {
+        "id": 1,
+        "name": "exchange_1",
+        "from": 1,
+        "to": 2,
+        "kind": "gather",
+        "mode": "streaming",
+        "sourceBuckets": 3,
+        "destinationBuckets": 1
+      }
+    ],
+    "levels": [
+      [0],
+      [1],
+      [2]
+    ]
+  }
+]
+-- a filter with a set
+Query fragment 1 (main) · tasks=1
+GatherSend (final_result)
+  GatherReceive (exchange_0)
+
+Query fragment 0 (stage_0) · tasks=3
+GatherSend (exchange_0)
+  Expression
+    Filter
+      ReadFromMergeTree (default.t_doc_orders)
+
+Exchanges:
+  exchange_0: gather, streaming, F0 -> F1, buckets 3 -> 1
+Levels: [F0] -> [F1]
+-- a document without exchanges is one fragment
+Expression
+  ReadFromMergeTree (default.t_doc_orders)

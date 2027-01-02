@@ -451,7 +451,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     /// replicas that turns the coordinated side's read from `InOrder` into `Default`, whose stream identity
     /// the initiator never registered with the coordinator, and the coordinator then rejects the replica's
     /// read request with a logical error.
-    if (join_step->isRuntimeFilterDeclinedForSmallProbe())
+    if (join_step->isRuntimeFilterDeclined())
         return false;
 
     if (optimization_settings.join_runtime_filter_min_probe_rows > 0)
@@ -459,7 +459,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         auto probe_size = join_step->getInputRowsEstimation(JoinTableSide::Left);
         if (probe_size && *probe_size <= optimization_settings.join_runtime_filter_min_probe_rows)
         {
-            join_step->setRuntimeFilterDeclinedForSmallProbe();
+            join_step->setRuntimeFilterDeclined();
             return false;
         }
     }

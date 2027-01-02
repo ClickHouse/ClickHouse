@@ -5,6 +5,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/ParserRunPlanQuery.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserInsertQuery.h>
 #include <Parsers/ParserSetQuery.h>
@@ -79,6 +80,7 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserSelectWithUnionQuery select_p;
     ParserInsertQuery insert_p(end, allow_settings_after_format_in_insert);
     ParserSystemQuery system_p;
+    ParserRunPlanQuery run_plan_p;
     ASTPtr query;
     if (kind == ASTExplainQuery::ExplainKind::ParsedAST)
     {
@@ -136,6 +138,10 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
             explain_query->setExplainedQuery(std::move(query));
         else
             return false;
+    }
+    else if (run_plan_p.parse(pos, query, expected))
+    {
+        explain_query->setExplainedQuery(std::move(query));
     }
     else if (select_p.parse(pos, query, expected) ||
         create_p.parse(pos, query, expected) ||

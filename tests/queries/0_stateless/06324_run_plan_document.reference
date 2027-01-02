@@ -1,0 +1,135 @@
+-- a plan for one node
+r4	40005.987	3998
+r3	40001.989	3998
+r2	39997.991	3998
+-- the same in SQL
+r4	40005.987	3998
+r3	40001.989	3998
+r2	39997.991	3998
+-- documents that are not correct
+-- shuffle join, aggregation in two phases
+r4	40005987	3998
+r3	40001989	3998
+r2	39997991	3998
+Output: c_region, sum(o_total), count()
+
+Limit
+└──Sorting (top)
+   └──Expression (Project names)
+      └──Expression (Projection)
+         └──MergingAggregated (Merge: )
+            └──GatherExchange (g)
+               └──Aggregating (Partial: )
+                  └──Expression (Before GROUP BY)
+                     └──Expression (Change column names to column identifiers)
+                        └──Expression
+                           └──Expression (Project names)
+                              └──Expression (Projection)
+                                 └──JoinLogical
+                                    ├──Expression (Change column names to column identifiers)
+                                    │  └──ShuffleExchange (so)
+                                    │     └──Expression
+                                    │        └──ReadFromMergeTree (default.t_plan_orders)
+                                    └──Expression (Change column names to column identifiers)
+                                       └──ShuffleExchange (sc)
+                                          └──Expression
+                                             └──ReadFromMergeTree (default.t_plan_customers)
+-- broadcast join, partial aggregation, shuffle of the states, a projection after the gather
+r4	40005.987	3998
+r3	40001.989	3998
+r2	39997.991	3998
+Output: c_region, sum(o_total) / 1000, count()
+
+Limit
+└──Sorting (top)
+   └──Expression (Project names)
+      └──Expression (Projection)
+         └──Expression (Change column names to column identifiers)
+            └──GatherExchange (g)
+               └──Expression (Project names)
+                  └──Expression (Projection)
+                     └──MergingAggregated (Merge: )
+                        └──ShuffleExchange (sh)
+                           └──Aggregating (Partial: )
+                              └──Expression (Before GROUP BY)
+                                 └──Expression (Change column names to column identifiers)
+                                    └──Expression
+                                       └──Expression (Project names)
+                                          └──Expression (Projection)
+                                             └──JoinLogical
+                                                ├──Expression (Change column names to column identifiers)
+                                                │  └──Expression
+                                                │     └──ReadFromMergeTree (default.t_plan_orders)
+                                                └──Expression (Change column names to column identifiers)
+                                                   └──BroadcastExchange (bc)
+                                                      └──Expression
+                                                         └──ReadFromMergeTree (default.t_plan_customers)
+-- the same in SQL on one node
+r4	40005987	3998
+r3	40001989	3998
+r2	39997991	3998
+-- a cross join has no condition
+large	blue
+large	green
+large	red
+small	blue
+small	green
+small	red
+-- the document of a query with a cross join
+{"version": 1, "result": "join_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sizes", "columns": ["s_name"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_colors", "columns": ["c_name"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "cross"}]}
+-- a cross join with a condition is not correct
+-- a read node without columns gives only the number of the rows
+2
+-- the document of a query that reads no column
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_colors", "columns": []},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "aggregates": ["count() AS count_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1 AS `count()`"]}]}
+-- one aggregate two times in the result: the document computes it one time
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_colors", "columns": ["c_id"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "aggregates": ["min(c_id) AS min_1", "max(c_id) AS max_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["min_1 AS min_2", "max_1 AS largest"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["min_2 AS `min(c_id)`", "min_2 AS `min(c_id)`", "largest"]}]}
+1	1	3
+min(c_id)	min(c_id)	largest
+1	1	3
+-- the document of a query with a large limit, and its rows
+{"version": 1, "result": "limit_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "limit_2", "op": "limit", "input": "read_1", "limit": 18446744073709551615}]}
+0
+-- sort: the sum of the limit and the offset is larger than the largest number
+7
+8
+9
+-- the rows of the query
+7
+8
+9
+-- limit with ties above a sort
+8
+9
+-- an offset without a limit: no rows
+-- limit_by, then the query
+6
+6
+-- a negative limit is refused
+SQL
+9007199254740992	UInt64
+9007199254740993	UInt64
+A projection, a filter, a set and a scalar
+9007199254740992	UInt64
+9007199254740993	UInt64
+9007199254740993
+9007199254740993
+9007199254740993
+A view and an `ALIAS` column keep the division that they were created with
+Float64
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.big", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x / 1 AS q"]}]}
+The limits for the size of a query

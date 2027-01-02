@@ -1,0 +1,6 @@
+-- a function without a subquery
+1
+-- a function with a subquery: in a column, through another function, in the filter of a read
+Code: 48.
+Code: 48.
+Code: 48.

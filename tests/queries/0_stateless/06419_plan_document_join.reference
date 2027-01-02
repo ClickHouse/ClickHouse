@@ -1,0 +1,118 @@
+-- the last quote at or before each trade, then the same query
+2446	712015	161050
+2446	712015	161050
+-- a `left` join also returns the trades without a quote: the first quote after each trade, then the same query
+3000	655633	2497623
+3000	655633	2497623
+-- the quotes have only some of the symbols, then the same query
+735	212929	49170
+735	212929	49170
+-- a join above the `asof` join, then the same query
+734	214347	48068
+734	214347	48068
+-- the document of a query
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_asof_trades", "columns": ["qty", "t_sym", "t_time"]},
+  {"id": "read_2", "op": "read", "table": "default.t_asof_quotes", "columns": ["price", "q_sym", "q_time"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "left", "strictness": "asof", "algorithm": "hash", "on": "(t_sym = q_sym) AND (t_time >= q_time)", "columns": ["qty", "price"]},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["price", "qty"]}]}
+-- the kind of such a join is `inner` or `left`
+-- a plan for a cluster: the two inputs are shuffled by the equal keys
+2446	712015	161050
+-- a plan for a cluster: each node gets all quotes
+2446	712015	161050
+-- the document of that plan
+{"version": 1, "result": "project_10", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_asof_trades", "columns": ["t_sym", "t_time", "qty"], "mode": "parallel"},
+  {"id": "read_2", "op": "read", "table": "default.t_asof_quotes", "columns": ["q_sym", "q_time", "price"]},
+  {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "broadcast"},
+  {"id": "join_4", "op": "join", "inputs": ["read_1", "exchange_3"], "strictness": "asof", "on": "(t_sym = q_sym) AND (t_time >= q_time)"},
+  {"id": "exchange_5", "op": "exchange", "input": "join_4", "kind": "gather"},
+  {"id": "project_6", "op": "project", "input": "exchange_5", "columns": ["price", "qty", "t_time", "q_time"]},
+  {"id": "project_7", "op": "project", "input": "project_6", "columns": ["price AS price_2", "qty", "t_time", "q_time AS q_time_2"]},
+  {"id": "project_8", "op": "project", "input": "project_7", "columns": ["price_2 * qty AS multiply_1", "t_time - q_time_2 AS minus_1"]},
+  {"id": "aggregate_9", "op": "aggregate", "input": "project_8", "aggregates": ["count() AS count_1", "sum(multiply_1) AS sum_1", "sum(minus_1) AS sum_2"]},
+  {"id": "project_10", "op": "project", "input": "aggregate_9", "columns": ["count_1 AS trades", "sum_1 AS total", "sum_2 AS age"]}]}
+-- a document with an algorithm, and its document
+4
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.algorithm_left", "columns": ["x"]},
+  {"id": "read_2", "op": "read", "table": "default.algorithm_right", "columns": ["y"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "algorithm": "full_sorting_merge", "on": "x = y", "columns": ["x"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "join_3", "aggregates": ["count() AS count_1"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["count_1 AS c"]}]}
+-- the algorithm comes from the setting of the query
+{"version": 1, "result": "project_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.algorithm_left", "columns": ["x"]},
+  {"id": "read_2", "op": "read", "table": "default.algorithm_right", "columns": ["y"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "algorithm": "full_sorting_merge,hash", "on": "x = y"},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["0 AS __join_result_dummy"]},
+  {"id": "aggregate_5", "op": "aggregate", "input": "project_4", "aggregates": ["count() AS count_1"]},
+  {"id": "project_6", "op": "project", "input": "aggregate_5", "columns": ["count_1 AS `count()`"]}]}
+4
+-- the default is not in the document
+{"version": 1, "result": "project_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.algorithm_left", "columns": ["x"]},
+  {"id": "read_2", "op": "read", "table": "default.algorithm_right", "columns": ["y"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "on": "x = y"},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["0 AS __join_result_dummy"]},
+  {"id": "aggregate_5", "op": "aggregate", "input": "project_4", "aggregates": ["count() AS count_1"]},
+  {"id": "project_6", "op": "project", "input": "aggregate_5", "columns": ["count_1 AS `count()`"]}]}
+-- a `FULL` join: both inputs can have rows without a match, and one key has a cast
+{"version": 1, "result": "project_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_narrow", "columns": ["k", "s"]},
+  {"id": "read_2", "op": "read", "table": "default.t_nullable", "columns": ["k", "t"]},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["k AS k_2", "t"]},
+  {"id": "project_4", "op": "project", "input": "read_1", "columns": ["k", "s", "_CAST(k, \'Nullable(UInt64)\') AS _CAST_1"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_4", "project_3"], "kind": "full", "on": "k = k_2"},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["_CAST_1 AS k", "s", "k_2", "t"]},
+  {"id": "sort_7", "op": "sort", "input": "project_6", "by": ["k ASC", "s ASC", "k_2 ASC", "t ASC"]},
+  {"id": "project_8", "op": "project", "input": "sort_7", "columns": ["k AS a", "s", "k_2 AS b", "t"]}]}
+3	a	3	x
+5	b	\N	
+\N		4	y
+3	a	3	x
+5	b	\N	
+\N		4	y
+-- a `RIGHT` join: only the cast of the left key goes below the join
+{"version": 1, "result": "project_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_narrow", "columns": ["k"]},
+  {"id": "read_2", "op": "read", "table": "default.t_nullable", "columns": ["k"]},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["k AS k_2"]},
+  {"id": "project_4", "op": "project", "input": "read_1", "columns": ["k", "_CAST(k, \'Nullable(UInt64)\') AS _CAST_1"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_4", "project_3"], "kind": "right", "on": "k = k_2"},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["_CAST_1 AS k", "k_2"]},
+  {"id": "sort_7", "op": "sort", "input": "project_6", "by": ["k ASC", "k_2 ASC"]},
+  {"id": "project_8", "op": "project", "input": "sort_7", "columns": ["k AS a", "k_2 AS b"]}]}
+3	3
+\N	4
+3	3
+\N	4
+-- a `LEFT` join: the cast of the left key can stay above the join
+{"version": 1, "result": "project_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_narrow", "columns": ["k"]},
+  {"id": "read_2", "op": "read", "table": "default.t_nullable", "columns": ["k"]},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["k AS k_2"]},
+  {"id": "join_4", "op": "join", "inputs": ["read_1", "project_3"], "kind": "left", "on": "k = k_2"},
+  {"id": "project_5", "op": "project", "input": "join_4", "columns": ["_CAST(k, \'Nullable(UInt64)\') AS k", "k_2"]},
+  {"id": "sort_6", "op": "sort", "input": "project_5", "by": ["k ASC", "k_2 ASC"]},
+  {"id": "project_7", "op": "project", "input": "sort_6", "columns": ["k AS a", "k_2 AS b"]}]}
+3	3
+5	\N
+3	3
+5	\N
+-- `join_use_nulls`, and a condition after the join on such a value
+{"version": 1, "result": "project_9", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_nullable", "columns": ["k"]},
+  {"id": "read_2", "op": "read", "table": "default.t_narrow", "columns": ["k", "s"]},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["k AS k_2", "s"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["k_2", "s", "toNullable(k_2) AS toNullable_1", "toNullable(s) AS toNullable_2"]},
+  {"id": "join_5", "op": "join", "inputs": ["read_1", "project_4"], "kind": "left", "on": "k = k_2"},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["k", "toNullable_1 AS k_2", "toNullable_2 AS s"]},
+  {"id": "filter_7", "op": "filter", "input": "project_6", "condition": "isNull(k_2) OR (k > 0)"},
+  {"id": "sort_8", "op": "sort", "input": "filter_7", "by": ["k ASC", "k_2 ASC", "s ASC"]},
+  {"id": "project_9", "op": "project", "input": "sort_8", "columns": ["k AS a", "k_2 AS b", "s"]}]}
+3	3	a
+4	\N	\N
+3	3	a
+4	\N	\N

@@ -325,9 +325,17 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     }
 }
 
+void HiddenSecretsCollector::addAll(const HiddenSecretsCollector & other)
+{
+    values.insert(values.end(), other.values.begin(), other.values.end());
+    value_hashes.insert(other.value_hashes.begin(), other.value_hashes.end());
+    hidden_parameters.insert(other.hidden_parameters.begin(), other.hidden_parameters.end());
+    hides_all_bindings |= other.hides_all_bindings;
+}
+
 bool HiddenSecretsCollector::hidesBinding(const String & name, std::string_view value)
 {
-    if (hidden_parameters.contains(name))
+    if (hides_all_bindings || hidden_parameters.contains(name))
         return true;
     for (; hashed_values < values.size(); ++hashed_values)
         value_hashes.insert(bindingHash(values[hashed_values]));

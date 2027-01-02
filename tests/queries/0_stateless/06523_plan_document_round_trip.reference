@@ -1,0 +1,264 @@
+= SELECT id, price FROM orders WHERE customer = 3 AND price > 400 ORDER BY id
+25	425
+80	460
+135	495
+146	402
+201	437
+256	472
+= SELECT count(), sum(price) FROM orders PREWHERE customer < 5 WHERE price % 2 = 0
+69	16346
+= SELECT customer, count() AS c, sum(price) FROM orders GROUP BY customer HAVING c > 27 ORDER BY customer
+0	28	6846
+1	28	6882
+2	28	6918
+= SELECT uniqExact(customer), avgIf(price, id > 100), quantileExact(0.5)(price) FROM orders
+11	254.2713567839196	253
+= SELECT count(), sum(version) FROM customers FINAL
+8	8
+= SELECT count(), sum(id) FROM orders SAMPLE 1 / 100000000000000000
+184	16836
+= SELECT name, sum(price) AS total FROM orders JOIN customers ON customer = c_id GROUP BY name ORDER BY total DESC, name LIMIT 3
+old name	20646
+name 2	6918
+name 1	6882
+= SELECT id, name FROM orders LEFT JOIN customers ON customer = c_id AND c_id < 3 WHERE id < 6 ORDER BY id, name SETTINGS join_use_nulls = 1
+0	name 0
+0	old name
+1	name 1
+1	old name
+2	name 2
+2	old name
+3	\N
+4	\N
+5	\N
+= SELECT c_id, count(), sum(id) FROM orders RIGHT JOIN customers ON customer = c_id GROUP BY c_id ORDER BY c_id
+0	56	8316
+1	56	8372
+2	56	8428
+3	27	3942
+4	27	3969
+5	27	3996
+6	27	4023
+7	27	4050
+= SELECT count(), sum(id), sum(c_id) FROM orders FULL JOIN customers ON id = c_id
+303	44853	31
+= SELECT count(), sum(id) FROM orders LEFT SEMI JOIN customers ON customer = c_id
+219	32538
+= SELECT count(), sum(id) FROM orders LEFT ANTI JOIN customers ON customer = c_id
+81	12312
+= SELECT id, since FROM orders ASOF JOIN prices ON customer = p_customer AND id >= since WHERE id < 16 ORDER BY id
+0	0
+11	0
+12	3
+13	6
+14	9
+15	12
+= SELECT count(), sum(id * c_id) FROM orders CROSS JOIN customers
+3300	1390350
+= SELECT sum(l.id), sum(r.price) FROM orders AS l JOIN orders AS r USING (id) JOIN customers ON l.customer = c_id WHERE r.price > 100
+36300	72600
+= SELECT customer, id % 2 AS parity, count() FROM orders WHERE customer < 3 GROUP BY ROLLUP(customer, parity) ORDER BY ALL
+0	0	14
+0	0	28
+0	0	84
+0	1	14
+1	0	14
+1	0	28
+1	1	14
+2	0	14
+2	0	28
+2	1	14
+= SELECT customer, id % 2 AS parity, count() FROM orders WHERE customer < 3 GROUP BY CUBE(customer, parity) ORDER BY ALL
+0	0	14
+0	0	28
+0	0	42
+0	0	84
+0	1	14
+0	1	42
+1	0	14
+1	0	28
+1	1	14
+2	0	14
+2	0	28
+2	1	14
+= SELECT customer, id % 2 AS parity, count() FROM orders WHERE customer < 3 GROUP BY GROUPING SETS ((customer), (parity)) ORDER BY ALL
+0	0	28
+0	0	42
+0	1	42
+1	0	28
+2	0	28
+= SELECT DISTINCT customer % 4 AS d FROM orders ORDER BY d
+0
+1
+2
+3
+= SELECT count() FROM (SELECT DISTINCT customer, price % 3 FROM orders)
+33
+= SELECT x FROM (SELECT c_id AS x FROM customers UNION ALL SELECT customer FROM orders WHERE id < 4) ORDER BY x
+0
+0
+0
+1
+1
+1
+2
+2
+2
+3
+3
+4
+5
+6
+7
+= SELECT DISTINCT x FROM ((SELECT c_id AS x FROM customers ORDER BY x LIMIT 5) UNION ALL (SELECT id FROM orders ORDER BY id LIMIT 4)) ORDER BY x
+0
+1
+2
+3
+= SELECT x FROM (SELECT c_id AS x FROM customers INTERSECT SELECT customer FROM orders WHERE id < 4) ORDER BY x
+0
+1
+2
+3
+= SELECT x FROM (SELECT customer AS x FROM orders WHERE id < 12 EXCEPT SELECT c_id FROM customers) ORDER BY x
+8
+9
+10
+= SELECT id, row_number() OVER (PARTITION BY customer ORDER BY id) AS n, sum(price) OVER (PARTITION BY customer ORDER BY id) AS s FROM orders WHERE id < 25 ORDER BY id
+0	1	0
+1	1	37
+2	1	74
+3	1	111
+4	1	148
+5	1	185
+6	1	222
+7	1	259
+8	1	296
+9	1	333
+10	1	370
+11	2	407
+12	2	481
+13	2	555
+14	2	129
+15	2	203
+16	2	277
+17	2	351
+18	2	425
+19	2	499
+20	2	573
+21	2	647
+22	3	721
+23	3	832
+24	3	943
+= SELECT id, lag(price) OVER (ORDER BY id) AS p, count() OVER () AS c FROM orders WHERE id < 5 ORDER BY id
+0	0	5
+1	0	5
+2	37	5
+3	74	5
+4	111	5
+= SELECT customer, id FROM orders ORDER BY customer, id LIMIT 2 BY customer LIMIT 6
+0	0
+0	11
+1	1
+1	12
+2	2
+2	13
+= SELECT id FROM orders ORDER BY id LIMIT 5 OFFSET 10
+10
+11
+12
+13
+14
+= SELECT id FROM orders ORDER BY id OFFSET 298
+298
+299
+= SELECT customer FROM orders WHERE id < 30 ORDER BY customer LIMIT 2 WITH TIES
+0
+0
+0
+= SELECT id FROM orders WHERE id IN (1, 4) ORDER BY id WITH FILL FROM 0 TO 6
+0
+1
+2
+3
+4
+5
+= SELECT id, t FROM orders ARRAY JOIN tags AS t WHERE id < 5 ORDER BY id, t
+1	0
+2	0
+2	1
+3	0
+3	1
+3	2
+= SELECT id, t FROM orders LEFT ARRAY JOIN tags AS t WHERE id < 5 ORDER BY id, t
+0	0
+1	0
+2	0
+2	1
+3	0
+3	1
+3	2
+4	0
+= SELECT count(), sum(price) FROM orders WHERE customer IN (SELECT c_id FROM customers WHERE name != 'name 1')
+219	54906
+= SELECT count() FROM orders WHERE customer NOT IN (SELECT c_id FROM customers) OR id IN (SELECT since FROM prices)
+96
+= SELECT count() FROM orders WHERE price > (SELECT avg(price) FROM orders)
+151
+= SELECT id, price - (SELECT min(price) FROM orders) AS above FROM orders ORDER BY id LIMIT 3
+0	0
+1	37
+2	74
+= SELECT count(), sum(price) FROM orders WHERE EXISTS (SELECT 1 FROM customers WHERE c_id = customer)
+219	54906
+= SELECT id, arrayMap(x -> x + id, tags) AS shifted, arrayFilter(x -> x > 1, tags) AS big FROM orders WHERE id < 4 ORDER BY id
+0	[]	[]
+1	[1]	[]
+2	[2,3]	[]
+3	[3,4,5]	[2]
+= SELECT id, note, concat(note, '\'quoted\' \\ ', toString(id)) AS text FROM orders WHERE note = 'it\'s' ORDER BY id LIMIT 2
+0	it\'s	it\'s\'quoted\' \\ 0
+7	it\'s	it\'s\'quoted\' \\ 7
+= SELECT toTypeName(d), d, toDate(d) AS day, if(id = 1, NULL, id) AS n FROM orders WHERE id < 3 ORDER BY id
+DateTime(\'UTC\')	2024-01-01 00:00:00	2024-01-01	0
+DateTime(\'UTC\')	2024-01-01 01:00:00	2024-01-01	\N
+DateTime(\'UTC\')	2024-01-01 02:00:00	2024-01-01	2
+= WITH totals AS (SELECT customer, sum(price) AS total FROM orders GROUP BY customer) SELECT count() FROM totals AS a JOIN totals AS b ON a.total < b.total AND a.customer = b.customer + 1
+8
+= SELECT customer, total FROM order_totals WHERE total > 6000 ORDER BY customer
+0	6846
+1	6882
+2	6918
+3	6854
+4	6853
+5	6852
+6	6851
+7	6850
+8	6849
+9	6848
+10	6847
+= SELECT v + 1, plus_1 FROM names ORDER BY v
+2	10
+3	20
+= SELECT v + 1, v * 2 AS plus_1 FROM names ORDER BY v
+2	2
+3	4
+= SELECT v + 1 FROM names WHERE v = 1 UNION ALL SELECT v FROM names PREWHERE plus_1 > 10
+2
+2
+= SELECT __plan_set_2, __plan_set_2 IN (SELECT x FROM ids) AS found FROM ids ORDER BY x
+1	1
+1	1
+= SELECT x FROM ids WHERE x IN (SELECT x FROM one_id) ORDER BY x
+1
+= SELECT x IN (SELECT x FROM one_id) AS __plan_set_2 FROM one_id
+1
+= SELECT arrayMap(__plan_set_2 -> __plan_set_2 + 1, [x]) AS a, x IN (SELECT x FROM one_id) AS found FROM one_id
+[2]	1
+= SELECT x IN (SELECT x FROM one_id) AS found, arrayMap(__plan_set_2 -> __plan_set_2 + 1, [x]) AS a FROM one_id
+1	[2]
+-- one node: the rows that differ
+-- one node: the operators that differ
+-- four nodes: more than a third of the documents have an exchange: 1
+-- four nodes: the rows that differ
+-- four nodes: the operators that differ

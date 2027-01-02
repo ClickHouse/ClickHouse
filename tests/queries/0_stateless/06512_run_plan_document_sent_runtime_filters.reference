@@ -1,0 +1,114 @@
+-- no filter is sent
+20000	199990000
+-- in the read of `sales`
+20000	199990000
+-- above the first exchange of `sales`
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      ShuffleExchange (x_days)
+                        Filter
+                          ShuffleExchange (x_items)
+                            Expression
+                              ReadFromMergeTree (default.rf_sales)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.date_day)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_dates)
+                          Expression
+                            ReadFromMergeTree (default.rf_dates)
+20000	199990000
+-- a filter that is sent has its own task: the number of tasks more than without a filter
+1	1
+-- in the task of the join, on the rows that come from the exchange
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Filter
+                      ShuffleExchange (x_days)
+                        Expression (Project names)
+                          Expression (Projection)
+                            Filter (WHERE)
+                              Expression (Change column names to column identifiers)
+                                Expression
+                                  ReadFromMergeTree (default.rf_sales)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.date_day)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_dates)
+                          Expression
+                            Filter
+                              ReadFromMergeTree (default.rf_dates)
+4900	12492550
+-- above a filter in another task
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      ShuffleExchange (x_days)
+                        Filter
+                          Expression (Project names)
+                            Expression (Projection)
+                              Filter (WHERE)
+                                Expression (Change column names to column identifiers)
+                                  Expression
+                                    ReadFromMergeTree (default.rf_sales)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.date_day)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_dates)
+                          Expression
+                            Filter
+                              ReadFromMergeTree (default.rf_dates)
+4900	12492550
+-- a filter of a left anti join in the task of the join
+15000	187492500
+-- no filter
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression (Change column names to column identifiers)
+                      ShuffleExchange (x_days)
+                        Expression (Project names)
+                          Expression (Projection)
+                            Filter (WHERE)
+                              Expression (Change column names to column identifiers)
+                                Expression
+                                  ReadFromMergeTree (default.rf_sales)
+                    Expression (Change column names to column identifiers)
+                      ShuffleExchange (x_dates)
+                        Expression
+                          Filter
+                            ReadFromMergeTree (default.rf_dates)
+4900	12492550
+-- which queries make a filter, and which queries send it
+06512_empty	0	0
+06512_filter	1	1
+06512_task_of_join	1	0
+-- places that are not possible

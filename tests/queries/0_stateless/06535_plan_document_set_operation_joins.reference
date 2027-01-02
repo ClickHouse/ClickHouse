@@ -1,0 +1,46 @@
+-- the documents of the two operations
+{"version": 1, "result": "distinct_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.set_left", "columns": ["x", "y"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x AS __set_operation_0_0", "y AS __set_operation_0_1"]},
+  {"id": "read_3", "op": "read", "table": "default.set_right", "columns": ["x", "y"]},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["x AS __set_operation_1_0", "y AS __set_operation_1_1"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_2", "project_4"], "strictness": "any", "algorithm": "hash", "set_operation": "intersect", "on": "isNotDistinctFrom(__set_operation_0_0, __set_operation_1_0) AND isNotDistinctFrom(__set_operation_0_1, __set_operation_1_1)", "columns": ["__set_operation_0_0", "__set_operation_0_1"]},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["__set_operation_0_0 AS x", "__set_operation_0_1 AS y"]},
+  {"id": "distinct_7", "op": "distinct", "input": "project_6"}]}
+{"version": 1, "result": "distinct_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.set_left", "columns": ["x", "y"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x AS __set_operation_0_0", "y AS __set_operation_0_1"]},
+  {"id": "read_3", "op": "read", "table": "default.set_right", "columns": ["x", "y"]},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["x AS __set_operation_1_0", "y AS __set_operation_1_1"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_2", "project_4"], "kind": "left", "strictness": "anti", "algorithm": "hash", "set_operation": "except", "on": "isNotDistinctFrom(__set_operation_0_0, __set_operation_1_0) AND isNotDistinctFrom(__set_operation_0_1, __set_operation_1_1)", "columns": ["__set_operation_0_0", "__set_operation_0_1"]},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["__set_operation_0_0 AS x", "__set_operation_0_1 AS y"]},
+  {"id": "distinct_7", "op": "distinct", "input": "project_6"}]}
+-- the limits for the size of a join do not apply, as in the query
+3	a
+4	a
+5	a
+3	a
+4	a
+5	a
+0	a
+1	a
+2	a
+0	a
+1	a
+2	a
+-- the limits of `DISTINCT` apply, as in the query
+-- a join that returns each row one time needs no set of rows for `DISTINCT`, so the limit in bytes does not apply
+3
+3
+3
+-- the columns can be `Dynamic`
+
+1
+
+1
+-- a `project` node between the join and the `distinct` node can make equal rows, so `DISTINCT` removes them
+0	a
+1	a
+a
+3
+-- joins that are not correct

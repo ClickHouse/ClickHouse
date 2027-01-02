@@ -1,0 +1,22 @@
+-- the rows that the policy allows: SQL, a document, a document for a cluster
+[3,4,5,6,7]
+3 4 5 6 7 
+3 4 5 6 7 
+-- the condition of the document cannot return the rows that the policy hides
+3 4 5 6 7 
+-- the policy of a table in the plan of a set and of a scalar
+3
+0	1
+-- a column without a grant: in the columns, only in the condition, in a plan for a cluster, in EXPLAIN, in a set
+Code: 497.
+Code: 497.
+Code: 497.
+Code: 497.
+Code: 497.
+-- a table without a grant: a read node, the name of a table in an expression
+Code: 497.
+Code: 497.
+-- a text of the document is one expression or one name, not a part of a query
+Code: 62.
+Code: 48.
+Code: 62.

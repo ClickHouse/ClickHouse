@@ -19,6 +19,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -765,6 +766,34 @@ bool optimizePrewhere(
         "after removing unused columns in optimizePrewhere");
 #endif
     return left_filter_above_final;
+}
+
+void optimizePrewhereOfReads(
+    const QueryPlanOptimizationSettings & optimization_settings,
+    QueryPlan::Node & root,
+    QueryPlan::Nodes & nodes,
+    const Optimization::ExtraSettings & extra_settings)
+{
+    if (!optimization_settings.optimize_prewhere)
+        return;
+
+    VectorWithMemoryTracking<QueryPlan::Node *> filters_above_final;
+    Stack stack;
+    traverseQueryPlan(stack, root,
+        [&](auto & node)
+        {
+            if (optimizePrewhere(
+                    node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/ true,
+                    &optimization_settings.find_single_node_read))
+                filters_above_final.push_back(&node);
+        });
+
+    /// such a filter still computes what only the moved conditions needed
+    if (optimization_settings.split_filter)
+        for (auto * node : filters_above_final)
+            trySplitFilter(node, nodes, extra_settings);
 }
 
 bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)

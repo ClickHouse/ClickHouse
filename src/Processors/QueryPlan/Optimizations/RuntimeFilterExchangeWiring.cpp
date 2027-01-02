@@ -19,12 +19,18 @@
 #if CLICKHOUSE_CLOUD
 #include <Processors/QueryPlan/ReadFromMergeTreeAtWorker.h>
 #endif
+#include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB::ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
 
 namespace DB::QueryPlanOptimizations
 {
@@ -137,7 +143,11 @@ using FilterConsumerSites = UnorderedMapWithMemoryTracking<String, MapWithMemory
 /// Collects the filters that can be sent to other tasks and the sites that apply each filter. The
 /// producers keep the plan traversal order: the filter keys are random, and ordering by them would
 /// give different exchange names on each run.
-void collectProducersAndSites(DistributedQueryPlan & distributed_plan, VectorWithMemoryTracking<FilterProducer> & producers, FilterConsumerSites & sites)
+void collectProducersAndSites(
+    DistributedQueryPlan & distributed_plan,
+    VectorWithMemoryTracking<FilterProducer> & producers,
+    FilterConsumerSites & sites,
+    VectorWithMemoryTracking<const BuildRuntimeFilterStep *> & builds_that_must_be_sent)
 {
     UnorderedMapWithMemoryTracking<String, size_t> producer_index;
     for (auto & [stage_name, stage] : distributed_plan.stages)
@@ -154,6 +164,8 @@ void collectProducersAndSites(DistributedQueryPlan & distributed_plan, VectorWit
             /// from a subset of the keys would wrongly drop rows, and only the bloom-style state can
             /// be merged across tasks.
             auto * build = typeid_cast<BuildRuntimeFilterStep *>(node->step.get());
+            if (build && build->mustBeSent())
+                builds_that_must_be_sent.push_back(build);
             if (build && !build->getFilterKey().empty() && build->allowsNotExactFilter()
                 && AdaptiveSetRuntimeFilter::isDataTypeSupported(build->getFilterColumnType()))
             {
@@ -294,7 +306,7 @@ VectorWithMemoryTracking<ReceivingStage> selectReceivingStages(
             continue;
 
         auto admits = [&](const FilterConsumerSite & site) { return siteAdmitsRuntimeFilterTransport(site, *producer.step, budget); };
-        if (budget.estimated_keys && std::ranges::none_of(sites, admits))
+        if (!producer.step->mustBeSent() && budget.estimated_keys && std::ranges::none_of(sites, admits))
             continue;
 
         /// If the build stage already depends on this stage (a join that sends its filter to the
@@ -500,7 +512,8 @@ void wireRuntimeFilterExchangeTopology(DistributedQueryPlan & distributed_plan, 
 {
     VectorWithMemoryTracking<FilterProducer> producers;
     FilterConsumerSites sites;
-    collectProducersAndSites(distributed_plan, producers, sites);
+    VectorWithMemoryTracking<const BuildRuntimeFilterStep *> builds_that_must_be_sent;
+    collectProducersAndSites(distributed_plan, producers, sites, builds_that_must_be_sent);
 
     for (const auto & producer : producers)
     {
@@ -516,6 +529,12 @@ void wireRuntimeFilterExchangeTopology(DistributedQueryPlan & distributed_plan, 
         producer.step->setGeometry(budget.geometry);
         RuntimeFilterMergeTree(distributed_plan, next_exchange_id, producer, budget.geometry, kind, std::move(receivers)).wire();
     }
+
+    for (const auto * build : builds_that_must_be_sent)
+        if (!build->hasFilterExchanges())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The runtime filter on the column {} of type {} cannot be sent to the tasks that the plan states",
+                build->getFilterColumnName(), build->getFilterColumnType()->getName());
 }
 
 }

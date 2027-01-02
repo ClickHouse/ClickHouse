@@ -1,0 +1,6 @@
+-- a SELECT and a RUN PLAN use the quota
+1
+1
+-- the quota is used up
+Code: 201.
+Code: 201.

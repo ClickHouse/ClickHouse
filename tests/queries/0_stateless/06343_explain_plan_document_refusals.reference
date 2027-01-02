@@ -1,0 +1,65 @@
+-- the hint keeps the first 100 rows of the table
+10
+-- the query has no document
+-- a document can have the hint in the text of a filter
+10
+-- without a filter
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.merge_export", "columns": ["w"]},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "aggregates": ["sum(w) AS sum_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["sum_2 AS `sum(w)`"]}]}
+-- a document can read the table with a filter
+10
+-- different values
+1	10
+-- one value two times
+1	1	11	11
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_one_name", "columns": ["x", "y"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "x + y AS s"]},
+  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["x", "x", "s", "s"]}]}
+-- an alias like a name of the planner
+1	101
+2	102
+3	103
+-- the same value with both names
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "x AS `__table1.x`"]}]}
+-- `blockSize` after a filter
+2
+3
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "blockSize() = 2"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["x AS x_2"]},
+  {"id": "sort_4", "op": "sort", "input": "project_3", "by": ["x_2 ASC"]},
+  {"id": "project_5", "op": "project", "input": "sort_4", "columns": ["x_2 AS x"]}]}
+2
+3
+-- constant keys
+-- no keys
+0
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constant_keys", "columns": ["x"], "filter": "x = 0"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "aggregates": ["count() AS count_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1 AS `count()`"]}]}
+-- a constant key and a column
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constant_keys", "columns": ["x"], "filter": "x = 0"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["x"], "aggregates": ["count() AS count_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["count_1 AS `count()`"]}]}
+-- a constant key in a document
+a default that depends only on the row
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.default_values", "columns": ["twice", "x"], "filter": "x > 2"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "twice"]}]}
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.default_merge", "columns": ["twice", "x"], "filter": "x > 2"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "twice"]}]}
+no part needs the default
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.default_values", "columns": ["row_number", "x"], "filter": "x > 2"},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "row_number"]}]}

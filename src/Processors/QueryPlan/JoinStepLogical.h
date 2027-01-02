@@ -150,9 +150,10 @@ public:
 
     /// The runtime filter pass records its small-probe decision here instead of re-deciding per plan
     /// build, because the estimate it compares against is absent from a deserialized step. See
-    /// `tryAddJoinRuntimeFilter`.
-    [[nodiscard]] bool isRuntimeFilterDeclinedForSmallProbe() const { return runtime_filter_declined_small_probe; }
-    void setRuntimeFilterDeclinedForSmallProbe() { runtime_filter_declined_small_probe = true; }
+    /// `tryAddJoinRuntimeFilter`. The import of a plan document also sets it, for a join without a filter in the document
+    /// and for a join with a stated algorithm that the filter would remove.
+    [[nodiscard]] bool isRuntimeFilterDeclined() const { return runtime_filter_declined; }
+    void setRuntimeFilterDeclined() { runtime_filter_declined = true; }
     void setRuntimeFilterKeepsMatchingRows() { runtime_filter_keeps_matching_rows = true; }
 
     /// Whether the runtime filter pass installed `BuildRuntimeFilterStep` / `__applyFilter` for this join.
@@ -330,10 +331,10 @@ protected:
     /// over the wire, carries it, so that whoever receives the copy does not choose an order again.
     bool optimized = false;
 
-    /// Whether the runtime filter pass already declined this join because its probe side is small
-    /// (`join_runtime_filter_min_probe_rows`). Travels with the step for the same reason `optimized`
+    /// Whether this join gets no runtime filter, for example because the runtime filter pass found that its probe side is
+    /// small (`join_runtime_filter_min_probe_rows`). Travels with the step for the same reason `optimized`
     /// does: the comparison behind it reads a row estimate, which no copy taken over the wire has.
-    bool runtime_filter_declined_small_probe = false;
+    bool runtime_filter_declined = false;
 
     /// The runtime filter pass of this host added a filter that passes mostly the rows which match.
     /// Not serialized: a host adds its own.

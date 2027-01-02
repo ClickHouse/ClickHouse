@@ -1,0 +1,79 @@
+-- the server chooses: both filters in the read of `sales`
+200	1399600
+-- `j_items`: the filter of `j_dates` between the joins
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            Expression (Project names)
+              Expression (Projection)
+                Expression (Post Join Actions)
+                  Join (JOIN FillRightFirst)
+                    Expression (Left Pre Join Actions)
+                      Filter
+                        Expression (Project names)
+                          Expression (Projection)
+                            Expression (Post Join Actions)
+                              Join (JOIN FillRightFirst)
+                                Expression (Left Pre Join Actions)
+                                  Filter
+                                    ReadFromMergeTree (default.rf_sales)
+                                Expression (Right Pre Join Actions)
+                                  BuildRuntimeFilter (Build runtime join filter on __table2.item_id)
+                                    Expression (Change column names to column identifiers)
+                                      Expression
+                                        Filter
+                                          ReadFromMergeTree (default.rf_items)
+                    Expression (Right Pre Join Actions)
+                      BuildRuntimeFilter (Build runtime join filter on __table2.date_day)
+                        Expression (Change column names to column identifiers)
+                          Expression
+                            Filter
+                              ReadFromMergeTree (default.rf_dates)
+200	1399600
+-- an empty list: only the filter of `j_dates`
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            Expression (Project names)
+              Expression (Projection)
+                Expression (Post Join Actions)
+                  Join (JOIN FillRightFirst)
+                    Expression (Left Pre Join Actions)
+                      Expression
+                        Expression (Post Join Actions)
+                          Join (JOIN FillRightFirst)
+                            Expression (Left Pre Join Actions)
+                              Filter
+                                ReadFromMergeTree (default.rf_sales)
+                            Expression (Right Pre Join Actions)
+                              Expression (Change column names to column identifiers)
+                                Expression
+                                  Filter
+                                    ReadFromMergeTree (default.rf_items)
+                    Expression (Right Pre Join Actions)
+                      BuildRuntimeFilter (Build runtime join filter on __table2.date_day)
+                        Expression (Change column names to column identifiers)
+                          Expression
+                            Filter
+                              ReadFromMergeTree (default.rf_dates)
+200	1399600
+-- the query in SQL
+200	1399600
+-- rows that the query reads
+06511_auto	2500
+06511_one	2500
+06511_sql	2500
+06511_between	20400
+-- a filter that can go to both sides of the first join is stated at both or at one
+2	13276
+2	13276
+-- a node with two uses keeps the rows for its other use
+300	857200
+300	857200
+-- places that are not possible

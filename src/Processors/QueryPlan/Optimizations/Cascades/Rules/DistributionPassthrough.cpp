@@ -56,7 +56,7 @@ protected:
         /// nodes or recomputed per replica, so such a step runs on a single node only.
         /// The rule-based planner applies the same rule when moving gathers across steps.
         const ActionsDAG * step_dag = tryGetActionsDAG(expression->getQueryPlanStep());
-        if (step_dag && QueryPlanOptimizations::dagContainsNonDeterministicFunction(*step_dag))
+        if (QueryPlanOptimizations::dependsOnRowsOfTask(*expression->getQueryPlanStep()))
         {
             DistributionDescription single_node;    /// node_count=1, not replicated (default)
             if (auto implementation_expression = tryCreateAtDistribution(expression, single_node))

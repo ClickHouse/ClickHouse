@@ -40,6 +40,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/checkExchangePlacement.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
@@ -612,11 +613,12 @@ void checkCascadesSupported(const QueryPlan::Node & root)
     }
 }
 
-/// True if every equi-join key pair has a common supertype. Must run before preCalculateKeys()
+/// True if an exchange that hashes the keys at their common type brings the rows that match into one task: each
+/// equi-join key pair has such a type, and equal values have equal hashes. Must run before preCalculateKeys()
 /// mutates the join step. Key selection mirrors JoinStepLogical::preCalculateKeys.
-static bool shuffleJoinKeysHaveCommonType(const JoinOperator & join_info)
+static bool canShuffleByJoinKeys(const JoinStepLogical & join_step)
 {
-    for (const auto & expr : join_info.expression)
+    for (const auto & expr : join_step.getJoinOperator().expression)
     {
         auto [predicate_op, lhs, rhs] = expr.asBinaryPredicate();
         if (predicate_op != JoinConditionOperator::Equals)
@@ -626,6 +628,8 @@ static bool shuffleJoinKeysHaveCommonType(const JoinOperator & join_info)
 
         const auto & left_type = lhs.getType();
         const auto & right_type = rhs.getType();
+        if (!hashBringsMatchingRowsTogether(join_step, left_type, right_type))
+            return false;
         if (left_type->equals(*right_type))
             continue;
 
@@ -694,6 +698,10 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     if (std::ranges::all_of(join_info.expression, [](const auto & expr) { return !expr.isFunction(JoinConditionOperator::Equals); }))
         return;
 
+    /// Each task would compute `rowNumberInAllBlocks` in the join condition over its own rows.
+    if (dependsOnRowsOfTask(*join_step))
+        return;
+
     QueryPlan::Node * source_a = node.children[0];
     QueryPlan::Node * source_b = node.children[1];
 
@@ -743,9 +751,9 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
             row_count_b.transform(toString<UInt64>).value_or("unknown"),
             bucket_count);
 
-        /// Keep type-incompatible joins single-node. Must precede preCalculateKeys(): bailing after
+        /// Keep a join that a shuffle by its keys would break on a single node. Must precede preCalculateKeys(): bailing after
         /// it would leave the step with an input no child produces (LOGICAL_ERROR on deserialize).
-        if (!shuffleJoinKeysHaveCommonType(join_info))
+        if (!canShuffleByJoinKeys(*join_step))
             return;
 
         /// Extract expressions for calculating join on keys
@@ -1093,10 +1101,11 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
 
 /// Replaces SortingStep step with a subtree like this:
 ///
-///   GatherExchange (merge sorted streams)
-///     LimitStep (only for a top-N sort)
-///       SortingStep
-///         ScatterExchange (any partitioning)
+///   LimitStep (only for a top-N sort without a limit above it)
+///     GatherExchange (merge sorted streams)
+///       LimitStep (only for a top-N sort)
+///         SortingStep
+///           ScatterExchange (any partitioning)
 ///
 /// NOTE: GatherExchange step is aware of sort descripiton and merges multiple sorted streams into one sorted stream.
 /// The `LimitStep` restates the bound `SortingStep::serialize` drops, so the worker still sees a top-N read.
@@ -1109,6 +1118,21 @@ static bool mustReadTillEnd(const Stack & stack)
             if (limit->alwaysReadTillEnd())
                 return true;
 
+    return false;
+}
+
+/// Whether a limit above the sort takes no more than its first `sort_limit` rows, with only expressions between the two.
+static bool isLimitDirectlyAboveSort(const Stack & stack, size_t sort_limit)
+{
+    /// The last frame is the sort.
+    for (size_t position = stack.size() - 1; position > 0; --position)
+    {
+        const auto * step = stack[position - 1].node->step.get();
+        if (const auto * limit = typeid_cast<const LimitStep *>(step))
+            return !limit->withTies() && limit->getLimitForSorting() != 0 && limit->getLimitForSorting() <= sort_limit;
+        if (!typeid_cast<const ExpressionStep *>(step))
+            return false;
+    }
     return false;
 }
 
@@ -1145,7 +1169,9 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
 
     QueryPlan::Node * gather_input = &new_sorting_node;
 
-    if (const size_t local_limit = mustReadTillEnd(stack) ? 0 : sorting_step->getLimit())
+    const size_t sort_limit = sorting_step->getLimit();
+    const bool must_read_till_end = mustReadTillEnd(stack);
+    if (const size_t local_limit = must_read_till_end ? 0 : sort_limit)
     {
         auto & limit_node = nodes.emplace_back();
         limit_node.step = std::make_unique<LimitStep>(new_sorting_node.step->getOutputHeader(), local_limit, 0);
@@ -1160,6 +1186,17 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     exchange_gather_step->setStepDescription(fmt::format("sorted by ({})", dumpSortDescription(sort_description)), optimization_settings.max_step_description_length);
     gather_node.step = std::move(exchange_gather_step);
     gather_node.children = {gather_input};
+
+    /// Each task keeps `sort_limit` rows, so the gather returns more rows than the sort. The steps above, such as
+    /// `WITH FILL` or a negative `OFFSET`, must get the rows of the sort.
+    if (sort_limit != 0 && !isLimitDirectlyAboveSort(stack, sort_limit))
+    {
+        auto & gather_below_limit = nodes.emplace_back(std::move(gather_node));
+        node.step = std::make_unique<LimitStep>(gather_below_limit.step->getOutputHeader(), sort_limit, 0, must_read_till_end);
+        node.step->setStepDescription("top-N of all tasks");
+        node.children = {&gather_below_limit};
+        return;
+    }
 
     /// Replace sorting node with gather node
     node = std::move(gather_node);
@@ -1180,6 +1217,10 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
 
     /// Should not have children
     if (!node.children.empty())
+        return;
+
+    /// Each task would compute `rowNumberInAllBlocks` in `PREWHERE`, in a row policy or in a `DEFAULT` over its own rows.
+    if (dependsOnRowsOfTask(*node.step))
         return;
 
     /// TODO: estimate number of buckets based on statistics and memory
@@ -1757,6 +1798,9 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     /// The cap can be raised once the planner sizes bucket counts from statistics, available nodes
     /// and memory (see the TODO at the bucket_count reads) instead of using the raw setting value.
     validateDistributedPlanBucketCounts(optimization_settings);
+
+    if (const auto problem = findWrongExchangePlacement(*root))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The distributed plan would return wrong rows. {}", *problem);
 
     if (optimization_settings.distributed_plan_join_runtime_filters)
     {

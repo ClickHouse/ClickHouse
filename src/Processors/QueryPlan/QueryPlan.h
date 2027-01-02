@@ -57,6 +57,7 @@ using QueryPlanPtrs = VectorWithMemoryTracking<QueryPlanPtr>;
 
 class Pipe;
 
+struct JoinRuntimeFilterPlaces;
 struct QueryPlanOptimizationSettings;
 struct BuildQueryPipelineSettings;
 
@@ -203,6 +204,17 @@ public:
 
     /// Makes the filter at the root of the plan the `PREWHERE` of the table that the plan reads, if that table can execute it.
     bool tryMoveRootFilterToPrewhere();
+
+    /// Makes full columns of the constants that the inputs of a set operation return. The parts of a distributed plan
+    /// find the constants again on their own, so the headers of the inputs could otherwise differ.
+    void materializeConstantsOfSetOperations();
+
+    /// Adds runtime filters to the joins of a plan whose other steps have their final places already. Removes the joins of
+    /// this plan from `places`.
+    void addJoinRuntimeFilters(const QueryPlanOptimizationSettings & optimization_settings, JoinRuntimeFilterPlaces & places);
+
+    /// Moves conditions of the filters right above the reads to `PREWHERE`. A read that has a `PREWHERE` already keeps it.
+    void optimizePrewhereOfReads(const QueryPlanOptimizationSettings & optimization_settings);
 
     /// Converts the original plan to distributed plan and replaces the original plan with a plan that
     /// contains a step that executes the distributed plan and a step that receives the result.

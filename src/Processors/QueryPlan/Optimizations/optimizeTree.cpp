@@ -15,12 +15,14 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -71,7 +73,7 @@ namespace QueryPlanOptimizations
 /// `ExtraSettings` reads every field as zero, which silently turns the gated behaviour off - a filter that
 /// stops short of a read, or a step description truncated to nothing - and the two passes had already
 /// drifted apart by three fields. Build it here instead of at each call site, where one is easy to forget.
-static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan & query_plan)
+Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan & query_plan)
 {
     return {
         optimization_settings.max_step_description_length,
@@ -543,25 +545,7 @@ void optimizeTreeSecondPass(
 
     /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down, and after the
     /// text index rewrite, which changes the filters. A shipped read gets its PREWHERE on the replicas.
-    if (optimization_settings.optimize_prewhere)
-    {
-        VectorWithMemoryTracking<QueryPlan::Node *> filters_above_final;
-        traverseQueryPlan(stack, root,
-            [&](auto & frame_node)
-            {
-                if (optimizePrewhere(
-                        frame_node,
-                        optimization_settings.remove_unused_columns,
-                        /*suppress_for_vector_search=*/true,
-                        &optimization_settings.find_single_node_read))
-                    filters_above_final.push_back(&frame_node);
-            });
-
-        /// such a filter still computes what only the moved conditions needed
-        if (optimization_settings.split_filter)
-            for (auto * node : filters_above_final)
-                trySplitFilter(node, nodes, extra_settings);
-    }
+    optimizePrewhereOfReads(optimization_settings, root, nodes, extra_settings);
 
     /// After PREWHERE optimization, so the conditions it moves into a stream read reach its read rounds as written.
     traverseQueryPlan(stack, root, [&](auto &)

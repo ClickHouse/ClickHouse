@@ -1,0 +1,15 @@
+The read has the policy that `RUN PLAN` adds
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.rows_mt", "columns": ["n"], "filter": "n != 8"}]}
+7
+9
+The storage cannot filter, so the policy is above the read
+5
+The view reads without the policies of the current user
+10
+The materialized view has a policy, and its table has none
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.rows_free", "columns": ["n"]}]}
+3
+The materialized view and its table have different policies
+3

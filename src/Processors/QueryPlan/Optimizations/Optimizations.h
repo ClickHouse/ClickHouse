@@ -1,5 +1,6 @@
 #pragma once
 #include <Core/Joins.h>
+#include <Core/SortDescription.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -19,6 +20,7 @@ class AggregatingStep;
 class JoinStepLogical;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
+struct JoinRuntimeFilterPlaces;
 struct MergeTreeSettings;
 
 struct StorageInMemoryMetadata;
@@ -167,6 +169,10 @@ size_t trySimplifyNestedFunctions(QueryPlan::Node * node, QueryPlan::Nodes &, co
 /// May split FilterStep and push down only part of it.
 size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
+/// Moves the filter of `parent_node` below the filter of its child and keeps them as two steps. `tryMergeFilters` makes one
+/// step of them.
+size_t tryPushFilterBelowFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes);
+
 /// Fuse a FilterStep directly above an ArrayJoinStep: element-only conjuncts become the ArrayJoinStep's
 /// element filter, applied before expansion so filtered elements are never expanded or replicated.
 size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
@@ -278,6 +284,17 @@ size_t tryRemoveUnusedColumns(QueryPlan::Node * node, QueryPlan::Nodes & nodes, 
 /// Build BloomFilter from right side of JOIN and add condition that looks up into this BloomFilter to the left side of the JOIN.
 /// This condition can potentially be pushed down all the way to the storage and filter unmatched rows very early.
 bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+
+Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan & query_plan);
+
+/// Adds runtime filters to the joins of the plan and moves them down to their places. The other steps keep their places.
+/// Removes the joins of this plan from `places`.
+void addJoinRuntimeFilters(
+    const QueryPlanOptimizationSettings & optimization_settings,
+    QueryPlan::Node & root,
+    QueryPlan::Nodes & nodes,
+    const QueryPlan & query_plan,
+    JoinRuntimeFilterPlaces & places);
 
 /// For an equi-join, copy filter conjuncts from one side onto the other via equi-key substitution
 /// so that index pruning (MergeTree primary key) on the other side picks them up
@@ -430,6 +447,12 @@ bool optimizePrewhere(
     bool remove_unused_columns,
     bool suppress_for_vector_search = true,
     const FindSingleNodeRead * find_single_node_read = nullptr);
+/// Calls `optimizePrewhere` for all reads of the plan.
+void optimizePrewhereOfReads(
+    const QueryPlanOptimizationSettings & optimization_settings,
+    QueryPlan::Node & root,
+    QueryPlan::Nodes & nodes,
+    const Optimization::ExtraSettings & extra_settings);
 
 /// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
@@ -543,12 +566,33 @@ void skipDeduplicationAfterSetOperationJoin(QueryPlan::Node & node);
 /// above but handles all filter shapes where this one matches a subset. Returns whether it converted a join.
 bool convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
 
+struct SortingProperty
+{
+    /// Sorting scope.
+    enum class SortScope : uint8_t
+    {
+        Stream = 0, /// Each data steam is sorted
+        Global = 1, /// Data is globally sorted
+    };
+
+    SortDescription sort_description = {};
+    SortScope sort_scope = SortScope::Stream;
+};
+
 /// A separate tree traverse to apply sorting properties after *InOrder optimizations.
 void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// The sorting property that `applyOrder` finds for the rows that `root` returns. It changes no step. The property
+/// is the one that the rows have after `applyOrder` ran on the plan: some steps keep the order only on its request.
+SortingProperty getSortingProperty(QueryPlan::Node & root);
 
 /// A separate tree traverse that propagates the stream-disjointness property (no two output streams
 /// carry the same key value).
 void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// Whether `applyStreamDisjointness` finds that all rows with the same values of `keys` are in one of the streams
+/// that `root` returns. It changes no step.
+bool hasWholeGroupsInEachStream(QueryPlan::Node & root, const Names & keys);
 
 /// Whether the streams of the plan of `node`, in their order, are consecutive ranges of one data part: a `ReadFromMergeTree`
 /// reads one part in order, and the steps above it keep every stream.

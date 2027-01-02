@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -32,6 +33,10 @@ bool ParallelReadImplementation::checkPattern(GroupExpressionPtr expression, con
     if (!read_step
         || required_properties.distribution.node_count <= 1
         || required_properties.distribution.is_replicated)
+        return false;
+
+    /// Each node would compute `rowNumberInAllBlocks` in `PREWHERE`, in a row policy or in a `DEFAULT` over its own rows.
+    if (QueryPlanOptimizations::dependsOnRowsOfTask(*read_step))
         return false;
 
     /// `FINAL` reads can also be split: buckets follow primary-key-range layers, so a dedup group

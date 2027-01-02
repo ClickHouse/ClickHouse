@@ -4095,7 +4095,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
         UInt8 optimizer_flags = 0;
         if (optimized)
             optimizer_flags |= 1;
-        if (runtime_filter_declined_small_probe)
+        if (runtime_filter_declined)
             optimizer_flags |= 2;
         /// Only `full_sorting_merge` is ever planned.
         if (planned_algorithm == JoinAlgorithm::FULL_SORTING_MERGE)
@@ -4306,7 +4306,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     readIntBinary(optimizer_flags, ctx.in);
 
     step->optimized = bool(optimizer_flags & 1);
-    step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
+    step->runtime_filter_declined = bool(optimizer_flags & 2);
     if (optimizer_flags & 4)
         step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
     step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
@@ -4354,7 +4354,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     /// join sides and schedule the buffer reader before the writers, failing with the logical error
     /// "Trying to extract chunk from ChunkBuffer before all inputs are finished".
     result_step->optimized = optimized;
-    result_step->runtime_filter_declined_small_probe = runtime_filter_declined_small_probe;
+    result_step->runtime_filter_declined = runtime_filter_declined;
     result_step->sender_estimated_small_right_side = sender_estimated_small_right_side;
     result_step->runtime_filter_keeps_matching_rows = runtime_filter_keeps_matching_rows;
     result_step->has_runtime_filters = has_runtime_filters;

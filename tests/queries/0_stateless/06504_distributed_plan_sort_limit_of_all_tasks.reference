@@ -1,0 +1,65 @@
+Output: materialize(x)
+
+Limit
+│  Limit 3
+│  Offset 0
+└──NegativeOffset
+   │  Negative Offset 1
+   └──Filling
+      │  materialize(x) ASC WITH FILL
+      └──Limit (top-N of all tasks)
+         │  Limit 4
+         │  Offset 0
+         └──GatherExchange (sorted by (x ASC WITH FILL))
+            └──Limit (local top-N)
+               │  Limit 4
+               │  Offset 0
+               └──Sorting (Sorting for ORDER BY)
+                  │  Sort description: materialize(x) ASC WITH FILL
+                  │  Limit 4
+                  └──ReadFromMergeTree (default.numbers_2)
+                        Read type: Default
+                        Parts: 1 | Granules: 1000
+                        Output: materialize(x)
+Output: x
+
+Limit (preliminary LIMIT)
+│  Limit 3
+│  Offset 1
+└──GatherExchange (sorted by (x ASC))
+   └──Limit (local top-N)
+      │  Limit 4
+      │  Offset 0
+      └──Sorting (Sorting for ORDER BY)
+         │  Sort description: x ASC
+         │  Limit 4
+         └──ReadFromMergeTree (default.numbers_2)
+               Read type: Default
+               Parts: 1 | Granules: 1000
+               Output: x
+negative offset
+0
+2
+4
+negative offset, fill
+0
+1
+2
+fill
+1
+2
+3
+fewer rows than the limit
+2
+702
+exact_rows_before_limit
+0
+2
+4
+Cascades
+0
+2
+4
+0
+1
+2

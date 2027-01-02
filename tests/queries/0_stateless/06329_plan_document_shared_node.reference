@@ -1,0 +1,99 @@
+-- the node `big` is an input of two nodes, then the same query
+r0	10	9950
+r1	20	19870
+r2	20	19890
+r3	20	19910
+r4	20	19930
+r0	10	9950
+r1	20	19870
+r2	20	19890
+r3	20	19910
+r4	20	19930
+-- a node that is an input of three nodes, then the same query
+90	89550
+90	89550
+-- the plan saves the rows below the right input of the join `j` and reads them below its left input
+Output: c_id, c_region, o_cust, o_total
+
+Expression (Project names)
+└──Expression (Projection)
+   └──Expression (Post Join Actions)
+      └──Join (JOIN FillRightFirst)
+         ├──Expression (Left Pre Join Actions)
+         │  └──Expression
+         │     └──Expression (Post Join Actions)
+         │        └──Join (JOIN FillRightFirst)
+         │           ├──Expression (Left Pre Join Actions)
+         │           │  └──Expression
+         │           │     └──ReadFromMergeTree (default.t_doc_customers)
+         │           └──Expression (Right Pre Join Actions)
+         │              └──Expression
+         │                 └──BuildRuntimeFilter (Build runtime join filter on big_cust)
+         │                    └──Expression
+         │                       └──Distinct (DISTINCT)
+         │                          └──Expression
+         │                             └──Distinct (Preliminary DISTINCT)
+         │                                └──Filter
+         │                                   └──ReadFromCommonBuffer
+         └──Expression (Right Pre Join Actions)
+            └──BuildRuntimeFilter (Build runtime join filter on o_cust)
+               └──Expression (Change column names to column identifiers)
+                  └──SaveSubqueryResultToBuffer
+                     └──Expression
+                        └──ReadFromMergeTree (default.t_doc_orders)
+-- the document of that plan
+{"version": 1, "result": "project_9", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 990"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["o_cust"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["o_cust AS big_cust"]},
+  {"id": "distinct_5", "op": "distinct", "input": "project_4"},
+  {"id": "join_6", "op": "join", "inputs": ["read_1", "distinct_5"], "on": "c_id = big_cust", "columns": ["c_id", "c_region"]},
+  {"id": "project_7", "op": "project", "input": "read_2", "columns": ["o_cust AS o_cust_2", "o_total AS o_total_2"]},
+  {"id": "join_8", "op": "join", "inputs": ["join_6", "project_7"], "algorithm": "hash", "on": "c_id = o_cust_2"},
+  {"id": "project_9", "op": "project", "input": "join_8", "columns": ["c_id", "c_region", "o_cust_2 AS o_cust", "o_total_2 AS o_total"]}]}
+-- the document of a query with a correlated subquery: the rows of `o1` are an input of two nodes
+{"version": 1, "result": "project_13", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id", "o_total"], "filter": "o_total > 990"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["o_total", "o_cust AS o_cust_2", "o_id AS o_id_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["o_cust_2", "o_id_2"]},
+  {"id": "distinct_5", "op": "distinct", "input": "project_4"},
+  {"id": "join_6", "op": "join", "inputs": ["read_1", "distinct_5"], "on": "o_cust = o_cust_2", "columns": ["o_id", "o_cust_2", "o_id_2"]},
+  {"id": "filter_7", "op": "filter", "input": "join_6", "condition": "(o_id != o_id_2) AND 1", "columns": ["o_cust_2", "o_id_2"]},
+  {"id": "project_8", "op": "project", "input": "filter_7", "columns": ["o_cust_2 AS exists_1", "o_id_2 AS exists_2"]},
+  {"id": "project_9", "op": "project", "input": "project_3", "columns": ["o_cust_2", "o_id_2"]},
+  {"id": "join_10", "op": "join", "inputs": ["project_8", "project_9"], "kind": "right", "strictness": "semi", "algorithm": "hash", "on": "(exists_1 = o_cust_2) AND (exists_2 = o_id_2)"},
+  {"id": "project_11", "op": "project", "input": "join_10", "columns": ["0 AS __join_result_dummy"]},
+  {"id": "aggregate_12", "op": "aggregate", "input": "project_11", "aggregates": ["count() AS count_1"]},
+  {"id": "project_13", "op": "project", "input": "aggregate_12", "columns": ["count_1 AS `count()`"]}]}
+-- shared nodes that are not correct
+-- a distributed plan reads the rows of `o1` two times from one exchange, and its document has a copy of the nodes for each use
+90
+{"version": 1, "result": "project_21", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id"], "mode": "parallel"},
+  {"id": "exchange_2", "op": "exchange", "input": "read_1", "kind": "shuffle", "keys": ["o_cust"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id", "o_total"], "filter": "o_total > 990", "mode": "parallel"},
+  {"id": "exchange_4", "op": "exchange", "input": "read_3", "kind": "shuffle", "keys": ["o_cust"]},
+  {"id": "project_5", "op": "project", "input": "exchange_4", "columns": ["o_cust AS o_cust_2", "o_id AS o_id_2"]},
+  {"id": "distinct_6", "op": "distinct", "input": "project_5"},
+  {"id": "join_7", "op": "join", "inputs": ["exchange_2", "distinct_6"], "on": "o_cust = o_cust_2", "columns": ["o_id", "o_cust_2", "o_id_2"]},
+  {"id": "exchange_8", "op": "exchange", "input": "join_7", "kind": "shuffle", "keys": ["o_cust_2", "o_id_2"]},
+  {"id": "filter_9", "op": "filter", "input": "exchange_8", "condition": "(o_id != o_id_2) AND 1", "columns": ["o_cust_2", "o_id_2"]},
+  {"id": "project_10", "op": "project", "input": "filter_9", "columns": ["o_cust_2 AS exists_1", "o_id_2 AS exists_2"]},
+  {"id": "read_11", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id", "o_total"], "filter": "o_total > 990", "mode": "parallel"},
+  {"id": "exchange_12", "op": "exchange", "input": "read_11", "kind": "shuffle", "keys": ["o_cust", "o_id"]},
+  {"id": "project_13", "op": "project", "input": "exchange_12", "columns": ["o_cust AS o_cust_2", "o_id AS o_id_2"]},
+  {"id": "join_14", "op": "join", "inputs": ["project_10", "project_13"], "kind": "right", "strictness": "semi", "algorithm": "hash", "on": "(exists_1 = o_cust_2) AND (exists_2 = o_id_2)"},
+  {"id": "project_15", "op": "project", "input": "join_14", "columns": ["0 AS __join_result_dummy"]},
+  {"id": "aggregate_16", "op": "aggregate", "input": "project_15", "phase": "partial", "aggregates": ["count() AS count_1"]},
+  {"id": "exchange_17", "op": "exchange", "input": "aggregate_16", "kind": "gather"},
+  {"id": "aggregate_18", "op": "aggregate", "input": "exchange_17", "phase": "final"},
+  {"id": "exchange_19", "op": "exchange", "input": "aggregate_18", "kind": "scatter"},
+  {"id": "exchange_20", "op": "exchange", "input": "exchange_19", "kind": "gather"},
+  {"id": "project_21", "op": "project", "input": "exchange_20", "columns": ["count_1 AS `count()`"]}]}
+-- shared nodes in a plan for a cluster
+-- a limit above the use that reads the saved rows
+1000
+-- a limit above the use that saves the rows: the other use would read the rows that came before the limit
+-- a join with an empty right input does not read its left input, which saves the rows

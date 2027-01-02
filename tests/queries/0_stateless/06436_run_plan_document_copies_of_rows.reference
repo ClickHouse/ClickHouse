@@ -1,0 +1,52 @@
+-- the query in SQL
+4000	4
+-- random values, made one time
+4000	4
+-- random values, made in each task
+-- random values, below a filter
+-- random values, in the filter of the read
+-- a limit takes some rows
+-- a value that depends on the order of the rows
+-- the rows of a gather are in one task
+-- a read that is not replicated: each task can see other parts of the table
+-- a read with a filter and an expression gives the same rows in each task
+3000	3
+-- also a join of two such reads
+4000	4
+-- an `any` join takes one of the rows that match
+-- a `semi` join, when the result uses its other input, and when it does not
+4000	4
+-- a document with a replicated read of the column
+-- the same with the columns that the part has
+81920	4
+-- a distributed plan of a SQL query
+4	1
+4	1
+-- the column is in the part, so the read is replicated again
+Output: uniqExact(z), max(payload)
+
+MergingAggregated
+│  Keys:
+│  Aggregates: uniqExact(z), max(payload)
+│  Mode: memory-efficient
+└──GatherExchange
+   └──Aggregating
+      │  Keys:
+      │  Aggregates: uniqExact(z), max(payload)
+      │  Skip merging: 0
+      └──JoinLogical (Broadcast HashJoin )
+         │  Join: random_default_left[hint~100000000] ⋈ random_default_right[hint~4]
+         │  ResultRows: ~~100000000
+         │  Type: INNER
+         │  Strictness: ALL
+         │  Locality: UNSPECIFIED
+         │  Expression: equals(modulo(__table1.x, 4_UInt8), __table2.y)
+         ├──ReadFromMergeTree (ParallelRead default.random_default_left)
+         │     Read type: Default
+         │     Parts: 1 | Granules: 160
+         │     Output: payload, x
+         └──ReadFromMergeTree (ReplicatedRead default.random_default_right)
+               Read type: Default
+               Parts: 1 | Granules: 1
+               Output: z, y
+4	1

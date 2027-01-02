@@ -1,0 +1,11 @@
+7
+8
+6
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_vectors", "columns": ["id", "vector"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["L2Distance(vector, _CAST([7.2, 7.2], \'Array(Float64)\')) AS L2Distance_1", "id"]},
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["L2Distance_1 ASC"], "limit": 3},
+  {"id": "project_4", "op": "project", "input": "sort_3", "columns": ["id"]}]}
+7
+8
+6

@@ -47,6 +47,7 @@
 #include <Processors/QueryPlan/QueryPlanVisitor.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Sources/ReadFromDistributedPlanSource.h>
@@ -976,6 +977,7 @@ makeDistributedPlan(QueryPlan::Nodes nodes, QueryPlan::Node * root, const QueryP
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
 void validateDistributedPlanBucketCounts(const QueryPlanOptimizationSettings & optimization_settings);
+void materializeConstantsForSetOperationBranches(QueryPlan::Node & root, QueryPlan::Nodes & nodes);
 }
 
 
@@ -1083,6 +1085,36 @@ void QueryPlan::takeContextsFrom(const QueryPlan & kept_aside_plan)
 bool QueryPlan::tryMoveRootFilterToPrewhere()
 {
     return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes);
+}
+
+void QueryPlan::materializeConstantsOfSetOperations()
+{
+    QueryPlanOptimizations::materializeConstantsForSetOperationBranches(*root, nodes);
+}
+
+void QueryPlan::addJoinRuntimeFilters(const QueryPlanOptimizationSettings & optimization_settings, JoinRuntimeFilterPlaces & places)
+{
+    QueryPlanOptimizations::addJoinRuntimeFilters(optimization_settings, *root, nodes, *this, places);
+}
+
+void QueryPlan::optimizePrewhereOfReads(const QueryPlanOptimizationSettings & optimization_settings)
+{
+    const auto extra_settings = QueryPlanOptimizations::makeExtraSettings(optimization_settings, *this);
+    QueryPlanOptimizations::optimizePrewhereOfReads(optimization_settings, *root, nodes, extra_settings);
+
+    if (!optimization_settings.merge_expressions)
+        return;
+
+    /// A filter that went to `PREWHERE` leaves a step that only renames the columns of the read.
+    QueryPlanOptimizations::Stack stack;
+    QueryPlanOptimizations::traverseQueryPlan(stack, *root, [&](auto & node)
+    {
+        if (node.children.size() != 1 || node.children.front()->children.size() != 1)
+            return;
+        const auto * source = dynamic_cast<const SourceStepWithFilter *>(node.children.front()->children.front()->step.get());
+        if (source && source->getPrewhereInfo())
+            QueryPlanOptimizations::tryMergeExpressions(&node, nodes, extra_settings);
+    });
 }
 
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)

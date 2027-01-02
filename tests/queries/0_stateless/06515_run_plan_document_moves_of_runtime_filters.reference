@@ -1,0 +1,129 @@
+-- below a `filter` node and an aggregation
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            Expression (Project names)
+              Expression (Projection)
+                Expression (Post Join Actions)
+                  Join (JOIN FillRightFirst)
+                    Expression (Left Pre Join Actions)
+                      Expression
+                        Filter (WHERE)
+                          Expression
+                            Aggregating
+                              Filter
+                                ReadFromMergeTree (default.rf_sales)
+                    Expression (Right Pre Join Actions)
+                      BuildRuntimeFilter (Build runtime join filter on __table2.d)
+                        Expression (Change column names to column identifiers)
+                          Expression
+                            ReadFromMergeTree (default.rf_dates)
+-- the same rows in all cases
+3	104850
+3	104850
+3	104850
+3	104850
+3	104850
+-- all rows are read when the filter stays at the stated place, when the condition below it depends on the rows
+-- that come to it, and when the first algorithm of the list is not a hash join
+06515_block	all rows
+06515_filter	some rows
+06515_list_direct_hash	some rows
+06515_list_merge_hash	all rows
+06515_place	all rows
+-- only `sales` is stated, so the plan has no filter of `j_dates` at `calendar`, the other input of the lower join
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      JoinLogical
+                        Expression
+                          ShuffleExchange (x_sales)
+                            Filter
+                              ReadFromMergeTree (default.rf_sales)
+                        Expression
+                          BuildRuntimeFilter (Build runtime join filter on __table2.c_day)
+                            Expression (Change column names to column identifiers)
+                              Expression
+                                ReadFromMergeTree (default.rf_calendar)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.d)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_dates)
+                          Expression
+                            ReadFromMergeTree (default.rf_dates)
+300	104850
+-- a persisted exchange cannot send the filter
+-- `calendar`
+Output: count(), sum(amount)
+
+Expression (Project names)
+└──Expression (Projection)
+   └──Aggregating
+      └──Expression (Before GROUP BY)
+         └──Expression (Change column names to column identifiers)
+            └──Expression
+               └──Expression (Project names)
+                  └──Expression (Projection)
+                     └──Expression (Post Join Actions)
+                        └──Join (JOIN FillRightFirst)
+                           ├──Expression (Left Pre Join Actions)
+                           │  └──Expression
+                           │     └──Expression (Post Join Actions)
+                           │        └──Join (JOIN FillRightFirst)
+                           │           ├──Expression (Left Pre Join Actions)
+                           │           │  └──Expression
+                           │           │     └──Expression (Change column names to column identifiers)
+                           │           │        └──Expression
+                           │           │           └──ReadFromMergeTree (default.rf_sales)
+                           │           └──Expression (Right Pre Join Actions)
+                           │              └──Filter
+                           │                 └──ReadFromMergeTree (default.rf_calendar)
+                           └──Expression (Right Pre Join Actions)
+                              └──BuildRuntimeFilter (Build runtime join filter on p_day)
+                                 └──Expression (Change column names to column identifiers)
+                                    └──Expression
+                                       └──ReadFromMergeTree (default.rf_promo)
+300	614850
+-- one input of a `LEFT` join: the join with `promo` removes the rows that the filter does not
+300	614850
+-- one input of a join in the tasks below an exchange
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (x_result)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      ShuffleExchange (x_joined)
+                        Expression
+                          JoinLogical
+                            Expression
+                              ShuffleExchange (x_sales)
+                                Filter
+                                  ReadFromMergeTree (default.rf_sales)
+                            Expression
+                              BuildRuntimeFilter (Build runtime join filter on __table2.c_day)
+                                Expression (Change column names to column identifiers)
+                                  ShuffleExchange (x_calendar)
+                                    Expression
+                                      ReadFromMergeTree (default.rf_calendar)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.p_day)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_promo)
+                          Expression
+                            ReadFromMergeTree (default.rf_promo)
+300	614850

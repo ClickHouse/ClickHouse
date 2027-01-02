@@ -1,0 +1,100 @@
+-- the plan of a query for one node
+{"version": 1, "result": "project_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 10"},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_region", "c_id"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "on": "o_cust = c_id", "columns": ["o_total", "c_region"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "join_3", "keys": ["c_region"], "aggregates": ["sum(o_total) AS sum_1"]},
+  {"id": "sort_5", "op": "sort", "input": "aggregate_4", "by": ["sum_1 DESC"], "limit": 3},
+  {"id": "project_6", "op": "project", "input": "sort_5", "columns": ["c_region", "sum_1 AS total"]}]}
+-- the document gives the rows of the query
+r4	40005987
+r3	40001989
+r2	39997991
+-- steps and options that have no form in a document
+-- a sort with a limit in two phases: each node returns its first rows, one node merges them
+19999	19999
+19998	19998
+19997	19997
+Output: o_id, o_total
+
+Limit
+└──GatherExchange (g)
+   └──Limit
+      └──Sorting (ps)
+         └──Expression
+            └──ReadFromMergeTree (default.t_doc_orders)
+-- the document of a plan from a document has the same operators and exchanges
+{"version": 1, "result": "sort_12", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 10", "mode": "parallel"},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"]},
+  {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "broadcast"},
+  {"id": "join_4", "op": "join", "inputs": ["read_1", "exchange_3"], "on": "o_cust = c_id", "columns": ["c_region", "o_total"]},
+  {"id": "project_5", "op": "project", "input": "join_4", "columns": ["c_region AS c_region_2", "o_total"]},
+  {"id": "aggregate_6", "op": "aggregate", "input": "project_5", "phase": "partial", "keys": ["c_region_2"], "aggregates": ["sum(o_total) AS sum_1"]},
+  {"id": "exchange_7", "op": "exchange", "input": "aggregate_6", "kind": "shuffle", "keys": ["c_region_2"]},
+  {"id": "aggregate_8", "op": "aggregate", "input": "exchange_7", "phase": "final"},
+  {"id": "project_9", "op": "project", "input": "aggregate_8", "columns": ["c_region_2 AS c_region", "sum_1 AS total"]},
+  {"id": "sort_10", "op": "sort", "input": "project_9", "phase": "partial", "by": ["total DESC"], "limit": 3},
+  {"id": "exchange_11", "op": "exchange", "input": "sort_10", "kind": "gather"},
+  {"id": "sort_12", "op": "sort", "input": "exchange_11", "phase": "final"}]}
+-- sort phases that are not correct
+-- a lambda in a project node and in a filter, then the same query
+1	[11,12,13]
+2	[24,25]
+1	[11,12,13]
+2	[24,25]
+-- the document of a query: a lambda without a column of the table, with one, and a lambda in a lambda
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_arrays", "columns": ["a_values", "x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["arrayMap(v -> toString(v), a_values) AS texts", "arrayMap(v -> (v + x), a_values) AS shifted", "arrayMap(v -> arraySum(arrayMap(w -> ((w * v) + x), a_values)), a_values) AS sums"]}]}
+-- the body uses the argument `x` and the column `x` of the table: the argument gets another name in the document
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_arrays", "columns": ["x", "a_values"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["arrayMap(x_2 -> (x_2 + x), a_values) AS shifted"]}]}
+1	[11,12,13]
+2	[24,25]
+3	[]
+1	[11,12,13]
+2	[24,25]
+3	[]
+-- all conditions are in PREWHERE: the document has no filter node
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_chain", "columns": ["c"], "filter": "(a < b) AND (b < 10)"}]}
+-- the rows of such a document, then of the query
+22	9
+22	9
+-- one condition stays in WHERE: the document has it in the read node, after the one of PREWHERE
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_chain", "columns": ["c"], "filter": "((b < 10 AS less_1)) AND ((a < b) AND less_1)"}]}
+-- the chain is below an OR: the document has no call of indexHint
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_chain", "columns": ["c"], "filter": "((a < b) AND (b < 10)) OR (a = 50)"}]}
+-- the plan computes `r` one time, for the condition and for the result, and so does the document
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_export_rows", "columns": ["n", "rowNumberInBlock_1"], "filter": "((rowNumberInBlock() AS rowNumberInBlock_1) % 2) = 0"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["n ASC"]},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["n", "rowNumberInBlock_1 AS r"]}]}
+-- the condition does not use `r`: the document would number only the rows that pass, so there is none
+-- such a function only in the condition has a document
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_export_rows", "columns": ["n"], "filter": "(rowNumberInBlock() % 2) = 0"}]}
+-- the node `r` has two uses and only one of them has a filter
+50
+-- the document of that plan keeps the filter out of the node with two uses
+{"version": 1, "result": "project_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_export_rows", "columns": ["n"]},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "n < 5"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["n AS ln"]},
+  {"id": "project_4", "op": "project", "input": "read_1", "columns": ["n AS rn"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_3", "project_4"], "algorithm": "hash", "on": "(ln % 1) = (rn % 1)", "columns": ["ln"]},
+  {"id": "aggregate_6", "op": "aggregate", "input": "join_5", "aggregates": ["count() AS count_1"]},
+  {"id": "project_7", "op": "project", "input": "aggregate_6", "columns": ["count_1 AS c"]}]}
+-- that document gives the rows of the plan
+50
+71500
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.text_index_export", "columns": ["id"], "filter": "hasToken(s, \'word3\')"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "aggregates": ["sum(id) AS sum_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["sum_2 AS `sum(id)`"]}]}
+71500

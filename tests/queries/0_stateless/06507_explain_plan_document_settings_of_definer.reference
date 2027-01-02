@@ -1,0 +1,10 @@
+view_of_definer
+\N
+2
+another value to the setting `least_greatest_legacy_null_behavior` than this query
+view_of_invoker
+1
+2
+"greatest(n, x) AS g"
+the definer has no settings
+"greatest(n, x) AS g"
