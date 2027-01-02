@@ -306,7 +306,11 @@ BlockIO MongoDBDictionarySource::loadKeys(const Columns & key_columns, const Vec
             else if (type.isString())
                 key_part.addString(dict_key.name, key_columns[i]->getDataAt(row));
             else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type '{}' of key in MongoDB dictionary", dict_key.type->getName());
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "MongoDB dictionary does not support key '{}' of type '{}' for selective loading",
+                    dict_key.name,
+                    dict_key.type->getName());
             key.addDocument(key_part.build());
         }
         keys.addDocument(BSON::DocumentBuilder().addArray("$and", key.build()).build());
