@@ -128,6 +128,10 @@ namespace Setting
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool compile_sort_description;
+    extern const SettingsUInt64 distinct_set_limit_for_enabling_bloom_filter;
+    extern const SettingsUInt64 distinct_bloom_filter_bytes;
+    extern const SettingsDouble distinct_pass_ratio_threshold_for_disabling_bloom_filter;
+    extern const SettingsDouble distinct_bloom_filter_max_ratio_of_set_bits;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool exact_rows_before_limit;
     extern const SettingsBool enable_unaligned_array_join;
@@ -2364,7 +2368,12 @@ void InterpreterSelectQuery::executeDistinct(QueryPlan & query_plan, bool before
             DistinctStep::Settings(settings),
             limit_for_distinct,
             columns,
-            pre_distinct);
+            pre_distinct,
+            settings[Setting::distinct_set_limit_for_enabling_bloom_filter],
+            settings[Setting::distinct_bloom_filter_bytes],
+            settings[Setting::distinct_pass_ratio_threshold_for_disabling_bloom_filter],
+            settings[Setting::distinct_bloom_filter_max_ratio_of_set_bits]
+        );
 
         if (pre_distinct)
             distinct_step->setStepDescription("Preliminary DISTINCT");
