@@ -150,14 +150,14 @@ SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_many_parts FINAL W
 
 DROP TABLE t_final_many_parts;
 
--- The rows of the small part are much wider, so it is not worth reading them in every layer.
+-- The rows of the small part are much wider, so it is not worth reading them in every layer. The size on disk does not show it.
 DROP TABLE IF EXISTS t_final_wide;
 CREATE TABLE t_final_wide (a UInt64, b UInt64, v UInt64, s String) ENGINE = ReplacingMergeTree(v) ORDER BY (a, b)
 SETTINGS index_granularity = 500, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 SYSTEM STOP MERGES t_final_wide;
 INSERT INTO t_final_wide SELECT 1, number, 1, '' FROM numbers(150000) SETTINGS max_insert_threads = 1, max_block_size = 150000, min_insert_block_size_rows = 150000, min_insert_block_size_bytes = 0;
-INSERT INTO t_final_wide SELECT intDiv(number + 250, 500), number % 500 * 300, 2, randomPrintableASCII(1000) FROM numbers(5000);
+INSERT INTO t_final_wide SELECT intDiv(number + 250, 500), number % 500 * 300, 2, repeat('a', 1000) FROM numbers(20000);
 
 SELECT 'FINAL, wide rows in the small part';
 SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_wide FINAL WHERE a = 1) WHERE explain LIKE '%ReplacingSorted%';

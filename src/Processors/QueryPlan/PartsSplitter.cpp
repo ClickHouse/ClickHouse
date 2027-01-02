@@ -995,12 +995,18 @@ static bool addOtherPartsToLayers(
 {
     static constexpr size_t min_rows_per_granule = 8192;
 
+    const auto get_bytes_per_row = [](const RangesInDataPart & part)
+    {
+        return static_cast<Float64>(part.data_part->getBytesUncompressedOnDisk()) / static_cast<Float64>(part.data_part->rows_count);
+    };
+
     Float64 total_rows = 0;
     Float64 total_bytes = 0;
     for (const auto & part : ranges_in_data_parts)
     {
-        total_rows += static_cast<Float64>(part.data_part->rows_count);
-        total_bytes += static_cast<Float64>(part.data_part->getBytesOnDisk());
+        const auto part_rows = static_cast<Float64>(part.getRowsCount());
+        total_rows += part_rows;
+        total_bytes += part_rows * get_bytes_per_row(part);
     }
 
     Float64 max_rows = static_cast<Float64>(max_repeated_rows);
@@ -1012,8 +1018,7 @@ static bool addOtherPartsToLayers(
 
         const auto & part = ranges_in_data_parts[part_index];
         const auto & index_granularity = part.data_part->index_granularity;
-        const Float64 bytes = static_cast<Float64>(part.data_part->getBytesOnDisk());
-        const Float64 relative_width = std::max(1., bytes * total_rows / (static_cast<Float64>(part.data_part->rows_count) * total_bytes));
+        const Float64 relative_width = std::max(1., get_bytes_per_row(part) * total_rows / total_bytes);
         const auto get_rows = [&](const MarkRange & range)
         {
             return std::max(
