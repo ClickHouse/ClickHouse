@@ -134,6 +134,29 @@ def main() -> int:
             assert redirects(docs)[f"{API_PREFIX}/get-widget"] == expected_url
             run_generator(docs, input_spec, "--check")
 
+    # Swagger-only anchors in parameter and component schema descriptions are
+    # rewritten to the endpoint pages in the pinned spec.
+    with tempfile.TemporaryDirectory() as root:
+        root_path = Path(root)
+        docs = root_path / "docs"
+        linked_spec = spec("List widgets")
+        link = "See [List widgets](#tag/Widgets/operation/getWidget)."
+        linked_spec["paths"]["/v1/widgets"]["get"]["parameters"] = [
+            {"name": "type", "in": "query", "description": link, "schema": {"type": "string"}}
+        ]
+        linked_spec["components"] = {
+            "schemas": {"Widget": {"properties": {"type": {"type": "string", "description": link}}}}
+        }
+        create_docs_fixture(docs, linked_spec)
+        input_spec = root_path / "spec.json"
+        write_json(input_spec, linked_spec)
+        run_generator(docs, input_spec, "--write")
+        pinned = json.loads((docs / "_specs/cloud-openapi.json").read_text(encoding="utf-8"))
+        expected = f"See [List widgets]({API_PREFIX}/list-widgets)."
+        assert pinned["paths"]["/v1/widgets"]["get"]["parameters"][0]["description"] == expected
+        assert pinned["components"]["schemas"]["Widget"]["properties"]["type"]["description"] == expected
+        run_generator(docs, input_spec, "--check")
+
     print("OK: Cloud API reference redirects preserve endpoint URLs")
     return 0
 
