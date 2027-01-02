@@ -1,0 +1,21 @@
+--- DEFAULT reading a column bound to another column, s3 ---
+1	2	0	10
+3	4	6	16
+--- DEFAULT reading a column bound to another column, s3Cluster ---
+1	2	0	10
+3	4	6	16
+--- DEFAULT reading a column bound to another column, input() ---
+1	2	0	10
+3	4	6	16
+--- column of the files named like a function a DEFAULT calls ---
+ILLEGAL_TYPE_OF_ARGUMENT
+ILLEGAL_TYPE_OF_ARGUMENT
+0
+--- column selected twice, s3 ---
+5	5	6
+--- column selected twice, s3Cluster ---
+5	5	6
+--- column selected twice, s3Cluster into Distributed with a deterministic sharding key ---
+5	5	6
+--- column selected twice, input() ---
+5	5	6
