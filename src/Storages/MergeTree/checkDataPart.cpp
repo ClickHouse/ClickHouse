@@ -494,6 +494,10 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         if (file_name == VersionMetadata::TMP_TXN_VERSION_METADATA_FILE_NAME)
             continue;
 
+        /// An empty marker that is not a part of the data.
+        if (file_name == IMergeTreeDataPart::IGNORE_METADATA_VERSION_FILE_NAME)
+            continue;
+
         auto checksum_it = checksums_data.files.find(file_name);
         /// Skip files that we already calculated. Also skip metadata files that are not checksummed.
         if (checksum_it == checksums_data.files.end() && !files_without_checksums.contains(file_name))

@@ -12052,7 +12052,43 @@ bool MergeTreeData::checkPartCanBeRemoved(const String & part_name)
     return checkPartCanBeRemoved(MergeTreePartInfo::fromPartName(part_name, format_version));
 }
 
-void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr /* local_context */) const
+void MergeTreeData::resolveIgnoredMetadataVersion(IDataPartStorage & part_storage, ContextPtr local_context) const
+{
+    if (!isPackedPartStorage(part_storage) || !part_storage.existsFile(IMergeTreeDataPart::IGNORE_METADATA_VERSION_FILE_NAME))
+        return;
+
+    std::optional<int32_t> part_metadata_version;
+    if (auto in = part_storage.readFileIfExists(IMergeTreeDataPart::METADATA_VERSION_FILE_NAME, getReadSettings(), {}); in && !in->eof())
+        readIntText(part_metadata_version.emplace(), *in);
+
+    /// The version cannot stay ignored in an active part, because the marker is not sent to other replicas.
+    /// The archive has to be rewritten to change the version, but only if the versions differ, which is not the case
+    /// for the most common one: a table without ALTERs.
+    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const int32_t table_metadata_version = metadata_snapshot->getMetadataVersion();
+    if (part_metadata_version != table_metadata_version)
+    {
+        const auto settings = getSettings();
+
+        part_storage.beginTransaction();
+        if ((*settings)[MergeTreeSetting::max_bytes_to_buffer_for_packed_part])
+            part_storage.setTemporaryDataForTransaction(
+                local_context->getTempDataOnDisk(), (*settings)[MergeTreeSetting::max_bytes_to_buffer_for_packed_part]);
+
+        auto out = part_storage.writeFile(IMergeTreeDataPart::METADATA_VERSION_FILE_NAME, 4096, getContext()->getWriteSettings());
+        writeIntText(table_metadata_version, *out);
+        out->finalize();
+        if ((*settings)[MergeTreeSetting::fsync_after_insert])
+            out->sync();
+
+        part_storage.commitTransaction();
+    }
+
+    /// Removed last: if anything above fails, the version is still ignored.
+    part_storage.removeFileIfExists(IMergeTreeDataPart::IGNORE_METADATA_VERSION_FILE_NAME);
+}
+
+void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr local_context) const
 {
     /// Do not overwrite metadata version from the table:
     /// the part may have been detached before schema changes (e.g. RENAME COLUMN),
@@ -12061,6 +12097,8 @@ void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr
     /// the part is already up-to-date when it's not.
     /// If the part has no metadata_version.txt (very old parts), the fallback in
     /// loadColumnsChecksumsIndexes will use the table's current version with a special flag.
+    /// A part from a FREEZE snapshot has no version either, or has one that must be ignored.
+    resolveIgnoredMetadataVersion(part->getDataPartStorage(), local_context);
 
     IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*part->getDataPartStoragePtr(), "", IMergeTreeDataPart::getSystemColumnsToInvalidate(part->info), getContext()->getWriteSettings());
     part->loadColumnsChecksumsIndexes(false, true);
@@ -17320,8 +17358,15 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                     createAndStoreFreezeMetadata(disk, part, pathToGenericString(fs::path(backup_part_path) / part->getDataPartStorage().getPartDirectory()));
                 };
 
+                /// The hardlinks of a frozen packed part are not tracked by zero-copy replication (UNFREEZE checks the
+                /// references of checksums.txt, which is inside the archive), so there the snapshot gets its own blob.
+                const bool is_zero_copy_part = supportsReplication()
+                    && (*getSettings())[MergeTreeSetting::allow_remote_fs_zero_copy_replication]
+                    && part->isStoredOnRemoteDiskWithZeroCopySupport();
+
                 IDataPartStorage::ClonePartParams params
                 {
+                    .ignore_metadata_version_instead_of_rewrite = !is_zero_copy_part,
                     .make_source_readonly = true,
                     .fsync_part_directory = fsync_freeze_snapshot,
                     .temporary_data = local_context->getTempDataOnDisk(),

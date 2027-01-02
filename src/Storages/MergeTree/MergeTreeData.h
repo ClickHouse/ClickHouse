@@ -2089,6 +2089,10 @@ private:
     mutable IndexSize primary_index_size;
 
 protected:
+    /// If metadata_version.txt in the archive of a packed part must be ignored (the part comes from a FREEZE snapshot),
+    /// makes the part have the metadata version of the table, which is what a part without the file would get.
+    void resolveIgnoredMetadataVersion(IDataPartStorage & part_storage, ContextPtr local_context) const;
+
     void loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr local_context) const;
 
     void unregisterFromMergeSelection(const MergeTreeSettingsPtr & settings);

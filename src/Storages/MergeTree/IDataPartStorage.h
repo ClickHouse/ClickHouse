@@ -283,6 +283,11 @@ public:
         bool copy_instead_of_hardlink = false;
         NameSet files_to_copy_instead_of_hardlinks = {};
         bool keep_metadata_version = false;
+        /// Used together with `keep_metadata_version = false`. Packed storage keeps metadata_version.txt inside
+        /// data.packed, so it cannot be dropped without rewriting the whole archive. With this flag the archive is
+        /// hardlinked as it is, and an empty IMergeTreeDataPart::IGNORE_METADATA_VERSION_FILE_NAME file is created next
+        /// to it, which tells whoever loads the clone to treat the version as absent. Full storage does not need it.
+        bool ignore_metadata_version_instead_of_rewrite = false;
         bool make_source_readonly = false;
         DiskTransactionPtr external_transaction = nullptr;
         std::optional<int32_t> metadata_version_to_write = std::nullopt;
@@ -299,10 +304,10 @@ public:
 
     /// For packed storage the whole data.packed archive is rewritten (copied) during a clone whenever
     /// any file it contains must be copied instead of hardlinked, the metadata version is overwritten,
-    /// or the version is dropped. When that happens none of the archive's logical members (of the part
-    /// or its packed projections) are hardlinked from the source, so the caller must not record them as
-    /// shared blobs. Full storage hardlinks members individually and has no such archive, so it never
-    /// copies a whole archive.
+    /// or the version is dropped (and not just ignored, see `ignore_metadata_version_instead_of_rewrite`).
+    /// When that happens none of the archive's logical members (of the part or its packed projections)
+    /// are hardlinked from the source, so the caller must not record them as shared blobs. Full storage
+    /// hardlinks members individually and has no such archive, so it never copies a whole archive.
     [[nodiscard]] virtual bool cloneCopiesWholeArchive(const ClonePartParams & /*params*/) const { return false; }
 
     virtual std::shared_ptr<IDataPartStorage> freeze(

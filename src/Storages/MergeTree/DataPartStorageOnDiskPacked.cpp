@@ -708,7 +708,7 @@ bool DataPartStorageOnDiskPacked::anyArchivedFileRequestedForCopy(const NameSet 
 bool DataPartStorageOnDiskPacked::cloneCopiesWholeArchive(const ClonePartParams & params) const
 {
     return params.metadata_version_to_write.has_value()
-        || !params.keep_metadata_version
+        || (!params.keep_metadata_version && !params.ignore_metadata_version_instead_of_rewrite)
         || anyArchivedFileRequestedForCopy(params.files_to_copy_instead_of_hardlinks);
 }
 
@@ -725,6 +725,31 @@ void DataPartStorageOnDiskPacked::copyInvalidatedSystemColumnsFile(
         IMergeTreeDataPart::INVALIDATED_SYSTEM_COLUMNS_FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, write_settings);
     copyData(*read_buf, *write_buf);
     write_buf->finalize();
+}
+
+void DataPartStorageOnDiskPacked::createIgnoreMetadataVersionFileIfNeeded(
+    DataPartStorageOnDiskPacked & dest_storage, const ClonePartParams & params) const
+{
+    /// The clone has its own version, or a rewritten archive without any.
+    if (params.metadata_version_to_write.has_value()
+        || (!params.keep_metadata_version && !params.ignore_metadata_version_instead_of_rewrite))
+        return;
+
+    /// A clone that keeps the version of a part must also keep the fact that this version is ignored.
+    auto current_reader = reader.get();
+    const bool ignore_version = params.keep_metadata_version
+        ? existsFile(IMergeTreeDataPart::IGNORE_METADATA_VERSION_FILE_NAME)
+        : current_reader && current_reader->exists(IMergeTreeDataPart::METADATA_VERSION_FILE_NAME);
+
+    if (ignore_version)
+        dest_storage.createFile(IMergeTreeDataPart::IGNORE_METADATA_VERSION_FILE_NAME);
+}
+
+DataPartStoragePtr DataPartStorageOnDiskPacked::getProjectionToFreeze(const std::string & name, const ClonePartParams & params) const
+{
+    const bool reads_archive = params.copy_instead_of_hardlink || cloneCopiesWholeArchive(params);
+    return std::make_shared<DataPartStorageOnDiskPacked>(
+        volume, pathToGenericString(pathFromString(root_path) / pathFromString(part_dir)), name, getReadSettings(), /*initialize_=*/ reads_archive);
 }
 
 void DataPartStorageOnDiskPacked::resetReader(const ReadSettings & read_settings)
@@ -1016,6 +1041,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
 
 
     bool need_commit = false;
+    bool archive_is_hardlinked = false;
     if (!to_detached && (params.copy_instead_of_hardlink || cloneCopiesWholeArchive(params)))
     {
         if (!dest_storage->transaction)
@@ -1096,10 +1122,14 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
             else
                 disk->copyFile(getRelativeDataPath(), *disk, dest_storage->getRelativeDataPath(), read_settings);
         }
-        else if (params.external_transaction)
-            params.external_transaction->createHardLink(getRelativeDataPath(), dest_storage->getRelativeDataPath());
         else
-            disk->createHardLink(getRelativeDataPath(), dest_storage->getRelativeDataPath());
+        {
+            if (params.external_transaction)
+                params.external_transaction->createHardLink(getRelativeDataPath(), dest_storage->getRelativeDataPath());
+            else
+                disk->createHardLink(getRelativeDataPath(), dest_storage->getRelativeDataPath());
+            archive_is_hardlinked = true;
+        }
     }
 
     /// invalidated_system_columns.txt is written separately, next to data.packed, so neither the
@@ -1112,6 +1142,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
         copyInvalidatedSystemColumnsFile(*dest_storage, read_settings, write_settings);
 
     IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*dest_storage, "", params.invalidated_columns_to_write, write_settings);
+    createIgnoreMetadataVersionFileIfNeeded(*dest_storage, params);
 
     std::vector<std::string> all_files;
     src_disk->listFiles(getRelativePath(), all_files);
@@ -1119,9 +1150,12 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
     {
          if (src_disk->existsDirectory(pathToGenericString(pathFromString(getRelativePath()) / pathFromString(file))))
          {
-             auto projection_storage = getProjection(file);
              auto params_copy = params;
              params_copy.external_transaction = dest_storage->transaction;
+             /// Only the version of the part itself is ignored: a projection keeps its own, as in Full storage.
+             if (params_copy.ignore_metadata_version_instead_of_rewrite)
+                 params_copy.keep_metadata_version = true;
+             auto projection_storage = getProjectionToFreeze(file, params_copy);
              /// Only clear the flag when nothing else suppresses the nested directory walk: under an
              /// external transaction that walk is already skipped, and there the flag still fsyncs a
              /// rewritten projection archive's contents.
@@ -1137,7 +1171,15 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freeze(
         dest_storage->finalizeWriter();
 
     if (!params.external_transaction && !to_detached)
-        dest_storage->resetReader(getReadSettings());
+    {
+        /// The hardlinked archive has the same index. Reading it again would cost a request to the object storage,
+        /// and would fail the whole FREEZE if the blob is lost. The storage of a projection that is only hardlinked
+        /// has no index, and its clone does not need one: the result of the nested call is not used.
+        if (!archive_is_hardlinked)
+            dest_storage->resetReader(getReadSettings());
+        else if (auto current_reader = reader.get())
+            dest_storage->reader.set(std::make_unique<const PackedFilesReader>(current_reader->getIndex()));
+    }
 
     if (save_metadata_callback)
         save_metadata_callback(disk);
@@ -1270,6 +1312,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freezeRemote(
         copyInvalidatedSystemColumnsFile(*dest_storage, read_settings, write_settings);
 
     IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*dest_storage, "", params.invalidated_columns_to_write, write_settings);
+    createIgnoreMetadataVersionFileIfNeeded(*dest_storage, params);
 
     std::vector<std::string> all_files;
     src_disk->listFiles(getRelativePath(), all_files);
@@ -1277,9 +1320,12 @@ MutableDataPartStoragePtr DataPartStorageOnDiskPacked::freezeRemote(
     {
          if (src_disk->existsDirectory(pathToGenericString(pathFromString(getRelativePath()) / pathFromString(file))))
          {
-             auto projection_storage = getProjection(file);
              auto params_copy = params;
              params_copy.external_transaction = dest_storage->transaction;
+             /// Only the version of the part itself is ignored: a projection keeps its own, as in Full storage.
+             if (params_copy.ignore_metadata_version_instead_of_rewrite)
+                 params_copy.keep_metadata_version = true;
+             auto projection_storage = getProjectionToFreeze(file, params_copy);
              projection_storage->freezeRemote(dest_storage->getRelativePath(), file, dst_disk, read_settings, write_settings, save_metadata_callback, params_copy);
          }
     }

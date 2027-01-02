@@ -3415,7 +3415,10 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
     std::optional<int32_t> loaded_metadata_version;
     if (load_metadata_version)
     {
-        if (auto metadata_version_file = read_non_empty_file_if_exists(METADATA_VERSION_FILE_NAME))
+        const bool ignore_metadata_version = isPackedPartStorage(getDataPartStorage())
+            && getDataPartStorage().existsFile(IGNORE_METADATA_VERSION_FILE_NAME);
+
+        if (auto metadata_version_file = ignore_metadata_version ? nullptr : read_non_empty_file_if_exists(METADATA_VERSION_FILE_NAME))
             readIntText(loaded_metadata_version.emplace(), *metadata_version_file);
     }
 

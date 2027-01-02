@@ -18,11 +18,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #     asserts the *complete* chain -- the part dir plus every ancestor up to and including the disk
 #     root -- rather than a lower bound that could pass while the disk root (which makes the
 #     shadow/ entry durable) is skipped. A projection adds exactly one more synced directory.
-#   * FileSync: Packed freeze rewrites data.packed (a fresh archive, not a hardlink), so its
-#     contents must be fsynced too. We assert the FileSync delta between the setting-on and
-#     setting-off runs equals the number of rewritten archives (1 without a projection, 2 with
-#     one: the main part plus the projection). Full storage hardlinks its files and rewrites no
-#     archive, so its FileSync delta is 0.
+#   * FileSync: both layouts hardlink the files of the part (Packed hardlinks data.packed), whose contents
+#     were written before, so the FileSync delta between the setting-on and setting-off runs is 0.
 
 # $1 = fsync_part_directory, $2 = "proj" to add a projection, $3 = min_bytes_for_full_part_storage
 # (0 forces Full storage, a large value forces Packed). Prints "<DirectorySync> <FileSync> <expected_dirsync>".
@@ -97,34 +94,24 @@ for storage in "full 0" "packed 1000000000"; do
         echo "${name} off: DirectorySync = $off_ds (expected 0), with projection = $off_proj_ds (expected 0)"
     fi
 
-    # Content durability: Packed freeze rewrites data.packed, so enabling the setting must fsync one
-    # more file (the rewritten archive) without a projection and two more with one (main + projection).
-    # Full storage hardlinks its files and rewrites no archive, so its FileSync delta is 0.
-    # The setting-off baseline is asserted too, not only the delta: a build that fsyncs the archive
-    # unconditionally and adds the requested sync on top would show a correct delta off a wrong base.
+    # Content: both layouts hardlink the files, so there is nothing to fsync besides the directories.
+    # The setting-off baseline is asserted too, not only the delta.
     # Freeze itself writes only increment.txt, so the baseline is 1 for either layout.
     plain_delta=$((on_fs - off_fs))
     proj_delta=$((on_proj_fs - off_proj_fs))
-    if [[ "$name" == "packed" ]]; then
-        exp_plain_delta=1
-        exp_proj_delta=2
-    else
-        exp_plain_delta=0
-        exp_proj_delta=0
-    fi
     if [[ "$off_fs" -eq 1 && "$off_proj_fs" -eq 1 ]]; then
         echo "${name} off content: baseline FileSync = 1"
     else
         echo "${name} off content: baseline FileSync = $off_fs / with projection $off_proj_fs (expected 1 and 1)"
     fi
-    if [[ "$plain_delta" -eq "$exp_plain_delta" ]]; then
-        echo "${name} content: data archive synced"
+    if [[ "$plain_delta" -eq 0 ]]; then
+        echo "${name} content: no files rewritten"
     else
-        echo "${name} content: data archive synced FAILED (FileSync on=$on_fs off=$off_fs delta=$plain_delta, expected $exp_plain_delta)"
+        echo "${name} content: no files rewritten FAILED (FileSync on=$on_fs off=$off_fs delta=$plain_delta, expected 0)"
     fi
-    if [[ "$proj_delta" -eq "$exp_proj_delta" ]]; then
-        echo "${name} proj content: projection archive synced"
+    if [[ "$proj_delta" -eq 0 ]]; then
+        echo "${name} proj content: no files rewritten"
     else
-        echo "${name} proj content: projection archive synced FAILED (FileSync on=$on_proj_fs off=$off_proj_fs delta=$proj_delta, expected $exp_proj_delta)"
+        echo "${name} proj content: no files rewritten FAILED (FileSync on=$on_proj_fs off=$off_proj_fs delta=$proj_delta, expected 0)"
     fi
 done
