@@ -52,7 +52,8 @@
 #include <Processors/Transforms/ExtractColumnsTransform.h>
 #include <Processors/Sources/ConstChunkGenerator.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/QueryPlan/ParquetReadEstimator.h>
+#include <Processors/QueryPlan/ReadFromFilesStep.h>
 
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -2570,7 +2571,7 @@ size_t IStorageURLBase::getMaxReadStreams(size_t num_streams, ContextPtr context
     return std::min(num_streams, static_cast<size_t>(context->getSettingsRef()[Setting::glob_expansion_max_elements]));
 }
 
-class ReadFromURL : public SourceStepWithFilter
+class ReadFromURL : public ReadFromFilesStep
 {
 public:
     std::string getName() const override { return "ReadFromURL"; }
@@ -2596,6 +2597,7 @@ public:
 
         query_info.prewhere_info = info.prewhere_info;
         output_header = std::make_shared<const Block>(info.source_header);
+        resetReadEstimate();
         return {true, std::move(*dropped_output_positions)};
     }
 
@@ -2619,7 +2621,7 @@ public:
         std::function<void(WriteBuffer &)> read_post_data_callback_,
         size_t max_block_size_,
         size_t num_streams_)
-        : SourceStepWithFilter(std::make_shared<const Block>(std::move(sample_block)), column_names_, query_info_, storage_snapshot_, context_)
+        : ReadFromFilesStep(std::make_shared<const Block>(std::move(sample_block)), column_names_, query_info_, storage_snapshot_, context_)
         , storage(std::move(storage_))
         , uri_options(uri_options_)
         , info(std::move(info_))
@@ -2653,6 +2655,8 @@ private:
     std::optional<size_t> num_uris;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
 
+    std::optional<FileReadEstimate> estimateRead() const override;
+    std::shared_ptr<StorageURLSource::DisclosedGlobIterator> createGlobIterator(const ActionsDAG::Node * predicate, bool with_globs) const;
     void createIterator(const ActionsDAG::Node * predicate);
 };
 
@@ -2696,7 +2700,7 @@ bool ReadFromURL::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) co
 
 void ReadFromURL::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+    ReadFromFilesStep::applyFilters(std::move(added_filter_nodes));
 
     const ActionsDAG::Node * predicate = nullptr;
     if (filter_actions_dag)
@@ -2716,6 +2720,7 @@ void ReadFromURL::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value
     info = updateFormatPrewhereInfo(info, prewhere_info_value);
     query_info.prewhere_info = prewhere_info_value;
     output_header = std::make_shared<const Block>(info.source_header);
+    resetReadEstimate();
 }
 
 void IStorageURLBase::read(
@@ -2779,6 +2784,67 @@ void IStorageURLBase::read(
     query_plan.addStep(std::move(reading));
 }
 
+std::shared_ptr<StorageURLSource::DisclosedGlobIterator> ReadFromURL::createGlobIterator(
+    const ActionsDAG::Node * predicate, bool with_globs) const
+{
+    if (storage->check_redirect_access)
+        checkReadAccessForURLGlob(storage->uri, context, storage->glob_caller);
+
+    /// Even a single URL goes through the iterator to apply `_path` and `_file` filters before opening it.
+    return std::make_shared<StorageURLSource::DisclosedGlobIterator>(
+        storage->uri, with_globs, context->getSettingsRef()[Setting::glob_expansion_max_elements], predicate,
+        storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
+        info.hive_partition_columns_to_read_from_file_path, context, storage->glob_caller, storage->format_settings);
+}
+
+std::optional<FileReadEstimate> ReadFromURL::estimateRead() const
+{
+#if USE_PARQUET
+    if (storage->distributed_processing || uri_options || read_post_data_callback || storage->compression_method != CompressionMethod::None
+        || storage->getReadMethod() != Poco::Net::HTTPRequest::HTTP_GET
+        || !ParquetReadEstimator::canEstimate(*this, storage->format_name, storage->format_settings))
+        return std::nullopt;
+
+    /// Use a separate iterator so planning never consumes a URL from the read.
+    const bool with_globs = urlWithGlobs(storage->uri);
+    auto iterator = createGlobIterator(filter_actions_dag ? filter_actions_dag->getOutputs().at(0) : nullptr, with_globs);
+    const auto size = iterator->exactSize();
+    if (!size || *size > ParquetReadEstimator::max_files)
+        return std::nullopt;
+
+    ParquetReadEstimator estimator(*this, info, storage->format_settings);
+    const auto & settings = context->getSettingsRef();
+    for (size_t i = 0; i < *size; ++i)
+    {
+        /// Failover can choose a different file at execution time.
+        const auto options = getFailoverOptions(
+            iterator->next(), storage->uri, settings[Setting::glob_expansion_max_elements], storage->glob_caller);
+        if (options.size() != 1)
+            return std::nullopt;
+
+        auto option = options.cbegin();
+        Poco::Net::HTTPBasicCredentials credentials;
+        auto [uri, buf] = StorageURLSource::getFirstAvailableURIAndReadBuffer(
+            option, options.cend(), context, read_uri_params, storage->getReadMethod(), {}, getHTTPTimeouts(context), credentials,
+            storage->headers, with_globs, /*delay_initialization=*/ true,
+            storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr);
+        if (!buf)
+            return std::nullopt;
+        /// Probe with `HEAD` only. A sequential `GET` could download the whole file just for an estimate.
+        const auto file_size = tryGetFileSizeFromReadBuffer(*buf);
+        if (!file_size)
+            return std::nullopt;
+        if (!*file_size && settings[Setting::engine_url_skip_empty_files])
+            continue;
+        if (!*file_size || !estimator.addFile(*buf, uri.getPath(), std::nullopt))
+            return std::nullopt;
+    }
+    return estimator.finish();
+#else
+    return std::nullopt;
+#endif
+}
+
 void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
 {
     if (iterator_wrapper || is_empty_glob)
@@ -2822,13 +2888,7 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
     }
     else
     {
-        if (storage->check_redirect_access)
-            checkReadAccessForURLGlob(storage->uri, context, glob_caller);
-
-        /// Iterate through disclosed URLs and make a source for each file. Even a URL
-        /// without globs must go through this iterator: it applies a deferred `_path`
-        /// / `_file` filter before the source opens the URL.
-        auto glob_iterator = std::make_shared<StorageURLSource::DisclosedGlobIterator>(storage->uri, is_url_with_globs, max_addresses, predicate, storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), info.hive_partition_columns_to_read_from_file_path, context, glob_caller, storage->format_settings);
+        auto glob_iterator = createGlobIterator(predicate, is_url_with_globs);
 
         /// check if we filtered out all the paths
         if (glob_iterator->size() == 0)

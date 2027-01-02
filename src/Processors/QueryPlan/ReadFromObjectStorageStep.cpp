@@ -40,6 +40,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Processors/QueryPlan/ParquetReadEstimator.h>
 
 #include <algorithm>
 
@@ -170,7 +171,7 @@ ReadFromObjectStorageStep::ReadFromObjectStorageStep(
     ContextPtr context_,
     size_t max_block_size_,
     size_t num_streams_)
-    : SourceStepWithFilter(std::make_shared<const Block>(info_.source_header), columns_to_read, query_info_, storage_snapshot_, context_)
+    : ReadFromFilesStep(std::make_shared<const Block>(info_.source_header), columns_to_read, query_info_, storage_snapshot_, context_)
     , storage_id(storage_id_)
     , object_storage(object_storage_)
     , configuration(configuration_)
@@ -197,8 +198,7 @@ QueryPlanStepPtr ReadFromObjectStorageStep::clone() const
 
 void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
-    data_lake_read_estimate.reset();
+    ReadFromFilesStep::applyFilters(std::move(added_filter_nodes));
     if (!filter_actions_dag)
         return;
 
@@ -250,7 +250,7 @@ void ReadFromObjectStorageStep::updatePrewhereInfo(const PrewhereInfoPtr & prewh
     info = updateFormatPrewhereInfo(info, prewhere_info_value);
     query_info.prewhere_info = prewhere_info_value;
     output_header = std::make_shared<const Block>(info.source_header);
-    data_lake_read_estimate.reset();
+    resetReadEstimate();
 }
 
 bool ReadFromObjectStorageStep::canRemoveUnusedColumns() const
@@ -274,17 +274,79 @@ ReadFromObjectStorageStep::RemoveUnusedColumnsResult ReadFromObjectStorageStep::
 
     query_info.prewhere_info = info.prewhere_info;
     output_header = std::make_shared<const Block>(info.source_header);
-    data_lake_read_estimate.reset();
+    resetReadEstimate();
     return {true, std::move(*dropped_output_positions)};
 }
 
-std::shared_ptr<const DataLakeReadEstimate> ReadFromObjectStorageStep::getOrCreateDataLakeReadEstimate() const
+std::optional<FileReadEstimate> ReadFromObjectStorageStep::estimateRead() const
 {
-    /// The initiator assigns the files of this replica, so its own metadata may describe other files.
-    if (!data_lake_read_estimate && !distributed_processing)
-        if (auto estimate = configuration->estimateRead(storage_snapshot->metadata, filter_actions_dag.get(), requiredSourceColumns(), getContext()))
-            data_lake_read_estimate = std::make_shared<const DataLakeReadEstimate>(std::move(*estimate));
-    return data_lake_read_estimate;
+    /// This replica may receive a different set of files from the initiator.
+    if (distributed_processing)
+        return std::nullopt;
+
+    const auto context = getContext();
+    if (configuration->isDataLakeConfiguration())
+        return configuration->estimateRead(storage_snapshot->metadata, filter_actions_dag.get(), requiredSourceColumns(), context);
+
+#if USE_PARQUET
+    if (configuration->isArchive() || !ParquetReadEstimator::canEstimate(*this, configuration->format, format_settings))
+        return std::nullopt;
+
+    /// An iterator of its own, so that the read lists the files with the filter it ends up with.
+    const ActionsDAG::Node * predicate = filter_actions_dag ? filter_actions_dag->getOutputs().at(0) : nullptr;
+    const auto query_settings = configuration->getQuerySettings(context);
+    auto iterator = StorageObjectStorageSource::createFileIterator(
+        configuration, query_settings, object_storage, storage_snapshot->metadata, /*distributed_processing=*/ false,
+        context, predicate, filter_actions_dag.get(), virtual_columns, info.hive_partition_columns_to_read_from_file_path, nullptr,
+        /*file_progress_callback=*/ {}, /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ false,
+        format_settings);
+
+    ObjectInfos files;
+    while (auto object_info = iterator->next(0))
+    {
+        if (files.size() == ParquetReadEstimator::max_files)
+            return std::nullopt;
+        /// A compressed or archived file is not read by ranges.
+        if (object_info->isArchive() || object_info->getFileFormat().value_or(configuration->format) != configuration->format
+            || chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) != CompressionMethod::None)
+            return std::nullopt;
+        files.push_back(object_info);
+    }
+
+    ParquetReadEstimator estimator(*this, info, format_settings);
+    ReadSettings read_settings = context->getReadSettings();
+    read_settings.remote_fs_settings.random_access = true;
+    const auto log = getLogger("ReadFromObjectStorageStep");
+
+    for (const auto & object_info : files)
+    {
+        auto & object = object_info->relative_path_with_metadata;
+        /// The files the read skips, as `StorageObjectStorageSource::createReader` skips them.
+        if (!object.metadata)
+        {
+            if (query_settings.ignore_non_existent_file)
+            {
+                auto metadata = tryGetObjectMetadataForRead(*object_storage, object, /*with_tags=*/ false);
+                if (!metadata)
+                    continue;
+                object.metadata = std::move(*metadata);
+            }
+            else
+                object.metadata = getObjectMetadataForRead(*object_storage, object, /*with_tags=*/ false);
+        }
+        if (query_settings.skip_empty_files && object.metadata->size_bytes == 0 && object.metadata->is_size_known)
+            continue;
+        /// The footer is at the end of the file, so a file of an unknown size would be read whole.
+        if (!object.metadata->is_size_known)
+            return std::nullopt;
+        auto buf = createReadBuffer(object, object_storage, context, log, read_settings, /*allow_page_cache=*/ true);
+        if (!estimator.addFile(*buf, object.getPath(), object.metadata->getContentCacheToken()))
+            return std::nullopt;
+    }
+    return estimator.finish();
+#else
+    return std::nullopt;
+#endif
 }
 
 /// Zero means "always preliminary-merge". The cap and the in-order pipe read the same value,

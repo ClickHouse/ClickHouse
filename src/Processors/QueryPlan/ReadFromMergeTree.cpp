@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Storages/MergeTree/MergeTreeDistinctValuesFromMetadata.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -8339,6 +8340,13 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
     }
 
     return get_estimator(parts);
+}
+
+UnorderedMapWithMemoryTracking<String, UInt64> ReadFromMergeTree::estimateDistinctValuesFromMetadata(
+    const Names & column_names, const AnalysisResultPtr & analyzed_result) const
+{
+    const RangesInDataParts & parts = analyzed_result ? analyzed_result->parts_with_ranges : getParts();
+    return DB::estimateDistinctValuesFromMetadata(parts, getStorageMetadata(), column_names);
 }
 
 bool ReadFromMergeTree::canRemoveUnusedColumns() const

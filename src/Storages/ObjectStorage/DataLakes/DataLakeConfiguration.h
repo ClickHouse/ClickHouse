@@ -593,7 +593,7 @@ public:
         return getMetadata()->supportsLazyMaterialization(storage_metadata_snapshot, context);
     }
 
-    std::optional<DataLakeReadEstimate>
+    std::optional<FileReadEstimate>
     estimateRead(StorageMetadataPtr storage_metadata_snapshot, const ActionsDAG * filter, const Names & column_names, ContextPtr context) const override
     {
         return getMetadata()->estimateRead(storage_metadata_snapshot, filter, column_names, context);

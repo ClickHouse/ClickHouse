@@ -71,7 +71,7 @@ public:
 
     /// Sets the rows of `estimate` and its estimator: the merged statistics of the requested columns with their numbers of
     /// distinct values. Called once, after the last file.
-    void finalize(DataLakeReadEstimate & estimate);
+    void finalize(FileReadEstimate & estimate);
 
 private:
     /// A requested column that gets statistics.

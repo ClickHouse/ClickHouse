@@ -709,6 +709,9 @@ public:
     /// that knows its rows, see `MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics`.
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(
         const Names & required_columns, const AnalysisResultPtr & analyzed_result, bool allow_without_column_statistics = false) const;
+    /// See `estimateDistinctValuesFromMetadata` in `MergeTreeDistinctValuesFromMetadata.h`: over the parts of
+    /// `analyzed_result`, or all parts of the read without it.
+    [[nodiscard]] UnorderedMapWithMemoryTracking<String, UInt64> estimateDistinctValuesFromMetadata(const Names & column_names, const AnalysisResultPtr & analyzed_result) const;
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimatorForPrewhere(
         const Names & required_columns, const ActionsDAG::Node * predicate) const;

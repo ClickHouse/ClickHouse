@@ -2028,7 +2028,7 @@ std::unordered_map<Int32, UInt64> readTableStatisticsDistinctValues(const Poco::
 
 }
 
-std::optional<DataLakeReadEstimate>
+std::optional<FileReadEstimate>
 IcebergMetadata::estimateRead(
     StorageMetadataPtr storage_metadata_snapshot, const ActionsDAG * filter, const Names & column_names, ContextPtr context) const
 {
@@ -2044,7 +2044,7 @@ IcebergMetadata::estimateRead(
             persistent_components.table_location);
     }
 
-    DataLakeReadEstimate estimate;
+    FileReadEstimate estimate;
 
     /// A table that was never written has no snapshot and no rows.
     auto data_snapshot = getRelevantDataSnapshotFromTableStateSnapshot(*table_state_snapshot, context);

@@ -18,7 +18,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
+#include <Processors/QueryPlan/ReadFromFilesStep.h>
 #include <base/defines.h>
 #include <boost/algorithm/string/split.hpp>
 
@@ -432,12 +432,12 @@ static UnorderedMapWithMemoryTracking<String, ColumnStats> estimateReadColumnSiz
     return column_sizes;
 }
 
-/// Statistics of a read from object storage (`node`), or of the filter `filter_step` directly above it (then
-/// `node` is the filter), from the data lake metadata of the read.
-static std::optional<ExpressionStatistics> estimateObjectStorageReadStatistics(
-    QueryPlan::Node & node, const ReadFromObjectStorageStep & read_step, const FilterStep * filter_step)
+/// Statistics of a file read (`node`), or of the filter `filter_step` directly above it (then
+/// `node` is the filter), from the metadata of the selected files.
+static std::optional<ExpressionStatistics> estimateFileReadStatistics(
+    QueryPlan::Node & node, const ReadFromFilesStep & read_step, const FilterStep * filter_step)
 {
-    const auto estimate = read_step.getOrCreateDataLakeReadEstimate();
+    const auto estimate = read_step.getOrCreateReadEstimate();
     /// Without an estimate the read keeps the default statistics
     if (!estimate || !estimate->rows)
         return std::nullopt;
@@ -457,7 +457,7 @@ static std::optional<ExpressionStatistics> estimateObjectStorageReadStatistics(
             *filter_step,
             stats.estimated_row_count);
 
-    /// The manifests give no uncompressed sizes, so every column has the width of its type. The columns are
+    /// The estimate gives no uncompressed sizes, so every column has the width of its type. The columns are
     /// those of the step itself: a filter over the read can drop a column.
     const auto & header = *node.step->getOutputHeader();
     for (const auto & column : header)
@@ -478,11 +478,11 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node)
 {
     const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get());
 
-    if (const auto * object_storage_read = typeid_cast<const ReadFromObjectStorageStep *>(node.step.get()))
-        return estimateObjectStorageReadStatistics(node, *object_storage_read, nullptr);
+    if (const auto * file_read = dynamic_cast<const ReadFromFilesStep *>(node.step.get()))
+        return estimateFileReadStatistics(node, *file_read, nullptr);
     if (filter_step && node.children.size() == 1)
-        if (const auto * object_storage_read = typeid_cast<const ReadFromObjectStorageStep *>(node.children[0]->step.get()))
-            return estimateObjectStorageReadStatistics(node, *object_storage_read, filter_step);
+        if (const auto * file_read = dynamic_cast<const ReadFromFilesStep *>(node.children[0]->step.get()))
+            return estimateFileReadStatistics(node, *file_read, filter_step);
 
     std::optional<ExpressionStatistics> stats;
 
