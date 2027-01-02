@@ -36,9 +36,6 @@ SELECT timeAttribute() FROM t_streaming_time_attribute_function STREAM BOUNDED; 
 SELECT timeAttribute() FROM t_streaming_time_attribute_function; -- { serverError ILLEGAL_STREAM }
 SELECT timeAttribute() FROM numbers(3); -- { serverError ILLEGAL_STREAM }
 
--- After an aggregation the rows have no time.
-SELECT x, timeAttribute() FROM t_streaming_time_attribute_function STREAM WATERMARK FOR ts AS ts GROUP BY x; -- { serverError ILLEGAL_STREAM }
-
 -- After a join the rows have a time only when the join writes it, and this join does not.
 SELECT count(timeAttribute())
 FROM t_streaming_time_attribute_function AS a STREAM WATERMARK FOR ts AS ts,

@@ -33,10 +33,14 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
-    /// The positions are positions in `left_chunk`.
+    /// The positions are positions in `chunk`. `prepared` is empty, or caches the prepared key of each column of `chunk` by
+    /// position. Filtering `chunk` invalidates it.
     JoinOnKeyColumns(
-        const Chunk & left_chunk, const VectorWithMemoryTracking<size_t> & key_positions,
-        std::optional<size_t> condition_position, bool keep_lowcardinality = false);
+        const Chunk & chunk,
+        const VectorWithMemoryTracking<size_t> & key_positions,
+        std::optional<size_t> condition_position,
+        bool keep_lowcardinality = false,
+        std::span<ColumnPtr> prepared = {});
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -47,9 +51,6 @@ struct JoinOnKeyColumns
     /// row of the block.
     const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
 };
-
-/// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
 struct LazyOutput
 {
