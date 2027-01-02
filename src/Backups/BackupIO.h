@@ -149,6 +149,10 @@ public:
     /// Removes the root directory of the backup if it is empty, without looking inside it.
     virtual void removeEmptyRootDirectory() = 0;
 
+    /// Whether the root directory of the backup exists. `BackupImpl` asks before it writes anything,
+    /// to know later whether the backup created that directory. True where there are no directories.
+    virtual bool rootDirectoryExists() { return true; }
+
     /// fsync one already-written file and remember its parent directories for
     /// `syncDirectoriesToDisk`. No-op where a completed upload is already durable.
     virtual void syncFileToDisk(const String & /* file_name */) {}

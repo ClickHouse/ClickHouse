@@ -57,6 +57,7 @@ public:
     void removeFile(const String & file_name) override;
     void removeEmptyDirectories() override;
     void removeEmptyRootDirectory() override;
+    bool rootDirectoryExists() override;
 
     void syncFileToDisk(const String & file_name) override;
     void syncDirectoriesToDisk() override;
