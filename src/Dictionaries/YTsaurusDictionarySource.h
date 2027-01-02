@@ -1,8 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_YTSAURUS
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Storages/YTsaurus/StorageYTsaurus.h>
@@ -65,4 +62,3 @@ private:
 };
 
 }
-#endif

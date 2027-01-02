@@ -916,7 +916,7 @@ TEST(ReadPipeline, DescribeMultipleStages)
 {
     ReadPipeline pipeline;
     pipeline.setSource(memoryCreator(""), StoredObjects{testObject()}, ReadSettings{});
-    pipeline.needFilesystemCache(nullptr, FilesystemCacheSettings{});
+    pipeline.needFilesystemCache(nullptr, "test", FilesystemCacheSettings{});
     pipeline.needGather();
     EXPECT_EQ(pipeline.describe(), "Source(Custom) -> FilesystemCache -> Gather");
 }
@@ -942,7 +942,7 @@ try
 
     ReadPipeline pipeline;
     pipeline.setSource(memoryCreator(data), StoredObjects{testObject(StoredObject::UnknownSize)}, ReadSettings{});
-    pipeline.needFilesystemCache(cache, FilesystemCacheSettings{});
+    pipeline.needFilesystemCache(cache, "test", FilesystemCacheSettings{});
 
     auto buf = pipeline.build();
     ASSERT_TRUE(buf != nullptr);
