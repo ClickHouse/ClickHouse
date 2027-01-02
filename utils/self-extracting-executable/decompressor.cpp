@@ -560,7 +560,10 @@ int main(int/* argc*/, char* argv[])
     /// before the replacement, because a copy that finds a new file and an empty lock executes nothing;
     /// not with a write, which fails if /tmp is full
     if (has_exec && 0 != ftruncate(lock, 1))
+    {
         perror("ftruncate");
+        return 1;
+    }
 #endif
 
     if (unlink(self))
