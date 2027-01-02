@@ -103,6 +103,31 @@ static void testFilter()
     }
 }
 
+TEST(ColumnVector, GetPermutationWithLimitOneIsPermutation)
+{
+    auto column = ColumnUInt64::create();
+    auto & values = column->getData();
+    for (UInt64 value : {5, 1, 9, 3})
+        values.push_back(value);
+
+    for (auto direction : {IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortDirection::Descending})
+    {
+        IColumn::Permutation permutation;
+        column->getPermutation(direction, IColumn::PermutationSortStability::Unstable, 1, 1, permutation);
+
+        ASSERT_EQ(permutation.size(), values.size());
+        EXPECT_EQ(permutation[0], direction == IColumn::PermutationSortDirection::Ascending ? 1 : 2);
+
+        VectorWithMemoryTracking<UInt8> seen(values.size());
+        for (size_t row : permutation)
+        {
+            ASSERT_LT(row, values.size());
+            EXPECT_FALSE(seen[row]) << "row " << row << " appears twice";
+            seen[row] = 1;
+        }
+    }
+}
+
 TEST(ColumnVector, GetExtremes)
 {
     {
