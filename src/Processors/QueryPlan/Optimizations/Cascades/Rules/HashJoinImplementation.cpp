@@ -66,15 +66,15 @@ public:
     }
 
 private:
-    /// `hash_type_name` is the least supertype both sides are cast to before hashing when
-    /// the raw key types differ (otherwise the sides hash to different buckets); empty when
+    /// `hash_type` is the least supertype both sides are cast to before hashing when
+    /// the raw key types differ (otherwise the sides hash to different buckets); null when
     /// they agree.
     struct JoinKeyPair
     {
         String left;
         String right;
-        String hash_type_name;
-        String raw_type_name;
+        DataTypePtr hash_type;
+        DataTypePtr raw_type;
     };
 
     void extractEquiJoinKeys();
@@ -167,7 +167,7 @@ void HashJoinImplementation::StrategyEnumerator::extractEquiJoinKeys()
         else if (!left_node.fromLeft() || !right_node.fromRight())
             continue;
 
-        String hash_type_name;
+        DataTypePtr hash_type;
         DataTypePtr left_type = left_node.getType();
         DataTypePtr right_type = right_node.getType();
 
@@ -181,11 +181,11 @@ void HashJoinImplementation::StrategyEnumerator::extractEquiJoinKeys()
             DataTypePtr common_type = tryGetLeastSupertype(DataTypes{left_type, right_type});
             if (!common_type)
                 continue;
-            hash_type_name = common_type->getName();
+            hash_type = std::move(common_type);
             needs_hash_cast = true;
         }
 
-        equi_keys.push_back({left_node.getColumnName(), right_node.getColumnName(), std::move(hash_type_name), left_type->getName()});
+        equi_keys.push_back({left_node.getColumnName(), right_node.getColumnName(), std::move(hash_type), std::move(left_type)});
     }
 }
 
@@ -269,7 +269,7 @@ void HashJoinImplementation::StrategyEnumerator::addBroadcastJoins(size_t node_c
         {
             /// A pinned hash type never satisfies the parent's typeless requirement,
             /// so a cast-needing key cannot help here.
-            if (!key.hash_type_name.empty())
+            if (key.hash_type)
                 continue;
             if (required_col_set.contains(key.left)
                 || (right_preserved && required_col_set.contains(key.right)))
@@ -305,8 +305,8 @@ void HashJoinImplementation::StrategyEnumerator::addBroadcastJoins(size_t node_c
 
     /// The join does not move the left rows, so it also keeps a partitioning whose keys are cast before hashing
     /// (`Nullable(Int32)` joined with `Int32`).
-    keyed_left_dist.hash_type_names = required_properties.distribution.hash_type_names;
-    keyed_output_dist.hash_type_names = required_properties.distribution.hash_type_names;
+    keyed_left_dist.hash_types = required_properties.distribution.hash_types;
+    keyed_output_dist.hash_types = required_properties.distribution.hash_types;
 
     addAlternative(strategySingleton<BroadcastJoinStrategy>(), keyed_left_dist, right_dist, keyed_output_dist);
 }
@@ -317,9 +317,9 @@ void HashJoinImplementation::StrategyEnumerator::addShuffleJoin(size_t node_coun
 {
     /// When any key needs a cast, the cast type must be pinned for every shuffle key so
     /// that the per-key type lists on both sides stay aligned with the key order.
-    auto hash_type_for = [](const JoinKeyPair & key) -> const String &
+    auto hash_type_for = [](const JoinKeyPair & key) -> const DataTypePtr &
     {
-        return key.hash_type_name.empty() ? key.raw_type_name : key.hash_type_name;
+        return key.hash_type ? key.hash_type : key.raw_type;
     };
 
     DistributionDescription left_dist;
@@ -337,9 +337,9 @@ void HashJoinImplementation::StrategyEnumerator::addShuffleJoin(size_t node_coun
         right_dist.columns.push_back({key.right});
         if (needs_hash_cast)
         {
-            const String & type_name = hash_type_for(key);
-            left_dist.hash_type_names.push_back(type_name);
-            right_dist.hash_type_names.push_back(type_name);
+            const DataTypePtr & type = hash_type_for(key);
+            left_dist.hash_types.emplace_back(type);
+            right_dist.hash_types.emplace_back(type);
         }
         /// Advertise the output partitioning only on the preserved side(s).
         NameSet output_key;
@@ -351,7 +351,7 @@ void HashJoinImplementation::StrategyEnumerator::addShuffleJoin(size_t node_coun
         {
             output_dist.columns.push_back(std::move(output_key));
             if (needs_hash_cast)
-                output_dist.hash_type_names.push_back(hash_type_for(key));
+                output_dist.hash_types.emplace_back(hash_type_for(key));
         }
     };
     auto clear_keys = [&]()
@@ -359,9 +359,9 @@ void HashJoinImplementation::StrategyEnumerator::addShuffleJoin(size_t node_coun
         left_dist.columns.clear();
         right_dist.columns.clear();
         output_dist.columns.clear();
-        left_dist.hash_type_names.clear();
-        right_dist.hash_type_names.clear();
-        output_dist.hash_type_names.clear();
+        left_dist.hash_types.clear();
+        right_dist.hash_types.clear();
+        output_dist.hash_types.clear();
     };
 
     /// If the parent requires specific distribution columns, try to match them to join
@@ -434,16 +434,16 @@ void HashJoinImplementation::StrategyEnumerator::addSingleKeyShuffleJoins(size_t
         if (right_preserved)
             output_key.insert(key.right);
 
-        if (!key.hash_type_name.empty())
+        if (key.hash_type)
         {
-            left_dist.hash_type_names.push_back(key.hash_type_name);
-            right_dist.hash_type_names.push_back(key.hash_type_name);
+            left_dist.hash_types.emplace_back(key.hash_type);
+            right_dist.hash_types.emplace_back(key.hash_type);
         }
         if (!output_key.empty())
         {
             output_dist.columns.push_back(std::move(output_key));
-            if (!key.hash_type_name.empty())
-                output_dist.hash_type_names.push_back(key.hash_type_name);
+            if (key.hash_type)
+                output_dist.hash_types.emplace_back(key.hash_type);
         }
 
         addAlternative(strategySingleton<ShuffleJoinStrategy>(), left_dist, right_dist, output_dist,

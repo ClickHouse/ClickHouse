@@ -2,6 +2,9 @@
 
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
 #include <Core/SortDescription.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Common/DateLUT.h>
 
 using namespace DB;
 
@@ -46,13 +49,14 @@ ExpressionProperties disjointStreams(DistributionColumns columns)
     return properties;
 }
 
-ExpressionProperties distributed(size_t node_count, bool is_replicated, DistributionColumns columns = {}, Names hash_type_names = {})
+ExpressionProperties distributed(size_t node_count, bool is_replicated, DistributionColumns columns = {}, const DataTypes & hash_types = {})
 {
     ExpressionProperties properties;
     properties.distribution.node_count = node_count;
     properties.distribution.is_replicated = is_replicated;
     properties.distribution.columns = std::move(columns);
-    properties.distribution.hash_type_names = std::move(hash_type_names);
+    for (const auto & type : hash_types)
+        properties.distribution.hash_types.emplace_back(type);
     return properties;
 }
 
@@ -151,14 +155,36 @@ TEST(CascadesProperties, DistributionSatisfaction)
         required_ab, distributed(4, false, {NameSet{"a"}, NameSet{"b"}}).distribution));
 
     /// Hash cast types must agree, so equal key columns still land in the same bucket.
-    auto required_typed = distributed(4, false, {NameSet{"a"}}, Names{"UInt64"}).distribution;
-    auto existing_other_type = distributed(4, false, {NameSet{"a"}}, Names{"UInt32"}).distribution;
+    auto required_typed = distributed(4, false, {NameSet{"a"}}, DataTypes{make_intrusive<DataTypeUInt64>()}).distribution;
+    auto existing_other_type = distributed(4, false, {NameSet{"a"}}, DataTypes{make_intrusive<DataTypeUInt32>()}).distribution;
     EXPECT_FALSE(ExpressionProperties::isDistributionSatisfiedBy(required_typed, existing_other_type));
 
     /// A required name is satisfied by an equivalent name present in the existing set.
     const auto required_a = distributed(4, false, {NameSet{"a"}}).distribution;
     const auto existing_equiv = distributed(4, false, {NameSet{"a", "b"}}).distribution;
     EXPECT_TRUE(ExpressionProperties::isDistributionSatisfiedBy(required_a, existing_equiv));
+}
+
+/// A cast of a `Date` key to `DateTime` depends on the time zone, and the name of the type does not tell an implicit one.
+TEST(CascadesProperties, HashTypeImplicitTimeZone)
+{
+    auto distributed_by_date_time = [](const String & time_zone)
+    {
+        const TimezoneMixin implicit_time_zone(DateLUT::instance(time_zone));
+        return distributed(4, false, {NameSet{"a"}}, DataTypes{make_intrusive<DataTypeDateTime>(implicit_time_zone)});
+    };
+    const auto tokyo = distributed_by_date_time("Asia/Tokyo");
+    const auto tokyo_again = distributed_by_date_time("Asia/Tokyo");
+    const auto amsterdam = distributed_by_date_time("Europe/Amsterdam");
+
+    EXPECT_EQ(tokyo.distribution.hash_types.front().name, amsterdam.distribution.hash_types.front().name);
+    EXPECT_NE(tokyo, amsterdam);
+    EXPECT_FALSE(ExpressionProperties::isDistributionSatisfiedBy(tokyo.distribution, amsterdam.distribution));
+    EXPECT_FALSE(ExpressionProperties::isDistributionSatisfiedBy(amsterdam.distribution, tokyo.distribution));
+
+    EXPECT_EQ(tokyo, tokyo_again);
+    EXPECT_EQ(hashOf(tokyo), hashOf(tokyo_again));
+    EXPECT_TRUE(ExpressionProperties::isDistributionSatisfiedBy(tokyo.distribution, tokyo_again.distribution));
 }
 
 /// A requirement that accepts no exchange from the distribution enforcer is satisfied only by an

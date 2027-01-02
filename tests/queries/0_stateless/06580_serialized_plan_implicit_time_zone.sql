@@ -18,7 +18,8 @@ CREATE TABLE t_plan_time_zone
     g AggregateFunction(max, DateTime),
     s SimpleAggregateFunction(max, DateTime)
 )
-ENGINE = MergeTree ORDER BY k;
+ENGINE = MergeTree ORDER BY k
+SETTINGS auto_statistics_types = ''; -- measured statistics have priority over the hints below
 
 -- Every `DateTime` is a midnight of the server.
 INSERT INTO t_plan_time_zone
@@ -57,5 +58,17 @@ SELECT max(toHour(x[1])) FROM (SELECT [day] AS x FROM t_plan_time_zone UNION ALL
 
 SELECT 'a shuffle by keys of different types';
 SELECT count() FROM t_plan_time_zone AS l JOIN t_plan_time_zone AS r ON l.day = r.d SETTINGS distributed_plan_max_rows_to_broadcast = 0;
+
+-- The hints and the weights make the optimizer choose a shuffle join for this small table.
+SET enable_cascades_optimizer = 1, param__internal_cascades_cluster_node_count = 4;
+SET param__internal_cascades_cost_config = '{"network_weight":0.01,"sequential_weight":1}';
+SET param__internal_join_table_stat_hints = '{"t_plan_time_zone": {"cardinality": 1000000000, "avg_row_bytes": 8, "distinct_keys": {"day": 1000000000, "d": 1000000000}}}';
+SET enable_join_runtime_filters = 0, query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
+
+SELECT 'a shuffle of the Cascades optimizer by keys of different types';
+SELECT count() FROM (EXPLAIN SELECT count() FROM t_plan_time_zone AS l FULL JOIN t_plan_time_zone AS r ON l.day = r.d)
+WHERE explain LIKE '%ShuffleExchange%';
+-- Each row has one match. A row in a wrong bucket has none, and then both sides are in the result.
+SELECT count() FROM t_plan_time_zone AS l FULL JOIN t_plan_time_zone AS r ON l.day = r.d SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 DROP TABLE t_plan_time_zone;

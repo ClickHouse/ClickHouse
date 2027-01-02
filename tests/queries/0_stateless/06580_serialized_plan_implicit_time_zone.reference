@@ -10,3 +10,6 @@ a cast to the type of the other branch
 0
 a shuffle by keys of different types
 50
+a shuffle of the Cascades optimizer by keys of different types
+2
+50
