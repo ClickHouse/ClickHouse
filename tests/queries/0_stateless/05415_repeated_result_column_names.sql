@@ -65,6 +65,7 @@ DROP TABLE t;
 SELECT 'INTERPOLATE fills the column that is not an explicit alias';
 SELECT 2 * number AS k, x + 1 AS x, x FROM (SELECT number, number AS x FROM numbers(2)) ORDER BY k WITH FILL INTERPOLATE (x AS x + 10) FORMAT TSVWithNames;
 SELECT 2 * number AS k, x + 1 AS x, x, x FROM (SELECT number, number AS x FROM numbers(2)) ORDER BY k WITH FILL INTERPOLATE (x AS x + 10) FORMAT TSVWithNames;
+SELECT 2 * number AS k, x + 1 AS x, x FROM (SELECT number, number AS x, number + 100 AS x_1 FROM numbers(2)) ORDER BY k WITH FILL INTERPOLATE (x AS x + 10, x_1 AS x_1 + 100) FORMAT TSVWithNames;
 SELECT 2 * number AS k, number + 1 AS number, number FROM remote('127.0.0.1', numbers(2)) ORDER BY k WITH FILL INTERPOLATE (number AS number + 10) FORMAT TSVWithNames SETTINGS prefer_localhost_replica = 0;
 
 SELECT 'the same column twice';
