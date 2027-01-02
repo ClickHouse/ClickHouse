@@ -3,13 +3,14 @@
 #include <Coordination/KeeperNodesStorage.h>
 #include <Coordination/CompactChildrenSet.h>
 #include <Coordination/SnapshotableHashTable.h>
-#include <Common/AbslFlatHashSet.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 
-#include <map>
+#include <absl/container/inlined_vector.h>
+
+#include <deque>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace DB
 {
@@ -118,18 +119,29 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     NodeHolder getCommittedNode(std::string_view path);
     UncommittedNodeRef getUncommittedNode(std::string_view path);
 
+    /// The node as uncommitted state has it, or null. Unlike getUncommittedNode() it does not copy a committed node into
+    /// `uncommitted_nodes`. The pointer is valid until the current request writes the node or its preprocessing ends.
+    const Node * peekUncommittedNode(std::string_view path);
+
     /// Looks up, under one shared lock, each of `prefetch_paths` that is not in `uncommitted_nodes`: a found node is
-    /// cached there (zxid 0), a missing path goes to `prefetched_absent`. clearPrefetched() must run after every request.
+    /// copied there if the request can write it; other paths go to `prefetched`. clearPrefetched() must run after every request.
     void prefetchCommittedNodes();
 
     void clearPrefetched() noexcept
     {
         prefetch_paths.clear();
-        prefetched_absent.clear();
+        prefetched.clear();
     }
 
+    struct PrefetchPath
+    {
+        std::string_view path;
+        /// The request only reads the node (Check), so it needs no copy.
+        bool read_only = false;
+    };
+
     /// Input of prefetchCommittedNodes(): views into the request being preprocessed; may hold duplicates.
-    std::vector<std::string_view> prefetch_paths;
+    std::vector<PrefetchPath> prefetch_paths;
 
     std::vector<std::string> listCommittedChildrenNames(std::string_view path, const Node * node) const;
 
@@ -145,7 +157,8 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     void prepareUpdateNodeDataAndStat(
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & new_stats,
         std::string_view new_data, KeeperStagingTransaction & staging);
-    void prepareCreateNodeWithoutUpdatingParent(
+    void prepareCreateNode(
+        std::string_view parent_path, UncommittedNodeRef && parent_node, const KeeperNodeStats & new_parent_stats,
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & stats,
         std::string_view data, KeeperStagingTransaction & staging);
     void prepareRemoveNodeWithoutUpdatingParent(
@@ -162,19 +175,26 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     using Container = SnapshotableHashTable<KeeperMemNode>;
 
+    struct UncommittedNode;
+    /// An element of `uncommitted_nodes`. Elements do not move, also when the map rehashes.
+    using UncommittedNodesEntry = std::pair<const std::string, UncommittedNode>;
+
     struct UncommittedNode
     {
         std::shared_ptr<Node> node{nullptr};
-        /// Tracks which zxids have been applied to this uncommitted node.
-        /// Typically 1-3 entries; vector is faster than unordered_set at this size.
-        /// May contain duplicates when a Multi operation applies multiple deltas
-        /// with the same zxid to the same node — this is harmless because erasure
-        /// uses std::erase (removes all matches) and only emptiness is checked.
-        /// 0 means the node was read by the currently prepared transaction but not necessarily mutated.
-        std::vector<uint64_t> applied_zxids{};
+        /// The transactions that wrote this node, in increasing order without duplicates. Empty if the node was only read.
+        absl::InlinedVector<int64_t, 2> applied_zxids{};
+
+        /// Intrusive list of the children that uncommitted transactions created: the committed parent may not list them yet.
+        /// A create also writes the parent, so the parent's entry outlives every create that is not committed. An entry leaves
+        /// the list when it or its parent's entry is erased. If the node still exists then, the committed parent lists it.
+        UncommittedNodesEntry * parent = nullptr; /// Null if not in the list of the parent.
+        UncommittedNodesEntry * first_created_child = nullptr;
+        UncommittedNodesEntry * prev_sibling = nullptr;
+        UncommittedNodesEntry * next_sibling = nullptr;
     };
 
-    /// zxid_to_nodes stores iterators of nodes map
+    /// `uncommitted_writes` and `uncommitted_read_nodes` store iterators of this map
     /// so we should be careful when removing nodes from it
     /// Note: we rely on unordered_map iterators staying valid even after rehash. The standard
     ///       doesn't guarantee it, but apparently the libc++ we're using has this property.
@@ -185,13 +205,6 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
         StringHashForHeterogeneousLookup::transparent_key_equal>;
 
     using UncommittedNodesIterator = UncommittedNodesMap::iterator;
-    struct UncommittedNodesIteratorHash
-    {
-        auto operator()(UncommittedNodesIterator it) const
-        {
-            return std::hash<std::string_view>{}(it->first);
-        }
-    };
 
     struct UncommittedNodeRef
     {
@@ -211,29 +224,29 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     UncommittedNodesMap uncommitted_nodes;
 
-    /// Paths that prefetchCommittedNodes() did not find. The views point into the current request; clearPrefetched() clears them.
-    /// No commit can add these paths while the request runs: a commit only changes paths that are in `uncommitted_nodes`.
-    AbslFlatHashSet<std::string_view> prefetched_absent;
+    /// Committed nodes (null if absent) of the paths that prefetchCommittedNodes() did not copy; views into the current request.
+    /// No commit can change these paths while the request runs: a commit only changes paths that are in `uncommitted_nodes`.
+    AbslFlatHashMap<std::string_view, const Node *> prefetched;
 
-    /// Uncommitted nodes grouped by parent path. Lets RemoveRecursive find the uncommitted
-    /// children of a node without scanning all uncommitted nodes. Kept in sync with
-    /// `uncommitted_nodes` by addUncommittedNode() and eraseUncommittedNode(), which are the
-    /// only functions that insert into or erase from `uncommitted_nodes`.
-    using UncommittedChildrenByParent = std::unordered_map<
-        std::string,
-        std::unordered_set<UncommittedNodesIterator, UncommittedNodesIteratorHash>,
-        StringHashForHeterogeneousLookup,
-        StringHashForHeterogeneousLookup::transparent_key_equal>;
-    UncommittedChildrenByParent uncommitted_children_by_parent;
-
-    std::pair<UncommittedNodesIterator, bool> addUncommittedNode(std::string path, UncommittedNode node);
+    static void linkCreatedChild(UncommittedNodesEntry & parent, UncommittedNodesEntry & child);
+    /// The only function that erases from `uncommitted_nodes`: takes the entry out of the lists it is in.
     void eraseUncommittedNode(UncommittedNodesIterator it);
 
-    /// Mapping of uncommitted transaction to all it's modified nodes for a faster cleanup.
-    /// zxid_to_nodes[0] contains nodes that were duplicated from committed container to
-    /// UncommittedState::nodes, but weren't necessarily updated.
-    using ZxidToNodes = std::map<int64_t, std::unordered_set<UncommittedNodesIterator, UncommittedNodesIteratorHash>>;
-    mutable ZxidToNodes uncommitted_zxid_to_nodes;
+    /// One entry per uncommitted transaction and node that it wrote, sorted by zxid: transactions are prepared in increasing
+    /// order, cleaned up from the front once they are committed, and rolled back from the back.
+    struct UncommittedWrite
+    {
+        int64_t zxid = 0;
+        UncommittedNodesIterator it;
+    };
+    std::deque<UncommittedWrite> uncommitted_writes;
+
+    /// Nodes that a lookup copied from `container` to `uncommitted_nodes`, not necessarily written since. The next
+    /// cleanup or rollback erases those that no transaction wrote.
+    std::vector<UncommittedNodesIterator> uncommitted_read_nodes;
+
+    void eraseUnwrittenReadNodes();
+    void eraseUncommittedWrite(UncommittedWrite write);
 
     /// Main hashtable with nodes. Contain all information about data.
     /// Most other structures can be restored from container.
@@ -267,6 +280,7 @@ private:
 
     /// Probes `container` under `index_mutex` shared. The returned node may be read after the call only for a path
     /// that is not in `uncommitted_nodes`: see `index_mutex`.
+    /// Uses the result of prefetchCommittedNodes() if it has the path.
     const Node * findCommittedNodeForPreprocessing(std::string_view path);
 
     /// Retire a view. When it is the last outstanding view, drains the accumulated stale nodes.

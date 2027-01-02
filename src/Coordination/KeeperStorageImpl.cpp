@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <iterator>
 #include <limits>
 #include <ranges>
 #include <shared_mutex>
@@ -34,6 +35,7 @@
 #include <Coordination/KeeperSnapshotManager.h>
 
 #include <base/defines.h>
+#include <fmt/format.h>
 
 namespace ProfileEvents
 {
@@ -90,6 +92,11 @@ bool fixupACL(
     std::vector<Coordination::ACL> & result_acls)
 {
     if (block_acl || request_acls.empty())
+        return true;
+
+    /// The usual ACL, open to everyone. The code below would add it to `result_acls` and then clear them.
+    if (request_acls.size() == 1 && request_acls[0].permissions == Coordination::ACL::All && request_acls[0].scheme == "world"
+        && request_acls[0].id == "anyone")
         return true;
 
     bool valid_found = false;
@@ -524,11 +531,7 @@ static Coordination::Error preprocess(
 
         auto seq_num = parent_node->stats.getSeqNum();
 
-        std::stringstream seq_num_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        seq_num_str.exceptions(std::ios::failbit);
-        seq_num_str << std::setw(10) << std::setfill('0') << seq_num;
-
-        path_created += seq_num_str.str();
+        fmt::format_to(std::back_inserter(path_created), "{:0>10}", seq_num);
     }
 
     if (Coordination::matchPath(path_created, keeper_system_path) != Coordination::PathMatchResult::NOT_MATCH)
@@ -595,9 +598,8 @@ static Coordination::Error preprocess(
     else if (zk_request.is_container)
         stats.makeContainer();
 
-    storage.nodes.prepareUpdateNodeStat(
-        parent_path, std::move(parent_node_ref), new_parent_stats, storage.staging);
-    storage.nodes.prepareCreateNodeWithoutUpdatingParent(
+    storage.nodes.prepareCreateNode(
+        parent_path, std::move(parent_node_ref), new_parent_stats,
         path_created, std::move(child_node_ref), stats, zk_request.data, storage.staging);
 
     return Coordination::Error::ZOK;
@@ -1744,8 +1746,13 @@ Coordination::Error preprocess(
         return Coordination::Error::ZBADARGUMENTS;
     }
 
-    auto node_ref = storage.nodes.getUncommittedNode(zk_request.path);
-    const auto * node = node_ref.get();
+    /// Check only reads the node, so the in-memory storage does not have to copy it into the uncommitted state.
+    std::optional<typename std::decay_t<decltype(storage.nodes)>::UncommittedNodeRef> node_ref;
+    const typename std::decay_t<decltype(storage.nodes)>::Node * node = nullptr;
+    if constexpr (std::is_same_v<std::decay_t<decltype(storage.nodes)>, KeeperMemNodesStorage>)
+        node = storage.nodes.peekUncommittedNode(zk_request.path);
+    else
+        node = node_ref.emplace(storage.nodes.getUncommittedNode(zk_request.path)).get();
 
     /// Make sure to not leak `version` or `stats` information without Read permission.
     /// Revealing the existence of znode is ok; zookeeper already exposes it without permissions,
@@ -2215,7 +2222,7 @@ static std::pair<KeeperResponsesForSessions, Int64> processWatches(
 
 /// Appends the paths whose nodes the `preprocess` of `request` looks up. Paths that `preprocess` computes (the name of
 /// a sequential node) and requests that look up many nodes (RemoveRecursive) are left out; `preprocess` looks them up.
-static void collectPrefetchPaths(const Coordination::ZooKeeperRequest & request, std::vector<std::string_view> & out)
+static void collectPrefetchPaths(const Coordination::ZooKeeperRequest & request, std::vector<KeeperMemNodesStorage::PrefetchPath> & out)
 {
     switch (request.getOpNum())
     {
@@ -2226,31 +2233,31 @@ static void collectPrefetchPaths(const Coordination::ZooKeeperRequest & request,
         case Coordination::OpNum::CreateTTL:
         {
             const auto & create_request = static_cast<const Coordination::ZooKeeperCreateRequest &>(request);
-            out.push_back(Coordination::parentNodePath(create_request.path));
+            out.push_back({Coordination::parentNodePath(create_request.path)});
             if (!create_request.is_sequential)
-                out.push_back(create_request.path);
+                out.push_back({create_request.path});
             break;
         }
         case Coordination::OpNum::Remove:
         case Coordination::OpNum::TryRemove:
         {
             const auto & remove_request = static_cast<const Coordination::ZooKeeperRemoveRequest &>(request);
-            out.push_back(Coordination::parentNodePath(remove_request.path));
-            out.push_back(remove_request.path);
+            out.push_back({Coordination::parentNodePath(remove_request.path)});
+            out.push_back({remove_request.path});
             break;
         }
         case Coordination::OpNum::Set:
         {
             const auto & set_request = static_cast<const Coordination::ZooKeeperSetRequest &>(request);
-            out.push_back(set_request.path);
+            out.push_back({set_request.path});
             if (set_request.path != "/")
-                out.push_back(Coordination::parentNodePath(set_request.path));
+                out.push_back({Coordination::parentNodePath(set_request.path)});
             break;
         }
         case Coordination::OpNum::Check:
         case Coordination::OpNum::CheckNotExists:
         case Coordination::OpNum::CheckStat:
-            out.push_back(static_cast<const Coordination::ZooKeeperCheckRequest &>(request).path);
+            out.push_back({static_cast<const Coordination::ZooKeeperCheckRequest &>(request).path, /*read_only=*/true});
             break;
         case Coordination::OpNum::Multi:
             for (const auto & subrequest : static_cast<const Coordination::ZooKeeperMultiRequest &>(request).requests)

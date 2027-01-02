@@ -458,10 +458,13 @@ void KeeperLSMTNodesStorage::prepareUpdateNodeDataAndStat(
     prepareImpl(path, std::move(node), staging, old_acl_id, new_stats.getEphemeralOwner(), new_stats.isTTL(), new_stats.isContainer());
 }
 
-void KeeperLSMTNodesStorage::prepareCreateNodeWithoutUpdatingParent(
+void KeeperLSMTNodesStorage::prepareCreateNode(
+    std::string_view parent_path, UncommittedNodeRef && parent_node, const KeeperNodeStats & new_parent_stats,
     std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & stats,
     std::string_view data, KeeperStagingTransaction & staging)
 {
+    prepareUpdateNodeStat(parent_path, std::move(parent_node), new_parent_stats, staging);
+
     ACLId old_acl_id = node.node.stats.acl_id;
     node.node.action = NodeAction::Create;
     node.node.stats = stats;

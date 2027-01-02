@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <deque>
+#include <limits>
 #include <map>
 #include <thread>
 #include <unordered_set>
@@ -4021,7 +4023,7 @@ TEST_P(CoordinationTest, TestPreprocessPrefetchSeesNodesCreatedEarlierInMulti)
 }
 
 /// All requests are preprocessed before the first one is committed, so every lookup of a path that an earlier request
-/// touched must come from the uncommitted state, not from the committed nodes or the absent set.
+/// touched must come from the uncommitted state, not from the committed nodes or the prefetched ones.
 TEST_P(CoordinationTest, TestPreprocessPrefetchSeesEarlierUncommittedRequests)
 {
     using namespace Coordination;
@@ -4294,6 +4296,294 @@ TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential
             ++failed_multis;
     EXPECT_GT(failed_multis, num_requests / 20);
     EXPECT_GT(expected_tree.size(), num_parents * 8);
+}
+
+/// RemoveRecursive must see exactly the nodes that the requests in flight leave: which of them the committed tree already
+/// has, and whether the parent is still in flight as well, must not matter.
+TEST_P(CoordinationTest, TestRemoveRecursiveSeesUncommittedSubtree)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+    int64_t zxid = 0;
+
+    std::deque<std::pair<ZooKeeperRequestPtr, int64_t>> in_flight;
+    const auto preprocess = [&](const ZooKeeperRequestPtr & request)
+    {
+        ++zxid;
+        request->xid = static_cast<XID>(zxid);
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        in_flight.emplace_back(request, zxid);
+    };
+    const auto commit = [&]
+    {
+        const auto [request, request_zxid] = in_flight.front();
+        in_flight.pop_front();
+        return responseErrors(storage.processRequest(request, 1, request_zxid), request);
+    };
+    const auto commit_all = [&]
+    {
+        std::vector<Error> errors;
+        while (!in_flight.empty())
+            errors = commit();
+        return errors;
+    };
+    const auto rollback = [&]
+    {
+        KeeperRequestBatch batch;
+        batch.requests.push_back(KeeperRequestForSession{.session_id = 1, .time = 0, .request = in_flight.back().first});
+        batch.first_zxid = in_flight.back().second;
+        storage.rollbackBatch(batch, /*allow_missing=*/false);
+        in_flight.pop_back();
+        --zxid;
+    };
+    /// Checks that the subtree has `nodes` nodes, the root included, then removes it.
+    const auto expect_size_and_remove = [&](const std::string & path, uint32_t nodes)
+    {
+        preprocess(makeRemoveRecursiveOp(path, nodes - 1));
+        preprocess(makeRemoveRecursiveOp(path, nodes));
+        while (in_flight.size() > 2)
+            commit();
+        EXPECT_EQ(commit(), std::vector<Error>{Error::ZNOTEMPTY});
+        EXPECT_EQ(commit(), std::vector<Error>{Error::ZOK});
+        EXPECT_FALSE(committedNodeExists(storage, path));
+    };
+
+    {
+        SCOPED_TRACE("The whole subtree is uncommitted");
+        for (const auto * path : {"/a", "/a/b", "/a/b/c", "/a/b/d", "/a/e"})
+            preprocess(makeCreateOp(path, ""));
+        expect_size_and_remove("/a", 5);
+    }
+    {
+        SCOPED_TRACE("Committed and uncommitted children, some removed again");
+        for (const auto * path : {"/a", "/a/b", "/a/c"})
+            preprocess(makeCreateOp(path, ""));
+        commit_all();
+        preprocess(makeCreateOp("/a/d", ""));
+        preprocess(makeCreateOp("/a/e", ""));
+        preprocess(makeRemoveOp("/a/e", -1));
+        preprocess(makeRemoveOp("/a/b", -1));
+        preprocess(makeSetOp("/a/c", "1", -1));
+        expect_size_and_remove("/a", 3);
+    }
+    {
+        SCOPED_TRACE("The create is cleaned up before a later write to the child");
+        preprocess(makeCreateOp("/a", ""));
+        commit_all();
+        preprocess(makeCreateOp("/a/b", ""));
+        preprocess(makeSetOp("/a/b", "1", -1));
+        EXPECT_EQ(commit(), std::vector<Error>{Error::ZOK});
+        preprocess(makeCreateOp("/other", ""));
+        expect_size_and_remove("/a", 2);
+    }
+    {
+        SCOPED_TRACE("The entry of the parent is erased before the entry of the child that was created under it");
+        preprocess(makeCreateOp("/a", ""));
+        commit_all();
+        preprocess(makeCreateOp("/a/b", ""));
+        /// Writes /a/b, but not /a.
+        preprocess(makeCreateOp("/a/b/c", ""));
+        EXPECT_EQ(commit(), std::vector<Error>{Error::ZOK});
+        /// The cleanup after this request erases the entry of /a. The entry of /a/b stays.
+        preprocess(makeCreateOp("/another", ""));
+        expect_size_and_remove("/a", 3);
+    }
+    {
+        SCOPED_TRACE("The parent is removed and created again in flight");
+        preprocess(makeCreateOp("/a", ""));
+        preprocess(makeCreateOp("/a/b", ""));
+        commit_all();
+        preprocess(makeCreateOp("/a/c", ""));
+        preprocess(makeRemoveRecursiveOp("/a", 3));
+        preprocess(makeCreateOp("/a", ""));
+        preprocess(makeCreateOp("/a/c", ""));
+        expect_size_and_remove("/a", 2);
+    }
+    {
+        SCOPED_TRACE("Creates are rolled back, one of them of a node that an earlier request in flight removed");
+        preprocess(makeCreateOp("/a", ""));
+        preprocess(makeCreateOp("/a/b", ""));
+        commit_all();
+        preprocess(makeRemoveOp("/a/b", -1));
+        preprocess(makeCreateOp("/a/b", ""));
+        rollback();
+        preprocess(makeMultiOp({makeCreateOp("/a/c", ""), makeCreateOp("/a/d", ""), makeCreateOp("/a", "")}));
+        preprocess(makeCreateOp("/a/e", ""));
+        rollback();
+        preprocess(makeCreateOp("/a/f", ""));
+        expect_size_and_remove("/a", 2);
+    }
+    {
+        SCOPED_TRACE("A rolled back remove and create leave the committed node");
+        preprocess(makeCreateOp("/a", ""));
+        preprocess(makeCreateOp("/a/b", ""));
+        commit_all();
+        preprocess(makeSetOp("/a/b", "1", -1));
+        preprocess(makeMultiOp({makeRemoveOp("/a/b", -1), makeCreateOp("/a/b", "2")}));
+        rollback();
+        expect_size_and_remove("/a", 2);
+    }
+}
+
+/// Requests are preprocessed, committed from the front and rolled back from the back at random. The committed ones must
+/// get the same responses and digests as when each request is committed right after it is preprocessed.
+TEST_P(CoordinationTest, TestPreprocessWithRandomRollbacksMatchesSequential)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    struct Entry
+    {
+        ZooKeeperRequestPtr request;
+        int64_t zxid = 0;
+        int64_t time = 0;
+        uint64_t digest = 0;
+        std::vector<Error> errors;
+        std::vector<std::string> created;
+    };
+
+    pcg64_fast rng(7);
+    const auto child = [&] { return fmt::format("/p{}/c{}", rng() % 3, rng() % 8); };
+    const auto any_path = [&] { return rng() % 3 == 0 ? fmt::format("{}/g{}", child(), rng() % 3) : child(); };
+    const auto make_op = [&](bool in_multi) -> ZooKeeperRequestPtr
+    {
+        switch (rng() % (in_multi ? 8 : 7))
+        {
+            case 0: return makeCreateOp(rng() % 4 == 0 ? fmt::format("/p{}", rng() % 3) : any_path(), "d");
+            case 1: return makeCreateOp(any_path(), "d");
+            case 2: return makeCreateOp(fmt::format("/p{}/s-", rng() % 3), "", /*sequential=*/true);
+            case 3: return makeRemoveOp(any_path(), -1);
+            case 4: return makeSetOp(any_path(), fmt::format("v{}", rng() % 100), -1);
+            case 5: return makeRemoveRecursiveOp(child(), static_cast<uint32_t>(1 + rng() % 4));
+            case 6:
+                if (rng() % 6 == 0)
+                    return makeRemoveRecursiveOp(fmt::format("/p{}", rng() % 3), static_cast<uint32_t>(1 + rng() % 16));
+                return makeCreateOp(any_path(), "e");
+            default: return makeCheckOp(any_path(), -1, /*not_exists=*/rng() % 2 == 0);
+        }
+    };
+
+    const auto storage = KeeperStorage::create(500, "", this->keeper_context);
+    std::deque<Entry> in_flight;
+    std::vector<Entry> done;
+    int64_t zxid = 0;
+    size_t rolled_back = 0;
+
+    const auto preprocess = [](KeeperStorage & target, Entry & entry)
+    {
+        entry.digest = target.preprocessRequest(entry.request, 1, entry.time, entry.zxid, /*check_acl=*/true, /*log_idx=*/0).value;
+    };
+    const auto commit = [](KeeperStorage & target, Entry & entry)
+    {
+        const auto responses = target.processRequest(entry.request, 1, entry.zxid);
+        entry.errors = responseErrors(responses, entry.request);
+        entry.created = createdPaths(responses, entry.request);
+    };
+
+    for (int64_t step = 0; step < 30000; ++step)
+    {
+        const auto action = rng() % 16;
+        if (action < 9 || in_flight.empty())
+        {
+            Entry entry;
+            if (rng() % 2 == 0)
+            {
+                std::vector<ZooKeeperRequestPtr> ops(1 + rng() % 8);
+                for (auto & op : ops)
+                    op = make_op(/*in_multi=*/true);
+                entry.request = makeMultiOp(ops);
+            }
+            else
+                entry.request = make_op(/*in_multi=*/false);
+            entry.request->xid = static_cast<XID>(step + 1);
+            ++zxid;
+            entry.zxid = zxid;
+            entry.time = step;
+            preprocess(*storage, entry);
+            in_flight.push_back(std::move(entry));
+        }
+        else if (action < 15)
+        {
+            commit(*storage, in_flight.front());
+            done.push_back(std::move(in_flight.front()));
+            in_flight.pop_front();
+        }
+        else
+        {
+            for (size_t n = 1 + rng() % 4; n > 0 && !in_flight.empty(); --n)
+            {
+                KeeperRequestBatch batch;
+                batch.requests.push_back(KeeperRequestForSession{.session_id = 1, .time = in_flight.back().time, .request = in_flight.back().request});
+                batch.first_zxid = in_flight.back().zxid;
+                storage->rollbackBatch(batch, /*allow_missing=*/false);
+                in_flight.pop_back();
+                --zxid;
+                ++rolled_back;
+            }
+        }
+    }
+    for (; !in_flight.empty(); in_flight.pop_front())
+    {
+        commit(*storage, in_flight.front());
+        done.push_back(std::move(in_flight.front()));
+    }
+
+    const auto sequential = KeeperStorage::create(500, "", this->keeper_context);
+    size_t mismatches = 0;
+    size_t removed_recursively = 0;
+    size_t too_many_nodes = 0;
+    for (const auto & entry : done)
+    {
+        Entry expected{.request = entry.request, .zxid = entry.zxid, .time = entry.time, .digest = 0, .errors = {}, .created = {}};
+        preprocess(*sequential, expected);
+        commit(*sequential, expected);
+        if (entry.request->getOpNum() == OpNum::RemoveRecursive)
+            ++(expected.errors.front() == Error::ZOK ? removed_recursively : too_many_nodes);
+        if (entry.errors == expected.errors && entry.created == expected.created && entry.digest == expected.digest)
+            continue;
+        ++mismatches;
+        if (mismatches <= 10)
+            ADD_FAILURE() << "Request " << entry.zxid << " got another result: " << entry.request->toString(/*short_format=*/true);
+    }
+    EXPECT_EQ(mismatches, 0);
+    EXPECT_GT(rolled_back, 1000);
+    EXPECT_GT(removed_recursively, 100);
+    EXPECT_GT(too_many_nodes, 50);
+}
+
+/// The suffix of a sequential node is the counter of the parent, padded on the left with zeros to 10 characters.
+/// Every server of a cluster computes it, also during an upgrade, so the format must not change.
+TEST_P(CoordinationTest, TestSequentialNodeSuffix)
+{
+    using namespace Coordination;
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+
+    const std::vector<std::pair<int64_t, std::string>> cases{
+        {0, "0000000000"},
+        {42, "0000000042"},
+        {12345678901, "12345678901"},
+        {-5, "00000000-5"},
+        {std::numeric_limits<int64_t>::min(), "-9223372036854775808"},
+    };
+
+    for (size_t i = 0; i < cases.size(); ++i)
+    {
+        const auto & [seq_num, suffix] = cases[i];
+        const auto parent = fmt::format("/p{}", i);
+        addNode(storage, parent, "", /*ephemeral_owner=*/0, /*acl_id=*/0, seq_num);
+
+        const auto request = makeCreateOp(parent + "/n-", "", /*sequential=*/true);
+        const auto zxid = static_cast<int64_t>(i + 1);
+        request->xid = static_cast<XID>(zxid);
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, 1, zxid);
+        EXPECT_EQ(createdPaths(responses, request), std::vector<std::string>{parent + "/n-" + suffix});
+    }
 }
 
 #endif

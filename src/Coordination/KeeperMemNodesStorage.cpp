@@ -24,6 +24,7 @@
 #include <exception>
 #include <filesystem>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <unordered_set>
 #include <mutex>
@@ -250,30 +251,56 @@ KeeperMemNodesStorage::NodeHolder KeeperMemNodesStorage::getCommittedNode(std::s
 
 const KeeperMemNode * KeeperMemNodesStorage::findCommittedNodeForPreprocessing(std::string_view path)
 {
+    if (!prefetched.empty())
+        if (auto prefetched_it = prefetched.find(path); prefetched_it != prefetched.end())
+            return prefetched_it->second;
+
     ProfiledSharedLock lock(index_mutex, ProfileEvents::KeeperNodesIndexLookupLockWaitMicroseconds);
     auto node_it = container.find(path);
     return node_it == container.end() ? nullptr : &node_it->value;
 }
 
-std::pair<KeeperMemNodesStorage::UncommittedNodesIterator, bool> KeeperMemNodesStorage::addUncommittedNode(std::string path, UncommittedNode node)
+void KeeperMemNodesStorage::linkCreatedChild(UncommittedNodesEntry & parent, UncommittedNodesEntry & child)
 {
-    auto [it, added] = uncommitted_nodes.emplace(std::move(path), std::move(node));
-    /// The root has no parent, and a node already present is already indexed.
-    if (added && it->first != "/")
-        uncommitted_children_by_parent[std::string{Coordination::parentNodePath(it->first)}].insert(it);
-    return {it, added};
+    chassert(Coordination::parentNodePath(child.first) == parent.first);
+
+    if (child.second.parent)
+    {
+        /// Created, removed and created again, all uncommitted.
+        chassert(child.second.parent == &parent);
+        return;
+    }
+
+    child.second.parent = &parent;
+    child.second.next_sibling = parent.second.first_created_child;
+    if (child.second.next_sibling)
+        child.second.next_sibling->second.prev_sibling = &child;
+    parent.second.first_created_child = &child;
 }
 
 void KeeperMemNodesStorage::eraseUncommittedNode(UncommittedNodesIterator it)
 {
-    if (it->first != "/")
+    auto & node = it->second;
+
+    for (auto * child = node.first_created_child; child != nullptr;)
     {
-        auto parent_it = uncommitted_children_by_parent.find(Coordination::parentNodePath(it->first));
-        chassert(parent_it != uncommitted_children_by_parent.end());
-        parent_it->second.erase(it);
-        if (parent_it->second.empty())
-            uncommitted_children_by_parent.erase(parent_it);
+        auto * next = child->second.next_sibling;
+        child->second.parent = nullptr;
+        child->second.prev_sibling = nullptr;
+        child->second.next_sibling = nullptr;
+        child = next;
     }
+
+    if (node.parent)
+    {
+        if (node.prev_sibling)
+            node.prev_sibling->second.next_sibling = node.next_sibling;
+        else
+            node.parent->second.first_created_child = node.next_sibling;
+        if (node.next_sibling)
+            node.next_sibling->second.prev_sibling = node.prev_sibling;
+    }
+
     uncommitted_nodes.erase(it);
 }
 
@@ -282,9 +309,6 @@ KeeperMemNodesStorage::UncommittedNodeRef KeeperMemNodesStorage::getUncommittedN
     if (auto node_it = uncommitted_nodes.find(path); node_it != uncommitted_nodes.end())
         return {node_it};
 
-    if (!prefetched_absent.empty() && prefetched_absent.contains(path))
-        return {};
-
     const Node * committed_node = findCommittedNodeForPreprocessing(path);
     if (!committed_node)
         return {};
@@ -292,9 +316,16 @@ KeeperMemNodesStorage::UncommittedNodeRef KeeperMemNodesStorage::getUncommittedN
     auto node = std::make_shared<Node>();
     node->shallowCopy(*committed_node);
 
-    auto [node_it, _] = addUncommittedNode(std::string{path}, UncommittedNode{.node = std::move(node)});
-    uncommitted_zxid_to_nodes[0].insert(node_it);
+    auto [node_it, _] = uncommitted_nodes.emplace(std::string{path}, UncommittedNode{.node = std::move(node)});
+    uncommitted_read_nodes.push_back(node_it);
     return {node_it};
+}
+
+const KeeperMemNode * KeeperMemNodesStorage::peekUncommittedNode(std::string_view path)
+{
+    if (auto node_it = uncommitted_nodes.find(path); node_it != uncommitted_nodes.end())
+        return node_it->second.node.get();
+    return findCommittedNodeForPreprocessing(path);
 }
 
 bool KeeperMemNodesStorage::getCommittedNodeSimple(std::string_view path, KeeperNodeStats * out_stats, std::string * out_data)
@@ -312,37 +343,29 @@ bool KeeperMemNodesStorage::getCommittedNodeSimple(std::string_view path, Keeper
 
 bool KeeperMemNodesStorage::getUncommittedNodeSimple(std::string_view path, KeeperNodeStats * out_stats, std::string * out_data)
 {
-    if (auto node_it = uncommitted_nodes.find(path); node_it != uncommitted_nodes.end())
-    {
-        if (!node_it->second.node)
-            return false;
-        if (out_stats)
-            *out_stats = node_it->second.node->stats;
-        if (out_data)
-            *out_data = std::string{node_it->second.node->getData()};
-        return true;
-    }
-
-    if (!prefetched_absent.empty() && prefetched_absent.contains(path))
-        return false;
-
-    const Node * committed_node = findCommittedNodeForPreprocessing(path);
-    if (!committed_node)
+    const Node * node = peekUncommittedNode(path);
+    if (!node)
         return false;
 
     if (out_stats)
-        *out_stats = committed_node->stats;
+        *out_stats = node->stats;
     if (out_data)
-        *out_data = std::string{committed_node->getData()};
+        *out_data = std::string{node->getData()};
     return true;
 }
 
 void KeeperMemNodesStorage::prefetchCommittedNodes()
 {
     /// `uncommitted_nodes` is used only by the preprocessing thread, this one, so it is read without a lock.
-    std::sort(prefetch_paths.begin(), prefetch_paths.end());
-    prefetch_paths.erase(std::unique(prefetch_paths.begin(), prefetch_paths.end()), prefetch_paths.end());
-    std::erase_if(prefetch_paths, [&](std::string_view path) { return uncommitted_nodes.contains(path); });
+    /// Of duplicates, keep one that is not read-only if there is any.
+    std::ranges::sort(prefetch_paths, [](const PrefetchPath & lhs, const PrefetchPath & rhs)
+    {
+        const int cmp = lhs.path.compare(rhs.path);
+        return cmp != 0 ? cmp < 0 : lhs.read_only < rhs.read_only;
+    });
+    const auto duplicates = std::ranges::unique(prefetch_paths, {}, &PrefetchPath::path);
+    prefetch_paths.erase(duplicates.begin(), duplicates.end());
+    std::erase_if(prefetch_paths, [&](const PrefetchPath & prefetch_path) { return uncommitted_nodes.contains(prefetch_path.path); });
     const size_t todo = prefetch_paths.size();
     if (todo == 0)
         return;
@@ -352,24 +375,25 @@ void KeeperMemNodesStorage::prefetchCommittedNodes()
     {
         ProfiledSharedLock lock(index_mutex, ProfileEvents::KeeperNodesIndexLookupLockWaitMicroseconds);
         for (size_t i = 0; i < todo; ++i)
-            if (auto node_it = container.find(prefetch_paths[i]); node_it != container.end())
+            if (auto node_it = container.find(prefetch_paths[i].path); node_it != container.end())
                 committed[i] = &node_it->value;
     }
 
     size_t absent = 0;
     for (size_t i = 0; i < todo; ++i)
     {
-        if (!committed[i])
+        const auto [path, read_only] = prefetch_paths[i];
+        if (!committed[i] || read_only)
         {
-            prefetched_absent.insert(prefetch_paths[i]);
-            ++absent;
+            prefetched.emplace(path, committed[i]);
+            absent += committed[i] == nullptr;
             continue;
         }
         auto node = std::make_shared<Node>();
         node->shallowCopy(*committed[i]);
-        auto [node_it, added] = addUncommittedNode(std::string{prefetch_paths[i]}, UncommittedNode{.node = std::move(node)});
+        auto [node_it, added] = uncommitted_nodes.emplace(std::string{path}, UncommittedNode{.node = std::move(node)});
         if (added)
-            uncommitted_zxid_to_nodes[0].insert(node_it);
+            uncommitted_read_nodes.push_back(node_it);
     }
 
     ProfileEvents::increment(ProfileEvents::KeeperPreprocessPrefetchLookups, todo);
@@ -1064,27 +1088,41 @@ void KeeperMemNodesStorage::commitDelta(Delta & delta, uint64_t * digest)
         delta.operation);
 }
 
+void KeeperMemNodesStorage::eraseUnwrittenReadNodes()
+{
+    /// A node is copied only when its path is not in `uncommitted_nodes`, and every erase from there comes after this
+    /// one, so an iterator is valid and appears once.
+    for (const auto node_it : uncommitted_read_nodes)
+        if (node_it->second.applied_zxids.empty())
+            eraseUncommittedNode(node_it);
+    uncommitted_read_nodes.clear();
+}
+
+void KeeperMemNodesStorage::eraseUncommittedWrite(UncommittedWrite write)
+{
+    auto & applied_zxids = write.it->second.applied_zxids;
+    auto * zxid_it = std::ranges::find(applied_zxids, write.zxid);
+    chassert(zxid_it != applied_zxids.end());
+    applied_zxids.erase(zxid_it);
+    if (applied_zxids.empty())
+        eraseUncommittedNode(write.it);
+}
+
 void KeeperMemNodesStorage::cleanupUncommittedState(int64_t commit_zxid)
 {
-    for (auto it = uncommitted_zxid_to_nodes.begin(); it != uncommitted_zxid_to_nodes.end(); it = uncommitted_zxid_to_nodes.erase(it))
+    eraseUnwrittenReadNodes();
+
+    while (!uncommitted_writes.empty() && uncommitted_writes.front().zxid <= commit_zxid)
     {
-        const auto & [transaction_zxid, transaction_nodes] = *it;
-
-        if (transaction_zxid > commit_zxid)
-            break;
-
-        for (const auto node_it : transaction_nodes)
-        {
-            std::erase(node_it->second.applied_zxids, transaction_zxid);
-            if (node_it->second.applied_zxids.empty())
-                eraseUncommittedNode(node_it);
-        }
+        const auto write = uncommitted_writes.front();
+        uncommitted_writes.pop_front();
+        eraseUncommittedWrite(write);
     }
 }
 
 void KeeperMemNodesStorage::rollbackUncommittedDelta(const Delta & delta)
 {
-    auto & [node, applied_zxids] = uncommitted_nodes.at(delta.path);
+    auto & node = uncommitted_nodes.at(delta.path).node;
 
     std::visit(
         [&]<typename DeltaType>(const DeltaType & operation)
@@ -1125,28 +1163,22 @@ void KeeperMemNodesStorage::cleanupAfterRollback(std::vector<uint64_t> rollbacke
 {
     /// once we have rollbacked all operations, we can cleanup nodes that were
     /// created just for these transactions
-    const auto cleanup_uncommitted_nodes = [&](const auto for_zxid)
-    {
-        auto it = uncommitted_zxid_to_nodes.find(for_zxid);
-
-        if (it == uncommitted_zxid_to_nodes.end())
-            return;
-
-        const auto & [transaction_zxid, transaction_nodes] = *it;
-
-        for (const auto node_it : transaction_nodes)
-        {
-            std::erase(node_it->second.applied_zxids, transaction_zxid);
-            if (node_it->second.applied_zxids.empty())
-                eraseUncommittedNode(node_it);
-        }
-
-        uncommitted_zxid_to_nodes.erase(it);
-    };
 
     /// first cleanup nodes that were not modified by those transactions
-    cleanup_uncommitted_nodes(0);
-    std::ranges::for_each(rollbacked_zxids, cleanup_uncommitted_nodes);
+    eraseUnwrittenReadNodes();
+
+    /// Only the newest transactions can be rolled back, newest first. A transaction without writes has no entries.
+    for (const auto rollbacked_zxid : rollbacked_zxids)
+    {
+        const auto zxid = static_cast<int64_t>(rollbacked_zxid);
+        chassert(uncommitted_writes.empty() || uncommitted_writes.back().zxid <= zxid);
+        while (!uncommitted_writes.empty() && uncommitted_writes.back().zxid == zxid)
+        {
+            const auto write = uncommitted_writes.back();
+            uncommitted_writes.pop_back();
+            eraseUncommittedWrite(write);
+        }
+    }
 }
 
 void KeeperMemNodesStorage::updateNodesDigest(uint64_t & current_digest, uint64_t for_zxid) const
@@ -1154,12 +1186,12 @@ void KeeperMemNodesStorage::updateNodesDigest(uint64_t & current_digest, uint64_
     if (!keeper_context->digestEnabled())
         return;
 
-    auto nodes_it = uncommitted_zxid_to_nodes.find(for_zxid);
-    if (nodes_it == uncommitted_zxid_to_nodes.end())
-        return;
-
-    for (const auto node_it : nodes_it->second)
+    /// `for_zxid` is the transaction that was just prepared, so its writes are at the back.
+    for (const auto & [write_zxid, node_it] : uncommitted_writes | std::views::reverse)
     {
+        if (write_zxid != static_cast<int64_t>(for_zxid))
+            break;
+
         const auto & [path, uncommitted_node] = *node_it;
         if (uncommitted_node.node)
         {
@@ -1204,29 +1236,24 @@ bool KeeperMemNodesStorage::visitUncommittedRecursive(std::string_view root_path
         queue.pop_front();
         ++nodes_visited;
 
-        std::unordered_set<std::string_view, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal> processed_uncommitted_children;
-
-        /// Add uncommitted children to queue. Nothing in this loop changes uncommitted_children_by_parent.
-        if (auto children_it = uncommitted_children_by_parent.find(path); children_it != uncommitted_children_by_parent.end())
+        /// Add the children created by uncommitted transactions to queue. A node that is not in uncommitted_nodes has none.
+        if (uncommitted_ref.it)
         {
-            for (auto uncommitted_node_it : children_it->second)
+            for (const auto * child = (*uncommitted_ref.it)->second.first_created_child; child != nullptr; child = child->second.next_sibling)
             {
-                std::string_view node_path = uncommitted_node_it->first;
-                processed_uncommitted_children.insert(node_path);
-
-                if (uncommitted_node_it->second.node == nullptr)
-                    /// Node was deleted in uncommitted state. Don't visit it, but it's important that
-                    /// we added it to processed_uncommitted_children; otherwise it could be incorrectly
-                    /// visited by the committed children iteration below.
+                /// Removed again in uncommitted state.
+                if (child->second.node == nullptr)
                     continue;
 
-                queue.push_back(QueueEntry{std::string{node_path}, UncommittedNodeRef{uncommitted_node_it}});
+                auto child_it = uncommitted_nodes.find(child->first);
+                chassert(child_it != uncommitted_nodes.end());
+                queue.push_back(QueueEntry{child->first, UncommittedNodeRef{child_it}});
                 if (limit_reached())
                     return false;
             }
         }
 
-        /// Add committed children to queue, except the ones already processed as uncommitted above.
+        /// Add committed children to queue, except the ones added above and the ones removed in uncommitted state.
         /// Also add to uncommitted_nodes and assign uncommitted_ref if needed.
         {
             ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
@@ -1242,9 +1269,9 @@ bool KeeperMemNodesStorage::visitUncommittedRecursive(std::string_view root_path
                 {
                     auto node = std::make_shared<Node>();
                     node->shallowCopy(committed_node);
-                    auto [uncommitted_node_it, added] = addUncommittedNode(path, UncommittedNode{.node = node});
+                    auto [uncommitted_node_it, added] = uncommitted_nodes.emplace(path, UncommittedNode{.node = node});
                     chassert(added);
-                    uncommitted_zxid_to_nodes[0].insert(uncommitted_node_it);
+                    uncommitted_read_nodes.push_back(uncommitted_node_it);
                     uncommitted_ref = {uncommitted_node_it};
                 }
 
@@ -1255,10 +1282,15 @@ bool KeeperMemNodesStorage::visitUncommittedRecursive(std::string_view root_path
                 {
                     auto child_path = (current_path_fs / child_name).generic_string();
 
-                    if (processed_uncommitted_children.contains(child_path))
-                        continue;
+                    UncommittedNodeRef child_ref{};
+                    if (auto child_it = uncommitted_nodes.find(child_path); child_it != uncommitted_nodes.end())
+                    {
+                        if (child_it->second.parent != nullptr || child_it->second.node == nullptr)
+                            continue;
+                        child_ref = {child_it};
+                    }
 
-                    queue.push_back(QueueEntry{child_path});
+                    queue.push_back(QueueEntry{std::move(child_path), child_ref});
                     if (limit_reached())
                         return false;
                 }
@@ -1279,8 +1311,15 @@ void KeeperMemNodesStorage::prepareWriteCommon(std::string_view path, Uncommitte
     chassert(node.it.has_value());
 
     auto node_it = *node.it;
-    auto & zxid_nodes = uncommitted_zxid_to_nodes[staging.zxid];
-    const bool node_was_not_yet_in_zxid = zxid_nodes.insert(node_it).second;
+    auto & applied_zxids = node_it->second.applied_zxids;
+    const bool node_was_not_yet_in_zxid = applied_zxids.empty() || applied_zxids.back() != staging.zxid;
+    if (node_was_not_yet_in_zxid)
+    {
+        chassert(applied_zxids.empty() || applied_zxids.back() < staging.zxid);
+        chassert(uncommitted_writes.empty() || uncommitted_writes.back().zxid <= staging.zxid);
+        applied_zxids.push_back(staging.zxid);
+        uncommitted_writes.push_back({.zxid = staging.zxid, .it = node_it});
+    }
 
     /// if it's the first time we see that node in the transaction
     /// we need to subtract it's digest from the point before
@@ -1289,8 +1328,6 @@ void KeeperMemNodesStorage::prepareWriteCommon(std::string_view path, Uncommitte
     if (node_was_not_yet_in_zxid && staging.digest.version != KeeperDigestVersion::NO_DIGEST &&
         node_it->second.node)
         removeFromDigest(staging.digest.value, node_it->second.node->getDigest(path));
-
-    node_it->second.applied_zxids.push_back(staging.zxid);
 }
 
 void KeeperMemNodesStorage::prepareUpdateNodeStat(std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & new_stats, KeeperStagingTransaction & staging)
@@ -1325,12 +1362,18 @@ void KeeperMemNodesStorage::prepareUpdateNodeDataAndStat(std::string_view path, 
     prepareUpdateNodeStat(path, std::move(node), new_stats, staging);
 }
 
-void KeeperMemNodesStorage::prepareCreateNodeWithoutUpdatingParent(
+void KeeperMemNodesStorage::prepareCreateNode(
+    std::string_view parent_path, UncommittedNodeRef && parent_node, const KeeperNodeStats & new_parent_stats,
     std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & stats,
     std::string_view data, KeeperStagingTransaction & staging)
 {
+    chassert(parent_node.it.has_value());
+    const auto parent_it = *parent_node.it;
+    prepareUpdateNodeStat(parent_path, std::move(parent_node), new_parent_stats, staging);
+
     if (!node.it.has_value())
-        node.it = addUncommittedNode(std::string{path}, UncommittedNode{}).first;
+        node.it = uncommitted_nodes.emplace(std::string{path}, UncommittedNode{}).first;
+    linkCreatedChild(*parent_it, **node.it);
     prepareWriteCommon(path, node, staging);
 
     staging.deltas.emplace_back(
