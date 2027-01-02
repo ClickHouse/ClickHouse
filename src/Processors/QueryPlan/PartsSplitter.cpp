@@ -270,20 +270,20 @@ public:
 
     [[nodiscard]] bool hasAllColumns(size_t part_idx) const { return indices[part_idx]->size() >= loaded_columns; }
 
-    /// The most columns that the parts have in memory, without the parts with fewer columns that have at most `max_marks` marks together.
-    [[nodiscard]] size_t getNumColumnsWithoutSmallParts(size_t max_marks, size_t max_columns_in_index) const
+    /// The most columns that the parts have in memory, without the parts with fewer columns that have at most `max_rows` rows together.
+    [[nodiscard]] size_t getNumColumnsWithoutSmallParts(size_t max_rows, size_t max_columns_in_index) const
     {
-        MapWithMemoryTracking<size_t, size_t> marks_by_num_columns;
+        MapWithMemoryTracking<size_t, size_t> rows_by_num_columns;
         for (size_t part_idx = 0; part_idx < parts.size(); ++part_idx)
-            marks_by_num_columns[std::min(indices[part_idx]->size(), max_columns_in_index)] += parts[part_idx].getMarksCount();
+            rows_by_num_columns[std::min(indices[part_idx]->size(), max_columns_in_index)] += parts[part_idx].getRowsCount();
 
         size_t num_columns = loaded_columns;
-        size_t marks = 0;
-        for (const auto & [part_columns, part_marks] : marks_by_num_columns)
+        size_t rows = 0;
+        for (const auto & [part_columns, part_rows] : rows_by_num_columns)
         {
             num_columns = part_columns;
-            marks += part_marks;
-            if (marks > max_marks)
+            rows += part_rows;
+            if (rows > max_rows)
                 break;
         }
         return num_columns;
@@ -988,20 +988,20 @@ static SplitPartsByRanges splitIntoLayers(
 
 /// Adds the parts that `splitIntoLayers` skipped: to each layer, the granules that can have its rows, judging by the key columns that
 /// the part has in memory. The filters of the layers drop the other rows.
-/// Returns false if the layers would read more than `max_repeated_marks` marks more than once.
+/// Returns false if the layers would read more than `max_repeated_rows` rows again.
 static bool addOtherPartsToLayers(
-    SplitPartsByRanges & split, const RangesInDataParts & ranges_in_data_parts, const IndexAccess & index_access, size_t max_repeated_marks)
+    SplitPartsByRanges & split, const RangesInDataParts & ranges_in_data_parts, const IndexAccess & index_access, size_t max_repeated_rows)
 {
-    size_t max_marks = max_repeated_marks;
-    size_t marks = 0;
+    size_t max_rows = max_repeated_rows;
+    size_t rows = 0;
     for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
     {
         if (index_access.hasAllColumns(part_index))
             continue;
 
         const auto & part = ranges_in_data_parts[part_index];
-        const size_t marks_count = part.data_part->index_granularity->getMarksCount();
-        max_marks += part.getMarksCount();
+        const auto & index_granularity = part.data_part->index_granularity;
+        max_rows += part.getRowsCount();
 
         for (size_t i = 0; i < split.layers.size(); ++i)
         {
@@ -1014,7 +1014,7 @@ static bool addOtherPartsToLayers(
                 /// The rows of a granule are between the values at its mark and at the next mark.
                 if (i > 0)
                 {
-                    const bool value_is_defined_at_end_mark = range.end < marks_count;
+                    const bool value_is_defined_at_end_mark = range.end < index_granularity->getMarksCount();
                     begin = index_access.findRightmostMarkLessThanValueInRange(
                         part_index, split.borders[i - 1], begin, end + value_is_defined_at_end_mark, split.in_reverse_order).value_or(begin);
                 }
@@ -1025,13 +1025,13 @@ static bool addOtherPartsToLayers(
                 if (begin < end)
                 {
                     builder.addRange(part_index, MarkRange(begin, end));
-                    marks += end - begin;
+                    rows += index_granularity->getRowsCountInRange(begin, end);
                 }
             }
             std::ranges::move(builder.getCurrentRangesInDataParts(), std::back_inserter(split.layers[i]));
         }
 
-        if (marks > max_marks)
+        if (rows > max_rows)
             return false;
     }
     return true;
@@ -1050,15 +1050,15 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     /// A part where a key column changes in almost every mark does not have the next ones in memory (see
     /// `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`). Usually it is a small part: it has the same values of the first
     /// key column as a large part, but only a few rows for each of them. If the borders had only the columns of such a part, all the rows
-    /// with one value of the first column would be in one layer. So find the borders without such parts, if they are a small share of the marks.
+    /// with one value of the first column would be in one layer. So find the borders without such parts, if they have a small share of the rows.
     const size_t common_columns = index_access.getNumColumns();
-    const size_t max_repeated_marks = ranges_in_data_parts.getMarksCountAllParts() / 4;
-    const size_t num_columns = index_access.getNumColumnsWithoutSmallParts(max_repeated_marks, max_columns_in_index);
+    const size_t max_repeated_rows = ranges_in_data_parts.getRowsCountAllParts() / 4;
+    const size_t num_columns = index_access.getNumColumnsWithoutSmallParts(max_repeated_rows, max_columns_in_index);
     if (num_columns > common_columns)
     {
         index_access.setNumColumns(num_columns);
         split = splitIntoLayers(ranges_in_data_parts, index_access, max_layers, in_reverse_order);
-        if (!addOtherPartsToLayers(split, ranges_in_data_parts, index_access, max_repeated_marks))
+        if (!addOtherPartsToLayers(split, ranges_in_data_parts, index_access, max_repeated_rows))
             split.layers.clear();
     }
 

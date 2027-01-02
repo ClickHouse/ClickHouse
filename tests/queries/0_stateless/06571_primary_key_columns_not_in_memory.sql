@@ -8,15 +8,28 @@ DROP TABLE IF EXISTS t_in_order;
 CREATE TABLE t_in_order
 (
     p UInt8, a UInt64,
-    i Int64, u UInt8, d Date, d32 Date32, dt DateTime('UTC'), dt64 DateTime64(3, 'UTC'), dec Decimal(18, 2), e Enum8('x' = -5, 'y' = 5),
-    id UUID, ip4 IPv4, ip6 IPv6, fs FixedString(2), lc LowCardinality(FixedString(2)), s String
+    i Int64, u UInt8, d Date, dt DateTime('UTC'), e Enum8('x' = -128, 'y' = 127), id UUID, ip4 IPv4, ip6 IPv6,
+    fs FixedString(2), lc LowCardinality(FixedString(2)), d32 Date32, dt64 DateTime64(3, 'UTC'), dec Decimal(18, 2), s String
 )
-ENGINE = MergeTree PARTITION BY p ORDER BY (a, i, u, d, d32, dt, dt64, dec, e, id, ip4, ip6, fs, lc, s)
+ENGINE = MergeTree PARTITION BY p ORDER BY (a, i, u, d, dt, e, id, ip4, ip6, fs, lc, d32, dt64, dec, s)
 SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 
-INSERT INTO t_in_order SELECT number % 10 AS p, p * 100000 + number, -number, number, number, -number, number, -number, -number, 'x',
-    toUUID('00000000-0000-0000-0000-000000000000'), toIPv4(number), toIPv6('::'), 'f', 'l', ''
+-- The first row of a part has the least values and the last row has the greatest ones, so a wrong bound is not before such a row in the order of the read.
+INSERT INTO t_in_order SELECT number % 10 AS p, p * 100000 + number,
+    multiIf(number < 10, -9223372036854775808, number >= 99990, 9223372036854775807, -number),
+    multiIf(number < 10, 0, number >= 99990, 255, 7),
+    multiIf(number < 10, 0, number >= 99990, 65535, 7),
+    multiIf(number < 10, 0, number >= 99990, 4294967295, 7),
+    if(number < 10, 'x', 'y'),
+    toUUID(if(number < 10, '00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff')),
+    toIPv4(if(number < 10, '0.0.0.0', '255.255.255.255')),
+    toIPv6(if(number < 10, '::', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')),
+    unhex(if(number < 10, '0000', 'FFFF')), unhex(if(number < 10, '0000', 'FFFF')),
+    multiIf(number < 10, toDate32('1900-01-01'), number >= 99990, toDate32('2299-12-31'), toDate32('2000-01-01')),
+    multiIf(number < 10, toDateTime64('1900-01-01 00:00:00', 3, 'UTC'), number >= 99990, toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC'), toDateTime64(7, 3, 'UTC')),
+    multiIf(number < 10, toDecimal64('-9999999999999999.99', 2), number >= 99990, toDecimal64('9999999999999999.99', 2), toDecimal64(7, 2)),
+    ''
 FROM numbers(100000);
 
 -- Columns that are not in memory are read as default values.
@@ -24,16 +37,16 @@ SELECT 'only the first column is in memory', max(a) != 0, max(dt) = 0 FROM merge
 
 SET optimize_read_in_order = 1, read_in_order_use_virtual_row = 1;
 
-SELECT a, i FROM t_in_order ORDER BY a, i, u, d, d32, dt, dt64, dec, e, id, ip4, ip6, fs, lc, s LIMIT 1 SETTINGS log_comment = 'asc, 1 part';
-SELECT a, i FROM t_in_order ORDER BY a, i, u, d, d32, dt, dt64, dec, e, id, ip4, ip6, fs, lc, s LIMIT 1
+SELECT a, i FROM t_in_order ORDER BY a, i, u, d, dt, e, id, ip4, ip6, fs, lc, d32, dt64, dec, s LIMIT 1 SETTINGS log_comment = 'asc, 1 part';
+SELECT a, i FROM t_in_order ORDER BY a, i, u, d, dt, e, id, ip4, ip6, fs, lc, d32, dt64, dec, s LIMIT 1
 SETTINGS log_comment = 'asc, all parts', read_in_order_use_virtual_row = 0;
-SELECT a, i FROM t_in_order ORDER BY a DESC, i DESC, u DESC, d DESC, d32 DESC, dt DESC, dt64 DESC, dec DESC, e DESC, id DESC, ip4 DESC, ip6 DESC, fs DESC, lc DESC
+SELECT a, i FROM t_in_order ORDER BY a DESC, i DESC, u DESC, d DESC, dt DESC, e DESC, id DESC, ip4 DESC, ip6 DESC, fs DESC, lc DESC, d32 DESC, dt64 DESC, dec DESC
 LIMIT 1 SETTINGS log_comment = 'desc, 1 part';
-SELECT a, i FROM t_in_order ORDER BY a DESC, i DESC, u DESC, d DESC, d32 DESC, dt DESC, dt64 DESC, dec DESC, e DESC, id DESC, ip4 DESC, ip6 DESC, fs DESC, lc DESC
+SELECT a, i FROM t_in_order ORDER BY a DESC, i DESC, u DESC, d DESC, dt DESC, e DESC, id DESC, ip4 DESC, ip6 DESC, fs DESC, lc DESC, d32 DESC, dt64 DESC, dec DESC
 LIMIT 1 SETTINGS log_comment = 'desc, all parts', read_in_order_use_virtual_row = 0;
 
 -- `String` has no greatest value, so this reads all the parts.
-SELECT a, i FROM t_in_order ORDER BY a DESC, i DESC, u DESC, d DESC, d32 DESC, dt DESC, dt64 DESC, dec DESC, e DESC, id DESC, ip4 DESC, ip6 DESC, fs DESC, lc DESC, s DESC LIMIT 1;
+SELECT a, i FROM t_in_order ORDER BY a DESC, i DESC, u DESC, d DESC, dt DESC, e DESC, id DESC, ip4 DESC, ip6 DESC, fs DESC, lc DESC, d32 DESC, dt64 DESC, dec DESC, s DESC LIMIT 1;
 
 SYSTEM FLUSH LOGS query_log;
 SELECT 'fewer rows are read', anyIf(read_rows, log_comment = 'asc, 1 part') < anyIf(read_rows, log_comment = 'asc, all parts'),
@@ -51,6 +64,9 @@ SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi', use_primary_k
 INSERT INTO t_same_start SELECT number % 5 AS p, intDiv(number, 50), if(number % 10 = 7, -2147483648, 2 - p), number % 50 - 25 FROM numbers(1000);
 
 SELECT 'same start';
+SELECT countIf(match(explain, '^ *VirtualRowTransform')) > 0 FROM (EXPLAIN PIPELINE SELECT a, b, c FROM t_same_start ORDER BY a, b, c DESC LIMIT 7);
+SELECT countIf(match(explain, '^ *VirtualRowTransform')) > 0 FROM (EXPLAIN PIPELINE SELECT a, b, c FROM t_same_start ORDER BY a DESC, b DESC, c LIMIT 7);
+SELECT countIf(match(explain, '^ *VirtualRowTransform')) > 0 FROM (EXPLAIN PIPELINE SELECT a, -b FROM t_same_start ORDER BY a, -b DESC LIMIT 7);
 SELECT a, b, c FROM t_same_start ORDER BY a, b, c DESC LIMIT 7;
 SELECT a, b, c FROM t_same_start ORDER BY a DESC, b DESC, c LIMIT 7;
 SELECT a, b, c FROM t_same_start ORDER BY a, b, c DESC LIMIT 7 SETTINGS optimize_read_in_order = 0;
@@ -119,3 +135,20 @@ SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_many_parts FINAL W
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_many_parts FINAL WHERE a = 5 SETTINGS max_final_threads = 1;
 
 DROP TABLE t_final_many_parts;
+
+-- A granule of the small part has much more rows than a granule of the large part. Every layer would read the same rows of the small part,
+-- which is few granules but many rows, so `FINAL` splits only by `a`.
+DROP TABLE IF EXISTS t_final_granules;
+CREATE TABLE t_final_granules (a UInt64, b UInt64, v UInt64, s String) ENGINE = ReplacingMergeTree(v) ORDER BY (a, b)
+SETTINGS index_granularity = 1000, index_granularity_bytes = 4096, use_primary_key_cache = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+SYSTEM STOP MERGES t_final_granules;
+INSERT INTO t_final_granules SELECT 5, number, 1, repeat('x', 2000) FROM numbers(2000);
+INSERT INTO t_final_granules SELECT intDiv(number, 120), number % 120 * 7, 2, '' FROM numbers(3000);
+
+SELECT 'FINAL, large granules in the small part';
+SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_granules FINAL WHERE a = 5) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_granules FINAL WHERE a = 5;
+SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_granules FINAL WHERE a = 5 SETTINGS max_final_threads = 1;
+
+DROP TABLE t_final_granules;
