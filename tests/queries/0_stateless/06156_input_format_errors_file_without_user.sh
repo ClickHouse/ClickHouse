@@ -36,7 +36,7 @@ mkdir -p "${DATA_DIR}/file_log"
 printf '1,1\n2,x\n3,3\n' > "${DATA_DIR}/src.csv"
 cp "${DATA_DIR}/src.csv" "${DATA_DIR}/file_log/src.csv"
 
-# Prints how many errors files exist for the name: the logger appends `_new` to a name that is taken.
+# Prints how many errors files exist for the name: the logger appends a numeric suffix to a name that is taken.
 function errors_files()
 {
     find "${DATA_DIR}" -maxdepth 1 -name "$1*" | wc -l
