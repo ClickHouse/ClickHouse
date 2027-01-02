@@ -1,0 +1,10 @@
+mutation_2.txt	1	
+all_1_1_1_2	0
+id	UInt32
+old_x	UInt64
+x	UInt64
+1	2	3
+1
+0
+t_rename_empty_r1	all_0_0_0_2	0	1
+t_rename_empty_r2	all_0_0_0_2	0	1
