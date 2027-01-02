@@ -1,0 +1,12 @@
+-- a part below the granted endpoint
+10	45
+-- an endpoint that is not granted
+ACCESS_DENIED
+-- a path that leaves the granted endpoint once the server decodes it
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS

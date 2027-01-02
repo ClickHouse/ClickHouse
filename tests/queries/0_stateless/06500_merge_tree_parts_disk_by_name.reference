@@ -1,0 +1,22 @@
+-- s3_plain_rewritable
+1000	499500	2890
+1000	499500	2890
+50	48725
+id	UInt64
+s	String
+-- s3_cache
+1000	499500	2890
+1000	499500	2890
+50	48725
+id	UInt64
+s	String
+-- the grant
+ACCESS_DENIED
+ACCESS_DENIED
+1000	499500
+-- a disk that is not in the list, one that does not exist, and other forms of the argument
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+0

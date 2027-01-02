@@ -1,0 +1,9 @@
+-- a local disk inside the base directory
+x	UInt8					
+-- a local disk outside the base directory
+BAD_ARGUMENTS
+-- a local object storage outside the base directory
+BAD_ARGUMENTS
+-- an object storage disk with local metadata
+BAD_ARGUMENTS
+no directory
