@@ -19,3 +19,7 @@ NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 --- the cache hit without a body (expect: 10) ---
 10
+--- an input() in an unused CTE does not read the body (expect: NOT_IMPLEMENTED twice, then 10 1) ---
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+10	1

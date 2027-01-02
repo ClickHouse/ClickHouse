@@ -52,4 +52,11 @@ echo '+ 1' | ${CLICKHOUSE_CURL} -sS -X POST "${cache_url}" "${defer_headers[@]}"
 echo "--- the cache hit without a body (expect: 10) ---"
 ${CLICKHOUSE_CURL} -sS -X POST "${cache_url}" "${defer_headers[@]}" -T - < /dev/null
 
+# An `input` in a CTE that nothing references does not read the request body, so the body is rejected instead of being
+# silently dropped, also when the unused CTE is referenced only by another unused CTE.
+echo "--- an input() in an unused CTE does not read the body (expect: NOT_IMPLEMENTED twice, then 10 1) ---"
+${CLICKHOUSE_CURL} -sS --data-binary '+ 1' "${poly_url}&input_format=TSV&async_insert=0&query=WITH%20unused%20AS%20(SELECT%20*%20FROM%20input(%27x%20Int32%27))%20INSERT%20INTO%20t%20SELECT%2010" 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+${CLICKHOUSE_CURL} -sS --data-binary '+ 1' "${poly_url}&input_format=TSV&async_insert=0&query=WITH%20a%20AS%20(SELECT%20*%20FROM%20input(%27x%20Int32%27))%2C%20b%20AS%20(SELECT%20*%20FROM%20a)%20INSERT%20INTO%20t%20SELECT%2010" 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+$CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
+
 $CLICKHOUSE_CLIENT -q "DROP TABLE t"

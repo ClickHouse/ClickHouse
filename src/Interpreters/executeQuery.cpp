@@ -1,4 +1,6 @@
 #include <Common/DateLUTImpl.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
@@ -56,6 +58,7 @@
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
 #include <Parsers/ExpressionListParsers.h>
@@ -339,6 +342,69 @@ static bool hasTranspiledInlineData(const ASTInsertQuery & insert, const Context
     if (transpiled.empty() || !insert.data)
         return false;
     return insert.data >= transpiled.data() && insert.data <= transpiled.data() + transpiled.size();
+}
+
+using IdentifierCounts = UnorderedMapWithMemoryTracking<String, size_t>;
+
+static void countIdentifierNames(const IAST & ast, IdentifierCounts & counts)
+{
+    checkStackSize();
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        ++counts[identifier->name()];
+    for (const auto & child : ast.children)
+        countIdentifierNames(*child, counts);
+}
+
+static void collectWithElements(const ASTPtr & ast, VectorWithMemoryTracking<std::pair<IAST *, ASTPtr>> & elements)
+{
+    checkStackSize();
+    for (const auto & child : ast->children)
+    {
+        if (child->as<ASTWithElement>())
+            elements.emplace_back(ast.get(), child);
+        collectWithElements(child, elements);
+    }
+}
+
+/// Whether the `SELECT` of an `INSERT` reads the `input` table function, i.e. the request body, in the part of the query
+/// that is executed. An `input` in a CTE that nothing references (`WITH unused AS (SELECT * FROM input('x Int32'))
+/// INSERT INTO t SELECT 10`) is never executed and does not read the body, so unreferenced CTEs are removed from a copy
+/// of the query until none is left, and the rest is searched for `input`. A reference is approximated by an identifier
+/// with the name of the CTE anywhere outside its definition, regardless of scopes: a name that the query uses for
+/// something else keeps the CTE, which only makes the body be read (as before) instead of rejected.
+static bool insertSelectReadsInputFunction(const ASTInsertQuery & insert)
+{
+    ASTPtr select = insert.select->clone();
+    bool removed = true;
+    while (removed)
+    {
+        removed = false;
+        IdentifierCounts all_names;
+        countIdentifierNames(*select, all_names);
+
+        VectorWithMemoryTracking<std::pair<IAST *, ASTPtr>> elements;
+        collectWithElements(select, elements);
+        for (const auto & [parent, element] : elements)
+        {
+            const String & name = element->as<const ASTWithElement &>().name;
+            IdentifierCounts own_names;
+            countIdentifierNames(*element, own_names);
+            const auto all_it = all_names.find(name);
+            const auto own_it = own_names.find(name);
+            const size_t all_count = all_it == all_names.end() ? 0 : all_it->second;
+            const size_t own_count = own_it == own_names.end() ? 0 : own_it->second;
+            if (all_count > own_count)
+                continue;
+
+            /// The copy is only searched, never executed, so an emptied `WITH` list can stay in place.
+            std::erase(parent->children, element);
+            removed = true;
+        }
+    }
+
+    ASTPtr input_function;
+    ASTInsertQuery::tryFindInputFunction(select, input_function);
+    return input_function != nullptr;
 }
 
 static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
@@ -3656,7 +3722,8 @@ static BlockIO executeQueryImpl(
                 out_ast->format(buf, enforce_strict_identifier_format_settings);
             }
 
-            /// A transpiled `INSERT ... SELECT` does not read the request body either, unless it selects from `input`:
+            /// A transpiled `INSERT ... SELECT` does not read the request body either, unless it selects from `input` in the
+            /// executed part of the query (not only in a CTE that nothing references):
             /// the body that would continue its SQL text (`WITH c AS (SELECT 1) INSERT INTO t SELECT 10` and the body
             /// `+ 1`) is not part of the transpiled query, and must not be silently dropped.
             const auto transpiled_insert_ignores_external_data = [&context](const ASTInsertQuery & insert)
@@ -3665,9 +3732,7 @@ static BlockIO executeQueryImpl(
                 {
                     if (context->getTranspiledQuery().empty())
                         return false;
-                    ASTPtr input_function;
-                    insert.tryFindInputFunction(input_function);
-                    return !input_function;
+                    return !insertSelectReadsInputFunction(insert);
                 }
                 return insert.data && hasTranspiledInlineData(insert, context);
             };
