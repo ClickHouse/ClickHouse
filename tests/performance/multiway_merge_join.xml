@@ -33,6 +33,9 @@
 
     <query>SELECT sum(t1.v + t2.v + t3.v + t4.v + t5.v + t6.v + t7.v + t8.v + t9.v + t10.v) FROM multiway_t1 AS t1 JOIN multiway_t2 AS t2 USING (id) JOIN multiway_t3 AS t3 USING (id) JOIN multiway_t4 AS t4 USING (id) JOIN multiway_t5 AS t5 USING (id) JOIN multiway_t6 AS t6 USING (id) JOIN multiway_t7 AS t7 USING (id) JOIN multiway_t8 AS t8 USING (id) JOIN multiway_t9 AS t9 USING (id) JOIN multiway_t10 AS t10 USING (id) SETTINGS join_algorithm = 'full_sorting_merge', query_plan_join_multiway_merge = 1</query>
 
+    <!-- A filter on the last table leaves runs of 6 matching rows. -->
+    <query>SELECT sum(t1.v + t2.v + t3.v + t4.v + t5.v + t6.v + t7.v + t8.v + t9.v + t10.v) FROM multiway_t1 AS t1 JOIN multiway_t2 AS t2 USING (id) JOIN multiway_t3 AS t3 USING (id) JOIN multiway_t4 AS t4 USING (id) JOIN multiway_t5 AS t5 USING (id) JOIN multiway_t6 AS t6 USING (id) JOIN multiway_t7 AS t7 USING (id) JOIN multiway_t8 AS t8 USING (id) JOIN multiway_t9 AS t9 USING (id) JOIN multiway_t10 AS t10 USING (id) WHERE t10.v % 7 != 0 SETTINGS join_algorithm = 'full_sorting_merge', query_plan_join_multiway_merge = 1</query>
+
     <drop_query>DROP TABLE IF EXISTS multiway_t1</drop_query>
     <drop_query>DROP TABLE IF EXISTS multiway_t2</drop_query>
     <drop_query>DROP TABLE IF EXISTS multiway_t3</drop_query>
