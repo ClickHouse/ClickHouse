@@ -180,6 +180,8 @@ struct SpilledGroupRecord
         const char * record = remaining.data();
         const char * end = record + remaining.size();
         const auto group = null_group ? states_field.read(record, end) : states(record, end);
+        if (!null_group)
+            checkStagedKey(key_record, record);
         const char * next = group.bytes.data() + group.bytes.size();
         if (streamed && !group.bytes.empty())
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected inline states in a streamed aggregation group");

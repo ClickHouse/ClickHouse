@@ -144,7 +144,8 @@ SELECT * FROM
     SETTINGS max_threads = 1, max_block_size = 8192, enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 8192,
         adaptive_aggregator_freeze_threshold_bytes = 0, max_bytes_before_external_group_by = 0,
         max_bytes_ratio_before_external_group_by = 0, collect_hash_table_stats_during_aggregation = 0,
-        query_plan_aggregation_bucket_top_k = 1, max_rows_to_group_by = 5000000, group_by_overflow_mode = 'throw'
+        query_plan_enable_optimizations = 1, query_plan_push_down_limit = 1, query_plan_aggregation_bucket_top_k = 1,
+        exact_rows_before_limit = 0, max_rows_to_group_by = 5000000, group_by_overflow_mode = 'throw'
 )
 WHERE cnt > 1 ORDER BY b, a;
 

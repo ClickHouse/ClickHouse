@@ -1799,13 +1799,26 @@ ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
     }
 }
 
+/// Checks the key of a record read back from a spill, whose bytes lie inside the block: `has_null` selects a sub-table.
+template <typename Format>
+void ALWAYS_INLINE checkStagedKey(const Format & format, const char * record)
+{
+    if constexpr (is_nullable_fixed_key<StagedRecordKey<Format>>)
+        if (format.readKey(record, 0).has_null > 1) [[unlikely]]
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid key in an adaptive aggregation spill block");
+}
+
 /// Checks a block read back from a spill, whose records the readers can then trust.
 template <typename Format>
 void checkStagedRecords(const Format & format, std::string_view block)
 {
     const char * const end = block.data() + block.size();
     for (const char * record = block.data(); record != end;)
-        record += format.bytes(record, end);
+    {
+        const size_t bytes = format.bytes(record, end);
+        checkStagedKey(format, record);
+        record += bytes;
+    }
 }
 
 }
