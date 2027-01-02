@@ -863,13 +863,72 @@ bool viewQueryReadsTables(const IAST & query, const StorageID & source, const St
     return false;
 }
 
+/// Collects the names of the identifiers in `ast`, e.g. the columns an expression refers to.
+void collectIdentifierNames(const IAST & ast, VectorWithMemoryTracking<String> & names)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        names.push_back(identifier->name());
+    for (const auto & child : ast.children)
+    {
+        if (child)
+            collectIdentifierNames(*child, names);
+    }
+}
+
+/// Whether the expressions evaluated on write of a table with `metadata` read tables: the `CHECK` constraints, the
+/// `DEFAULT` / `MATERIALIZED` / `EPHEMERAL` expressions of the columns the insert does not supply, and the expressions
+/// of the columns (e.g. `ALIAS` ones) these refer to. An `ALIAS` column that nothing evaluated on write refers to is not
+/// computed on insert, and neither is the default of a column the insert supplies. `supplied_columns` is null when the
+/// supplied columns are not known (the target of a view): then every default but `ALIAS` counts as evaluated.
+bool writeExpressionsReadTables(const StorageInMemoryMetadata & metadata, const NameSet * supplied_columns, const String & database)
+{
+    const auto & columns = metadata.getColumns();
+    VectorWithMemoryTracking<ASTPtr> to_check;
+    SetWithMemoryTracking<String> added;
+
+    auto is_supplied = [&](const String & name) { return supplied_columns && supplied_columns->contains(name); };
+
+    for (const auto & column : columns)
+    {
+        if (!column.default_desc.expression || column.default_desc.kind == ColumnDefaultKind::Alias || is_supplied(column.name))
+            continue;
+        added.insert(column.name);
+        to_check.push_back(column.default_desc.expression);
+    }
+    for (const auto & constraint : metadata.getConstraints().getConstraints())
+    {
+        if (constraint)
+            to_check.push_back(constraint);
+    }
+
+    while (!to_check.empty())
+    {
+        const ASTPtr expression = std::move(to_check.back());
+        to_check.pop_back();
+        /// These expressions have no inserted block to read instead of a table.
+        if (viewQueryReadsTables(*expression, StorageID::createEmpty(), database, /*source_is_block=*/ false))
+            return true;
+
+        /// The columns it refers to are computed from their own expressions, unless the insert supplies them.
+        VectorWithMemoryTracking<String> names;
+        collectIdentifierNames(*expression, names);
+        for (const auto & name : names)
+        {
+            const auto * column = columns.tryGet(name);
+            if (column && column->default_desc.expression && !is_supplied(name) && added.insert(name).second)
+                to_check.push_back(column->default_desc.expression);
+        }
+    }
+    return false;
+}
+
 /// Whether an insert into `table` reads tables in the context of the user who inserts, with the quota of that user: in
-/// the expressions evaluated on write of the tables it writes (`DEFAULT` / `MATERIALIZED` columns, `CHECK` constraints),
-/// or in materialized views that depend on the table itself, on the target of a materialized view or of an `Alias`
-/// it is, or on a table written by such a view, directly or through other views. A view with `SQL SECURITY DEFINER` or
-/// `NONE` runs in a context of its own (and so do the views it pushes to), without that quota. A view whose query reads
-/// only the inserted block (e.g. `SELECT x FROM src`) reads nothing charged to a quota.
-bool insertRunsViews(const StoragePtr & table, const ContextPtr & context)
+/// the expressions evaluated on write of the tables it writes (see `writeExpressionsReadTables`; `supplied_columns` are
+/// the columns the insert supplies to `table`), or in materialized views that depend on the table itself, on the target
+/// of a materialized view or of an `Alias` it is, or on a table written by such a view, directly or through other views.
+/// A view with `SQL SECURITY DEFINER` or `NONE` runs in a context of its own (and so do the views it pushes to), without
+/// that quota. A view whose query reads only the inserted block (e.g. `SELECT x FROM src`) reads nothing charged to a quota.
+bool insertRunsViews(const StoragePtr & table, const NameSet & supplied_columns, const ContextPtr & context)
 {
     SetWithMemoryTracking<String> visited;
     VectorWithMemoryTracking<StoragePtr> to_visit{table};
@@ -893,22 +952,13 @@ bool insertRunsViews(const StoragePtr & table, const ContextPtr & context)
             add(alias->tryGetTargetTable());
 
         /// The expressions evaluated on write (`DEFAULT` / `MATERIALIZED` columns, `CHECK` constraints) run in the context
-        /// of the insert too, e.g. `dictGetKeys` in a `DEFAULT` expression. They have no inserted block to read instead
-        /// of a table.
+        /// of the insert too, e.g. `dictGetKeys` in a `DEFAULT` expression. The insert supplies `supplied_columns` to
+        /// `table` itself; which columns a view writes to its target is not known here.
         if (const auto storage_metadata = storage->getInMemoryMetadataPtr(context, false))
         {
-            for (const auto & column : storage_metadata->getColumns())
-            {
-                if (column.default_desc.expression
-                    && viewQueryReadsTables(*column.default_desc.expression, StorageID::createEmpty(), storage->getStorageID().getDatabaseName(), /*source_is_block=*/ false))
-                    return true;
-            }
-            for (const auto & constraint : storage_metadata->getConstraints().getConstraints())
-            {
-                if (constraint
-                    && viewQueryReadsTables(*constraint, StorageID::createEmpty(), storage->getStorageID().getDatabaseName(), /*source_is_block=*/ false))
-                    return true;
-            }
+            if (writeExpressionsReadTables(
+                    *storage_metadata, storage == table ? &supplied_columns : nullptr, storage->getStorageID().getDatabaseName()))
+                return true;
         }
 
         for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
@@ -2196,7 +2246,15 @@ try
         if (insert_query.table_id)
         {
             if (auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, global_context))
-                data->insert_runs_views = insertRunsViews(table, global_context);
+            {
+                /// The insert supplies the columns of the header, so their defaults are not computed, except for a value
+                /// the format reports as missing (an omitted field, `NULL` as default): its default is computed while
+                /// parsing, without the check before it, but the reads are still charged after the flush.
+                NameSet supplied_columns;
+                for (const auto & column : *header)
+                    supplied_columns.insert(column.name);
+                data->insert_runs_views = insertRunsViews(table, supplied_columns, global_context);
+            }
         }
 
         if (key.data_kind == AsynchronousInsertQueueDataKind::Parsed)
