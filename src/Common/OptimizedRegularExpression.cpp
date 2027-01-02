@@ -771,7 +771,10 @@ try
     const char * begin = regexp_.data(); // NOLINT(bugprone-suspicious-stringview-data-usage)
     const size_t last_posix_close = regexp_.rfind(":]");
     const char * last_close = last_posix_close == std::string_view::npos ? nullptr : begin + last_posix_close;
-    analyzeImpl(regexp_, begin, required_literal, r.is_trivial, r.has_capture, alternative_literals, isReadAsUTF8(regexp_), last_close);
+    const char * pos = analyzeImpl(regexp_, begin, required_literal, r.is_trivial, r.has_capture, alternative_literals, isReadAsUTF8(regexp_), last_close);
+    /// The scan stops early at a `)` it reads as closing no group (an invalid regexp, or a misread class): nothing is known.
+    if (pos != begin + regexp_.size())
+        return {};
     r.required_substring = std::move(required_literal.literal);
     r.required_substring_is_prefix = required_literal.prefix;
     for (auto & lit : alternative_literals)
