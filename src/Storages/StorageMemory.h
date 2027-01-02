@@ -50,6 +50,8 @@ public:
         /// The identity of the blocks for the query condition cache, see `BlocksWithCounts`.
         UInt64 generation = 0;
         UInt64 first_block_number = 0;
+        /// See `BlocksWithCounts::columns_version`.
+        Int32 columns_version = 0;
     };
 
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
@@ -169,8 +171,37 @@ public:
 private:
     static VirtualColumnsDescription createVirtuals();
 
-    /// Restores the data of this table from backup.
-    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, const ContextPtr & context);
+    /// Restores the data of this table from backup. `metadata_version` is the version of the table's metadata when
+    /// the restore was scheduled, `names_verified` means that the column names in the backup are its names.
+    /// A stored column in `unmapped_names` fails the restore instead of being dropped as a column the table lacks.
+    void restoreDataImpl(
+        const BackupPtr & backup, const String & data_path_in_backup, Int32 metadata_version, bool names_verified,
+        const NameSet & unmapped_names, const ContextPtr & context);
+
+    /// Renames (`new_name` is set) and drops (`new_name` is empty) of stored columns.
+    struct ColumnChange
+    {
+        String name;
+        String new_name;
+    };
+
+    /// The column changes of one `ALTER`, in order. A block left without columns keeps its number of rows: it gets
+    /// `fill_column` with the type's default values or, if `fill_with_defaults` is set because every physical column
+    /// has a default expression, all physical columns with the values that an `INSERT` without them would store.
+    struct ColumnChangesEntry
+    {
+        Int32 metadata_version = 0;
+        std::vector<ColumnChange> changes;
+        NameAndTypePair fill_column;
+        std::shared_ptr<const ColumnsDescription> fill_with_defaults;
+    };
+
+    static std::vector<ColumnChange> getColumnChanges(
+        const AlterCommands & commands, const StorageInMemoryMetadata & old_metadata, ContextPtr context);
+    /// `fill_actions` keeps the computation of the columns of `entry.fill_with_defaults` for the next blocks.
+    static void applyColumnChanges(
+        Block & block, const ColumnChangesEntry & entry, bool compress, const ContextPtr & context, ExpressionActionsPtr & fill_actions);
+    static void setFillColumn(ColumnChangesEntry & entry, const StorageInMemoryMetadata & metadata);
 
     /// The blocks of the table together with the exact number of rows and bytes in them.
     /// The counters are a part of the same object, so they are published atomically with the
@@ -182,6 +213,8 @@ private:
         Blocks blocks;
         size_t rows = 0;
         size_t bytes = 0;
+        /// The metadata version of the last `ALTER` whose column renames and drops are applied to `blocks`.
+        Int32 columns_version = 0;
 
         /// The identity of the blocks for the query condition cache: block `i` is block number
         /// `first_block_number + i` of the generation, and the same number of the same generation is
@@ -203,6 +236,9 @@ private:
     MultiVersion<BlocksWithCounts> data;
 
     mutable std::mutex mutex;
+
+    /// Every `ALTER` that renamed or dropped columns, for the writers whose blocks predate it. Protected by `mutex`.
+    std::vector<ColumnChangesEntry> column_changes;
 
     bool delay_read_for_global_subqueries = false;
     bool is_temporary_table = false;
