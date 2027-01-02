@@ -132,6 +132,8 @@ public:
     [[nodiscard]] SortDescription getPartitionByDescription() const;
     void setPartitionByDescription(const SortDescription & partition_by_description_);
     [[nodiscard]] Names getPartitionByColumnNames() const;
+    /// Whether equal values of a partition key can lie in different streams of another partitioning (`keyTypeBreaksHashSharding`).
+    [[nodiscard]] bool partitionKeysNeedOwnScatter() const;
 
     [[nodiscard]] size_t getScatterPartitions() const { return scatter_partitions; }
 

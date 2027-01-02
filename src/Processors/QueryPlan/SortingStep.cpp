@@ -10,6 +10,7 @@
 #include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/BufferChunksTransform.h>
+#include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -464,6 +465,12 @@ Names SortingStep::getPartitionByColumnNames() const
     return names;
 }
 
+bool SortingStep::partitionKeysNeedOwnScatter() const
+{
+    return std::ranges::any_of(partition_by_description.columns, [&](const auto & column)
+        { return QueryPlanOptimizations::keyTypeBreaksHashSharding(*getHeader().getByPosition(column.column_number).type); });
+}
+
 void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
 {
     /// The input streams already carry disjoint sets of the partition key values (each stream holds whole
@@ -489,7 +496,9 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
         for (const auto & column : partition_by_description.columns)
             key_columns.push_back(column.column_number);
 
-        scatterByPartition(pipeline, threads, key_columns);
+        scatterByPartition(
+            pipeline, threads, key_columns, /*hash_cast_types=*/{}, /*scattered_stream_transform=*/{}, /*mix_hash=*/false,
+            /*canonicalize_nans=*/is_window_sorting);
     }
 }
 
@@ -1008,7 +1017,11 @@ void SortingStep::serialize(Serialization & ctx) const
 
     serializeSortDescription(getSortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
-    serializeSortDescription(getPartitionByDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    if (is_window_sorting && ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FLOAT_KEY_SCATTER
+        && partitionKeysNeedOwnScatter())
+        serializeSortDescription(SortDescription{}, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    else
+        serializeSortDescription(getPartitionByDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
     /// `FinishSorting` arises in distributed plans when `applyOrder` sees the step's input is already
     /// sorted by a prefix (e.g. the output of a pushed-down window, or a ReadInOrder distributed read).

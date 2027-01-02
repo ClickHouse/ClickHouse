@@ -180,4 +180,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_F
 /// is mixed before it selects the bucket. With an older plan, every worker uses the hash without the mix, as release 26.12
 /// does, so workers of both releases send equal keys to the same bucket.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SHUFFLE_KEY_HASH_MIX = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version whose window `Sorting` may have `Float32`/`Float64` partition keys. An older peer
+/// scatters equal NaNs to different streams, so it gets such a sorting without partition keys.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FLOAT_KEY_SCATTER = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 }

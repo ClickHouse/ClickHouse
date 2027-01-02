@@ -72,10 +72,10 @@ SETTINGS query_plan_reuse_storage_ordering_for_window_functions = 1, max_block_s
 DROP TABLE t_window_layers_function_settings_raw;
 DROP TABLE t_window_layers_function_settings;
 
--- Windows without scatter keys: a floating-point `PARTITION BY` key, and a window with only `ORDER BY`.
+-- Windows without scatter keys: a `BFloat16` `PARTITION BY` key, and a window with only `ORDER BY`.
 DROP TABLE IF EXISTS t_window_function_settings_no_scatter;
 SET formatdatetime_parsedatetime_m_is_month_name = 1;
-CREATE TABLE t_window_function_settings_no_scatter (dt DateTime('UTC'), f Float64, b UInt32) ENGINE = MergeTree
+CREATE TABLE t_window_function_settings_no_scatter (dt DateTime('UTC'), f BFloat16, b UInt32) ENGINE = MergeTree
 ORDER BY (formatDateTime(dt, '%M'), f, b) SETTINGS index_granularity = 100;
 SYSTEM STOP MERGES t_window_function_settings_no_scatter;
 INSERT INTO t_window_function_settings_no_scatter SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + (number % 12) * 32 * 86400 + intDiv(number, 12) % 60 * 60, number % 2, number FROM numbers(10000);
