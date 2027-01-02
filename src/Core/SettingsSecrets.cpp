@@ -58,6 +58,14 @@ constexpr std::array<std::pair<std::string_view, ValueMaskingFunc>, 4> SETTINGS_
 
 }
 
+bool isSecretSetting(const String & setting_name)
+{
+    for (const auto & [name, mask] : SETTINGS_TO_HIDE)
+        if (name == setting_name)
+            return true;
+    return false;
+}
+
 bool maskSettingValue(const String & setting_name, String & value)
 {
     for (const auto & [name, mask] : SETTINGS_TO_HIDE)

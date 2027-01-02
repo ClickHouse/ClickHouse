@@ -12,6 +12,9 @@ class Field;
 namespace DB::CoreSettings
 {
 
+/// Whether the value of a query-level setting can carry a credential that the functions below mask.
+bool isSecretSetting(const String & setting_name);
+
 /// Masks the credential in the value of a query-level setting that can carry one, such as
 /// `format_avro_schema_registry_url`, `url_base` or `s3_base`. `system.query_log.query` shows
 /// `format_avro_schema_registry_url = 'http://[HIDDEN]@registry:8080'`, so every other place that

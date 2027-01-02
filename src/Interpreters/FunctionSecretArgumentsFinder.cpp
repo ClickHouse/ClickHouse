@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include <Core/Field.h>
+#include <Core/SettingsSecrets.h>
 #include <Common/HiddenSecret.h>
 #include <Functions/FunctionFactory.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -209,7 +210,9 @@ void FunctionSecretArgumentsFinder::findSecretSettingArguments(const SecretArgum
         if (!tryGetStringFromArgument(*equals_func->arguments->at(0), &key))
             continue;
         const auto masker = spec.secret_settings.find(key);
-        if (masker == spec.secret_settings.end())
+        const bool is_engine_setting = masker != spec.secret_settings.end();
+        /// The engine also takes the query-level settings, such as `format_avro_schema_registry_url`.
+        if (!is_engine_setting && !CoreSettings::isSecretSetting(key))
             continue;
 
         /// A value built from a constant expression can embed the secret in its pieces, which cannot be
@@ -217,7 +220,7 @@ void FunctionSecretArgumentsFinder::findSecretSettingArguments(const SecretArgum
         /// printed as written, not as the masker renders it.
         String value;
         const auto masked = equals_func->arguments->at(1)->tryGetString(&value, /* allow_identifier= */ false)
-            ? masker->second(Field(value))
+            ? (is_engine_setting ? masker->second(Field(value)) : CoreSettings::renderSecretSettingValue(key, Field(value)))
             : std::optional<String>(HIDDEN_SECRET_LITERAL);
         if (masked && masked->contains(HIDDEN_SECRET))
             markSecretArgument(i, /* argument_is_named= */ true);
