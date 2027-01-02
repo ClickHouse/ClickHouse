@@ -747,8 +747,14 @@ void ColumnAggregateFunction::popBack(size_t n)
     size_t new_size = size - n;
 
     if (!src)
+    {
         for (size_t i = new_size; i < size; ++i)
             func->destroy(data[i]);
+
+        /// An arena does not reuse the memory of destroyed states, so a column filled and emptied in turn would grow.
+        if (new_size == 0)
+            my_arena.reset();
+    }
 
     data.resize_assume_reserved(new_size);
 }

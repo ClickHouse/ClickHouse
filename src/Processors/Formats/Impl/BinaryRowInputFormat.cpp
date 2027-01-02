@@ -242,7 +242,7 @@ NO_INLINE void BinaryFormatReader<with_defaults>::skipFieldWithNewSerialization(
     serialization->deserializeBinary(*column, *in, skip_format_settings);
     bytes_read += in->count() - start;
 
-    /// `popBack` does not free buffers, arenas and dictionaries, so the column cannot be reused forever.
+    /// `popBack` does not free buffers and dictionaries, so the column cannot be reused forever.
     if (bytes_read > MAX_BYTES_READ_INTO_SKIPPED_COLUMN)
         skipped_columns[file_column] = {};
     else

@@ -73,6 +73,13 @@ SELECT x FROM format('RowBinaryWithNamesAndTypesAndDefaults', 'x UInt8',
     concat(unhex('02017801730555496e7438'), char(length(t)), t, unhex('0005000100070100010001')))
 SETTINGS input_format_skip_unknown_fields = 1;
 
+-- The states take much more memory than their bytes in the data.
+WITH 'AggregateFunction(uniqUpTo(100), UInt64)' AS t
+SELECT count(), sum(x) FROM format('RowBinaryWithNamesAndTypes', 'x UInt8',
+    concat(char(17), repeat(unhex('0173'), 16), unhex('0178'), repeat(concat(char(length(t)), t), 16), unhex('0555496e7438'),
+        repeat(concat(repeat(char(0), 16), char(42)), 16000)))
+SETTINGS input_format_skip_unknown_fields = 1, max_memory_usage = '100M';
+
 INSERT INTO FUNCTION file(currentDatabase() || '_06415_composite.bin', RowBinaryWithNamesAndTypes)
 SELECT number AS a,
     number::Variant(UInt64, String) AS v,
