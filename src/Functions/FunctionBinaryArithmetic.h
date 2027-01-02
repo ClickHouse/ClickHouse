@@ -2718,6 +2718,13 @@ public:
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
+    /// The settings decide whether an overflow throws and what an out-of-range date gives, see `IFunctionBase::updateHash`.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(check_decimal_overflow);
+        hash.update(date_time_overflow_behavior);
+    }
+
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 
     /// `plus`, `minus`, `multiply` and `divide` compute the mathematical result of the values in the result type, so an integer

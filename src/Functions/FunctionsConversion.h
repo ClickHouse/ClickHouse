@@ -4317,6 +4317,7 @@ public:
         else
             return false;
     }
+    [[nodiscard]] bool isNameInsensitive() const override { return true; }
     [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
     {
         /// The second call converts a type to itself. The forms with a time zone are not claimed.

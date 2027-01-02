@@ -425,14 +425,40 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
     });
 }
 
+/// Nodes that the outputs of the step other than the filter need. Each filter computes such a node for every row
+/// it receives, even if a condition of the same filter rejects the row, so they decide which conditions can be grouped.
+static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `findReachableNodes` returns it
+{
+    ActionsDAG::NodeRawConstPtrs other_outputs;
+    for (const auto * output : dag.getOutputs())
+        if (output != &filter_output)
+            other_outputs.push_back(output);
+    return findReachableNodes(other_outputs);
+}
+
+/// Is the node computed by an expression, rather than being an input or a constant?
+static bool isComputedNode(const ActionsDAG::Node * node)
+{
+    return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
+}
+
+/// How `splitAndChainIntoMultipleFilters` splits the `AND` chain, derived from the short-circuit evaluation settings.
+struct AndChainSplitMode
+{
+    /// Whether the atoms are reordered like the arguments of `and`.
+    bool reorder = false;
+    ShortCircuitFunctionEvaluation short_circuit = ShortCircuitFunctionEvaluation::DISABLE;
+};
+
 /// Try to split the left most AND atom to a separate DAG. The filter column is output `filter_output` of `dag`,
 /// and of the rest of the chain.
-/// With `reorder`, the left most atom that can be moved to the front of the chain is preferred.
+/// With `mode.reorder`, the left most atom that can be moved to the front of the chain is preferred.
 /// A column of the chain that is not split yet (not in `split_names`) is split in its place, like an atom.
 static std::optional<AndAtom> trySplitSingleAndFilter(
-    const ActionsDAG & dag, size_t filter_output, bool reorder, const UnorderedSetWithMemoryTracking<String> & split_names)
+    const ActionsDAG & dag, size_t filter_output, AndChainSplitMode mode, const UnorderedSetWithMemoryTracking<String> & split_names)
 {
-    const auto * filter = dag.getOutputs().at(filter_output);
+    const auto & output = *dag.getOutputs().at(filter_output);
+    const auto * filter = &output;
     while (filter->type == ActionsDAG::ActionType::ALIAS)
         filter = filter->children.at(0);
 
@@ -458,14 +484,35 @@ static std::optional<AndAtom> trySplitSingleAndFilter(
             break;
     }
 
+    /// The left most column that is not split yet and that `and` evaluates before the first non-trivial atom. A column after the atom
+    /// is evaluated before it too if the atom is lazy. The first argument is not lazy, unless the arguments can be reordered,
+    /// which `and` does only in the `enable` mode.
+    const auto first_atom = std::ranges::find_if_not(atoms, isTrivialSubtree);
+    const bool is_first_argument = first_atom == atoms.begin();
+    const bool is_atom_lazy = first_atom != atoms.end()
+        && (mode.short_circuit == ShortCircuitFunctionEvaluation::ENABLE ? (!is_first_argument || mode.reorder) && isHeavyAndChainAtom(*first_atom)
+                                                                         : mode.short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE && !is_first_argument);
+    const auto columns_end = is_atom_lazy ? atoms.end() : first_atom;
+    const auto unsplit_column = std::find_if(atoms.begin(), columns_end, [&](const auto * atom) { return isUnsplitInput(atom, split_names); });
+    const auto * leading_column = unsplit_column == columns_end ? nullptr : *unsplit_column;
+
     std::erase_if(atoms, isTrivialSubtree);
 
     /// Do not split subtree if it's the last non-trivial one.
     /// A nullable column before it is split: `and` evaluates the atom where the column is NULL, which the filter rejects.
+    /// Any other column is split if another output needs a part of the atom: the final filter computes that part for every row it receives.
     if (atoms.size() < 2)
     {
-        if (atoms.size() == 1 && nullable_column && !canBeMovedToTheFrontOfAndChain(atoms.front()))
-            return splitSingleAndFilter(dag, nullable_column);
+        if (atoms.size() == 1 && leading_column && !canBeMovedToTheFrontOfAndChain(atoms.front()))
+        {
+            if (nullable_column)
+                return splitSingleAndFilter(dag, nullable_column);
+
+            const auto used_by_other_outputs = findNodesUsedByOtherOutputs(dag, output);
+            if (!hasOrderSensitiveFunctions(atoms.front())
+                && anyReachableNode(atoms, [&](const auto * node) { return isComputedNode(node) && used_by_other_outputs.contains(node); }))
+                return splitSingleAndFilter(dag, leading_column);
+        }
         return {};
     }
 
@@ -474,7 +521,7 @@ static std::optional<AndAtom> trySplitSingleAndFilter(
     /// A cheap atom is never moved in front of another cheap atom: it does not save anything, while the written order
     /// may put the more selective condition first, as in `notEmpty(s) AND s < 'x'`.
     /// This is decided once per pipeline, not per block, so the profile event `ShortCircuitArgumentsReordered` is not incremented here.
-    if (reorder)
+    if (mode.reorder)
     {
         for (const auto * atom : atoms)
         {
@@ -578,23 +625,6 @@ static AndAtom splitAndFilterGroup(
     return splitSingleAndFilter(dag, same_type ? &group : atoms.front());
 }
 
-/// Nodes that the outputs of the step other than the filter need. Each filter computes such a node for every row
-/// it receives, even if a condition of the same filter rejects the row, so they decide which conditions can be grouped.
-static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `findReachableNodes` returns it
-{
-    ActionsDAG::NodeRawConstPtrs other_outputs;
-    for (const auto * output : dag.getOutputs())
-        if (output != &filter_output)
-            other_outputs.push_back(output);
-    return findReachableNodes(other_outputs);
-}
-
-/// Is the node computed by an expression, rather than being an input or a constant?
-static bool isComputedNode(const ActionsDAG::Node * node)
-{
-    return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
-}
-
 /// For every computed node, the index of the last atom that needs it, or `SIZE_MAX` if another output of the step needs it.
 /// A group of atoms evaluates such a node for every row it receives if it is needed outside the group: the node becomes
 /// an output of the group's expression and is evaluated eagerly, even if a condition of the group rejects the row.
@@ -686,14 +716,6 @@ static size_t countAtomsSplitInWrittenOrder(const ActionsDAG::NodeRawConstPtrs &
     return std::min(i, limit);
 }
 
-/// How `splitAndChainIntoMultipleFilters` splits the `AND` chain, derived from the short-circuit evaluation settings.
-struct AndChainSplitMode
-{
-    /// Whether the atoms are reordered like the arguments of `and`.
-    bool reorder = false;
-    ShortCircuitFunctionEvaluation short_circuit = ShortCircuitFunctionEvaluation::DISABLE;
-};
-
 static AndChainSplitMode getAndChainSplitMode(ShortCircuitFunctionEvaluation short_circuit_function_evaluation, bool reorder_arguments)
 {
     const bool lazy = short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE;
@@ -774,7 +796,7 @@ static std::optional<AndAtom> trySplitNextAndFilter(ActionsDAG & dag, size_t fil
     }
 
     if (!atom)
-        atom = trySplitSingleAndFilter(dag, filter_output, reorder, state.split_names);
+        atom = trySplitSingleAndFilter(dag, filter_output, mode, state.split_names);
     if (!atom)
         return {};
 

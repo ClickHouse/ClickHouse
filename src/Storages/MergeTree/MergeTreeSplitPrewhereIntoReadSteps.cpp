@@ -359,6 +359,64 @@ private:
     }
 };
 
+/// The `and` of a step can run the conditions that are never lazy before the first one, which may throw, so the first one runs only on
+/// the rows they pass. But a part of the first one that another output needs runs on every row of the step.
+/// In that case those conditions get a step of their own before it.
+void separateSharedConditions(
+    std::vector<ConditionGroup> & groups,
+    const NodesInfo & nodes_info,
+    const ActionsDAG & dag,
+    const ActionsDAG::Node & condition_root,
+    const ExpressionActionsSettings & settings)
+{
+    /// Otherwise the first argument of `and` runs on every row.
+    if (settings.short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::ENABLE
+        || !settings.short_circuit_function_evaluation_reorder_arguments
+        || std::ranges::none_of(groups, [](const auto & group) { return group.needs_filtered_input && group.nodes.size() > 1; }))
+        return;
+
+    auto other_outputs = dag.getOutputs();
+    std::erase(other_outputs, &condition_root);
+    const auto used_by_other_outputs = findReachableNodes(other_outputs);
+
+    auto is_shared = [&](const ActionsDAG::Node * node)
+    { return node->type == ActionsDAG::ActionType::FUNCTION && !node->column && used_by_other_outputs.contains(node); };
+    auto can_run_on_fewer_rows = [](const ActionsDAG::Node * condition)
+    {
+        return allReachableNodes({condition}, [](const ActionsDAG::Node * node)
+        {
+            return node->type != ActionsDAG::ActionType::FUNCTION
+                || (node->function_base->isDeterministicInScopeOfQuery() && !node->function_base->isStateful()
+                    && !node->function_base->hasObservableSideEffects());
+        });
+    };
+
+    std::vector<ConditionGroup> result;
+    for (auto & group : groups)
+    {
+        ConditionGroup never_lazy{{}, false};
+        const auto * first = group.nodes.front();
+        if (group.needs_filtered_input && nodes_info.at(first).may_throw && anyReachableNode({first}, is_shared))
+        {
+            for (const auto * node : group.nodes)
+            {
+                if (!nodes_info.at(node).may_throw)
+                    never_lazy.nodes.push_back(node);
+                else if (never_lazy.nodes.empty() && !can_run_on_fewer_rows(node))
+                    break;
+            }
+        }
+
+        if (!never_lazy.nodes.empty())
+        {
+            std::erase_if(group.nodes, [&](const auto * node) { return !nodes_info.at(node).may_throw; });
+            result.push_back(std::move(never_lazy));
+        }
+        result.push_back(std::move(group));
+    }
+    groups.swap(result);
+}
+
 /// Appends the INPUT nodes of the sub-DAG rooted at `node` to `inputs`, each at most once.
 void collectInputNodes(
     const ActionsDAG::Node * node,
@@ -606,6 +664,7 @@ bool tryBuildPrewhereSteps(
     std::vector<ConditionGroup> condition_groups;
     appendGroups(condition_groups, condition_nodes, nodes_info, step_starts);
     splitter.splitAliases(condition_groups, nodes_info);
+    separateSharedConditions(condition_groups, nodes_info, prewhere_info->prewhere_actions, condition_root, actions_settings);
 
     /// For every group, the index of the group whose step reads its columns. A group that was split
     /// from the previous one only because it may throw reads the same columns, so with

@@ -99,6 +99,7 @@ public:
 
     [[nodiscard]] const ActionsDAG & getActionsDAG() const { return *expression_actions.getActionsDAG(); }
     [[nodiscard]] const JoinExpressionActions & getExpressionActions() const { return expression_actions; }
+    JoinExpressionActions & getExpressionActions() { return expression_actions; }
 
     [[nodiscard]] VectorWithMemoryTracking<JoinActionRef> getInputActions() const;
     [[nodiscard]] VectorWithMemoryTracking<JoinActionRef> getOutputActions() const;

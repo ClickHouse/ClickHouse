@@ -378,6 +378,11 @@ public:
     /// outputs preserve their names via aliases when needed, dead nodes are pruned
     void deduplicateSubtrees();
 
+    /// Whether two nodes compute the same value once their arguments do (arguments are not compared): equal
+    /// constants, or deterministic calls of one function resolved for the same result type with the same
+    /// captured settings. The time zone of `DateTime` is a part of the type here.
+    static bool isSameOperation(const Node & lhs, const Node & rhs);
+
     /// Get an ActionsDAG in a following way:
     /// * Traverse a tree starting from required_outputs
     /// * If there is a node from new_inputs keys, replace it to INPUT

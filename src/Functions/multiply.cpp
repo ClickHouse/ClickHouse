@@ -1,4 +1,5 @@
 #include <type_traits>
+#include <Formats/FormatSettings.h>
 #include <Functions/FunctionBinaryArithmetic.h>
 #include <Functions/FunctionFactory.h>
 #include <base/arithmeticOverflow.h>
@@ -81,11 +82,20 @@ public:
 
     explicit FunctionSqr(ContextPtr context)
         : multiply(FunctionFactory::instance().get("multiply", context))
+        , check_decimal_overflow(decimalCheckArithmeticOverflow(context))
+        , date_time_overflow_behavior(getDateTimeOverflowBehavior(context))
     {
     }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+
+    /// What the `multiply` it builds captures, see `IFunctionBase::updateHash`.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(check_decimal_overflow);
+        hash.update(date_time_overflow_behavior);
+    }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
@@ -137,6 +147,8 @@ private:
     [[nodiscard]] FunctionBasePtr buildMultiply(const ColumnWithTypeAndName & argument) const { return multiply->build({argument, argument}); }
 
     FunctionOverloadResolverPtr multiply;
+    bool check_decimal_overflow;
+    FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior;
 };
 
 REGISTER_FUNCTION(Multiply)
