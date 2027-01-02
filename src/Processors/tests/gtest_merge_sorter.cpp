@@ -993,3 +993,36 @@ TEST(MergeSorter, NullablePayloadOfManyOneRowChunks)
         EXPECT_EQ(rows, expected);
     }
 }
+
+TEST(MergeSorter, InputBytesCountSparsePayloadsAsFull)
+{
+    /// With a limit a sparse payload stays compact until its rows are copied, and a spill writes them as full: the
+    /// input bytes count them so, plain or in a `Tuple`, and a single chunk is returned as full.
+    const auto wide_string = [] { return DataTypePtr(DB::make_intrusive<DataTypeFixedString>(1024)); };
+    for (const Held held : {Held::Plain, Held::Tuple})
+    {
+        const DataTypePtr payload_type = held == Held::Tuple
+            ? DataTypePtr(DB::make_intrusive<DataTypeTuple>(DataTypes{wide_string(), DB::make_intrusive<DataTypeUInt8>()}))
+            : wide_string();
+        const size_t payload_bytes = 1000 * (held == Held::Tuple ? 1024 + 1 : 1024);
+
+        Chunks chunks;
+        chunks.push_back(makeWideChunk(0, 1000, held));
+        const size_t key_bytes = chunks[0].getColumns()[0]->allocatedBytes();
+        EXPECT_LT(chunks[0].getColumns()[1]->allocatedBytes(), payload_bytes / 2);
+        const size_t input_bytes = MergeSorter::materializedBytesOf(chunks);
+        EXPECT_GE(input_bytes - key_bytes, payload_bytes);
+
+        const auto header = std::make_shared<const Block>(Block{
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+            ColumnWithTypeAndName(payload_type, "payload")});
+        MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), 4096, 1000);
+        EXPECT_EQ(sorter.getInputBytes(), input_bytes);
+
+        auto chunk = sorter.read();
+        ASSERT_TRUE(chunk);
+        EXPECT_EQ(chunk.getNumRows(), 1000);
+        EXPECT_FALSE(recursiveHasSparse(chunk.getColumns()[1]));
+        EXPECT_FALSE(sorter.read());
+    }
+}

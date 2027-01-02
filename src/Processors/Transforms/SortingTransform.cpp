@@ -69,6 +69,9 @@ void insertDenseRows(IColumn & merged, const IColumn & column, size_t start, siz
         merged.insertRangeFrom(column, start, length);
 }
 
+/// The bytes of the rows of a chunk as a merge copies them out, into full columns; counted below, with the other bytes.
+size_t materializedChunkBytes(const Chunk & chunk);
+
 /// Whether the column is `Replicated` or holds a `Replicated` one in a `Tuple`.
 bool holdsReplicated(const IColumn & column)
 {
@@ -240,7 +243,7 @@ MergeSorter::MergeSorter(
     for (const auto & chunk : chunks)
     {
         input_rows += chunk.getNumRows();
-        input_bytes += chunk.allocatedBytes();
+        input_bytes += materializedChunkBytes(chunk);
     }
 
     if (preferred_block_bytes && input_rows)
@@ -534,6 +537,47 @@ namespace
 
         return 0;
     }
+
+    size_t materializedColumnBytes(const IColumn & column, size_t rows);
+
+    /// A `Replicated` column is counted as compact as it is; one holding a sparse column, as the full column.
+    size_t materializedFieldBytes(const IColumn & column, size_t rows)
+    {
+        if (column.isReplicated() || !recursiveHasSparse(column.getPtr()))
+            return column.allocatedBytes();
+        return materializedColumnBytes(column, rows);
+    }
+
+    /// The bytes of the rows of a column in the full column a merge copies them into: of a sparse one, its values
+    /// and a default row for the rest; of a `Tuple`, field by field.
+    size_t materializedColumnBytes(const IColumn & column, size_t rows)
+    {
+        if (const auto * sparse = checkAndGetColumn<ColumnSparse>(&column))
+        {
+            const IColumn & values = sparse->getValuesColumn();
+            return bytesOfRows(values, 1, values.size()) + (rows - (values.size() - 1)) * bytesOfRow(values, 0);
+        }
+        size_t bytes = 0;
+        for (const auto & field : assert_cast<const ColumnTuple &>(column).getColumns())
+            bytes += materializedFieldBytes(*field, rows);
+        return bytes;
+    }
+
+    size_t materializedChunkBytes(const Chunk & chunk)
+    {
+        size_t bytes = 0;
+        for (const auto & column : chunk.getColumns())
+            bytes += materializedFieldBytes(*column, chunk.getNumRows());
+        return bytes;
+    }
+}
+
+size_t MergeSorter::materializedBytesOf(const Chunks & chunks)
+{
+    size_t bytes = 0;
+    for (const auto & chunk : chunks)
+        bytes += materializedChunkBytes(chunk);
+    return bytes;
 }
 
 bool MergeSorter::canCountRowBytes(const Block & header)

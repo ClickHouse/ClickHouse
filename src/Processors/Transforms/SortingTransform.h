@@ -71,6 +71,9 @@ public:
         size_t rows,
         size_t max_bytes);
 
+    /// The bytes of the rows of the chunks as a merge copies them out, into full columns: of a sparse payload, as full.
+    static size_t materializedBytesOf(const Chunks & chunks);
+
 private:
     Chunks chunks;
     size_t max_merged_block_size;
