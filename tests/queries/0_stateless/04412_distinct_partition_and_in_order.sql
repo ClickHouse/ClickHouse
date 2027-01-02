@@ -13,6 +13,9 @@ SET explain_query_plan_default = 'legacy';
 -- `DISTINCT` so that the final `DISTINCT` stays a plain `DistinctTransform` instead of
 -- `ExternalDistinctTransform`.
 SET max_bytes_ratio_before_external_distinct = 0;
+-- With a memory reservation the external transform is used even at zero thresholds; an unknown workload has no reservation.
+-- FIXME: switch to enable_workload_memory_spilling
+SET workload = 'no_such_workload';
 
 -- { echo }
 

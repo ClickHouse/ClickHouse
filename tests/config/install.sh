@@ -505,8 +505,9 @@ fi
 # when nobody is going to read from the other side of socket (due to "Fetching of part was cancelled"),
 # but socket is owned by HTTPSessionPool, so it's not closed.
 ln -sf $SRC_PATH/users.d/timeouts.xml $DEST_SERVER_PATH/users.d/
-# The setting appeared in 26.12, and the previous-release server of the upgrade check must stay bootable.
+# These settings appeared in 26.12, and the previous-release server of the upgrade check must stay bootable.
 if check_clickhouse_version 26.12; then
+    ln -sf $SRC_PATH/config.d/workloads.xml $DEST_SERVER_PATH/config.d/
     ln -sf $SRC_PATH/users.d/distributed_plan_worker_query_lease.xml $DEST_SERVER_PATH/users.d/
 fi
 

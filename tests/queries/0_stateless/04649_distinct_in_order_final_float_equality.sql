@@ -19,6 +19,9 @@ SET max_threads = 1;
 -- The test checks which DISTINCT variant runs; keep the final one a plain `DistinctTransform` rather than
 -- `ExternalDistinctTransform`, which is the same hash variant with spilling to disk.
 SET max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0;
+-- With a memory reservation the external transform is used even at zero thresholds; an unknown workload has no reservation.
+-- FIXME: switch to enable_workload_memory_spilling
+SET workload = 'no_such_workload';
 
 SELECT '-- hash DISTINCT keeps binary identity, except that the zeros are one key: three rows survive';
 SET optimize_distinct_in_order = 0;

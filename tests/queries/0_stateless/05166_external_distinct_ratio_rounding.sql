@@ -1,4 +1,7 @@
 SET max_threads = 1, optimize_distinct_in_order = 0, max_memory_usage_for_user = 536870912;
+-- With a memory reservation the external transform is used even at zero thresholds; an unknown workload has no reservation.
+-- FIXME: switch to enable_workload_memory_spilling
+SET workload = 'no_such_workload';
 
 -- Zero thresholds disable external `DISTINCT`.
 SELECT count() FROM
