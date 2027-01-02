@@ -28,7 +28,10 @@ SELECT 'ISO-8859-15', hex(convertCharset('€', 'UTF-8', 'ISO-8859-15'));
 SELECT 'UTF-16LE', hex(convertCharset('aé', 'UTF-8', 'UTF-16LE'));
 SELECT 'ibm-037', hex(convertCharset('abc', 'UTF-8', 'ibm-037'));
 
-SELECT 'normalize', hex(normalizeUTF8NFC('é')), hex(normalizeUTF8NFD('é')), normalizeUTF8NFKC('ﬁ①'), hex(normalizeUTF8NFKD('Å'));
+-- `normalizeUTF8NFC`, `normalizeUTF8NFD`, `normalizeUTF8NFKC` and `normalizeUTF8NFKD` use `simdutf`, not ICU.
+-- The ICU normalization data is read by `normalizeUTF8NFKCCasefold` (`nfkc_cf`), and by `caseFoldUTF8` and
+-- `removeDiacriticsUTF8` (`nfc` and `nfd`).
+SELECT 'normalize', hex(normalizeUTF8NFKCCasefold('É')), hex(caseFoldUTF8('É')), hex(removeDiacriticsUTF8('é'));
 SELECT 'case', lowerUTF8('ÀÉÎÕÜ ПРИВЕТ ΣΑΣ'), upperUTF8('straße привет ǆ');
 
 SELECT 'tokens en', tokens('Hello, world! Привет мир.', 'icu(''en'')');

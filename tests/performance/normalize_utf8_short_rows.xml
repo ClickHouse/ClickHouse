@@ -1,0 +1,60 @@
+<test>
+    <!-- The same work spread over rows of about 18 bytes instead of about 112. Normalization reads the
+         whole column in one call, so the length of a row no longer decides how much of the work is done
+         by the scalar path of `simdutf`, which its SIMD kernels leave every input below 128 bytes to. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>function</name>
+            <values>
+                <value>normalizeUTF8NFC</value>
+                <value>normalizeUTF8NFD</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>ascii</value>
+                <value>latin_nfc</value>
+                <value>latin_nfd</value>
+                <value>mixed_01</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE normalize_utf8_short_rows
+        (
+            ascii String,
+            latin_nfc String,
+            latin_nfd String,
+            mixed_01 String
+        ) ENGINE = Memory
+    </create_query>
+
+    <fill_query>
+        INSERT INTO normalize_utf8_short_rows
+        SELECT
+            ascii,
+            latin_nfc,
+            latin_nfd,
+            if(number % 100 = 0, latin_nfd, latin_nfc)
+        FROM
+        (
+            SELECT
+                number,
+                /* 16 bytes */ repeat('abcdefg ', 2) AS ascii,
+                /* 18 bytes, U+00E9 */ repeat('abcdéfg ', 2) AS latin_nfc,
+                /* 20 bytes, U+0065 U+0301 */ repeat(concat('abcde', char(0xCC, 0x81), 'fg '), 2) AS latin_nfd
+            FROM numbers(4000000)
+        )
+    </fill_query>
+
+    <query>SELECT {function}({column}) FROM normalize_utf8_short_rows FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS normalize_utf8_short_rows</drop_query>
+</test>
