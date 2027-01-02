@@ -146,7 +146,8 @@ AddingDefaultsTransform::AddingDefaultsTransform(
     IInputFormat & input_format_,
     ContextPtr context_,
     const NamesAndTypesList & extra_inputs_,
-    GetExtraInputs get_extra_inputs_)
+    GetExtraInputs get_extra_inputs_,
+    DefaultExpressionsSetsPtr default_expressions_sets_)
     : ISimpleTransform(header, header, true)
     , columns(columns_)
     , column_defaults(columns.getDefaults())
@@ -154,6 +155,7 @@ AddingDefaultsTransform::AddingDefaultsTransform(
     , context(context_)
     , get_extra_inputs(std::move(get_extra_inputs_))
     , available_columns(*header)
+    , default_expressions_sets(default_expressions_sets_ ? std::move(default_expressions_sets_) : createDefaultExpressionsSets())
 {
     for (const auto & column : extra_inputs_)
         available_columns.insert({column.type->createColumn(), column.type, column.name});
@@ -316,7 +318,9 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         }
         else
         {
-            if (auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false))
+            if (auto dag = evaluateMissingDefaults(
+                    evaluate_block, required_columns_list, columns, context, /*save_unneeded_columns=*/ false,
+                    /*null_as_default=*/ false, /*allow_reading_tables=*/ true, default_expressions_sets.get()))
             {
                 keep_actions = keep_actions && !dag->hasStatefulFunctions();
                 auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(

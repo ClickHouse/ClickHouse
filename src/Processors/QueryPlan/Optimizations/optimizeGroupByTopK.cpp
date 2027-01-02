@@ -169,7 +169,9 @@ static std::optional<ActionsDAG> buildMissingDefaults(const ReadFromMergeTree & 
 
     auto context = Context::createCopy(read.getMergeTreeData().getContext());
     enableAllExperimentalSettings(context);
-    return evaluateMissingDefaults(present_in_all_parts, missing_read_columns, columns, context);
+    /// The actions are only inspected, so a default reading a table (`x IN table`) must not build its set here:
+    /// planning, also `EXPLAIN`, must not read the table, and the reader builds the set with the access of the query.
+    return analyzeMissingDefaults(present_in_all_parts, missing_read_columns, columns, context);
 }
 
 static UInt64 groupByTopKPlanHash(

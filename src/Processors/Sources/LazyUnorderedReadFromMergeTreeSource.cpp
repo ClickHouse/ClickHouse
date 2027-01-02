@@ -142,6 +142,8 @@ Pipe LazyUnorderedReadFromMergeTreeSource::buildPipe()
 
     reading->setLazyMaterializingRows(lazy_materializing_rows);
     reading->disableQueryConditionCache();
+    /// Share the sets of `DEFAULT ... IN <table>` expressions with the other reads of the lazy FINAL plan.
+    reading->setDefaultExpressionsSets(reader_settings.default_expressions_sets);
 
     QueryPipelineBuilder pipeline;
     reading->initializePipeline(pipeline, BuildQueryPipelineSettings(context));

@@ -1252,17 +1252,19 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     if (query_context->ignoresAdditionalTableFilters(*storage))
         return;
 
-    const auto & settings = query_context->getSettingsRef();
-
-    auto const & additional_filters = settings[Setting::additional_table_filters].value;
-    if (additional_filters.empty())
+    if (query_context->getSettingsRef()[Setting::additional_table_filters].value.empty())
         return;
+
+    /// The filters are matched and parsed with the settings of the query they belong to, see `getContextForAdditionalTableFilter`.
+    const auto filter_context = getContextForAdditionalTableFilter(query_context);
+    const auto & settings = filter_context->getSettingsRef();
+    auto const & additional_filters = settings[Setting::additional_table_filters].value;
 
     auto const & storage_id = storage->getStorageID();
 
     /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
     /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
-    const bool ignore_case = query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+    const bool ignore_case = settings[Setting::enable_case_insensitive_syntax];
     auto names_equal = [ignore_case](std::string_view a, std::string_view b)
     {
         return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
@@ -1275,7 +1277,7 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
         auto const & filter = tuple.at(1).safeGet<String>();
 
         if (names_equal(table, table_expression_alias) ||
-            (names_equal(table, storage_id.getTableName()) && names_equal(query_context->getCurrentDatabase(), storage_id.getDatabaseName())) ||
+            (names_equal(table, storage_id.getTableName()) && names_equal(filter_context->getCurrentDatabase(), storage_id.getDatabaseName())) ||
             (names_equal(table, storage_id.getFullNameNotQuoted())))
         {
             ParserExpression parser;
@@ -1403,8 +1405,14 @@ std::optional<FilterDAGInfo> buildAdditionalFiltersIfNeeded(
     if (!additional_filter_ast)
         return {};
 
-    auto filter_info = buildFilterInfo(
-        additional_filter_ast, table_expression_query_info.table_expression, planner_context, {}, /*check_access_rights=*/ true);
+    /// The filter refers to the database of the reader, see `getContextForAdditionalTableFilter`.
+    auto filter_query_tree = buildFilterQueryTree(
+        additional_filter_ast,
+        table_expression_query_info.table_expression,
+        getContextForAdditionalTableFilter(planner_context->getQueryContext()),
+        planner_context->isViewSourceInSubqueries(),
+        /*check_access_rights=*/ true);
+    auto filter_info = buildFilterInfo(std::move(filter_query_tree), table_expression_query_info.table_expression, planner_context, {});
     if (prewhere_info)
     {
         for (const auto * input : filter_info.actions.getInputs())
@@ -1492,7 +1500,7 @@ bool mustSkipQueryConditionCacheInParallelReplicasEstimate(const SelectQueryInfo
 }
 
 std::unique_ptr<ExpressionStep> createComputeAliasColumnsStep(
-    AliasColumnExpressions & alias_column_expressions, const SharedHeader & current_header)
+    AliasColumnExpressions & alias_column_expressions, const SharedHeader & current_header, UsefulSets & useful_sets)
 {
     ActionsDAG merged_alias_columns_actions_dag(current_header->getColumnsWithTypeAndName());
     ActionsDAG::NodeRawConstPtrs action_dag_outputs = merged_alias_columns_actions_dag.getInputs();
@@ -1529,6 +1537,13 @@ std::unique_ptr<ExpressionStep> createComputeAliasColumnsStep(
 
     auto alias_column_step = std::make_unique<ExpressionStep>(current_header, std::move(merged_alias_columns_actions_dag));
     alias_column_step->setStepDescription("Compute alias columns");
+
+    /// An ALIAS expression may contain an `IN` over a table, a table function or a subquery, whose set
+    /// `CollectSourceColumnsVisitor` registered in the prepared sets when it expanded the column. Only
+    /// the sets reported as useful here get a `CreatingSet` step, so a set left out of this report is
+    /// never built and evaluating the expression fails with "Not-ready Set is passed".
+    appendSetsFromActionsDAG(alias_column_step->getExpression(), useful_sets);
+
     return alias_column_step;
 }
 
@@ -2970,6 +2985,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             /// unaliased views, but a hard error for aliased ones).
                             if (auto & additional_filter_ast = table_expression_query_info.additional_filter_ast; additional_filter_ast)
                             {
+                                /// The filter is shipped to the shards inside the query.
+                                checkAdditionalTableFiltersCanBeSentToRemote(query_context);
                                 auto filter_query_tree = buildFilterQueryTree(
                                     additional_filter_ast,
                                     table_expression_query_info.table_expression,
@@ -3485,7 +3502,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 auto & alias_column_expressions = table_expression_data.getAliasColumnExpressions();
                 if (!alias_column_expressions.empty() && query_plan.isInitialized() && till_stage == QueryProcessingStage::FetchColumns)
                 {
-                    auto alias_column_step = createComputeAliasColumnsStep(alias_column_expressions, query_plan.getCurrentHeader());
+                    auto alias_column_step = createComputeAliasColumnsStep(alias_column_expressions, query_plan.getCurrentHeader(), useful_sets);
                     query_plan.addStep(std::move(alias_column_step));
                 }
 
@@ -3553,7 +3570,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 auto & alias_column_expressions = table_expression_data.getAliasColumnExpressions();
                 if (!alias_column_expressions.empty())
                 {
-                    auto alias_column_step = createComputeAliasColumnsStep(alias_column_expressions, query_plan.getCurrentHeader());
+                    auto alias_column_step = createComputeAliasColumnsStep(alias_column_expressions, query_plan.getCurrentHeader(), useful_sets);
                     query_plan.addStep(std::move(alias_column_step));
                 }
             }
@@ -3606,7 +3623,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         auto & alias_column_expressions = table_expression_data.getAliasColumnExpressions();
         if (!alias_column_expressions.empty() && query_plan.isInitialized() && till_stage == QueryProcessingStage::FetchColumns)
         {
-            auto alias_column_step = createComputeAliasColumnsStep(alias_column_expressions, query_plan.getCurrentHeader());
+            auto alias_column_step = createComputeAliasColumnsStep(alias_column_expressions, query_plan.getCurrentHeader(), useful_sets);
             query_plan.addStep(std::move(alias_column_step));
         }
     }

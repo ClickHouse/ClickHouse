@@ -77,7 +77,11 @@ static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
     auto context = Context::createCopy(storage_context);
     enableAllExperimentalSettings(context);
 
-    auto dag = evaluateMissingDefaults(header, {{column_name, columns.get(column_name).type}}, columns, context);
+    /// A merge or a mutation reads on behalf of no user, so a default that reads a table (`x IN table`) throws
+    /// `ACCESS_DENIED` rather than reading it with the full access of the storage and storing the result in the part.
+    auto dag = evaluateMissingDefaults(
+        header, {{column_name, columns.get(column_name).type}}, columns, context,
+        /*save_unneeded_columns=*/ true, /*null_as_default=*/ false, /*allow_reading_tables=*/ false);
     if (!dag)
         return {};
 

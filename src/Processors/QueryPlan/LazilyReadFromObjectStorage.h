@@ -17,6 +17,8 @@ class IObjectStorage;
 using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 class StorageObjectStorageConfiguration;
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;
+class DefaultExpressionsSets;
+using DefaultExpressionsSetsPtr = std::shared_ptr<DefaultExpressionsSets>;
 
 /// Runtime registry of the files read by the main branch of lazy materialization.
 /// The main branch's sources register each file when it produces its first chunk and use the
@@ -29,6 +31,11 @@ struct LazyObjectStorageFileRegistry
     static constexpr UInt64 MAX_ROWS_PER_FILE = 1ull << ROW_INDEX_BITS;
     static constexpr UInt64 ROW_INDEX_MASK = MAX_ROWS_PER_FILE - 1;
     static constexpr UInt64 MAX_FILES = 1ull << (64 - ROW_INDEX_BITS);
+
+    /// The sets of the column defaults that read a table (`x IN table`) shared with the main branch, so that the lazy
+    /// reread evaluates the defaults with the same sets, from the same snapshot of the table, instead of building them
+    /// again. Assigned when the lazy branch is planned, and not changed after that.
+    DefaultExpressionsSetsPtr default_expressions_sets;
 
     std::mutex mutex;
     VectorWithMemoryTracking<ObjectInfoPtr> files;

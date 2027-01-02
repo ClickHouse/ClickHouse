@@ -17,6 +17,9 @@ class IInputFormat;
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
+class DefaultExpressionsSets;
+using DefaultExpressionsSetsPtr = std::shared_ptr<DefaultExpressionsSets>;
+
 /// Adds defaults to columns using BlockDelayedDefaults bitmask attached to Block by child InputStream.
 class AddingDefaultsTransform final : public ISimpleTransform
 {
@@ -32,7 +35,8 @@ public:
         IInputFormat & input_format_,
         ContextPtr context_,
         const NamesAndTypesList & extra_inputs_ = {},
-        GetExtraInputs get_extra_inputs_ = {});
+        GetExtraInputs get_extra_inputs_ = {},
+        DefaultExpressionsSetsPtr default_expressions_sets_ = nullptr);
 
     String getName() const override { return "AddingDefaultsTransform"; }
 
@@ -49,6 +53,11 @@ private:
     GetExtraInputs get_extra_inputs;
     /// The header and the empty `extra_inputs_`.
     Block available_columns;
+
+    /// The sets of the defaults that read a table (`x IN table`), built once for all chunks rather than per chunk.
+    /// The readers of one query that create a transform per file or stream pass the sets of the query
+    /// (`FormatParserSharedResources::default_expressions_sets`), so that they are built once per query.
+    const DefaultExpressionsSetsPtr default_expressions_sets;
 
     /// The actions of the last chunk that built them, one per step, reused while the same columns need defaults: the
     /// only constants folded into them, `_dummy` and the Hive partition columns, are the same for every chunk. Actions

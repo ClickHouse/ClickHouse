@@ -98,7 +98,9 @@ ActionsDAG addMissingDefaults(
     }
 
     /// Computes explicitly specified values by default and materialized columns.
-    if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default, nested_sizes_sources))
+    if (auto dag = evaluateMissingDefaults(
+            actions.getResultColumns(), required_columns, columns, context, true, null_as_default,
+            /*allow_reading_tables=*/ true, /*reused_sets=*/ nullptr, /*enable_experimental_settings=*/ false, nested_sizes_sources))
     {
         /// An expression may read a subcolumn of a column that has just been filled with the default value of its type
         /// (`d DEFAULT a.x.y` next to an omitted `a.x`). The subcolumn is taken from that column here: the caller has
