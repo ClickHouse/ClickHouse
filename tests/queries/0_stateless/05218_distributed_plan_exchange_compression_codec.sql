@@ -12,7 +12,10 @@
 
 DROP TABLE IF EXISTS t_exchange_codec;
 DROP TABLE IF EXISTS t_exchange_codec_start;
-CREATE TABLE t_exchange_codec (k String, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+-- The granules have a fixed size: the exchange compresses every chunk as its own frame, and with small granules the
+-- chunks of a run can be so small that their frames cost more than a higher `ZSTD` level gains.
+CREATE TABLE t_exchange_codec (k String, v UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 INSERT INTO t_exchange_codec SELECT concat('key ', toString(number % 1000), ' with some repeated words'), number FROM numbers(100000);
 
 -- The log scans below start at this time: in a busy test run the logs hold millions of rows per minute, and a wider
