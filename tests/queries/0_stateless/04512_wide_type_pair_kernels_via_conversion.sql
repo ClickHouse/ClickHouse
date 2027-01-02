@@ -10,7 +10,7 @@ SELECT materialize(toDecimal64('-7.7777', 4)) < materialize(toInt8(-7)), materia
 SELECT materialize(toDecimal128('123456789012345.5', 10)) > materialize(toUInt64(123456789012345));
 SELECT materialize(toDecimal256('-1.5', 20)) != materialize(toInt256(-1));
 SELECT materialize(toUInt64(123456)) > materialize(toDecimal32('1.5', 2));
-SELECT materialize(CAST('18446744073709551615', 'UInt64')) > materialize(toDecimal32('1.5', 2)); -- { serverError DECIMAL_OVERFLOW }
+SELECT materialize(CAST('18446744073709551615', 'UInt64')) > materialize(toDecimal32('1.5', 2));
 SELECT materialize(CAST('-170141183460469231731687303715884105728', 'Int128')) < materialize(toDecimal64('0.0001', 4));
 
 SELECT '-- decimal vs decimal comparisons of different widths and scales';
@@ -32,7 +32,7 @@ SELECT '-- decimal comparison overflow behavior';
 SELECT materialize(toDecimal256('100000000000000000000000000000000000000000', 30)) = materialize(toDecimal32('1.5', 2));
 SELECT materialize(toDecimal32('9.99', 2)) = materialize(toDecimal256('0.1', 76));
 SELECT materialize(toDecimal32('9.99', 2)) = materialize(toDecimal256('0.1', 76)) SETTINGS decimal_check_overflow = 0;
-SELECT materialize(toDecimal32('1.5', 2)) = materialize(CAST('115792089237316195423570985008687907853269984665640564039457584007913129639935', 'UInt256')); -- { serverError DECIMAL_OVERFLOW }
+SELECT materialize(toDecimal32('1.5', 2)) = materialize(CAST('115792089237316195423570985008687907853269984665640564039457584007913129639935', 'UInt256'));
 
 SELECT '-- isNotDistinctFrom over mixed decimal pairs';
 SELECT isNotDistinctFrom(materialize(toDecimal32('7.00', 2)), materialize(toInt64(7)));

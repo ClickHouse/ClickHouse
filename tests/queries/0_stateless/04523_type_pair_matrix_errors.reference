@@ -1,13 +1,15 @@
--- comparison overflow during scale conversion
+-- comparison of a value that does not fit into the type of the Decimal
 1	1	1	1
+1	1	1	1
+0	0	0	0
 -- the same comparisons with the overflow check disabled, vector/vector
-0	0	0
+1	1	0
 -- the same in the left-const shape
-0	0	0
+1	1	0
 -- the same in the right-const shape
-0	0	0
+1	1	0
 -- the same in the both-const shape
-0	0	0
+1	1	0
 -- extreme values that must compare without overflow, vector/vector
 1	1
 -- the same in the left-const shape
@@ -16,5 +18,7 @@
 1	1
 -- the same in the both-const shape
 1	1
--- the reverse operand order overflows during scale conversion
+-- the same extreme values in the reverse operand order
+1	1	1	1
+1	1	1	1
 -- division by zero in every width direction
