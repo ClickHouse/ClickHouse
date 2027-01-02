@@ -28,6 +28,7 @@
 #include <Common/saturatedDuration.h>
 #include <Common/thread_local_rng.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ThreadStatus.h>
 
@@ -2625,6 +2626,22 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
 
     auto detached_parts = getDetachedParts(exact_part_name ? std::optional<String>{entry.new_part_name} : std::nullopt);
 
+    auto candidate_cache_key = [](const DetachedPartInfo & detached_part_info)
+    {
+        return fmt::format("{}/{}", detached_part_info.disk->getName(), detached_part_info.dir_name);
+    };
+
+    if (!exact_part_name)
+    {
+        /// The full listing tells which cached directories are gone (attached or dropped).
+        UnorderedSetWithMemoryTracking<String> listed_candidates;
+        for (const auto & detached_part_info : detached_parts)
+            listed_candidates.insert(candidate_cache_key(detached_part_info));
+
+        std::lock_guard lock(detached_candidates_checksums_mutex);
+        std::erase_if(detached_candidates_checksums, [&](const auto & candidate) { return !listed_candidates.contains(candidate.first); });
+    }
+
     const MergeTreePartInfo actual_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
     auto partition_id = actual_part_info.getPartitionId();
     std::erase_if(detached_parts, [&partition_id](const DetachedPartInfo & detached_part_info)
@@ -2639,6 +2656,16 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
 
     std::erase_if(detached_parts, [&](const DetachedPartInfo & detached_part_info)
     {
+        const String cache_key = candidate_cache_key(detached_part_info);
+        /// The directory of the exact name is read anyway, as it may have been staged again under the same name.
+        if (!exact_part_name)
+        {
+            std::lock_guard lock(detached_candidates_checksums_mutex);
+            auto it = detached_candidates_checksums.find(cache_key);
+            if (it != detached_candidates_checksums.end() && it->second != entry.part_checksum)
+                return true;
+        }
+
         MutableDataPartPtr part;
         try
         {
@@ -2659,7 +2686,13 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
             return true;
         }
 
-        return entry.part_checksum != part->checksums.getTotalChecksumHex();
+        String candidate_checksum = part->checksums.getTotalChecksumHex();
+        const bool matches = entry.part_checksum == candidate_checksum;
+        {
+            std::lock_guard lock(detached_candidates_checksums_mutex);
+            detached_candidates_checksums.insert_or_assign(cache_key, std::move(candidate_checksum));
+        }
+        return !matches;
     });
 
     if (detached_parts.empty())

@@ -34,6 +34,7 @@
 #include <Common/EventNotifier.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/Throttler.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/randomSeed.h>
@@ -698,6 +699,15 @@ private:
     /// Whether `entry` is an `ATTACH_PART` queued by this replica itself (by `cloneReplica`) for a part registered
     /// in Keeper under the same name, rather than one from the shared log which gives the part a new identity.
     static bool isReplicaLocalAttachEntry(const LogEntry & entry);
+
+    /// Total checksums of detached directories read by `attachPartHelperFoundValidPart`, keyed by disk and directory
+    /// name. During bootstrap of a replica every missing part scans all detached directories, so without this cache
+    /// the checksums of every unneeded candidate would be read again for every missing part. Only the absence
+    /// of a match is taken from the cache: a candidate with matching checksums is always read and checked again.
+    /// Directories which are no longer in `detached` are removed from the cache on every scan. If a directory is
+    /// rewritten in place between two scans, its stale entry can only make the part be fetched instead of attached.
+    mutable std::mutex detached_candidates_checksums_mutex;
+    mutable UnorderedMapWithMemoryTracking<String, String> detached_candidates_checksums TSA_GUARDED_BY(detached_candidates_checksums_mutex);
 
     void executeDropRange(const LogEntry & entry);
 
