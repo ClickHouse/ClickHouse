@@ -4,5 +4,7 @@ late-colon	[{p} 7]
 empty-type	[{p:}]
 same-twice	[9 9]
 registered	5
+(BAD_ARGUMENTS)
+(ILLEGAL_TYPE_OF_ARGUMENT)
 (TYPE_MISMATCH)
 (UNKNOWN_FUNCTION)
