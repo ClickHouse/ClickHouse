@@ -79,11 +79,6 @@
 namespace DB
 {
 
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsBool share_nested_offsets;
-}
-
 namespace Setting
 {
     extern const SettingsUInt64 max_expanded_ast_elements;
@@ -273,9 +268,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     /// The same sequence as `runCommandSegments`: `apply` relies on the checks before it.
     commands.validate(table, context);
 
-    bool share_nested = true;
-    if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
-        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+    const bool share_nested = table->sharesNestedOffsets();
 
     StorageInMemoryMetadata metadata_copy = *metadata;
     commands.prepare(metadata_copy, share_nested);
@@ -685,9 +678,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             }
 #endif
 
-            bool share_nested = true;
-            if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
-                share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+            const bool share_nested = table->sharesNestedOffsets();
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);

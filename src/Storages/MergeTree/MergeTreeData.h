@@ -660,6 +660,7 @@ public:
     bool isInsertOrderSensitive() const override;
 
     bool supportsSubcolumns() const override { return true; }
+    bool sharesNestedOffsets() const override;
     bool supportsSubcolumnCodecs() const override { return true; }
 
     bool supportsSubcolumnOptimizationWithFinal() const override;
