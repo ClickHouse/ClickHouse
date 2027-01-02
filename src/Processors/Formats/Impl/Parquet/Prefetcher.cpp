@@ -218,11 +218,11 @@ bool Prefetcher::isRangeCachedLocally(size_t offset, size_t size) const
 
 void Prefetcher::readSync(char * to, size_t n, size_t offset)
 {
-    readImpl(to, n, offset);
+    readImpl(to, n, offset, /*read_ahead=*/ false);
     ProfileEvents::increment(ProfileEvents::ParquetPrefetcherUsedBytes, n);
 }
 
-void Prefetcher::readImpl(char * to, size_t n, size_t offset)
+void Prefetcher::readImpl(char * to, size_t n, size_t offset, bool read_ahead)
 {
     if (offset > file_size || n > file_size - offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File read out of bounds: offset {}, length {}, file size {}", offset, n, file_size);
@@ -260,6 +260,14 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
             reader->setReadUntilEnd();
             reader->seek(offset, SEEK_SET);
             reader->setReadUntilPosition(offset + n);
+            /// Return only this task's bytes, but let the executor keep adjacent projected data
+            /// in its window for later tasks. Leave gaps between projected ranges unread.
+            size_t fetch_end = offset + n;
+            if (read_ahead && n != 0)
+                fetch_end = std::max(fetch_end, read_ahead_ranges.intervalEndAhead(fetch_end - 1, 0).value_or(fetch_end));
+            ByteRangeSet ranges;
+            ranges.add({offset, fetch_end - offset});
+            reader->setRequestMap(std::move(ranges));
             nread = reader->readBig(to, n);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadSeekAndRead);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadBytes, nread);
@@ -286,13 +294,14 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
     }
 }
 
-PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used)
+PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used, bool read_ahead)
 {
     chassert(!ranges_finalized.load(std::memory_order_relaxed));
     if (offset > file_size || length > file_size - offset)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Range out of bounds: offset {}, length {}, file size {}", offset, length, file_size);
     RequestState & req = requests.emplace_back();
     req.length = length;
+    req.read_ahead = read_ahead;
     req.allow_incidental_read.store(likely_to_be_used || length < min_bytes_for_seek, std::memory_order_relaxed);
     /// Created before the push_back so that the request is cancelled if it throws.
     PrefetchHandle handle(&req);
@@ -323,10 +332,18 @@ void Prefetcher::finalizeRanges()
         RequestState * req = ranges[i].request;
         const auto s = req->state.load(std::memory_order_relaxed);
         if (s == RequestState::State::HasRange)
+        {
             req->range_idx = i;
+            if (read_mode == ReadMode::SeekAndRead && req->read_ahead)
+                read_ahead_ranges.add({ranges[i].start, ranges[i].length()});
+        }
         else
             chassert(s == RequestState::State::Cancelled);
     }
+    /// Gaps shorter than a seek, e.g. the column chunk metadata between the data of two row groups, would end the read ahead
+    /// at every row group. Read them, as the tasks would if they coalesced these ranges.
+    if (min_bytes_for_seek > 0)
+        read_ahead_ranges = read_ahead_ranges.mergeGapsUpTo(min_bytes_for_seek - 1);
 
     /// The ranges inside the tail get one done task that owns it, so a read that reaches them stops there.
     if (!tail.empty())
@@ -620,9 +637,17 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
                 subrange_end = std::max(subrange_end, start + length);
             }
 
+            /// The range is in `read_ahead_ranges` as a whole. If pages were pruned from it, reading ahead from a subrange would fetch
+            /// them, so the subranges read ahead only if they cover the range up to gaps shorter than a seek.
+            bool read_ahead = parent_req->read_ahead && !gapAtLeast(range.start, subrange_start, min_bytes_for_seek)
+                && !gapAtLeast(subrange_end, range.end, min_bytes_for_seek);
+            for (size_t i = 1; read_ahead && i < subranges.size(); ++i)
+                read_ahead = !gapAtLeast(subranges[i - 1].first + subranges[i - 1].second, subranges[i].first, min_bytes_for_seek);
+
             /// If the request is already short, don't split it, and try to coalesce with other ranges.
             if (range.length() < min_bytes_for_page_read)
             {
+                parent_req->read_ahead = read_ahead;
                 pickRangesAndCreateTaskIfNotExists(parent_req, request, /*splitting=*/ true, subrange_start, subrange_end, std::move(lock));
             }
             else
@@ -646,6 +671,7 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
                     req->range_set_idx = new_range_set_idx;
                     req->range_idx = i;
                     req->length = length;
+                    req->read_ahead = read_ahead;
 
                     RangeState & r = new_ranges.emplace_back();
                     r.start = start;
@@ -825,6 +851,7 @@ Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * init
     Task & task = tasks.emplace_back();
     task.offset = picked.start_offset;
     task.length = picked.end_offset - task.offset;
+    task.read_ahead = initial_req->read_ahead;
     /// All covered ranges can be empty, e.g. column chunks with zero length in a malformed file. Then
     /// the ratio would be NaN or infinity, which is UB to convert to size_t in `startPrefetch`. The
     /// memory usage of such requests is their length, i.e. zero.
@@ -997,7 +1024,7 @@ Prefetcher::Task::State Prefetcher::runTask(Task * task)
         else
         {
             task->buf.resize_exact(task->length);
-            readImpl(task->buf.data(), task->length, task->offset);
+            readImpl(task->buf.data(), task->length, task->offset, task->read_ahead);
         }
     }
     catch (...)

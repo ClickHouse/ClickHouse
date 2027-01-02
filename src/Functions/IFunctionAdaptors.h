@@ -136,6 +136,8 @@ public:
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
+    const ComparisonParams * getComparisonParams() const override { return function->getComparisonParams(); }
+
     bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override;
     bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override;
 

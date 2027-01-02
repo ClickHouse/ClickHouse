@@ -17,11 +17,6 @@
 /// the schemas, partition specs, sort orders, snapshots and name mapping. The input is the file.
 /// The manifest list of the current snapshot is not read: the steps after it are those for an empty list, which is valid.
 
-namespace DB::ErrorCodes
-{
-extern const int LOGICAL_ERROR;
-}
-
 using namespace DB;
 
 /// No engine is registered, so the secrets of their arguments are shown.
@@ -73,9 +68,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     }
     catch (...)
     {
-        /// Malformed metadata is rejected with an exception. A logical error is a bug of the reader.
-        if (getCurrentExceptionCode() == ErrorCodes::LOGICAL_ERROR)
-            throw;
+        /// Ok: malformed metadata is rejected with an exception. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
 
     return 0;
