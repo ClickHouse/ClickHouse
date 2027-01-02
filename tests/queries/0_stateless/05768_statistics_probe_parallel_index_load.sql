@@ -48,10 +48,11 @@ SETTINGS optimize_move_to_prewhere = 0, log_comment = 'parallel_probe_large';
 SYSTEM FLUSH LOGS query_log, text_log;
 
 -- The last column is the number of probes that analyzed the parts in parallel.
--- A concurrent query can clear the whole primary index cache (`CREATE TABLE ... UUID`, dropping a table in
--- an `Ordinary` database), and then the next probe finds the indexes not in memory and runs in parallel again.
--- A parallel probe loads the indexes of all parts into the cache, so with the cache the column is whether
--- the probe ran in parallel at least once, and at most once per load of the indexes of all parts.
+-- A concurrent query can clear the whole primary index cache (`CREATE TABLE ... UUID`, renaming or dropping a
+-- table in an `Ordinary` database), and then the next probe finds the indexes not in memory and runs in parallel again.
+-- Such a probe does not load the indexes when the read already has its result for the parts; the index analysis of
+-- the read loads them again. So with the cache the column is whether the probe ran in parallel once, or more than
+-- once and the indexes were loaded more than once.
 WITH (
     SELECT groupArray(query_id) FROM system.text_log
     WHERE event_date >= yesterday() AND event_time >= now() - 600
@@ -59,8 +60,9 @@ WITH (
 ) AS parallel_probes
 SELECT log_comment, ProfileEvents['LoadedStatistics'] > 0, ProfileEvents['SelectedParts'],
     if(log_comment = 'parallel_probe_small_cache',
-        toUInt64(countEqual(parallel_probes, query_id) BETWEEN 1
-            AND intDiv(ProfileEvents['LoadedPrimaryIndexFiles'], ProfileEvents['SelectedParts'])),
+        toUInt64(countEqual(parallel_probes, query_id) = 1
+            OR (countEqual(parallel_probes, query_id) > 1
+                AND ProfileEvents['LoadedPrimaryIndexFiles'] > ProfileEvents['SelectedParts'])),
         countEqual(parallel_probes, query_id))
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600

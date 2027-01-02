@@ -20,6 +20,8 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
 
+#include <aws/core/client/CoreErrors.h>
+
 
 namespace DB
 {
@@ -42,6 +44,49 @@ bool S3Exception::isRetryableError() const
 bool S3Exception::isAccessTokenExpiredError() const
 {
     return code == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID || code == Aws::S3::S3Errors::ACCESS_DENIED || code == Aws::S3::S3Errors::INVALID_SIGNATURE || code == Aws::S3::S3Errors::UNKNOWN;
+}
+
+bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_status)
+{
+    /// For a response without a code the SDK takes the error type from the HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
+    if (code == Aws::S3::S3Errors::UNKNOWN)
+        code = static_cast<Aws::S3::S3Errors>(Aws::Client::CoreErrorsMapper::GetErrorForHttpResponseCode(http_status).GetErrorType());
+
+    switch (code)
+    {
+        case Aws::S3::S3Errors::SLOW_DOWN:
+        case Aws::S3::S3Errors::THROTTLING:
+        case Aws::S3::S3Errors::SERVICE_UNAVAILABLE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool isCredentialsRejectedError(const Aws::S3::S3Error & error)
+{
+    switch (error.GetErrorType())
+    {
+        case Aws::S3::S3Errors::ACCESS_DENIED:
+        case Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID:
+        case Aws::S3::S3Errors::INVALID_SIGNATURE:
+        case Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH:
+            return true;
+        default:
+            break;
+    }
+
+    const auto status = error.GetResponseCode();
+    if (status == Aws::Http::HttpResponseCode::UNAUTHORIZED)
+        return true;
+
+    const auto & name = error.GetExceptionName();
+    /// The error response to `HEAD` has no body, so there is only the status, which is 400 for an expired token.
+    if (name.empty())
+        return status == Aws::Http::HttpResponseCode::BAD_REQUEST;
+
+    /// `InvalidClientTokenId` is the error of STS for an unknown access key.
+    return name == "ExpiredToken" || name == "InvalidToken" || name == "TokenRefreshRequired" || name == "InvalidClientTokenId";
 }
 
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)

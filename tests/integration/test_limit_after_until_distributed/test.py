@@ -63,6 +63,9 @@ def test_no_count_range_is_applied_on_initiator(boundary, log_comment):
         "optimize_distributed_group_by_sharding_key": 1,
         # Keep the range out of any limit pushdown so the shard returns the full mergeable state.
         "distributed_push_down_limit": 0,
+        # `UNTIL` is already met by the first row of node1's own shard. Make node1 read both shards to the end,
+        # otherwise it can finish before node2 runs its part.
+        "exact_rows_before_limit": 1,
         "log_comment": log_comment,
     }
 

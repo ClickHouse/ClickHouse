@@ -51,14 +51,15 @@ USER_NAME="test_multipart_fields_limit_user_${CLICKHOUSE_DATABASE}"
 
 URL="${CLICKHOUSE_URL}&user=${USER_NAME}&query=SELECT+1"
 
-# 'http_max_fields' bounds the fields of the request as a whole: the URL query parameters and the
-# multipart form fields share one counter. The URL of a stateless test carries a variable number of
-# parameters, so the limit is derived from the request URL. The parameters that are consumed before
-# the authenticated user's settings are known are exempt and do not count towards it.
+# 'http_max_fields' bounds the multipart form fields of the body. The URL query parameters are counted
+# separately, but they are re-validated against the same limit, so the limit must not be lower than the
+# number of URL parameters. The URL of a stateless test carries a variable number of parameters, so the
+# limit is derived from the request URL. The parameters that are consumed before the authenticated
+# user's settings are known are exempt.
 EXEMPT_NAMES='^(user|password|quota_key|stacktrace|close_session|session_id|session_timeout|session_check)$'
 URL_FIELDS=$(printf '%s' "${URL#*\?}" | tr '&' '\n' | sed 's/=.*//' | grep -cvE "${EXEMPT_NAMES}")
-BODY_FIELDS=3
-FIELDS_LIMIT=$(( URL_FIELDS + BODY_FIELDS ))
+BODY_FIELDS=$(( URL_FIELDS > 3 ? URL_FIELDS : 3 ))
+FIELDS_LIMIT=${BODY_FIELDS}
 
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${USER_NAME}"
 $CLICKHOUSE_CLIENT -q "CREATE USER ${USER_NAME} IDENTIFIED WITH no_password SETTINGS http_max_fields = ${FIELDS_LIMIT}"
@@ -69,7 +70,7 @@ for i in $(seq 1 ${BODY_FIELDS}); do
     FIELDS+=(-F "param_p${i}=v")
 done
 
-# The body fields that bring the total of the request to exactly 'http_max_fields' are accepted.
+# Exactly 'http_max_fields' body fields are accepted.
 ${CLICKHOUSE_CURL} -sS "${FIELDS[@]}" "${URL}"
 
 # One field more is rejected.

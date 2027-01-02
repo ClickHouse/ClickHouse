@@ -109,18 +109,7 @@ public:
     /// that a user whose profile lowers these limits does not have the server act on parameters
     /// that exceed them. Names and values are checked after percent-decoding, i.e. as the server
     /// holds them. A zero `http_max_fields` disables the check of the number of fields.
-    /// Returns the number of fields that were checked.
-    [[nodiscard]] size_t checkFieldLimits(const Settings & settings) const;
-
-    /// Sets the number of fields that have already been counted against `http_max_fields` outside of
-    /// this form (the non-exempt parameters of the URL query string, see `checkFieldLimits`), so that
-    /// the body parsers continue counting from it instead of restarting from zero. `http_max_fields`
-    /// bounds the number of fields of the whole request, so it must not be possible to send the limit
-    /// in the query string and the limit again in the body. `load`, which reads the whole form itself,
-    /// resets it. The count may exceed the limit that is in effect when the body is parsed (the
-    /// query string is validated against the session's settings, and the request itself may then
-    /// select a profile or a setting that lowers the limit); the body parsers then reject any field.
-    void carryOverFieldCount(size_t count) { fields_carried_over = count; }
+    void checkFieldLimits(const Settings & settings) const;
 
     static const std::string ENCODING_URL; /// "application/x-www-form-urlencoded"
     static const std::string ENCODING_MULTIPART; /// "multipart/form-data"
@@ -138,8 +127,6 @@ private:
     /// reapplied from the authenticated user's settings before the request body is parsed.
     size_t max_request_header_size = 0;
     size_t max_fields_number = 0;
-    /// See carryOverFieldCount.
-    size_t fields_carried_over = 0;
     size_t max_field_name_size = 0;
     size_t max_field_value_size = 0;
     size_t max_multipart_form_data_size = 0;

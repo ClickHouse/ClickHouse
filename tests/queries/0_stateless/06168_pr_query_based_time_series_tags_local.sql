@@ -18,15 +18,15 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, parallel_replicas_plan_ba
 -- Without the local plan every read goes to a remote replica.
 SET parallel_replicas_local_plan = 0;
 
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value);
 
 SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%')
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000));
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000));
 
 -- Parallel replicas with a custom key.
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
 
 -- With a `cluster` table function the replicas execute the whole query, so a custom key still splits it between them.
