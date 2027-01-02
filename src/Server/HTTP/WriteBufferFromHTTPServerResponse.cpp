@@ -1,4 +1,5 @@
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/exceptionCodeToHTTPStatus.h>
 #include <IO/HTTPCommon.h>
 #include <IO/Progress.h>
@@ -356,8 +357,9 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
             }
             else
             {
-                // Otherwise server is unable to broke HTTP protocol
-                chassert(isChunked());
+                // An HTTP/1.1 response is always chunked here: a plain stream can't show that it is incomplete.
+                // HTTP/1.0 has no chunks, so its client can find the error only in the body.
+                chassert(isChunked() || request.getVersion() != HTTPServerRequest::HTTP_1_1);
             }
 
             auto & out = use_compression_buffer ? *compression_buffer : *this;

@@ -1,0 +1,5 @@
+HTTP/1.0 200 OK
+Connection: Close
+__exception__
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+__exception__
