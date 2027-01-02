@@ -535,11 +535,18 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
     if (snapshot_object->has(f_summary))
     {
         auto summary_object = snapshot_object->get(f_summary).extract<Poco::JSON::Object::Ptr>();
+        /// A negative total is malformed, treat it as absent so the count falls back to the manifests.
         if (summary_object->has(f_total_records))
-            total_rows = summary_object->getValue<Int64>(f_total_records);
+        {
+            if (Int64 value = summary_object->getValue<Int64>(f_total_records); value >= 0)
+                total_rows = value;
+        }
 
         if (summary_object->has(f_total_files_size))
-            total_bytes = summary_object->getValue<Int64>(f_total_files_size);
+        {
+            if (Int64 value = summary_object->getValue<Int64>(f_total_files_size); value >= 0)
+                total_bytes = value;
+        }
 
         if (summary_object->has(f_total_position_deletes))
         {
