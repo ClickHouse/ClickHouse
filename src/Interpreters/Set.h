@@ -35,6 +35,7 @@ using Sizes = std::vector<size_t>;
 struct ColumnWithTypeAndName;
 using ColumnsWithTypeAndName = VectorWithMemoryTracking<ColumnWithTypeAndName>;
 
+class AdaptiveSet;
 class Chunk;
 class DiskSet;
 class DiskSetBuilder;
@@ -110,6 +111,11 @@ public:
 
     bool transformNullIn() const { return transform_null_in; }
 
+    /// Whether the set skips every row of a subquery with `header`. With `transform_null_in = 0`, a row with
+    /// `NULL` in a key column gives no key (see `transform_null_in`), so a key column that holds only `NULL`,
+    /// such as the constant of `SELECT a, CAST(NULL AS Nullable(UInt8))`, leaves the set empty.
+    [[nodiscard]] bool skipsEveryRow(const Block & header) const;
+
     /** Set can be created either from AST or from a stream of data (subquery result).
       */
 
@@ -132,6 +138,38 @@ public:
 
     /// Call after all blocks were inserted. To get the information that set is already created.
     void finishInsert();
+
+    /// The functions of an adaptive build (see `IAdaptiveSetBuilder`), which gives the set all its keys at
+    /// once instead of inserting columns.
+
+    /// Returns the table of the set, whose method `setHeader` chose for the keys. The set has it from
+    /// `setHeader` until an adaptive build or a spill replaces it, and throws `LOGICAL_ERROR` after that.
+    [[nodiscard]] const SetVariants & getTable() const;
+
+    /// Returns the size of a value of each key column of fixed size, which `setHeader` found (see
+    /// `SetVariants::chooseMethod`).
+    [[nodiscard]] const Sizes & getKeySizes() const { return key_sizes; }
+
+    /// Puts the key columns of `columns`, which have the types of the header that `setHeader` got (up to
+    /// `LowCardinality`), into `holder` as the set keeps them: without `LowCardinality` and wrappers, and
+    /// with `transform_null_in = 0` as the nested columns of `Nullable` ones. Returns the null map of the
+    /// rows with a `NULL` key in that case, which `holder` owns. This reads only what `setHeader` fixed, so
+    /// threads may call it at the same time.
+    std::optional<NullMapView> prepareKeyColumns(const Columns & columns, SetKeyColumns & holder) const;
+
+    /// Checks `rows` keys of `bytes` bytes against the size limits of the set: throws in the `throw` overflow
+    /// mode, and otherwise returns whether they are within the limits.
+    bool checkSizeLimits(size_t rows, size_t bytes) const;
+
+    /// Publishes the keys of an adaptive build. The caller guarantees that the set is empty and its size
+    /// limits throw. For explicit elements, the caller supplies `distinct_keys` when the build
+    /// collected each key once.
+    void finishWithAdaptiveSet(std::unique_ptr<AdaptiveSet> adaptive_set_, ColumnPtr distinct_keys);
+
+    /// Makes the set created after an adaptive build that found no key: the set keeps its empty table. As in
+    /// the ordinary build, the size limits apply to that table only when the subquery gave rows
+    /// (`received_rows`), whose keys were all `NULL`.
+    void finishWithoutAdaptiveSet(bool received_rows);
 
     /// finishInsert and isCreated are thread-safe
     bool isCreated() const { return is_created.load(); }
@@ -205,21 +243,26 @@ private:
     size_t keys_size = 0;
     Sizes key_sizes;
 
-    /// This holds the keys in memory. Spilling releases the table and its arena. Spilling while the set is
-    /// used changes how the set stores its keys but not which keys it has, so `execute` stays `const`, and
-    /// the members that `spillAfterBuild` replaces are `mutable`.
+    /// This holds the keys in memory, unless an adaptive build gave them (see `adaptive_set`). Spilling
+    /// releases the table and its arena. Spilling while the set is used changes how the set stores its keys
+    /// but not which keys it has, so `execute` stays `const`, and the members that `spillAfterBuild` replaces
+    /// are `mutable`.
     mutable std::unique_ptr<SetVariants> data;
 
     /// They are kept after the build, so the set can spill while it is used.
     SetSpillSettings spill_settings;
 
-    /// A set that spilled keeps its keys in the builder while it is filled, then in the finished disk set.
+    /// A set whose table spilled keeps its keys in the builder while it is filled, then in the finished disk
+    /// set.
     std::unique_ptr<DiskSetBuilder> disk_set_builder;
     mutable std::unique_ptr<DiskSet> disk_set;
 
     /// Computes the disk keys of key columns. It is selected when the set spills.
     using ComputeDiskSetKeys = ColumnPtr (*)(const ColumnRawPtrs &, const Sizes &, size_t, std::optional<NullMapView>);
     mutable ComputeDiskSetKeys compute_disk_set_keys = nullptr;
+
+    /// The keys of an adaptive build. An empty build keeps the original table.
+    std::unique_ptr<AdaptiveSet> adaptive_set;
 
     /// Set by the first lookup that finds that the set has to spill while it is used, and never reset. Only
     /// that lookup spills the set.
@@ -263,7 +306,9 @@ private:
     /// Protects the keys of the set. `insertFromBlock` takes it exclusively and `execute` shares it; they
     /// run at the same time only for `StorageSet`, whose inserts can run while queries use the set.
     /// Scheduler spills also take it exclusively while building, including explicit-element updates.
-    /// `spillAfterBuild` takes it exclusively to replace the table with the disk set.
+    /// `spillAfterBuild` takes it exclusively to replace the keys in memory with the disk set, and
+    /// `finishWithAdaptiveSet` to store the keys of an adaptive build. `prepareKeyColumns` reads only what
+    /// `setHeader` fixed and takes no lock.
     mutable SharedMutex rwlock;
 
     /// A cache for cast functions (if any) to avoid rebuilding cast functions
@@ -272,6 +317,13 @@ private:
 
     bool insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder, size_t max_keys, size_t & rows_taken);
     ProcessorMemoryStats getMemoryStatsUnlocked() const;
+
+    /// Checks the number of keys before collecting their values, then checks the bytes of the
+    /// collected values. A set at either limit keeps its elements.
+    void updateSetElements(size_t rows, auto && add_elements);
+
+    /// Stops keeping explicit elements and frees them.
+    void dropSetElements();
 
     /// Casts the probe `column` to the type of the key `key` as the set stores it, see `insertFromColumns`,
     /// and adds the rows that cannot be members of the set to `non_member_rows`: the NULLs that match
@@ -380,8 +432,9 @@ private:
 
     void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
 
-    /// Stops keeping the explicit elements.
-    void dropSetElements();
+    /// Looks up `key_columns`, the probe cast to the key types, in `adaptive_set`, as `executeDiskSet` does
+    /// in `disk_set`.
+    void executeAdaptiveSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
 };
 
 using SetPtr = std::shared_ptr<Set>;

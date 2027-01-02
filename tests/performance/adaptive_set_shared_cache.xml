@@ -1,0 +1,12 @@
+<test>
+    <create_query do_not_check_in_pr="148031">SET enable_adaptive_set = 1</create_query>
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT toUInt64(number % 1500000) FROM numbers_mt(60000000))</query>
+    <query>SELECT count() FROM numbers(1) WHERE toUInt32(number) IN (SELECT toUInt32(number % 300000) FROM numbers_mt(60000000))</query>
+    <query>
+        SELECT count() FROM numbers(1) WHERE toUInt32(number) IN
+        (
+            SELECT toUInt32(if(number % 4 = 0, 150001 + intDiv(number, 4), number % 150001) * 1000003)
+            FROM numbers_mt(60000000)
+        )
+    </query>
+</test>

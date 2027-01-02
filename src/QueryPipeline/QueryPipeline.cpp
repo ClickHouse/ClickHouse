@@ -36,6 +36,7 @@
 #include <Processors/Transforms/ArrayJoinTransform.h>
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Processors/Transforms/CountingTransform.h>
+#include <Processors/Transforms/AdaptiveCreatingSetsTransform.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/DistinctSortedStreamTransform.h>
 #include <Processors/Transforms/DistinctTransform.h>
@@ -415,7 +416,8 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
         }
 
         /// The pipelines that build a set, a join's build side or a materialized CTE do not feed the result.
-        if (typeid_cast<CreatingSetsTransform *>(processor) || typeid_cast<FillingRightJoinSideTransform *>(processor)
+        if (typeid_cast<CreatingSetsTransform *>(processor) || typeid_cast<AdaptiveCreatingSetsTransform *>(processor)
+            || typeid_cast<FillingRightJoinSideTransform *>(processor)
             || typeid_cast<BlockNestedLoopBuildTransform *>(processor) || typeid_cast<MaterializingCTETransform *>(processor))
             continue;
 
