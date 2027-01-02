@@ -7,6 +7,8 @@
 #include <Core/Field.h>
 #include <DataTypes/IDataType.h>
 
+#include <Functions/FunctionsMiscellaneous.h>
+
 #include <Interpreters/ExpressionActions.h>
 
 #include <IO/WriteBuffer.h>
@@ -18,6 +20,17 @@ namespace DB
 
 namespace
 {
+
+/// A higher-order function is as deterministic as its lambdas.
+bool givesSameValueWhenExecutedAgain(const ActionsDAG::Node & node)
+{
+    const auto is_deterministic = [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); };
+    return allNodeFunctions(node, is_deterministic)
+        && std::ranges::all_of(
+            node.children,
+            [&](const auto * child)
+            { return !WhichDataType(child->result_type).isFunction() || allNodeFunctions(*child, is_deterministic); });
+}
 
 /// Compares two constant values exactly like `Field::operator==`, except the aggregate-state
 /// leaves, which are compared by both the aggregate function name and the serialized state
@@ -226,8 +239,10 @@ void ActionsChainStep::initialize()
 
         for (const auto & node : actions->dag.getNodes())
         {
+            /// The next step has to see the value that this step used if a second execution can give another one.
             /// A lambda column cannot be a column of a step header, so the next step builds its own lambda.
-            if (lazy_executed_nodes.contains(&node) || WhichDataType(node.result_type).isFunction())
+            if ((lazy_executed_nodes.contains(&node) && givesSameValueWhenExecutedAgain(node))
+                || WhichDataType(node.result_type).isFunction())
                 continue;
 
             if (!available_output_columns_names.insert(node.result_name).second)

@@ -1,0 +1,11 @@
+WHERE -> SELECT	0
+Lambda	0
+HAVING -> SELECT	0
+WHERE -> GROUP BY	0
+force_enable	0
+Guarded division over a random value	0
+Guarded division over a lazily executed random value	0
+Guarded stateful function	10	0
+Guarded function with side effects	10	0
+Guarded lambda with side effects	10	45
+Mutation	0
