@@ -130,7 +130,7 @@ quantilesExactExclusive(level1, level2, ...)(expr)
     {
         "Computing multiple exact exclusive quantiles",
         R"(
-CREATE TABLE num AS numbers(1000);
+CREATE TABLE num ENGINE = Memory AS SELECT number FROM numbers(1000);
 SELECT quantilesExactExclusive(0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 0.999)(number) FROM num;
         )",
         R"(

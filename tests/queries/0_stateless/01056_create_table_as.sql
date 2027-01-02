@@ -12,8 +12,7 @@ CREATE TABLE t2 Engine=Memory AS t1;
 DROP TABLE t2;
 CREATE TABLE t2 AS t1 Engine=Memory;
 DROP TABLE t2;
-CREATE TABLE t3 AS numbers(10);
-DROP TABLE t3;
+CREATE TABLE t3 AS numbers(10); -- { serverError SUPPORT_IS_DISABLED }
 
 -- view
 CREATE VIEW v AS SELECT * FROM t1;

@@ -1,0 +1,10 @@
+t_numbers	CREATE TABLE d.t_numbers (`number` UInt64) AS numbers(3)
+t_values	CREATE TABLE d.t_values (`x` UInt8) AS `values`('x UInt8', 1, 2)
+t_view	CREATE TABLE d.t_view (`x` UInt64) AS view(SELECT number AS x FROM numbers(2))
+3
+2
+2
+3
+t_numbers
+t_values
+t_view

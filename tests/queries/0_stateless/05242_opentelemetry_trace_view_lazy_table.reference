@@ -1,4 +1,4 @@
-=== the table is created before the trace has any spans ===
+=== the table is attached with a full definition before the trace has any spans ===
 No spans found for trace_id
 === the spans are read when the table is read ===
 root	4000

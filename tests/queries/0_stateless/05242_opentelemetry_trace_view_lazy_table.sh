@@ -4,7 +4,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A table created `AS traceView(...)` must not read the span log when it is created or attached:
+# A table defined `AS traceView(...)` must not read the span log when it is attached, with a full
+# definition (a new `CREATE TABLE ... AS traceView(...)` is not supported) or with the stored one:
 # the table function is re-executed whenever the table is loaded (a server start, a `Replicated`
 # database recovering a replica), on threads that cannot run a query and at a time when the spans
 # may be gone. The span log is read when the table is read, so the table always shows the log as
@@ -14,8 +15,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ${CLICKHOUSE_CLIENT} -q "system flush logs opentelemetry_span_log"
 trace_id=$(${CLICKHOUSE_CLIENT} -q "select toString(generateUUIDv4())")
 
-echo "=== the table is created before the trace has any spans ==="
-${CLICKHOUSE_CLIENT} -q "create table trace_view_lazy as traceView('$trace_id')"
+echo "=== the table is attached with a full definition before the trace has any spans ==="
+# With the columns of the function the table is the storage of the function itself, not a lazy proxy over it.
+# A full `ATTACH` needs a `UUID` in an `Atomic` database.
+uuid=$(${CLICKHOUSE_CLIENT} -q "select generateUUIDv4()")
+# `send_logs_level=fatal` suppresses the "full table definition is not recommended" warning of a full `ATTACH`.
+${CLICKHOUSE_CLIENT} --send_logs_level fatal -q "attach table trace_view_lazy uuid '$uuid' (span String, kind String, host String, status String, status_message String, start_offset_us UInt64, duration_us UInt64, duration String, self_pct Float64, timeline String, attribute Map(String, String)) as traceView('$trace_id')"
 ${CLICKHOUSE_CLIENT} -q "select count() from trace_view_lazy" 2>&1 | grep -m1 -o "No spans found for trace_id"
 
 echo "=== the spans are read when the table is read ==="

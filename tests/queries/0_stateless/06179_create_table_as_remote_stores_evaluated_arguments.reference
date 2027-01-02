@@ -1,0 +1,17 @@
+--- the value for the user is the one that is checked
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- tables of the user
+--- the definitions keep the values
+collection	AS remote(nc_db, database = 'db')
+collection_key	AS remote(nc_db, 'database' = 'db')
+collection_on_cluster	AS remote(nc_db, database = 'db')
+collection_other	AS remote(nc_db, database = 'db', `table` = 't', addresses_expr = '127.0.0.1')
+positional_on_cluster	AS remote('127.0.0.1', 'db', 't')
+--- and name the same target when the tables are loaded again
+mine
+mine
+mine
+mine
+mine

@@ -34,7 +34,7 @@ SELECT name FROM system.tables WHERE database = concat(currentDatabase(), '_1') 
 -- The refusal is about the queue directory, not about Distributed tables in general: a table
 -- function target has no data path.
 SELECT 'no data path is not refused';
-CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.no_path AS remote('127.0.0.1', system.one);
+CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.no_path (dummy UInt8) AS remote('127.0.0.1', system.one);
 RENAME TABLE {CLICKHOUSE_DATABASE:Identifier}.no_path TO {CLICKHOUSE_DATABASE:Identifier}.no_path2;
 SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name;
 
