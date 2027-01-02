@@ -26,5 +26,6 @@ SELECT match(materialize(repeat(repeat('1', 1000000), 4)), '(?:ab)?[0-9]+x');
 SELECT extract(materialize(repeat(repeat('1', 1000000), 4)), '(\\d)(\\d+)x') = '';
 
 SELECT '-- a bounded quantifier scans each byte once, not `max` bytes from every start position';
-SELECT match(materialize(repeat(repeat('1', 1000000), 4)), '[0-9]{1,1000}a');
-SELECT match(materialize(repeat(repeat('1', 1000000), 4)), '\\d[0-9]{900,1000}a');
+-- `ast_fuzzer_runs = 0`: in a block of several such strings, RE2 can need minutes for one under a sanitizer, and a search cannot be interrupted.
+SELECT match(materialize(repeat(repeat('1', 1000000), 4)), '[0-9]{1,1000}a') SETTINGS ast_fuzzer_runs = 0;
+SELECT match(materialize(repeat(repeat('1', 1000000), 4)), '\\d[0-9]{900,1000}a') SETTINGS ast_fuzzer_runs = 0;
