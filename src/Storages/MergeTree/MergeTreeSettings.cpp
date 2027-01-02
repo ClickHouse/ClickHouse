@@ -1413,6 +1413,9 @@ Possible values:
 - `v2` - patch parts carry the main table's sort-key columns and are sorted by
 `(sorting_key_columns..., _block_number, _block_offset)`. Memory usage during apply is bounded by the largest equal-sort-key run.
 
+An update writes a `v1` patch despite the value `v2` if a part does not store a sort-key column yet, and the default of
+that column reads a column whose type in the part differs from its type in the table.
+
 Old-format patches on disk remain readable regardless of this setting.
 )", 0, \
         {"26.8", "v1", "v2", "New setting to control the on-disk serialization version of patch parts produced by lightweight updates. Older compatibility modes keep writing v1 patches, which all replicas in a mixed-version cluster can read."}) \

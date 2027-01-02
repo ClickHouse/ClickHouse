@@ -2692,7 +2692,7 @@ private:
                 bool skip_typed = types.acceptedMoreThanOne()
                     && value_element_type == JSONElementType::OBJECT
                     && typed_path_nodes.contains(current_path)
-                    && !canParseObjectValue(typed_paths_types.at(current_path));
+                    && !DataTypeObject::canParseObjectValue(typed_paths_types.at(current_path));
 
                 size_t child_key_start = is_root ? 0 : parent_size + 1;
                 bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed, skipped);
@@ -3139,15 +3139,6 @@ private:
         }
     }
 
-    /// Check if the type of a typed path can naturally parse a JSON object value.
-    /// Types like JSON, Map, Tuple represent structured data and should receive
-    /// the object value when there is a literal+object duplicate key.
-    /// Scalar types (Int, String, etc.) should receive the literal value instead.
-    [[nodiscard]] bool canParseObjectValue(const DataTypePtr & type) const
-    {
-        auto id = removeNullable(removeLowCardinality(type))->getTypeId();
-        return id == TypeIndex::Object || id == TypeIndex::Map || id == TypeIndex::Tuple;
-    }
 };
 
 }

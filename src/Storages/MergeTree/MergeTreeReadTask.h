@@ -107,6 +107,8 @@ struct MergeTreeReadTaskColumns
     NamesAndTypesLists pre_columns;
     /// Column names to read from patch parts.
     NamesAndTypesLists patch_columns;
+    /// The requested subcolumns extracted from another column, the same for all the steps of the part and its patches.
+    SubcolumnSourcesPtr subcolumn_sources;
     /// Per patch part: subcolumns it does not store, computed from their columns read from it.
     NamesAndTypesLists patch_subcolumns_to_extract;
 
