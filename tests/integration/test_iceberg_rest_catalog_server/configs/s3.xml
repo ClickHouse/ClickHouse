@@ -5,4 +5,21 @@
             <to>http://minio1:9001/{bucket}</to>
         </s3>
     </url_scheme_mappers>
+    <!-- Ways to authenticate that a warehouse with the credential type `static_key` must not use. -->
+    <s3>
+        <static_key_role_arn>
+            <endpoint>http://minio1:9001/warehouse/static_key_role_arn/</endpoint>
+            <role_arn>arn:aws:iam::123456789012:role/from_server_config</role_arn>
+        </static_key_role_arn>
+        <static_key_no_sign_request>
+            <endpoint>http://minio1:9001/warehouse/static_key_no_sign_request/</endpoint>
+            <no_sign_request>1</no_sign_request>
+        </static_key_no_sign_request>
+        <static_key_session_token>
+            <endpoint>http://minio1:9001/warehouse/static_key_session_token/</endpoint>
+            <access_key_id>from_server_config</access_key_id>
+            <secret_access_key>from_server_config</secret_access_key>
+            <session_token>from_server_config</session_token>
+        </static_key_session_token>
+    </s3>
 </clickhouse>

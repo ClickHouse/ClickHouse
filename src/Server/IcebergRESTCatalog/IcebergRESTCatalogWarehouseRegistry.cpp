@@ -134,8 +134,13 @@ void IcebergRESTCatalogWarehouseRegistry::checkStorageAccess(const String & name
                 "The server cannot access the location of warehouse {}. See the server log for the reason",
                 name);
         }
-        /// A wrong role or location is a client mistake. `BAD_ARGUMENTS` becomes a 400 response with the S3 message.
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The role cannot access the location of warehouse {}: {}", name, e.message());
+        /// A wrong role, key or location is a client mistake. `BAD_ARGUMENTS` becomes a 400 response with the S3 message.
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The {} cannot access the location of warehouse {}: {}",
+            definition.credential.usesStaticKey() ? "access key" : "role",
+            name,
+            e.message());
     }
 }
 

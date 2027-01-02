@@ -97,7 +97,7 @@ A warehouse has these fields:
 |---|---|
 | `name` | Letters, digits, `_` and `-`. From 1 to 64 bytes. |
 | `base_location` | An `s3://` location. All tables of the warehouse are inside it. |
-| `credential` | How the server accesses the storage. The type is `aws_role` or `server`. |
+| `credential` | How the server accesses the storage. The type is `aws_role`, `server` or `static_key`. |
 
 The `credential` field is described in [Credential vending](#credential-vending).
 
@@ -138,7 +138,7 @@ SETTINGS
 DROP ICEBERG WAREHOUSE [IF EXISTS] my_warehouse
 ```
 
-SQL supports only the credential type `aws_role`. Use the management API for the type `server`.
+SQL supports only the credential type `aws_role`. Use the management API for the types `server` and `static_key`.
 
 You can drop a warehouse only when it has no namespaces.
 
@@ -323,7 +323,7 @@ curl -u default: -X PUT http://localhost:8182/management/v1/warehouses/my_wareho
 curl -u default: -X DELETE http://localhost:8182/management/v1/warehouses/my_warehouse
 ```
 
-A response with a warehouse shows `external_id` and `role_session_name` as `[HIDDEN]`.
+A response with a warehouse shows `external_id`, `role_session_name` and the fields of a static key as `[HIDDEN]`.
 
 ## Credential vending
 
@@ -334,7 +334,7 @@ Only S3 is supported for now.
 
 ### How it works
 
-1. Each warehouse has one credential. It tells the server which IAM role to use for the storage.
+1. Each warehouse has one credential. For vending, it tells the server which IAM role to use for the storage.
 2. A client asks for vended credentials, as the Iceberg REST specification defines.
 3. The server calls STS for temporary keys of the role and adds a session policy.
 4. The session policy limits the keys to the location of one table.
@@ -342,12 +342,13 @@ Only S3 is supported for now.
 
 A user with `readonly` gets keys that can only read.
 
-There are two credential types. They differ in the role that the server uses:
+There are three credential types. They differ in the role that the server uses:
 
 | Type | Role | Use it when |
 |---|---|---|
 | `aws_role` | A role of the warehouse. The server assumes it with its own AWS keys. | Each warehouse has its own role, for example a role in another AWS account. |
 | `server` | The role of the server itself, from its web identity. | The server role already has access to the bucket. |
+| `static_key` | No role. The server uses an access key. There is no credential vending. | The storage is S3-compatible and has no STS. |
 
 ### Credential type `aws_role`
 
@@ -439,6 +440,32 @@ The server accesses the storage with its own web identity, for example an IAM ro
    ```
 
 If the server role cannot access the location, the reason is in the server log, not in the response.
+
+### Credential type `static_key`
+
+With the type `static_key`, the server accesses the storage with an access key of the warehouse. It makes no STS call.
+
+```bash
+curl -u default: -X POST http://localhost:8182/management/v1/warehouses -d '{
+    "name": "my_warehouse",
+    "base_location": "s3://my-bucket/my_warehouse",
+    "credential": {
+        "type": "static_key",
+        "access_key_id": "...",
+        "secret_access_key": "..."
+    }
+}'
+```
+
+`session_token` is optional. Temporary keys have it. Replace them before they expire, see [Management endpoints](#management-endpoints).
+
+- The catalog does not support credential vending for this type.
+  The key gives access to the whole warehouse, not to one table, so the catalog never gives it to a client.
+  A load table response has no keys, even if the client asks for them. The client must have its own storage credentials.
+  For a `DataLakeCatalog` database, set `vended_credentials = 0`, `aws_access_key_id` and `aws_secret_access_key`.
+- Keeper stores the key in plain text, in the definition of the warehouse.
+  Limit the access to Keeper and to the table `system.zookeeper`, and use a key that has access only to this warehouse.
+- To send `s3://` locations to an S3-compatible store, set `url_scheme_mappers` in the server config.
 
 ### Ask for credentials
 
