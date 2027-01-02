@@ -39,6 +39,7 @@ namespace Setting
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
     extern const SettingsString url_base;
     extern const SettingsUInt64 glob_expansion_max_elements;
+    extern const SettingsBool use_hive_partitioning;
 }
 
 namespace ErrorCodes
@@ -537,9 +538,13 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
                 "a query rejects the 'body' argument. Specify the 'structure' argument explicitly instead.");
 
         ColumnsDescription columns;
-        String sample_path = filename;
+        const bool use_hive_partitioning = context->getSettingsRef()[Setting::use_hive_partitioning];
+        const bool from_index_pages = configuration.http_method.empty() && urlPathHasListableGlobs(filename);
+        /// The path Hive partition columns are read from, only when they are used. With a wildcard it is the path of the listed object
+        /// the schema is resolved from: `filename` can be `<URL>::<path in archive>`, whose path in archive is a literal member name.
+        String sample_path = use_hive_partitioning && !from_index_pages ? getHivePartitioningPathFromURI(filename) : filename;
 
-        if (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
+        if (from_index_pages)
         {
             rejectBodyForListableWildcard(configuration.body);
             checkURLWildcardFromIndexPagesAllowed(context);
@@ -562,6 +567,9 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
                 columns = StorageObjectStorage::resolveSchemaFromData(
                     object_storage, object_storage_configuration, std::nullopt, sample_path, context);
             }
+            /// The schema is resolved from a listed object, whose path keeps its URI escaping.
+            if (use_hive_partitioning)
+                sample_path = object_storage_configuration->getHivePartitioningPath(sample_path);
         }
         else if (format == "auto")
         {

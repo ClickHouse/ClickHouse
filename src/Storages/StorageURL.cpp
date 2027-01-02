@@ -94,8 +94,10 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Poco/Exception.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Timestamp.h>
+#include <Poco/URI.h>
 
 namespace ProfileEvents
 {
@@ -587,6 +589,19 @@ String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCalle
     return uri;
 }
 
+String getHivePartitioningPathFromURI(const String & uri)
+{
+    try
+    {
+        return Poco::URI(uri).getPath();
+    }
+    catch (const Poco::SyntaxException &)
+    {
+        /// Not a valid URI escaping: Hive partition columns are read from it as it is, and the URL is accepted or rejected as without them.
+        return uri;
+    }
+}
+
 static ConnectionTimeouts getHTTPTimeouts(ContextPtr context)
 {
     return ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings());
@@ -675,7 +690,7 @@ IStorageURLBase::IStorageURLBase(
 
     auto & storage_columns = storage_metadata.columns;
 
-    const auto sample_path = getSampleURI(uri, context_, glob_caller);
+    const auto sample_path = getHivePartitioningPathFromURI(getSampleURI(uri, context_, glob_caller));
     std::tie(hive_partition_columns_to_read_from_file_path, file_columns) = HivePartitioningUtils::setupHivePartitioningForFileURLLikeStorage(
         storage_columns,
         sample_path,
@@ -1174,6 +1189,7 @@ StorageURLSource::StorageURLSource(
                 return false;
 
             curr_uri = uri_and_buf.first;
+            curr_hive_partitioning_path = getHivePartitioningPathFromURI(curr_uri.toString());
             current_file_last_modified = uri_and_buf.second->tryGetLastModificationTime();
             current_file_response_date = uri_and_buf.second->tryGetResponseDateOfFileInfo();
             const ReadWriteBufferFromHTTP & http_buf = *uri_and_buf.second;
@@ -1296,7 +1312,7 @@ StorageURLSource::StorageURLSource(
             if (columns_description.hasDefaults())
             {
                 auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
-                    hive_partition_columns_read_by_defaults, curr_uri.getPath(), format_settings, getContext());
+                    hive_partition_columns_read_by_defaults, curr_hive_partitioning_path, format_settings, getContext());
                 builder.addSimpleTransform([&](const SharedHeader & cur_header)
                 {
                     return std::make_shared<AddingDefaultsTransform>(
@@ -1492,11 +1508,10 @@ Chunk StorageURLSource::generate()
             /// because they are part of the schema
             if (!hive_partition_columns_to_read_from_file_path.empty())
             {
-                const auto path = curr_uri.getPath();
                 HivePartitioningUtils::addPartitionColumnsToChunk(
                     chunk,
                     hive_partition_columns_to_read_from_file_path,
-                    path,
+                    curr_hive_partitioning_path,
                     format_settings,
                     getContext());
             }
@@ -1521,6 +1536,7 @@ Chunk StorageURLSource::generate()
                         ? std::optional<Poco::Timestamp>(Poco::Timestamp::fromEpochTime(*current_file_last_modified))
                         : std::nullopt,
                     .http_response_headers = need_headers_virtual_column ? &http_response_headers : nullptr,
+                    .hive_partitioning_path = &curr_hive_partitioning_path,
                 },
                 getContext(),
                 format_settings);
