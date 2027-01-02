@@ -54,6 +54,7 @@ public:
 
     MutableColumnPtr cloneEmpty() const override;
     MutableColumnPtr cloneResized(size_t size) const override;
+    ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
 
     size_t size() const override;
 

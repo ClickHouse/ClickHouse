@@ -1,9 +1,12 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstring>
 
 #include <Columns/IColumn.h>
 #include <Columns/IColumnImpl.h>
+#include <Common/CacheLine.h>
 #include <Common/PODArray.h>
 #include <Common/memcpySmall.h>
 #include <base/memcmpSmall.h>
@@ -39,6 +42,15 @@ private:
 
     /// Bytes of strings, placed contiguously. Note that strings are not zero-terminated and could contain zero bytes in the middle.
     Chars chars;
+
+    /// With the holders of borrowed memory in `offsets` and `chars` the column no longer fits in a cache line, and without
+    /// the padding it takes 80 bytes: columns that different threads fill (the results of parallel aggregation) would share
+    /// cache lines. In the AMD64 comparison `GROUP BY` of a `String` key took 21% longer.
+    /// The padding makes the size a multiple of the cache line, and the allocator places objects of such size classes
+    /// at the boundaries of cache lines. This is cheaper than `alignas`, which makes every allocation go through aligned `new`.
+    static constexpr size_t unpadded_size = sizeof(COWHelper<IColumnHelper<ColumnString>, ColumnString>) + sizeof(Offsets) + sizeof(Chars);
+    static constexpr size_t padding_size = (unpadded_size + CH_CACHE_LINE_SIZE - 1) / CH_CACHE_LINE_SIZE * CH_CACHE_LINE_SIZE - unpadded_size;
+    [[maybe_unused, no_unique_address]] std::array<std::byte, padding_size> padding_to_cache_line{};
 
     size_t ALWAYS_INLINE offsetAt(ssize_t i) const { return offsets[i - 1]; }
 
@@ -308,12 +320,29 @@ public:
 
     ColumnPtr replicate(OffsetsView replicate_offsets) const override;
 
+    /// The result refers to the bytes of the strings of this column instead of copying them,
+    /// and to the offsets as well if the range starts at the first row. The offsets of another range
+    /// start from another byte, so they are copied.
+    ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
+
     ColumnPtr compress(bool force_compression) const override;
 
     void reserve(size_t n) override;
     size_t capacity() const override;
     void prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor) override;
     void shrinkToFit() override;
+
+    /// A column that refers to the memory of another column (see `slice`) copies it.
+    void copyBorrowedMemory() override
+    {
+        chars.makeOwned();
+        offsets.makeOwned();
+    }
+
+    bool refersToBorrowedMemory() const override
+    {
+        return chars.isBorrowed() || offsets.isBorrowed();
+    }
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
 
@@ -324,10 +353,22 @@ public:
         return typeidEquals(typeid(rhs), typeid(ColumnString));
     }
 
-    Chars & getChars() { return chars; }
+    /// A column that refers to the memory of another column (see `slice`) is not modified in place:
+    /// `IColumn::mutate` copies that memory, and the non-constant methods only assert that it was done.
+    Chars & getChars()
+    {
+        chars.assertOwned();
+        return chars;
+    }
+
     CharsView getChars() const { return chars; }
 
-    Offsets & getOffsets() { return offsets; }
+    Offsets & getOffsets()
+    {
+        offsets.assertOwned();
+        return offsets;
+    }
+
     OffsetsView getOffsets() const { return offsets; }
 
     // Throws an exception if offsets/chars are messed up
@@ -339,6 +380,8 @@ public:
     /// Constructs a ColumnUInt64 representing the `.size` subcolumn, derived from the string offsets.
     ColumnPtr createSizeSubcolumn() const;
 };
+
+static_assert(sizeof(ColumnString) % CH_CACHE_LINE_SIZE == 0);
 
 
 }

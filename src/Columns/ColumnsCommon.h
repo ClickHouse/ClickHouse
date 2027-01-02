@@ -19,6 +19,7 @@ namespace DB
 [[noreturn]] void throwUnsupportedIndexesColumnType(const std::string & name);
 /// Out of line and taking values by value: an inlined `throw` gives the per-row `insertRangeFrom` a stack canary.
 [[noreturn]] void throwInsertRangeFromOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size);
+[[noreturn]] void throwSliceOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size);
 
 /// A bit for every non-zero byte of 64 bytes, defined below.
 inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64);

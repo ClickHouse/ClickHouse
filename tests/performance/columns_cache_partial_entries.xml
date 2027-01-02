@@ -1,0 +1,36 @@
+<test>
+    <!-- Reads served from the columns cache where a block of the read is a part of an entry of the cache:
+         an entry holds a stripe of eight granules of this table, and the reads below ask for blocks of one
+         or two granules, or for a range of granules that begins and ends inside stripes. The rows of such
+         a block are not copied from the entry: the columns of the block refer to the memory of the cached
+         columns. When `PREWHERE` filters the block, only the rows that pass are copied. -->
+
+    <settings>
+        <use_columns_cache>1</use_columns_cache>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>
+        CREATE TABLE columns_cache_partial_entries (k UInt64, a UInt64, b UInt64, c Nullable(UInt64), s String, arr Array(UInt32))
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0
+    </create_query>
+
+    <fill_query>
+        INSERT INTO columns_cache_partial_entries
+        SELECT number, rand64(1), rand64(2), if(number % 10 = 0, NULL, rand64(3)), repeat('x', 40 + number % 40), range(number % 6)
+        FROM numbers(2000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE columns_cache_partial_entries FINAL</fill_query>
+    <!-- Populate the cache. -->
+    <fill_query>SELECT * FROM columns_cache_partial_entries FORMAT Null</fill_query>
+
+    <query>SELECT sum(a), sum(b), sum(c), sum(length(s)), sum(length(arr)) FROM columns_cache_partial_entries SETTINGS max_block_size = 8192</query>
+    <query>SELECT sum(a), sum(b), sum(c), sum(length(s)), sum(length(arr)) FROM columns_cache_partial_entries SETTINGS max_block_size = 16384</query>
+    <query>SELECT sum(a), sum(b), sum(c), sum(length(s)), sum(length(arr)) FROM columns_cache_partial_entries WHERE k BETWEEN 100000 AND 1900000 SETTINGS max_block_size = 32768</query>
+    <query>SELECT sum(a), sum(b), sum(c), sum(length(s)), sum(length(arr)) FROM columns_cache_partial_entries PREWHERE a % 4 = 0 SETTINGS max_block_size = 8192</query>
+    <query>SELECT * FROM columns_cache_partial_entries FORMAT Null SETTINGS max_block_size = 8192</query>
+
+    <drop_query>DROP TABLE IF EXISTS columns_cache_partial_entries</drop_query>
+</test>

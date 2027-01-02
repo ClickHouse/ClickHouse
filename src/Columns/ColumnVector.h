@@ -197,6 +197,24 @@ public:
         data.shrink_to_fit();
     }
 
+    /// A column that refers to the memory of another column (see `slice`) copies it.
+    void copyBorrowedMemory() override
+    {
+        data.makeOwned();
+    }
+
+    [[nodiscard]] bool refersToBorrowedMemory() const override
+    {
+        return data.isBorrowed();
+    }
+
+    /// The owner of the memory that the column refers to (see `slice`), or nullptr if the column owns its memory.
+    /// Lets a caller keep that memory alive across `copyBorrowedMemory`, without asserting ownership as the mutable `getData` does.
+    [[nodiscard]] BorrowedMemoryHolderPtr getBorrowedMemoryHolder() const
+    {
+        return data.getBorrowedMemoryHolder();
+    }
+
     [[nodiscard]] const char * getFamilyName() const override { return TypeName<T>.data(); }
     [[nodiscard]] TypeIndex getDataType() const override { return TypeToTypeIndex<T>; }
 
@@ -266,6 +284,11 @@ public:
         const IColumn & src_false,
         bool src_false_is_const,
         IColumn::FilterView condition) override;
+
+    /// The result refers to the values of this column instead of copying them.
+    /// What precedes its first value in memory is what precedes the range in this column, not the zero of an array
+    /// of its own: a column of offsets (see `ColumnArray`) is sliced from its first row only.
+    [[nodiscard]] ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
 
     void insertRangesFrom(std::span<const IColumn::SourceRange> ranges) override
     {
@@ -362,9 +385,13 @@ public:
     void serializeAsComparable(size_t n, String & out) const override;
     void batchSerializeAsComparable(size_t num_rows, VectorWithMemoryTracking<String> & out, const IColumn::Permutation * permutation, const UInt8 * null_map) const override;
 
-    /** More efficient methods of manipulation - to manipulate with data directly. */
+    /** More efficient methods of manipulation - to manipulate with data directly.
+      * A column that refers to the memory of another column (see `slice`) is not modified in place:
+      * `IColumn::mutate` copies that memory, and the non-constant methods only assert that it was done.
+      */
     Container & getData()
     {
+        data.assertOwned();
         return data;
     }
 
@@ -380,6 +407,7 @@ public:
 
     T & getElement(size_t n)
     {
+        data.assertOwned();
         return data[n];
     }
 

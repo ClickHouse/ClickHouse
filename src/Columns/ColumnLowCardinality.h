@@ -90,6 +90,13 @@ public:
             return getPtr();
         return ColumnLowCardinality::create(dictionary.getColumnUniquePtr(), getIndexes().cut(start, length), isSharedDictionary());
     }
+    /// The dictionary is shared as it is, like in `cut`, and the indexes refer to the indexes of this column.
+    ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override
+    {
+        if (start == 0 && length == size() && &owner == this)
+            return getPtr();
+        return ColumnLowCardinality::create(dictionary.getColumnUniquePtr(), getIndexes().sliceImpl(start, length, owner), isSharedDictionary());
+    }
 
     void insert(const Field & x) override;
     bool tryInsert(const Field & x) override;
@@ -214,6 +221,9 @@ public:
     void reserve(size_t n) override { idx.reserve(n); }
     size_t capacity() const override { return idx.capacity(); }
     void shrinkToFit() override { idx.shrinkToFit(); }
+
+    /// The indexes can refer to the memory of another column (see `slice`). The dictionary is shared as a column.
+    void ensureOwnership() override { idx.ensureOwnership(); }
 
     /// Don't count the dictionary size as it can be shared between different blocks.
     size_t byteSize() const override { return idx.getIndexes()->byteSize() + (isSharedDictionary() ? 0 : getDictionary().byteSize()); }

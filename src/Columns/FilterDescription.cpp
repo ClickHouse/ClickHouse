@@ -67,7 +67,9 @@ bool canInplaceFilter(const ColumnPtr & column)
     if (!column)
         return true;
 
-    if (column->use_count() > 1)
+    /// A column that refers to the memory of another column (see `IColumn::slice`) is not filtered in place either:
+    /// the rows that pass the filter are written to a new column, and the others are not copied at all.
+    if (column->use_count() > 1 || column->refersToBorrowedMemory())
         return false;
 
     bool can_inplace = true;

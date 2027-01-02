@@ -134,6 +134,13 @@ NO_INLINE void throwInsertRangeFromOutOfBound(std::string_view column_name, size
         start, length, column_name, size);
 }
 
+NO_INLINE void throwSliceOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size)
+{
+    throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+        "Parameters start = {}, length = {} are out of bound in {}::slice method (size = {})",
+        start, length, column_name, size);
+}
+
 
 namespace
 {
@@ -352,6 +359,12 @@ void filterArraysImplInPlace(
     const size_t size = offsets.size();
     if (size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
+
+    /// The elements and the offsets are moved in place, so they must not be in memory that the arrays do not own.
+    /// `filt` can refer to the borrowed memory of the elements: keep that memory alive until the function returns.
+    BorrowedMemoryHolderPtr keep_borrowed_elems = elems.getBorrowedMemoryHolder();
+    elems.makeOwned();
+    offsets.makeOwned();
 
     const UInt8 * filt_pos = filt.data();
     const auto * filt_end = filt_pos + size;
