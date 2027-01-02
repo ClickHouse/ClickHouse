@@ -71,7 +71,8 @@ public:
         size_t rows,
         size_t max_bytes);
 
-    /// The bytes of the rows of the chunks as a merge copies them out, into full columns: of a sparse payload, as full.
+    /// The bytes of the rows of the chunks as a merge copies them out, into full columns: of a sparse payload, as
+    /// full, whether plain, in a `Tuple`, or under `Replicated`, whose nested column is read as full.
     static size_t materializedBytesOf(const Chunks & chunks);
 
 private:
@@ -152,6 +153,9 @@ private:
 
     /// For every cursor and column that has sources, made by the first `sourceOf`.
     VectorWithMemoryTracking<Source> sources;
+    /// Whether every chunk holds the column as a `Replicated` one with a sparse nested one of the same structure:
+    /// the merged column keeps the structure, and its rows are inserted as they are, without a source.
+    VectorWithMemoryTracking<bool> nested_stays_sparse;
 
     Source & sourceOf(size_t cursor, size_t position);
 

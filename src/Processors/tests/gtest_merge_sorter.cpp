@@ -602,9 +602,11 @@ Chunk makeWideChunk(size_t first_key, size_t rows, Held held)
         else
             payload->insertDefault();
     }
-    ColumnPtr column = held == Held::Tuple
-        ? ColumnPtr(ColumnTuple::create(Columns{std::move(payload), std::move(tag)}))
-        : ColumnPtr(std::move(payload));
+    ColumnPtr column = std::move(payload);
+    if (held == Held::Tuple)
+        column = ColumnTuple::create(Columns{std::move(column), std::move(tag)});
+    else if (held == Held::Replicated)
+        column = ColumnReplicated::create(column);
     return Chunk(Columns{std::move(key), std::move(column)}, rows);
 }
 
@@ -813,7 +815,7 @@ TEST(MergeSorter, ByteSizeOfMergedRowsLeavesMaterializedKeysToTheFullThreshold)
 TEST(MergeSorter, ReplicatedSparsePayloadKeepsReusingItsRows)
 {
     /// Two chunks reference one payload row each, their keys interleaved: the merged column must reuse the rows as a
-    /// merge over the chunks converted beforehand does, not grow a value per row.
+    /// merge over the chunks converted beforehand does, not grow a value per row, and keeps the payload sparse.
     constexpr size_t rows_in_chunk = 2000;
     const auto header = std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
@@ -842,24 +844,26 @@ TEST(MergeSorter, ReplicatedSparsePayloadKeepsReusingItsRows)
     MergeSorter lazy_sorter(header, std::move(lazy), bindSortDescription(ascending(), *header), 1000, 2 * rows_in_chunk);
     MergeSorter converted_sorter(header, std::move(converted), bindSortDescription(ascending(), *header), 1000, 0);
 
-    /// The rows with the first byte of their payload, and the values the merged column keeps behind them.
-    const auto read_rows = [](MergeSorter & sorter) -> std::pair<std::vector<std::string>, size_t>
+    /// The rows with the first byte of their payload, and the values the merged column keeps behind them; a sparse
+    /// nested column keeps a default value first, not counted.
+    const auto read_rows = [](MergeSorter & sorter, bool kept_sparse) -> std::pair<std::vector<std::string>, size_t>
     {
         std::vector<std::string> rows;
         size_t values = 0;
         while (auto chunk = sorter.read())
         {
-            for (const auto & column : chunk.getColumns())
-                EXPECT_FALSE(recursiveHasSparse(column));
-            values += assert_cast<const ColumnReplicated &>(*chunk.getColumns()[1]).getNestedColumn()->size();
+            EXPECT_FALSE(recursiveHasSparse(chunk.getColumns()[0]));
+            EXPECT_EQ(recursiveHasSparse(chunk.getColumns()[1]), kept_sparse);
+            const auto & nested = *assert_cast<const ColumnReplicated &>(*chunk.getColumns()[1]).getNestedColumn();
+            values += kept_sparse ? assert_cast<const ColumnSparse &>(nested).getValuesColumn().size() - 1 : nested.size();
             for (size_t row = 0; row < chunk.getNumRows(); ++row)
                 rows.push_back(std::string(payloadAt(*chunk.getColumns()[1], row).substr(0, 1))
                     + std::to_string(chunk.getColumns()[0]->getUInt(row)));
         }
         return std::pair(rows, values);
     };
-    const auto [lazy_rows, lazy_values] = read_rows(lazy_sorter);
-    const auto [converted_rows, converted_values] = read_rows(converted_sorter);
+    const auto [lazy_rows, lazy_values] = read_rows(lazy_sorter, true);
+    const auto [converted_rows, converted_values] = read_rows(converted_sorter, false);
     ASSERT_EQ(converted_rows.size(), 2 * rows_in_chunk);
     EXPECT_EQ(lazy_rows, converted_rows);
     EXPECT_LT(converted_values, converted_rows.size() / 64);
@@ -997,9 +1001,9 @@ TEST(MergeSorter, NullablePayloadOfManyOneRowChunks)
 TEST(MergeSorter, InputBytesCountSparsePayloadsAsFull)
 {
     /// With a limit a sparse payload stays compact until its rows are copied, and a spill writes them as full: the
-    /// input bytes count them so, plain or in a `Tuple`, and a single chunk is returned as full.
+    /// input bytes count them so, plain, in a `Tuple`, or under `Replicated`, whose nested column is read as full.
     const auto wide_string = [] { return DataTypePtr(DB::make_intrusive<DataTypeFixedString>(1024)); };
-    for (const Held held : {Held::Plain, Held::Tuple})
+    for (const Held held : {Held::Plain, Held::Tuple, Held::Replicated})
     {
         const DataTypePtr payload_type = held == Held::Tuple
             ? DataTypePtr(DB::make_intrusive<DataTypeTuple>(DataTypes{wide_string(), DB::make_intrusive<DataTypeUInt8>()}))
@@ -1024,5 +1028,29 @@ TEST(MergeSorter, InputBytesCountSparsePayloadsAsFull)
         EXPECT_EQ(chunk.getNumRows(), 1000);
         EXPECT_FALSE(recursiveHasSparse(chunk.getColumns()[1]));
         EXPECT_FALSE(sorter.read());
+
+        /// Two chunks are merged: a `Replicated` payload keeps its sparse nested column, the others come out full.
+        Chunks two_chunks;
+        two_chunks.push_back(makeWideChunk(0, 1000, held));
+        two_chunks.push_back(makeWideChunk(1000, 1000, held));
+        MergeSorter merged(header, std::move(two_chunks), bindSortDescription(ascending(), *header), 4096, 2000);
+        const auto merged_chunk = merged.read();
+        ASSERT_TRUE(merged_chunk);
+        EXPECT_EQ(merged_chunk.getNumRows(), 2000);
+        EXPECT_EQ(recursiveHasSparse(merged_chunk.getColumns()[1]), held == Held::Replicated);
+        EXPECT_FALSE(merged.read());
+
+        if (held == Held::Replicated)
+        {
+            /// The same under a `Tuple`.
+            Chunks wrapped;
+            wrapped.push_back(makeWideChunk(0, 1000, held));
+            auto columns = wrapped[0].getColumns();
+            auto tag = ColumnUInt8::create();
+            tag->insertManyDefaults(1000);
+            columns[1] = ColumnTuple::create(Columns{columns[1], std::move(tag)});
+            wrapped[0].setColumns(std::move(columns), 1000);
+            EXPECT_GE(MergeSorter::materializedBytesOf(wrapped) - key_bytes, payload_bytes);
+        }
     }
 }

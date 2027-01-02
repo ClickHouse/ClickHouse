@@ -72,6 +72,44 @@ void insertDenseRows(IColumn & merged, const IColumn & column, size_t start, siz
 /// The bytes of the rows of a chunk as a merge copies them out, into full columns; counted below, with the other bytes.
 size_t materializedChunkBytes(const Chunk & chunk);
 
+/// Whether the two columns hold sparse ones in the same places.
+bool sameSparseShape(const IColumn & a, const IColumn & b)
+{
+    if (const auto * replicated = checkAndGetColumn<ColumnReplicated>(&a))
+    {
+        const auto * other = checkAndGetColumn<ColumnReplicated>(&b);
+        return other && sameSparseShape(*replicated->getNestedColumn(), *other->getNestedColumn());
+    }
+    if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&a))
+    {
+        const auto * other = checkAndGetColumn<ColumnTuple>(&b);
+        if (!other || tuple->getColumns().size() != other->getColumns().size())
+            return false;
+        for (size_t i = 0; i != tuple->getColumns().size(); ++i)
+            if (!sameSparseShape(*tuple->getColumns()[i], *other->getColumns()[i]))
+                return false;
+        return true;
+    }
+    return a.isSparse() == b.isSparse();
+}
+
+/// The columns that every chunk holds as a `Replicated` one with a sparse nested one of the structure of the first
+/// chunk: a merge keeps the structure, so their rows are inserted as they are and a spill keeps them compact.
+void columnsKeptSparse(const Chunks & chunks, VectorWithMemoryTracking<bool> & kept)
+{
+    if (chunks.empty())
+        return;
+    const auto & first = chunks.front().getColumns();
+    kept.assign(first.size(), true);
+    for (const auto & chunk : chunks)
+    {
+        const auto & columns = chunk.getColumns();
+        for (size_t i = 0; i != kept.size(); ++i)
+            kept[i] = kept[i] && columns[i]->isReplicated() && recursiveHasSparse(columns[i]->getPtr())
+                && sameSparseShape(*first[i], *columns[i]);
+    }
+}
+
 /// Whether the column is `Replicated` or holds a `Replicated` one in a `Tuple`.
 bool holdsReplicated(const IColumn & column)
 {
@@ -239,6 +277,7 @@ MergeSorter::MergeSorter(
     }
 
     chunks.swap(nonempty_chunks);
+    columnsKeptSparse(chunks, nested_stays_sparse);
 
     for (const auto & chunk : chunks)
     {
@@ -297,11 +336,12 @@ void MergeSorter::initFixedSizeColumns()
     source_column_index.assign(num_columns, NO_SOURCES);
     for (size_t position : other_columns)
     {
-        /// A column has sources only when a chunk holds a sparse column in it.
-        const bool has_sparse = std::any_of(cursors.begin(), cursors.end(), [&](const auto & cursor)
-        {
-            return recursiveHasSparse(cursor.all_columns[position]->getPtr());
-        });
+        /// A column has sources only when a chunk holds a sparse column in it and the merged one is full.
+        const bool has_sparse = !nested_stays_sparse[position]
+            && std::any_of(cursors.begin(), cursors.end(), [&](const auto & cursor)
+            {
+                return recursiveHasSparse(cursor.all_columns[position]->getPtr());
+            });
         if (has_sparse)
             source_column_index[position] = source_columns++;
     }
@@ -540,11 +580,17 @@ namespace
 
     size_t materializedColumnBytes(const IColumn & column, size_t rows);
 
-    /// A `Replicated` column is counted as compact as it is; one holding a sparse column, as the full column.
+    /// A `Replicated` column is counted as compact as it is unless it holds a sparse column: the nested one is read
+    /// as full, so its rows are counted as the full column, with the indexes.
     size_t materializedFieldBytes(const IColumn & column, size_t rows)
     {
-        if (column.isReplicated() || !recursiveHasSparse(column.getPtr()))
+        if (!recursiveHasSparse(column.getPtr()))
             return column.allocatedBytes();
+        if (const auto * replicated = checkAndGetColumn<ColumnReplicated>(&column))
+        {
+            const IColumn & nested = *replicated->getNestedColumn();
+            return materializedColumnBytes(nested, nested.size()) + replicated->getIndexesColumn()->allocatedBytes();
+        }
         return materializedColumnBytes(column, rows);
     }
 
@@ -954,8 +1000,8 @@ MutableColumns MergeSorter::createMergedColumns() const
     MutableColumns merged_columns = chunks[0].cloneEmptyColumns();
     for (size_t i = 0; i != num_columns; ++i)
     {
-        /// Full, as the rows are materialized as they are inserted.
-        if (recursiveHasSparse(merged_columns[i]->getPtr()))
+        /// Full, as the rows are materialized as they are inserted; of a `Replicated` column kept sparse, as cloned.
+        if (!nested_stays_sparse[i] && recursiveHasSparse(merged_columns[i]->getPtr()))
             merged_columns[i] = IColumn::mutate(recursiveRemoveSparse(merged_columns[i]->getPtr()));
         if (is_replicated[i] && !merged_columns[i]->isReplicated())
             merged_columns[i] = ColumnReplicated::create(std::move(merged_columns[i]));
