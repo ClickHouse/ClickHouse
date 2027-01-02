@@ -1,0 +1,12 @@
+columns substreams version: 1
+4 columns:
+1 substreams for column `key`:
+	key
+2 substreams for column `n`:
+	n.null
+	n
+2 substreams for column `a`:
+	a.size0
+	a
+1 substreams for column `u`:
+	u
