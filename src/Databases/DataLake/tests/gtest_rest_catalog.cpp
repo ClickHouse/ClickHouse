@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -465,6 +466,19 @@ public:
                 response,
                 R"({"metadata-location":"s3://bucket/snapshots_table/metadata/v1.metadata.json",)"
                 R"("metadata":{"table-uuid":"22222222-3333-4444-5555-666666666666","location":"s3://bucket/snapshots_table"}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/s3_credentials_table" || path == "/v1/namespaces/namespace/tables/gcs_credentials_table")
+        {
+            const bool is_gcs = path.ends_with("/gcs_credentials_table");
+            const std::string config = is_gcs
+                ? R"({"gcs.oauth2.token":"token","gcs.oauth2.token-expires-at":"1800000000123"})"
+                : R"({"s3.access-key-id":"id","s3.secret-access-key":"secret","s3.session-token":"token","s3.session-token-expires-at-ms":"1800000000123"})";
+            writeJSON(
+                response,
+                R"({"metadata-location":"s3://bucket/table/metadata/v1.metadata.json",)"
+                R"("metadata":{"table-uuid":"33333333-4444-5555-6666-777777777777","location":"s3://bucket/table"},"config":)" + config + "}");
             return;
         }
 
@@ -954,11 +968,32 @@ TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
     EXPECT_EQ(counters.load_table_refs.load(), 1u);
 
     /// The vended-credentials refresh loads the table too. The response has no `config`, so it yields no credentials.
-    auto refresh_credentials = catalog->getCredentialsConfigurationCallback(DB::StorageID("db", "namespace.snapshots_table"), metadata);
-    ASSERT_TRUE(refresh_credentials.has_value());
-    EXPECT_EQ((*refresh_credentials)(), nullptr);
+    EXPECT_FALSE(catalog->fetchVendedCredentials("namespace", "snapshots_table"));
     EXPECT_EQ(counters.load_table_refs.load(), 2u);
     EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
+}
+
+/// Both the load of a table and the refresh of its credentials tell when they expire.
+TEST(RestCatalog, VendedCredentialsHaveExpiration)
+{
+    RestCatalogTestServer server(CatalogShape::TopLevelTable);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+    const std::chrono::system_clock::time_point expected{std::chrono::milliseconds(1800000000123)};
+
+    for (const auto * table : {"s3_credentials_table", "gcs_credentials_table"})
+    {
+        SCOPED_TRACE(table);
+        auto metadata = TableMetadata().withLocation().withStorageCredentials();
+        ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", table, metadata));
+        ASSERT_TRUE(metadata.hasStorageCredentials());
+        EXPECT_EQ(metadata.getStorageCredentials()->expires_at, expected);
+
+        const auto refreshed = catalog->fetchVendedCredentials("namespace", table);
+        ASSERT_TRUE(refreshed);
+        EXPECT_EQ(refreshed->expires_at, expected);
+    }
 }
 
 TEST(RestCatalog, LoadTableFollowsSnapshotLoadingModeOfCatalogConfig)

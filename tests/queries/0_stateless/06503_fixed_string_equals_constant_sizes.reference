@@ -1,0 +1,12 @@
+equal to the size
+34	34	34	34	34	34
+66	66	66	66	66	66
+longer constant: zero bytes, then a non-zero byte
+34	34	34	34
+0	0	0	0
+100	100
+shorter constant
+0	0	0	0
+25	25	0	75	25
+disagreements with a materialized constant
+0	0
