@@ -1,0 +1,22 @@
+created at default settings
+1
+loaded with compatibility 26.11
+1
+loaded with compatibility 26.10
+1
+loaded with compatibility 26.7
+1
+INSERT, DETACH and ATTACH, and an unrelated ALTER with compatibility 26.11
+2
+INSERT and merge with compatibility 26.10
+3
+a new phrase search index is rejected with compatibility 26.11
+SUPPORT_IS_DISABLED
+SUPPORT_IS_DISABLED
+turning the setting off on the table is rejected
+SUPPORT_IS_DISABLED
+SUPPORT_IS_DISABLED
+setting it to 0 with compatibility 26.11, where it is 0 already, is accepted
+OK
+at default settings again
+3

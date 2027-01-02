@@ -3493,10 +3493,6 @@ void textIndexValidator(const IndexDescription & index, bool is_stored_definitio
     if (positions > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be 0 or 1, but got {}", ARGUMENT_POSITIONS, positions);
 
-    if (positions && !settings[MergeTreeSetting::enable_text_index_phrase_search])
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Text index argument '{}' requires the MergeTree setting `enable_text_index_phrase_search` to be enabled.", ARGUMENT_POSITIONS);
-
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {
         if (!positions)
@@ -3617,6 +3613,14 @@ bool hasPositionsWithoutPostingListCodec(const IndexDescription & index, const M
     return PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name)->getType() == IPostingListCodec::Type::None;
 }
 
+/// Whether a text index has positions while the settings disable phrase search.
+bool hasPositionsWithPhraseSearchDisabled(const IndexDescription & index, const MergeTreeSettings & settings)
+{
+    auto options = convertArgumentsToOptionsMap(index.arguments);
+    return extractFieldOption<UInt64>(options, ARGUMENT_POSITIONS).value_or(DEFAULT_POSITIONS)
+        && !settings[MergeTreeSetting::enable_text_index_phrase_search];
+}
+
 TextIndexScoringKind getTextIndexScoringKind(const IndexDescription & index)
 {
     auto options = convertArgumentsToOptionsMap(index.arguments);
@@ -3634,6 +3638,20 @@ void textIndexCheckProperties(
     /// Nothing is inherited from an index of another type.
     if (old_index && old_index->type != TEXT_INDEX_NAME)
         old_index = nullptr;
+
+    /// `enable_text_index_phrase_search` gates adding phrase search, not an index that has it already. This function does
+    /// not run for a stored definition, so such a table loads when the setting is off (e.g. through `compatibility`),
+    /// and an index that was already in this state keeps it through other changes of the table. Turning the setting
+    /// off on a table that has such an index is still rejected, because the index had positions with the setting on.
+    /// As in the checks below, `old_index` is the index of the same name, so dropping and adding it again in one `ALTER`
+    /// keeps the state too: definitions are not compared, because `RENAME COLUMN` rewrites them.
+    if (hasPositionsWithPhraseSearchDisabled(index, settings)
+        && !(old_index && hasPositionsWithPhraseSearchDisabled(*old_index, old_settings)))
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Text index argument '{}' requires the MergeTree setting `enable_text_index_phrase_search` to be enabled.",
+            ARGUMENT_POSITIONS);
+    }
 
     if (hasPositionsWithoutPostingListCodec(index, settings)
         && !(old_index && hasPositionsWithoutPostingListCodec(*old_index, old_settings)))
