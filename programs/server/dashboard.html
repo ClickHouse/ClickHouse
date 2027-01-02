@@ -301,10 +301,19 @@
             height: 100%;
         }
 
-        .query-error {
+        .query-message:empty {
             display: none;
+        }
+
+        .query-message.no-data {
+            color: var(--text-color);
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
+
+        .query-error {
             z-index: 10;
-            position: absolute;
             color: var(--error-color);
             padding: 2rem;
             top: 2rem;
@@ -734,10 +743,9 @@ function insertChart(i) {
     chart_title.className = 'title';
     chart.appendChild(chart_title);
 
-    let query_error = document.createElement('div');
-    query_error.className = 'query-error';
-    query_error.appendChild(document.createTextNode(''));
-    chart.appendChild(query_error);
+    const query_message = document.createElement('div');
+    query_message.className = 'query-message';
+    chart.appendChild(query_message);
 
     let query_editor = document.createElement('div');
     query_editor.className = 'query-editor';
@@ -768,7 +776,6 @@ function insertChart(i) {
 
     function editConfirm() {
         query_editor.style.display = 'none';
-        query_error.style.display = 'none';
         q.title = query_editor_title.value;
         q.query = query_editor_textarea.value;
         title_text.data = '';
@@ -1488,15 +1495,30 @@ async function draw(idx, chart, url_params, query) {
         plots[idx] = null;
     }
 
+    const message = chart.querySelector('.query-message');
+    message.textContent = '';
+
     const signal = query_controller.signal;
     let {reply, error} = await doFetch(query, url_params);
     if (signal.aborted) {
         return false;
     }
+
+    let title_div = chart.querySelector('.title');
+
+    /// Set title before handling errors so it is visible even when the query fails
+    const title = queries[idx] && queries[idx].title ? queries[idx].title.replaceAll(/\{(\w+)\}/g, (_, name) => params[name] ) : '';
+    title_div.firstChild.data = title;
+    title_div.style.display = 'block';
+
+    if (!error && reply.rows == 0) {
+        message.className = 'query-message no-data';
+        message.textContent = 'No data';
+        return false;
+    }
+
     if (!error) {
-        if (reply.rows == 0) {
-            error = "Query returned empty result.";
-        } else if (reply.meta.length < 2) {
+        if (reply.meta.length < 2) {
             error = "Query should return at least two columns: unix timestamp and value.";
         } else {
             for (let i = 0; i < reply.meta.length; i++) {
@@ -1565,21 +1587,10 @@ async function draw(idx, chart, url_params, query) {
         }
     }
 
-    let error_div = chart.querySelector('.query-error');
-    let title_div = chart.querySelector('.title');
-
-    /// Set title before handling errors so it is visible even when the query fails
-    const title = queries[idx] && queries[idx].title ? queries[idx].title.replaceAll(/\{(\w+)\}/g, (_, name) => params[name] ) : '';
-    title_div.firstChild.data = title;
-    title_div.style.display = 'block';
-
     if (error) {
-        error_div.firstChild.data = error;
-        error_div.style.display = 'block';
+        message.className = 'query-message query-error';
+        message.textContent = error;
         return false;
-    } else {
-        error_div.firstChild.data = '';
-        error_div.style.display = 'none';
     }
 
     const color_rotate = Math.abs(stringHash(query));
