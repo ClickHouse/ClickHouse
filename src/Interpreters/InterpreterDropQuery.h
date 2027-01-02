@@ -2,6 +2,7 @@
 
 #include <Common/SetWithMemoryTracking.h>
 #include <Databases/IDatabase.h>
+#include <Interpreters/DDLGuard.h>
 #include <Interpreters/IInterpreter.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/IAST_fwd.h>
@@ -63,7 +64,7 @@ private:
 
     BlockIO executeSingleDropQuery(const ASTPtr & drop_query_ptr);
     BlockIO executeToDatabase(const ASTDropQuery & query);
-    BlockIO executeToDatabaseImpl(const ASTDropQuery & query, DatabasePtr & database, std::vector<UUID> & uuids_to_wait);
+    BlockIO executeToDatabaseImpl(const ASTDropQuery & query, DatabasePtr & database, std::vector<UUID> & uuids_to_wait, DDLGuardPtr & ddl_guard);
 
     BlockIO executeToTable(ASTDropQuery & query);
     /// `tables_left_to_drop`: for a query on a whole database, the tables it has not dropped yet, including this one.
