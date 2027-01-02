@@ -574,6 +574,10 @@ namespace FailPoints
     /// exercised.
     extern const char merge_tree_leader_election_stale_lease_mid_batch_rename[];
     extern const char merge_tree_leader_election_stale_lease_before_commit[];
+    /// The same windows for a transaction that journals its publishing renames without the election fence
+    /// (`setJournalPublishedRenames`): the batch fails after its first part is published, or before the commit.
+    extern const char mt_throw_in_the_middle_of_publishing_parts[];
+    extern const char mt_throw_before_commit_of_published_parts[];
 
     /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of removing
     /// a batch of outdated parts from the filesystem: the first part is removed and the per-part
@@ -16983,6 +16987,16 @@ void MergeTreeData::Transaction::renameParts()
         /// Held from the check of the epoch until the rename below is done, see `takeover_publication_mutex`.
         std::shared_lock<SharedMutex> publication_lock;
 
+        /// Test hook: fail a journaled batch without the election fence after its first part has been published.
+        /// The rollback of the transaction renames the published parts back.
+        if (!publish_fence_epoch && journal_published_renames && !published_parts_pending_commit.empty())
+        {
+            fiu_do_on(FailPoints::mt_throw_in_the_middle_of_publishing_parts,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in the middle of publishing a batch of parts");
+            });
+        }
+
         if (publish_fence_epoch)
         {
             /// Publishing a batch is not atomic: the lease can expire between two renames, and
@@ -17296,7 +17310,19 @@ void MergeTreeData::Transaction::validateCommitPreconditions(bool undo_published
         }
     }
     else
+    {
+        /// Test hook: fail the commit of a journaled batch without the election fence after all its parts have been
+        /// published. The rollback of the transaction renames them back.
+        if (journal_published_renames && !published_parts_pending_commit.empty())
+        {
+            fiu_do_on(FailPoints::mt_throw_before_commit_of_published_parts,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before the commit of published parts");
+            });
+        }
+
         data.assertCanCommitTransaction();
+    }
 
     commit_preconditions_validated = true;
 }

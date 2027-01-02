@@ -487,6 +487,8 @@ namespace DB
     ONCE(mt_alter_throw_in_start_mutation) \
     ONCE(mt_alter_settings_throw_before_metadata_commit) \
     ONCE(mt_throw_after_renaming_empty_parts) \
+    ONCE(mt_throw_in_the_middle_of_publishing_parts) \
+    ONCE(mt_throw_before_commit_of_published_parts) \
     ONCE(mt_throw_in_the_middle_of_storing_removal_of_parts) \
     PAUSEABLE_ONCE(mt_alter_settings_pause_before_metadata_commit) \
     PAUSEABLE_ONCE(mt_alter_readonly_pause_after_metadata_commit) \

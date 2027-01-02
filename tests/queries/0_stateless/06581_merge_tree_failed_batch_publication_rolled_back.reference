@@ -1,0 +1,36 @@
+--- ATTACH PARTITION, mt_throw_in_the_middle_of_publishing_parts
+active	[]
+detached	2
+after reload	[]
+detached after reload	2
+active	[1,2]
+detached	0
+after reload	[1,2]
+detached after reload	0
+--- REPLACE PARTITION, mt_throw_in_the_middle_of_publishing_parts
+active	[1]
+detached	0
+after reload	[1]
+detached after reload	0
+active	[10,20]
+detached	0
+after reload	[10,20]
+detached after reload	0
+--- ATTACH PARTITION, mt_throw_before_commit_of_published_parts
+active	[]
+detached	2
+after reload	[]
+detached after reload	2
+active	[1,2]
+detached	0
+after reload	[1,2]
+detached after reload	0
+--- REPLACE PARTITION, mt_throw_before_commit_of_published_parts
+active	[1]
+detached	0
+after reload	[1]
+detached after reload	0
+active	[10,20]
+detached	0
+after reload	[10,20]
+detached after reload	0
