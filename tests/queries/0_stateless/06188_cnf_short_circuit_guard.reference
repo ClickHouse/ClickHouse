@@ -1,0 +1,62 @@
+the query from the issue
+1
+2
+3
+1
+2
+3
+default short-circuit evaluation
+1
+2
+3
+1
+2
+3
+a later conjunct of the top-level AND
+3
+3
+2
+2
+HAVING
+0
+5
+0
+5
+a nondeterministic function in the first conjunct
+0
+1
+2
+7
+8
+9
+0
+1
+2
+7
+8
+9
+a logical function on Dynamic and Variant
+0
+1
+0
+1
+0
+1
+0
+1
+1
+1
+1
+1
+MergeTree, WHERE
+1
+2
+3
+1
+2
+3
+MergeTree, PREWHERE
+2
+3
+2
+3
