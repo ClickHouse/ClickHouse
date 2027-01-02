@@ -225,7 +225,8 @@ static const ASTLiteral * getSingletonUInt128ArrayJoin(const ASTPtr & rhs)
         || select->limit_with_ties || select->limit_by_all || select->limit_after_all)
         return nullptr;
 
-    const auto * projections = select->select()->as<ASTExpressionList>();
+    const auto select_list = select->select();
+    const auto * projections = select_list->as<ASTExpressionList>();
     if (!projections || projections->children.size() != 1)
         return nullptr;
 
@@ -266,7 +267,8 @@ static std::optional<SingletonRowMaskUpdate> getSingletonRowMaskUpdate(
         return std::nullopt;
 
     const auto * assignment = alter->update_assignments->children[0]->as<ASTAssignment>();
-    const auto * assigned_value = assignment ? assignment->expression()->as<ASTLiteral>() : nullptr;
+    const auto assigned_expression = assignment ? assignment->expression() : nullptr;
+    const auto * assigned_value = assigned_expression ? assigned_expression->as<ASTLiteral>() : nullptr;
     if (!assignment || assignment->column_name != RowExistsColumn::name
         || !assigned_value || assigned_value->value != Field(UInt64(0))
         || !assigned_value->tryGetAlias().empty())
@@ -435,7 +437,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
                 auto * union_query = subquery->children[0]->as<ASTSelectWithUnionQuery>();
                 auto * selects = union_query->list_of_selects->as<ASTExpressionList>();
                 auto * select = selects->children[0]->as<ASTSelectQuery>();
-                auto * projections = select->select()->as<ASTExpressionList>();
+                const auto select_list = select->select();
+                auto * projections = select_list->as<ASTExpressionList>();
                 auto * conversion = projections->children[0]->as<ASTFunction>();
                 auto * array_join = conversion->arguments->children[0]->as<ASTFunction>();
                 Array values;
@@ -2470,11 +2473,11 @@ static NameToNameVector collectFilesForRenames(
     NameSet surviving_index_owned_files;
     {
         const auto & index_factory = MergeTreeIndexFactory::instance();
-        const auto & data_settings = *source_part->storage.getSettings();
+        const auto data_settings = source_part->storage.getSettings();
 
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
         {
-            auto surviving_index = index_factory.get(metadata_snapshot, index, data_settings);
+            auto surviving_index = index_factory.get(metadata_snapshot, index, *data_settings);
             const String index_file_name = surviving_index->getFileName();
 
             for (const auto & substream : surviving_index->getSubstreams())
@@ -5733,10 +5736,6 @@ bool MutateTask::prepare()
         bool copy_checksumns = ctx->data->supportsReplication() && (*settings_ptr)[MergeTreeSetting::allow_remote_fs_zero_copy_replication] && ctx->source_part->isStoredOnRemoteDiskWithZeroCopySupport();
         if (copy_checksumns)
             files_to_copy_instead_of_hardlinks.insert(IMergeTreeDataPart::FILE_FOR_REFERENCES_CHECK);
-
-        /// The UNIQUE KEY commit rewrites it in place.
-        if (ctx->metadata_snapshot->hasUniqueKey())
-            files_to_copy_instead_of_hardlinks.insert("checksums.txt");
 
         LOG_TRACE(ctx->log, "Part {} doesn't change up to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
 

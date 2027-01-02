@@ -362,6 +362,10 @@ When enabled (default), Array columns with dotted names that share a common pref
 are treated as part of a Nested structure: they share a single offsets file on disk (e.g. n.size0),
 and their array sizes are validated to be equal during INSERT. As n.size0 names the shared array sizes,
 no Array column can be named n.size0 then.
+
+Since version 27.1, a projection is rejected if two of its array or map expressions would share such a file,
+e.g. splitByChar('.', host) and splitByChar('.', ver): both have the same text before the first dot.
+
 When disabled, each Array column gets its own independent offset file, dotted names carry no special
 semantics, and a scalar column may coexist with dotted Array columns sharing the same prefix
 (e.g. n UInt32 alongside n.a Array(String)). This setting is immutable after table creation.

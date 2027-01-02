@@ -324,13 +324,15 @@ private:
     template <typename Visit>
     void visitWithList(ASTSelectQuery & select, Visit && visit_child) const
     {
+        const auto with = select.with();
+
         /// With `analyzer_compatibility_allow_cte_redefinition` a name can be declared several times.
         UnorderedMapWithMemoryTracking<String, size_t> declarations_left;
-        for (const auto & child : select.with()->children)
+        for (const auto & child : with->children)
             if (const auto * with_element = typeid_cast<const ASTWithElement *>(child.get()))
                 ++declarations_left[with_element->name];
 
-        for (auto & child : select.with()->children)
+        for (auto & child : with->children)
         {
             auto * with_element = typeid_cast<ASTWithElement *>(child.get());
             if (!with_element)

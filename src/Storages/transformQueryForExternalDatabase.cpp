@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -111,7 +112,7 @@ public:
 
                 if (data.keep_constants_with_time_zone)
                 {
-                    const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(removeLowCardinalityAndNullable(result.type).get());
+                    const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(&removeNullable(removeLowCardinality(*result.type)));
                     if (with_time_zone && with_time_zone->hasExplicitTimeZone())
                         return;
                 }

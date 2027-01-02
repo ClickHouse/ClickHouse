@@ -176,7 +176,7 @@ TEST(MemoryPressureMonitor, EscalatesThroughParentChain)
 
 /// `EscalatesThroughParentChain` wires the monitors by hand, so it proves the escalation rule but not
 /// that anything wires them that way in production. This goes through the real nested-`ThreadGroup`
-/// constructor and reads the level back through `CurrentThread::getMemoryPressureMonitor`, the accessor
+/// constructor and reads the level back through `CurrentThread::getMemoryPressureLevel`, the accessor
 /// the executor uses. Dropping the `setParent` call in `ThreadGroup`'s constructor fails this test.
 TEST(MemoryPressureMonitor, NestedThreadGroupInheritsParentPressure)
 {
@@ -197,7 +197,7 @@ TEST(MemoryPressureMonitor, NestedThreadGroupInheritsParentPressure)
     ThreadGroupPtr nested_group = ThreadGroup::createForExplainAnalyze(query_group);
     {
         ThreadGroupSwitcher switcher(nested_group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
-        EXPECT_EQ(CurrentThread::getMemoryPressureMonitor().currentLevel(), MemoryPressureLevel::High);
+        EXPECT_EQ(CurrentThread::getMemoryPressureLevel(), MemoryPressureLevel::High);
     }
 
     query_group->memory_tracker.adjustWithUntrackedMemory(-920);

@@ -931,7 +931,8 @@ std::pair<DayNum, DayNum> IMergeTreeDataPart::getMinMaxDate() const
 {
     if (storage.minmax_idx_date_column_pos != -1 && getMinMaxIndex()->initialized && !info.isPatch())
     {
-        const auto & hyperrectangle = getMinMaxIndex()->hyperrectangle[storage.minmax_idx_date_column_pos];
+        const auto minmax_index = getMinMaxIndex();
+        const auto & hyperrectangle = minmax_index->hyperrectangle[storage.minmax_idx_date_column_pos];
         /// The range of a column without a file in the part is unknown, see `MergeTreePartMinMaxIndex::load`.
         if (hyperrectangle.left.isNull() || hyperrectangle.right.isNull())
             return {};
@@ -946,7 +947,8 @@ std::pair<time_t, time_t> IMergeTreeDataPart::getMinMaxTime() const
 {
     if (storage.minmax_idx_time_column_pos != -1 && getMinMaxIndex()->initialized && !info.isPatch())
     {
-        const auto & hyperrectangle = getMinMaxIndex()->hyperrectangle[storage.minmax_idx_time_column_pos];
+        const auto minmax_index = getMinMaxIndex();
+        const auto & hyperrectangle = minmax_index->hyperrectangle[storage.minmax_idx_time_column_pos];
         /// See `getMinMaxDate`.
         if (hyperrectangle.left.isNull() || hyperrectangle.right.isNull())
             return {};

@@ -206,7 +206,8 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
     const auto * last_select = selects.empty() ? nullptr : selects.back()->as<ASTSelectQuery>();
     if (last_select && last_select->settings())
     {
-        const auto & set_query = last_select->settings()->as<ASTSetQuery &>();
+        const auto settings_ast = last_select->settings();
+        const auto & set_query = settings_ast->as<ASTSetQuery &>();
         limits_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
     }
     const auto & inner_settings = limits_context->getSettingsRef();

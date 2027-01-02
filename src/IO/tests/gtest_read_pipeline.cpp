@@ -280,8 +280,7 @@ try
     settings.local_fs_settings.mmap_threshold = 1;
     settings.local_fs_settings.direct_io_threshold = 0;
 
-    MMappedFileCache mmap_cache(1024);
-    settings.local_fs_settings.mmap_cache = &mmap_cache;
+    settings.local_fs_settings.mmap_cache = std::make_shared<MMappedFileCache>(1024);
 
     auto build = [&](std::optional<size_t> read_hint)
     {

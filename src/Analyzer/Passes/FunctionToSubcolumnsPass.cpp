@@ -563,7 +563,7 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
     if (ctx.column.type->isNullable() && !canContainNull(*result_type))
         return;
 
-    const auto & data_type_concrete = assert_cast<const DataType &>(*removeNullable(ctx.column.type));
+    const auto & data_type_concrete = assert_cast<const DataType &>(removeNullable(*ctx.column.type));
     auto subcolumn_name = getElementSubcolumnName(second_argument_constant_node->getValue(), data_type_concrete);
 
     if (!subcolumn_name)

@@ -730,7 +730,9 @@ ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
 
 /// A mutation reads and rewrites parts, so it needs the real storage rather than the proxy a lazily
 /// loaded table is reached through.
-MutationsInterpreter::Source::Source(StoragePtr storage_) : storage(resolveStorageProxyLoading(storage_))
+MutationsInterpreter::Source::Source(StoragePtr storage_)
+    : storage(resolveStorageProxyLoading(storage_))
+    , storage_merge_tree(castStorage<MergeTreeData>(storage, DeferredTable::Load))
 {
 }
 
@@ -769,10 +771,7 @@ StoragePtr MutationsInterpreter::Source::getStorage() const
 
 const MergeTreeData * MutationsInterpreter::Source::getMergeTreeData() const
 {
-    if (data)
-        return data;
-
-    return castStorage<MergeTreeData>(storage, DeferredTable::Load).get();
+    return data ? data : storage_merge_tree.get();
 }
 
 MergeTreeData::DataPartPtr MutationsInterpreter::Source::getMergeTreeDataPart() const

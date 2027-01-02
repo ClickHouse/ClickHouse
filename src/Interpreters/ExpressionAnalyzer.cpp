@@ -887,7 +887,8 @@ bool SelectQueryExpressionAnalyzer::appendLimitBy(ExpressionActionsChain & chain
         existing_column_names.insert(column_name);
     }
 
-    auto & children = select_query->limitBy()->children;
+    const auto limit_by = select_query->limitBy();
+    auto & children = limit_by->children;
     for (auto & child : children)
     {
         if (getContext()->getSettingsRef()[Setting::enable_positional_arguments])

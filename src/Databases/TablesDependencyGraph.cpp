@@ -362,9 +362,7 @@ TablesDependencyGraph::Node * TablesDependencyGraph::addOrUpdateNode(const Stora
                 removeNode(it->second);
             }
         }
-        auto node_ptr = std::make_shared<Node>(table_id);
-        nodes.insert(node_ptr);
-        node = node_ptr.get();
+        node = nodes.insert(std::make_shared<Node>(table_id)).first->get();
         if (table_id.hasUUID())
         {
             [[maybe_unused]] bool inserted_to_map = nodes_by_uuid.emplace(table_id.uuid, node).second;

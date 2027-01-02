@@ -170,7 +170,7 @@ StoragesInfo StoragesInfoStreamBase::next()
 
         info.engine = info.storage->getName();
 
-        info.data = castStorage<MergeTreeData>(info.storage, DeferredTable::Skip).get();
+        info.data = castStorage<MergeTreeData>(info.storage, DeferredTable::Skip);
         if (!info.data)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown engine {}", info.engine);
 

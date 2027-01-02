@@ -421,7 +421,7 @@ static bool convertConstantToIndexDomain(
     /// this domain deserializes the type's declared width. Zero-extend it back, as the conversion to
     /// `FixedString` does for a shorter value.
     Field widened = constant;
-    if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(removeNullable(removeLowCardinality(constant_type)).get());
+    if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(&removeNullable(removeLowCardinality(*constant_type)));
         fixed_string_type && widened.getType() == Field::Types::String
         && widened.safeGet<String>().size() < fixed_string_type->getN())
     {

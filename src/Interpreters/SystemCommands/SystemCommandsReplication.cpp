@@ -103,7 +103,7 @@ void ReplicationCommands::restoreReplica()
 
     const StoragePtr table_ptr = DatabaseCatalog::instance().getTable(table_id, getContext());
 
-    auto * const table_replicated_ptr = castStorage<StorageReplicatedMergeTree>(table_ptr, DeferredTable::Load).get();
+    const auto table_replicated_ptr = castStorage<StorageReplicatedMergeTree>(table_ptr, DeferredTable::Load);
 
     if (table_replicated_ptr == nullptr)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, table_is_not_replicated.data(), table_id.getNameForLogs());
@@ -434,7 +434,7 @@ void ReplicationCommands::waitLoadingParts()
     getContext()->checkAccess(AccessType::SYSTEM_WAIT_LOADING_PARTS, table_id);
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
-    if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+    if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
     {
         LOG_TRACE(log, "Waiting for loading of parts of table {}", table_id.getFullTableName());
         getContext()->onQueryExecutionStarted();
@@ -607,7 +607,7 @@ bool trySyncReplica(StoragePtr table, SyncReplicaMode sync_replica_mode, const s
     }
 
     auto log = getLogger("InterpreterSystemQuery");
-    if (auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
+    if (auto storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load))
     {
         LOG_TRACE(log, "Synchronizing entries in replica's queue with table's log and waiting for current last entry to be processed");
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();

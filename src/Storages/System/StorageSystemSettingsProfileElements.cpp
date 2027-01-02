@@ -218,11 +218,11 @@ void StorageSystemSettingsProfileElements::fillData(MutableColumns & res_columns
             continue;
 
         const SettingsProfileElements * settings = nullptr;
-        if (auto role = typeid_cast<RolePtr>(entity))
+        if (const auto * role = typeid_cast<const Role *>(entity.get()))
             settings = &role->settings;
-        else if (auto user = typeid_cast<UserPtr>(entity))
+        else if (const auto * user = typeid_cast<const User *>(entity.get()))
             settings = &user->settings;
-        else if (auto profile = typeid_cast<SettingsProfilePtr>(entity))
+        else if (const auto * profile = typeid_cast<const SettingsProfile *>(entity.get()))
             settings = &profile->elements;
         else
             continue;

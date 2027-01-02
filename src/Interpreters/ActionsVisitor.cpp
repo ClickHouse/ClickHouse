@@ -358,7 +358,7 @@ ASTPtr makeArrayForNonConstantInRightOperand(
     }
 
     const auto * right_operand_tuple_type = right_operand_type
-        ? typeid_cast<const DataTypeTuple *>(removeNullable(right_operand_type).get())
+        ? typeid_cast<const DataTypeTuple *>(&removeNullable(*right_operand_type))
         : nullptr;
     if (right_operand_tuple_type && !left_operand_is_tuple)
     {
@@ -448,7 +448,7 @@ ASTPtr makeNonConstantInReplacement(
 
         const auto * right_operand_function = right_operand->as<ASTFunction>();
         const auto * right_operand_tuple_type = right_operand_type
-            ? typeid_cast<const DataTypeTuple *>(removeNullable(right_operand_type).get())
+            ? typeid_cast<const DataTypeTuple *>(&removeNullable(*right_operand_type))
             : nullptr;
         if (right_operand_function && right_operand_function->name == "tuple" && right_operand_tuple_function_is_set)
         {
@@ -1221,7 +1221,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                             }
                         }
                         else if (const auto * right_argument_tuple_type = right_argument_type
-                                     ? typeid_cast<const DataTypeTuple *>(removeNullable(right_argument_type).get())
+                                     ? typeid_cast<const DataTypeTuple *>(&removeNullable(*right_argument_type))
                                      : nullptr;
                                  right_argument_tuple_type && !left_argument_is_tuple)
                         {

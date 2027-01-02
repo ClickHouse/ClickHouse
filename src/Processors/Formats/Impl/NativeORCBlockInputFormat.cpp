@@ -1440,7 +1440,7 @@ static const ORC::Type * traverseDownORCTypeByName(
         /// For cases in which header contains subcolumns flattened from nested columns.
         /// For example, "a Nested(x String, y Int64)" is flattened to "a.x Array(String), a.y Array(Int64)", and ORC file schema is still "a array<struct<x string, y long>>".
         /// In this case, we should skip possible array type and traverse down to its nested struct type.
-        const auto * array_type = typeid_cast<const DataTypeArray *>(removeNullable(type).get());
+        const auto * array_type = typeid_cast<const DataTypeArray *>(&removeNullable(*type));
         const auto * orc_nested_type = orc_type->getSubtype(0);
         if (array_type && ORC::STRUCT == orc_nested_type->getKind())
         {
@@ -2892,7 +2892,8 @@ static ColumnWithTypeAndName readColumnWithTimestampData(
     UInt32 scale = 9;
     if (type_hint)
     {
-        const auto * dt64_hint = typeid_cast<const DataTypeDateTime64 *>(removeNullable(recursiveRemoveLowCardinality(type_hint)).get());
+        const auto nested_type_hint = removeNullable(recursiveRemoveLowCardinality(type_hint));
+        const auto * dt64_hint = typeid_cast<const DataTypeDateTime64 *>(nested_type_hint.get());
         if (dt64_hint)
             scale = dt64_hint->getScale();
     }
@@ -3754,7 +3755,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
 
             /// A struct read only for its size has no elements, which `createNested` below rejects. Otherwise the elements
             /// are matched after a subcolumn is extracted, as a hint for one can name a path, such as `x.v`.
-            const auto * read_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(nested_column.type).get());
+            const auto * read_tuple_type = typeid_cast<const DataTypeTuple *>(&removeNullable(*nested_column.type));
             if (type_hint && isNested(type_hint) && read_tuple_type && read_tuple_type->getElements().empty())
                 matchTupleElementsByName(nested_column, nested_type_hint);
 
@@ -3766,7 +3767,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             /// When the element is Nullable(Tuple(...)), unwrap it and propagate the struct null
             /// map to each element via `unwrapNullableTuple`.
             const auto * tuple_type = type_hint && isNested(type_hint)
-                ? typeid_cast<const DataTypeTuple *>(removeNullable(nested_column.type).get())
+                ? typeid_cast<const DataTypeTuple *>(&removeNullable(*nested_column.type))
                 : nullptr;
             if (tuple_type)
             {

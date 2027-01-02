@@ -75,6 +75,9 @@ class Context;
 struct JobAndPool;
 class MergeTreeTransaction;
 class UniqueKeyTxnManager;
+class PartitionLock;
+class BlockAllocation;
+struct DeduplicationHash;
 struct ZeroCopyLock;
 struct ZooKeeperRetriesInfo;
 
@@ -1321,6 +1324,20 @@ public:
     void dropUniqueKeyBitmaps(const DataPartsVector & parts);
     void dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock);
 
+    /// The engine's part of a UNIQUE KEY write.
+    virtual std::unique_ptr<PartitionLock> createUniqueKeyPartitionLock(const String & partition_id);
+    /// Allocates the block of `part`, or finds that insert deduplication already has it.
+    virtual std::unique_ptr<BlockAllocation> allocateUniqueKeyBlock(
+        IMergeTreeDataPart & part, const std::vector<DeduplicationHash> & deduplication_hashes, const MergeTreeTransactionPtr & txn);
+    /// Makes `part` Active under `txn`, not yet visible to other transactions.
+    virtual void publishUniqueKeyPart(
+        MutableDataPartPtr & part,
+        const std::vector<DeduplicationHash> & deduplication_hashes,
+        const MergeTreeTransactionPtr & txn,
+        const ContextPtr & context);
+
+    void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
+
     /// Moves to outdated state patch parts that do not need to be applied to regular parts.
     virtual size_t clearUnusedPatchParts();
 
@@ -2346,7 +2363,9 @@ protected:
     /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
     bool allowNullableKey() const { return allow_nullable_key; }
 
-    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
+    /// Checks the columns of the table and the columns of its projections. A collision that must not throw is logged.
+    void checkColumnFilenamesForCollision(
+        const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, bool throw_on_error, bool throw_on_projection_error) const;
 
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
@@ -2871,7 +2890,7 @@ private:
         const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info) const;
 
-    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
+    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error, bool throw_on_projection_error) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
 
