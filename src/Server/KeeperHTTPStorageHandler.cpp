@@ -11,6 +11,7 @@
 #include <IO/ReadHelpers.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Coordination/CoordinationSettings.h>
 
 namespace DB
@@ -65,28 +66,24 @@ std::optional<int32_t> getVersionFromRequest(const HTTPServerRequest & request)
     }
 }
 
-/// Returns `std::nullopt` after answering 413 if the body is larger than `max_request_size`.
+/// Returns `std::nullopt` after answering 413 if the body is larger than `max_request_size` or `MAX_STRING_OR_ARRAY_SIZE`.
 std::optional<std::string> getRawBytesFromRequest(
     HTTPServerRequest & request, HTTPServerResponse & response, const KeeperContextPtr & keeper_context)
 {
     std::string request_data;
 
     size_t max_request_size = keeper_context->getCoordinationSettings()[CoordinationSetting::max_request_size];
-    if (max_request_size > 0)
-    {
-        LimitReadBuffer limited_stream(*request.getStream(), LimitReadBuffer::Settings{.read_no_more = max_request_size});
-        readStringUntilEOF(request_data, limited_stream);
+    if (max_request_size == 0 || max_request_size > static_cast<size_t>(Coordination::MAX_STRING_OR_ARRAY_SIZE))
+        max_request_size = Coordination::MAX_STRING_OR_ARRAY_SIZE;
 
-        if (!request.getStream()->eof())
-        {
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_REQUEST_ENTITY_TOO_LARGE, "Request body is too large.");
-            *response.send() << "Request body is larger than max_request_size (" << max_request_size << " bytes).\n";
-            return std::nullopt;
-        }
-    }
-    else
+    LimitReadBuffer limited_stream(*request.getStream(), LimitReadBuffer::Settings{.read_no_more = max_request_size});
+    readStringUntilEOF(request_data, limited_stream);
+
+    if (!request.getStream()->eof())
     {
-        readStringUntilEOF(request_data, *request.getStream());
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_REQUEST_ENTITY_TOO_LARGE, "Request body is too large.");
+        *response.send() << "Request body is larger than " << max_request_size << " bytes.\n";
+        return std::nullopt;
     }
 
     return request_data;
