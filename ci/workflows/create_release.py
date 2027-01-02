@@ -14,7 +14,7 @@ release_job = Job.Config(
     name="Create Release",
     runs_on=["self-hosted", "amd-release-maker"],
     command="PYTHONPATH=. python3 ./ci/jobs/release_job.py",
-    timeout=2 * 3600,
+    timeout=3 * 3600,
     # Push release tags/branches with the robot PAT (the App token lacks the
     # `workflow` scope, so GitHub's push-time workflow-scope check times out and
     # rejects tags whose `.github/workflows` differ from master — i.e. every

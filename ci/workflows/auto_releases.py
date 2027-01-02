@@ -33,12 +33,12 @@ robot_token_secret = Secret.Config(
 # cannot overlap: CreateRelease's concurrency group keeps only the most recent
 # pending run and would drop the rest). So its timeout must cover the whole
 # batch, not a single release. Size it as `max branches` * `CreateRelease's own
-# per-branch cap` (2h, see ci/workflows/create_release.py) plus an hour of
+# per-branch cap` (3h, see ci/workflows/create_release.py) plus an hour of
 # driver overhead (fetch, per-branch CI/artifact scans, dispatch discovery).
 # The supported set (last 3 majors + latest LTS, per SECURITY.md) tops out
 # around six open release branches; if it grows past MAX_RELEASE_BRANCHES this
 # must grow with it, otherwise the last branches time out mid-batch.
-CREATE_RELEASE_TIMEOUT_H = 2
+CREATE_RELEASE_TIMEOUT_H = 3
 MAX_RELEASE_BRANCHES = 6
 
 auto_release_job = Job.Config(

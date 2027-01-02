@@ -63,7 +63,7 @@ jobs:
     needs:
       - config_workflow
     name: "AutoReleaseInfo"
-    timeout-minutes: 785
+    timeout-minutes: 1145
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}

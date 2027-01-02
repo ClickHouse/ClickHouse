@@ -192,7 +192,7 @@ def parse_args() -> argparse.Namespace:
 RELEASE_INFO_FILE = "/tmp/release_info.json"
 
 # The `timeout` of the `Create Release` job in `ci/workflows/create_release.py`.
-RELEASE_JOB_TIMEOUT = 2 * 3600
+RELEASE_JOB_TIMEOUT = 3 * 3600
 # Kept back from the job's cap for the steps after the image builds: checking out back,
 # the deferred version bump, the pull request with the changelog and recording the
 # result. The changelog of a patch release takes under a minute to generate and the
