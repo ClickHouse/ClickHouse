@@ -1,0 +1,327 @@
+#include <Processors/Formats/Impl/MCAPPartsReader.h>
+
+#include <Common/Exception.h>
+#include <Formats/FormatParserSharedResources.h>
+#include <Processors/Formats/Impl/MCAPChunkReader.h>
+
+#include <algorithm>
+#include <shared_mutex>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
+namespace
+{
+
+/// So that a thread does not wait for its next part.
+constexpr size_t tasks_per_thread = 2;
+/// Separately for the parts and for the finished blocks.
+constexpr UInt64 max_bytes_per_thread = 32 * 1024 * 1024;
+
+[[noreturn]] void throwWrongIndex()
+{
+    throw Exception(ErrorCodes::INCORRECT_DATA,
+        "Damaged MCAP file: its index of chunks does not match its records. "
+        "The file is read without the index if the setting `input_format_allow_seeks` is disabled");
+}
+
+}
+
+struct MCAPPartsReader::Task
+{
+    MCAPPart part;
+    /// The file bytes since the previous part, for the progress.
+    UInt64 num_bytes = 0;
+    /// Only while the part is being read.
+    PartReaderPtr reader;
+
+    /// Under `mutex`.
+    DequeWithMemoryTracking<Chunk> blocks;
+    bool has_job = false;
+    bool is_finished = false;
+    std::exception_ptr exception;
+};
+
+/// Keeps its memory between parts. Not thread-safe.
+class MCAPPartsReader::PartReader
+{
+public:
+    explicit PartReader(const MCAPPartsReader & parent_)
+        : parent(parent_)
+        , chunk_reader(parent.format_settings.mcap.verify_checksums)
+    {
+    }
+
+    void open(const MCAPPart & part)
+    {
+        messages.clear();
+        rest = {};
+
+        bytes.resize_exact(part.size);
+        char * to = bytes.data();
+        for (const auto & range : part.ranges)
+        {
+            parent.file.readTo(to, range, [this](size_t) { return parent.isStopped(); });
+            if (parent.isStopped())
+                return;
+            to += range.size;
+        }
+
+        readMessages(part);
+        rest = {messages.data(), messages.size()};
+    }
+
+    bool read(Chunk & block)
+    {
+        if (rest.empty())
+            return false;
+        block = parent.builder.build(rest, decoders);
+        return true;
+    }
+
+private:
+    const MCAPPartsReader & parent;
+    MCAPChunkReader chunk_reader;
+    MCAPBlockBuilder::Decoders decoders;
+
+    PaddedPODArray<char> bytes;
+    PaddedPODArray<char> chunk_records;
+    MCAPMessages messages;
+    std::span<const MCAPMessage> rest;
+
+    void readMessages(const MCAPPart & part)
+    {
+        const std::string_view records(bytes.data(), bytes.size());
+        switch (part.kind)
+        {
+            case MCAPPart::Kind::Records:
+            {
+                VectorWithMemoryTracking<std::string_view> chunks;
+                size_t size_before_chunks = records.size();
+                forEachMCAPRecord(records, "file", [&](MCAPOpcode opcode, std::string_view record)
+                {
+                    if (opcode == MCAPOpcode::Chunk)
+                    {
+                        if (chunks.empty())
+                            size_before_chunks = record.data() - mcap_record_header_size - records.data();
+                        chunks.push_back(record);
+                    }
+                    else if (opcode == MCAPOpcode::Message && !chunks.empty())
+                    {
+                        throwWrongIndex();
+                    }
+                });
+                if (chunks.size() != part.num_chunks)
+                    throwWrongIndex();
+
+                readMCAPMessages(records.substr(0, size_before_chunks), parent.channels, parent.filter, messages);
+                readMCAPMessages(chunk_reader.read(chunks, chunk_records), parent.channels, parent.filter, messages);
+                break;
+            }
+            case MCAPPart::Kind::MessageIndexes:
+            {
+                size_t offset = 0;
+                for (const auto & range : part.ranges)
+                {
+                    readMCAPMessageIndexes(records.substr(offset, range.size), parent.channels, parent.filter, messages);
+                    offset += range.size;
+                }
+                break;
+            }
+        }
+    }
+};
+
+MCAPPartsReader::MCAPPartsReader(
+    MCAPFile file_,
+    VectorWithMemoryTracking<MCAPPart> parts_,
+    const MCAPChannels & channels_,
+    const MCAPFilter & filter_,
+    const MCAPBlockBuilder & builder_,
+    const FormatSettings & format_settings_,
+    FormatParserSharedResources & shared_resources_,
+    std::function<bool()> is_cancelled_)
+    : file(std::move(file_))
+    , channels(channels_)
+    , filter(filter_)
+    , builder(builder_)
+    , format_settings(format_settings_)
+    , shared_resources(shared_resources_)
+    , is_cancelled(std::move(is_cancelled_))
+    , parts(std::move(parts_))
+{
+}
+
+MCAPPartsReader::~MCAPPartsReader()
+{
+    shutdown->shutdown();
+}
+
+MCAPPartsReader::PartReaderPtr MCAPPartsReader::takeReader()
+{
+    {
+        std::lock_guard lock(mutex);
+        if (!free_readers.empty())
+        {
+            PartReaderPtr reader = std::move(free_readers.back());
+            free_readers.pop_back();
+            return reader;
+        }
+    }
+    return std::make_unique<PartReader>(*this);
+}
+
+void MCAPPartsReader::returnReader(PartReaderPtr reader, const MCAPPart & part)
+{
+    /// Do not keep the buffers of a huge chunk.
+    if (part.getMemorySize() > max_bytes_per_thread)
+        return;
+
+    std::lock_guard lock(mutex);
+    free_readers.push_back(std::move(reader));
+}
+
+bool MCAPPartsReader::areBlocksFull() const
+{
+    return num_bytes_in_blocks >= shared_resources.getParsingThreadsPerReader() * max_bytes_per_thread;
+}
+
+void MCAPPartsReader::addTasks()
+{
+    const bool use_threads = file.supportsParallelReads() && shared_resources.parsing_runner.getMode() == ThreadPoolCallbackRunnerFast::Mode::ThreadPool;
+    const size_t max_tasks = use_threads ? shared_resources.getParsingThreadsPerReader() * tasks_per_thread : 1;
+    const UInt64 max_bytes_in_tasks = shared_resources.getParsingThreadsPerReader() * max_bytes_per_thread;
+
+    while (next_part < parts.size() && tasks.size() < max_tasks && (tasks.empty() || num_bytes_in_tasks < max_bytes_in_tasks))
+    {
+        auto task = std::make_shared<Task>();
+        task->part = std::move(parts[next_part]);
+        ++next_part;
+
+        task->num_bytes = task->part.ranges.back().end() - position;
+        position += task->num_bytes;
+
+        num_bytes_in_tasks += task->part.getMemorySize();
+        tasks.push_back(std::move(task));
+    }
+
+    /// A single part is read here, so the threads are free for other files.
+    if (use_threads && tasks.size() > 1)
+        startJobs();
+}
+
+void MCAPPartsReader::startJobs()
+{
+    std::lock_guard lock(mutex);
+    for (const auto & task : tasks)
+    {
+        if (areBlocksFull())
+            break;
+        if (task->has_job || task->is_finished)
+            continue;
+
+        task->has_job = shared_resources.parsing_runner.trySchedule([this, task, shutdown_ = shutdown]
+        {
+            std::shared_lock shutdown_lock(*shutdown_, std::try_to_lock);
+            if (shutdown_lock.owns_lock())
+                runJob(*task);
+        });
+    }
+}
+
+void MCAPPartsReader::runJob(Task & task)
+{
+    bool is_finished = true;
+    std::exception_ptr exception;
+    try
+    {
+        is_finished = makeBlocks(task);
+    }
+    catch (...)
+    {
+        exception = std::current_exception();
+    }
+
+    std::lock_guard lock(mutex);
+    task.has_job = false;
+    task.is_finished = is_finished;
+    task.exception = exception;
+    condvar.notify_one();
+}
+
+bool MCAPPartsReader::makeBlocks(Task & task)
+{
+    Chunk block;
+    while (!isStopped() && makeBlock(task, block))
+    {
+        std::lock_guard lock(mutex);
+        num_bytes_in_blocks += block.allocatedBytes();
+        task.blocks.push_back(std::move(block));
+        condvar.notify_one();
+        if (areBlocksFull())
+            return false;
+    }
+    return true;
+}
+
+bool MCAPPartsReader::takeBlock(Task & task, Chunk & block)
+{
+    {
+        std::unique_lock lock(mutex);
+        condvar.wait(lock, [&] { return !task.blocks.empty() || !task.has_job; });
+        if (!task.blocks.empty())
+        {
+            block = std::move(task.blocks.front());
+            task.blocks.pop_front();
+            num_bytes_in_blocks -= block.allocatedBytes();
+            return true;
+        }
+
+        if (task.exception)
+            std::rethrow_exception(task.exception);
+        if (task.is_finished)
+            return false;
+    }
+
+    /// There are no threads or no memory for them, so make the block here.
+    return makeBlock(task, block);
+}
+
+bool MCAPPartsReader::makeBlock(Task & task, Chunk & block)
+{
+    if (!task.reader)
+    {
+        task.reader = takeReader();
+        task.reader->open(task.part);
+    }
+    if (task.reader->read(block))
+        return true;
+
+    returnReader(std::move(task.reader), task.part);
+    return false;
+}
+
+bool MCAPPartsReader::read(Chunk & block, size_t & num_bytes)
+{
+    addTasks();
+    if (tasks.empty())
+        return false;
+
+    Task & task = *tasks.front();
+    const bool has_block = takeBlock(task, block);
+    num_bytes += std::exchange(task.num_bytes, 0);
+    if (!has_block)
+    {
+        block = {};
+        num_bytes_in_tasks -= task.part.getMemorySize();
+        tasks.pop_front();
+    }
+    return true;
+}
+
+}

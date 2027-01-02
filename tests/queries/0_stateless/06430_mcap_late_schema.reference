@@ -1,0 +1,9 @@
+=== with the summary ===
+Nullable(JSON)	p/A	1
+Nullable(JSON)	p/B	two
+=== without seeks ===
+Nullable(JSON)	p/A	1
+Nullable(JSON)	p/B	two
+=== without the summary ===
+Nullable(JSON)	p/A	1
+Nullable(JSON)	p/B	two

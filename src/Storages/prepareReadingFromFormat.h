@@ -1,6 +1,7 @@
 #pragma once
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
+#include <Core/Names.h>
 #include <Storages/StorageSnapshot.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Interpreters/Context_fwd.h>
@@ -51,6 +52,9 @@ namespace DB
         /// reads: the format may read only that side and fill the other with defaults. Not serialized: without them the whole map is read.
         NameSet map_columns_read_by_keys;
         NameSet map_columns_read_by_values;
+        /// `JSON` columns of `format_header` whose every requested use is a path, with these paths. The format may leave out
+        /// the other paths. Not serialized: without it all the paths are read.
+        NameToNameSetMap json_paths_to_read;
         /// Hive partition columns read by a `DEFAULT` of `columns_description`, given to `AddingDefaultsTransform`. Not serialized.
         NamesAndTypesList hive_partition_columns_read_by_defaults;
 
@@ -140,9 +144,7 @@ namespace DB
     /// extracted by ExtractColumnsTransform later in the pipeline.
     /// For subcolumns that are not tuple elements (e.g. dynamic subcolumns "json_column.some_map_key"
     /// or special subcolumns like "nullable.null" for null map), we request the whole column either way.
-    /// Note: currently `supports_tuple_elements` just means ParquetV3BlockInputFormat; if in future
-    /// we add support for other subcolumn types in ParquetV3BlockInputFormat, we can just rename
-    /// this bool instead of adding another one.
+    /// Such a format also gets `map_columns_read_by_*` and `json_paths_to_read`.
     ReadFromFormatInfo prepareReadingFromFormat(
         const Strings & requested_columns,
         const StorageSnapshotPtr & storage_snapshot,

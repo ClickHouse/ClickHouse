@@ -1,5 +1,6 @@
 #include <Storages/prepareReadingFromFormat.h>
 #include <Analyzer/Identifier.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -86,6 +87,23 @@ bool isSameOrNestedColumn(const String & lhs, const String & rhs)
     return lhs == rhs || is_nested_in(lhs, rhs) || is_nested_in(rhs, lhs);
 }
 
+/// `AddingDefaultsTransform` evaluates the default of a column missing in a file from the columns read.
+bool isReadByDefault(const String & name, const ColumnsDescription & columns)
+{
+    for (const auto & [_, column_default] : columns.getDefaults())
+    {
+        if (!column_default.expression)
+            continue;
+        RequiredSourceColumnsVisitor::Data columns_context;
+        auto expression = column_default.expression->clone();
+        RequiredSourceColumnsVisitor(columns_context).visit(expression);
+        for (const auto & input : columns_context.requiredColumns())
+            if (isSameOrNestedColumn(name, input))
+                return true;
+    }
+    return false;
+}
+
 void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescription & columns)
 {
     std::unordered_map<String, std::optional<String>> side_of_map;
@@ -103,22 +121,7 @@ void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescript
 
     for (const auto & [name, side] : side_of_map)
     {
-        if (!side || !info.format_header.has(name))
-            continue;
-
-        /// `AddingDefaultsTransform` evaluates the default of a column missing in a file from the columns read.
-        bool read_by_default = false;
-        for (const auto & [_, column_default] : columns.getDefaults())
-        {
-            if (!column_default.expression)
-                continue;
-            RequiredSourceColumnsVisitor::Data columns_context;
-            auto expression = column_default.expression->clone();
-            RequiredSourceColumnsVisitor(columns_context).visit(expression);
-            for (const auto & input : columns_context.requiredColumns())
-                read_by_default |= isSameOrNestedColumn(name, input);
-        }
-        if (read_by_default)
+        if (!side || !info.format_header.has(name) || isReadByDefault(name, columns))
             continue;
 
         if (*side == "keys")
@@ -126,6 +129,39 @@ void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescript
         else
             info.map_columns_read_by_values.insert(name);
     }
+}
+
+/// Empty if `column` needs more than one path.
+String getJSONPath(const NameAndTypePair & column)
+{
+    if (!column.isSubcolumn())
+        return {};
+    const auto subcolumn = column.getTypeInStorage()->tryGetSubcolumnInfo(column.getSubcolumnName());
+    if (!subcolumn)
+        return {};
+    for (const auto & substream : subcolumn->substreams_path)
+        if (!substream.object_path_name.empty())
+            return substream.object_path_name;
+    return {};
+}
+
+void setJSONPathsToRead(ReadFromFormatInfo & info, const ColumnsDescription & columns)
+{
+    NameSet columns_read_as_whole;
+    for (const auto & column : info.requested_columns)
+    {
+        if (!isObject(removeNullable(column.getTypeInStorage())))
+            continue;
+        if (auto path = getJSONPath(column); !path.empty())
+            info.json_paths_to_read[column.getNameInStorage()].insert(std::move(path));
+        else
+            columns_read_as_whole.insert(column.getNameInStorage());
+    }
+
+    std::erase_if(info.json_paths_to_read, [&](const auto & column_and_paths)
+    {
+        return columns_read_as_whole.contains(column_and_paths.first) || isReadByDefault(column_and_paths.first, columns);
+    });
 }
 
 }
@@ -170,7 +206,9 @@ ReadFromFormatInfo prepareReadingFromFormat(
         info.source_header.insert({requested_virtual_column.type->createColumn(), requested_virtual_column.type, requested_virtual_column.name});
 
     /// Set requested columns that should be read from data.
-    info.requested_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), columns_to_read);
+    info.requested_columns = storage_snapshot->getColumnsByNames(
+        GetColumnsOptions(GetColumnsOptions::All).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Format),
+        columns_to_read);
 
     if (supports_subset_of_columns)
     {
@@ -291,7 +329,10 @@ ReadFromFormatInfo prepareReadingFromFormat(
     info.serialization_hints = getSerializationHintsForFileLikeStorage(storage_snapshot->metadata, context);
 
     if (supports_subset_of_columns && supports_tuple_elements)
+    {
         setMapColumnsReadByOneSide(info, storage_snapshot->metadata->getColumns());
+        setJSONPathsToRead(info, storage_snapshot->metadata->getColumns());
+    }
 
     return info;
 }
@@ -899,7 +940,8 @@ bool formatNeedsEagerKeyConditionSets(const String & format_name)
 {
     return boost::iequals(format_name, "Parquet")
         || boost::iequals(format_name, "ORC")
-        || boost::iequals(format_name, "Vortex");
+        || boost::iequals(format_name, "Vortex")
+        || boost::iequals(format_name, "MCAP");
 }
 
 bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings)

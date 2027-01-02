@@ -247,9 +247,11 @@ static NamesAndTypesList getCommonVirtualsForFileLikeStorage()
     };
 }
 
-NameSet getVirtualNamesForFileLikeStorage()
+NameSet getVirtualNamesForFileLikeStorage(const String & format_name)
 {
-    return getCommonVirtualsForFileLikeStorage().getNameSet();
+    NameSet names = getCommonVirtualsForFileLikeStorage().getNameSet();
+    names.merge(FormatFactory::instance().getVirtualColumns(format_name).getNameSet());
+    return names;
 }
 
 /// Virtual columns that can only be materialized after the read buffer is opened (e.g. HTTP response
@@ -292,6 +294,7 @@ std::string_view findHivePartitioningInPath(const String & path)
 
 VirtualColumnsDescription getVirtualsForFileLikeStorage(
     ColumnsDescription & storage_columns,
+    const String & format_name,
     ContextPtr context,
     const std::optional<FormatSettings> & format_settings,
     std::optional<PartitionStrategyFactory::StrategyType> partition_strategy,
@@ -299,18 +302,20 @@ VirtualColumnsDescription getVirtualsForFileLikeStorage(
 {
     VirtualColumnsDescription desc;
 
-    auto add_virtual = [&](const NameAndTypePair & pair)
+    auto add_virtual = [&](const NameAndTypePair & pair, VirtualsMaterializationPlace place = VirtualsMaterializationPlace::Reader)
     {
         const auto & name = pair.getNameInStorage();
         if (storage_columns.has(name))
             return;
 
         const auto & type = pair.getTypeInStorage();
-        desc.addEphemeral(name, type, "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral(name, type, "", place);
     };
 
     for (const auto & item : getCommonVirtualsForFileLikeStorage())
         add_virtual(item);
+    for (const auto & item : FormatFactory::instance().getVirtualColumns(format_name))
+        add_virtual(item, VirtualsMaterializationPlace::Format);
 
     if (!path.empty())
     {
@@ -1108,9 +1113,9 @@ std::pair<Names, Names> splitPhysicalAndVirtualColumnNames(const Names & column_
     return {std::move(physical_names), std::move(virtual_names)};
 }
 
-VirtualColumnsDescription getVirtualsForFileLikeStorage(ColumnsDescription & storage_columns, ContextPtr context)
+VirtualColumnsDescription getVirtualsForFileLikeStorage(ColumnsDescription & storage_columns, const String & format_name, ContextPtr context)
 {
-    return getVirtualsForFileLikeStorage(storage_columns, std::move(context), std::nullopt);
+    return getVirtualsForFileLikeStorage(storage_columns, format_name, std::move(context), std::nullopt);
 }
 
 ColumnPtr getFilterByPathAndFileIndexes(

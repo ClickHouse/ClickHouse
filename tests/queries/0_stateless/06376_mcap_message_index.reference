@@ -1,0 +1,69 @@
+=== a file of 7 chunks ===
+--- topic, log_time WHERE 1 ---
+[('/imu',0),('/pose',1000000),('/log',2000000),('/imu',3000000),('/pose',4000000),('/log',5000000),('/imu',6000000),('/pose',7000000),('/log',8000000),('/imu',9000000),('/pose',10000000),('/log',11000000),('/imu',12000000),('/pose',13000000),('/log',14000000),('/imu',15000000),('/pose',16000000),('/log',17000000),('/imu',18000000),('/pose',19000000),('/log',20000000),('/imu',21000000),('/pose',22000000),('/log',23000000),('/imu',24000000),('/pose',25000000),('/log',26000000),('/imu',27000000),('/pose',28000000),('/log',29000000)]
+chunks read	0	from the message index	7	pruned	0
+[('/imu',0),('/pose',1000000),('/log',2000000),('/imu',3000000),('/pose',4000000),('/log',5000000),('/imu',6000000),('/pose',7000000),('/log',8000000),('/imu',9000000),('/pose',10000000),('/log',11000000),('/imu',12000000),('/pose',13000000),('/log',14000000),('/imu',15000000),('/pose',16000000),('/log',17000000),('/imu',18000000),('/pose',19000000),('/log',20000000),('/imu',21000000),('/pose',22000000),('/log',23000000),('/imu',24000000),('/pose',25000000),('/log',26000000),('/imu',27000000),('/pose',28000000),('/log',29000000)]
+chunks read	7	from the message index	0	pruned	0
+--- log_time, channel_id, schema_name, message_encoding WHERE log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
+[(12000000,1,'Imu','json'),(13000000,2,'geometry_msgs/msg/Point','cdr'),(14000000,3,'','json'),(15000000,1,'Imu','json'),(16000000,2,'geometry_msgs/msg/Point','cdr'),(17000000,3,'','json')]
+chunks read	0	from the message index	2	pruned	5
+[(12000000,1,'Imu','json'),(13000000,2,'geometry_msgs/msg/Point','cdr'),(14000000,3,'','json'),(15000000,1,'Imu','json'),(16000000,2,'geometry_msgs/msg/Point','cdr'),(17000000,3,'','json')]
+chunks read	2	from the message index	0	pruned	5
+--- topic, log_time WHERE topic = '/log' AND log_time > '2026-01-01 00:00:00.020' ---
+[('/log',23000000),('/log',26000000),('/log',29000000)]
+chunks read	0	from the message index	2	pruned	5
+[('/log',23000000),('/log',26000000),('/log',29000000)]
+chunks read	2	from the message index	0	pruned	5
+=== the message index does not have these columns ===
+--- topic, log_time, sequence WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0,0),('/pose',1000000,0),('/log',2000000,0)]
+chunks read	2	from the message index	0	pruned	5
+[('/imu',0,0),('/pose',1000000,0),('/log',2000000,0)]
+chunks read	2	from the message index	0	pruned	5
+--- topic, log_time, publish_time WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0,'2025-12-31 23:59:59.999999000'),('/pose',1000000,'2026-01-01 00:00:00.001000000'),('/log',2000000,'2026-01-01 00:00:00.002000000')]
+chunks read	2	from the message index	0	pruned	5
+[('/imu',0,'2025-12-31 23:59:59.999999000'),('/pose',1000000,'2026-01-01 00:00:00.001000000'),('/log',2000000,'2026-01-01 00:00:00.002000000')]
+chunks read	2	from the message index	0	pruned	5
+=== a channel without messages, whose schema is not in the summary section ===
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.000000002' ---
+[('/used',0),('/used',1)]
+chunks read	0	from the message index	2	pruned	1
+[('/used',0),('/used',1)]
+chunks read	2	from the message index	0	pruned	1
+=== files of other writers, the second one has padding in the message index ===
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.006' ---
+[('/imu',0),('/pose',1000000),('/log',2000000),('/imu',3000000),('/pose',4000000),('/log',5000000)]
+chunks read	0	from the message index	2	pruned	4
+[('/imu',0),('/pose',1000000),('/log',2000000),('/imu',3000000),('/pose',4000000),('/log',5000000)]
+chunks read	2	from the message index	0	pruned	4
+[('example',0),('example',2),('example',1),('example',3),('example',3),('example',5),('example',4),('example',7),('example',8),('example',9)]
+chunks read	1	from the message index	0
+=== a message outside of chunks and a message index with padding that looks like one more entry ===
+--- topic, log_time WHERE 1 ---
+[('/log',0),('/log',1)]
+chunks read	0	from the message index	1	pruned	0
+[('/log',0),('/log',1)]
+chunks read	1	from the message index	0	pruned	0
+--- topic, log_time WHERE log_time > '2026-01-02 00:00:00' ---
+[]
+chunks read	0	from the message index	0	pruned	1
+[]
+chunks read	0	from the message index	0	pruned	1
+=== no index of chunks, no chunks ===
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0),('/pose',1000000),('/log',2000000)]
+chunks read	7	from the message index	0	pruned	0
+[('/imu',0),('/pose',1000000),('/log',2000000)]
+chunks read	7	from the message index	0	pruned	0
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0),('/pose',1000000),('/log',2000000)]
+chunks read	0	from the message index	0	pruned	0
+[('/imu',0),('/pose',1000000),('/log',2000000)]
+chunks read	0	from the message index	0	pruned	0
+=== count() takes the number of messages from the statistics of the file ===
+zstd.mcap: 30 chunks read	0 
+unchunked.mcap: 30 chunks read	0 
+no_summary.mcap: 30 chunks read	7 
+no_messages.mcap: 0 chunks read	0 
+an input without seek: 30 chunks read	7 

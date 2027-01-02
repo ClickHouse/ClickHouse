@@ -668,7 +668,10 @@ IStorageURLBase::IStorageURLBase(
     }
 
     if (format_name != "auto")
+    {
         supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
+        supports_tuple_elements = FormatFactory::instance().checkIfFormatSupportsTupleElements(format_name, context_, format_settings);
+    }
 
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
@@ -685,6 +688,7 @@ IStorageURLBase::IStorageURLBase(
 
     auto virtual_columns_desc = VirtualColumnUtils::getVirtualsForFileLikeStorage(
         storage_metadata.columns,
+        format_name,
         context_,
         format_settings,
         PartitionStrategyFactory::StrategyType::NONE,
@@ -1286,6 +1290,7 @@ StorageURLSource::StorageURLSource(
 
             input_format->setSerializationHints(info.serialization_hints);
             input_format->setMapColumnsReadByOneSide(info.map_columns_read_by_keys, info.map_columns_read_by_values);
+            input_format->setJSONPathsToRead(info.json_paths_to_read);
             input_format->setBucketsToRead(buckets_to_read);
 
             if (need_only_count)
@@ -2740,7 +2745,7 @@ void IStorageURLBase::read(
         storage_snapshot,
         local_context,
         supportsSubsetOfColumns(local_context),
-        /*supports_tuple_elements=*/ supports_prewhere,
+        supports_tuple_elements,
         PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 
     if (query_info.prewhere_info)
@@ -2949,7 +2954,7 @@ void StorageURLWithFailover::read(
         storage_snapshot,
         local_context,
         supportsSubsetOfColumns(local_context),
-        /*supports_tuple_elements=*/ supports_prewhere,
+        supports_tuple_elements,
         PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 
     if (query_info.prewhere_info)

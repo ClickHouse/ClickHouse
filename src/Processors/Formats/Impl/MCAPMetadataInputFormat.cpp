@@ -16,7 +16,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatFactory.h>
-#include <Formats/castColumnToRequestedType.h>
+#include <Processors/Formats/Impl/MCAPColumns.h>
 #include <Processors/Formats/Impl/MCAPFile.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
 #include <base/EnumReflection.h>
@@ -300,10 +300,7 @@ Chunk MCAPMetadataInputFormat::read()
     const bool with_chunks = std::ranges::contains(requested_columns, COL_CHUNKS);
     const MCAPSummary summary = readMCAPSummary(*file, with_chunks, format_settings.mcap.allow_truncated_file);
 
-    const RequestedTypeCastSettings cast_settings{
-        .null_as_default = format_settings.null_as_default,
-        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
-        .format_settings = &format_settings};
+    const RequestedTypeCastSettings cast_settings = getMCAPCastSettings(format_settings);
     BlockMissingValues * missing_values = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
 
     const auto & header = getPort().getHeader();
@@ -358,7 +355,7 @@ The `MCAPMetadata` format reads the metadata of [MCAP](https://mcap.dev) files a
 MCAP is a container for timestamped messages. ROS 2 and Foxglove use it to record the data of robots.
 
 Use the format to see what a recording contains, or to build a catalog of the recordings in a bucket.
-The format does not read the messages. The metadata comes from the summary section at the end of a file, so even a very large file usually takes only a few small requests.
+The format does not read the messages, use the [MCAP](/reference/formats/MCAP) format for them. The metadata comes from the summary section at the end of a file, so even a very large file usually takes only a few small requests.
 
 The summary section is optional. If a file has no summary section, or has only a part of it, the missing counts and times are `NULL` and the missing arrays are empty.
 
@@ -454,6 +451,27 @@ WHERE schema_name = 'sensor_msgs/msg/Imu' AND start_time < '2026-12-01 09:40:00'
 └────────────────────────────────┴───────────┴──────────────┘
 ```
 
+Read the messages of these recordings. Only the files that the subquery returns are opened:
+
+```sql title="Query"
+SELECT topic, count() AS num_messages
+FROM s3('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', MCAP)
+WHERE schema_name = 'sensor_msgs/msg/Imu' AND log_time >= '2026-12-01 09:35:00' AND log_time < '2026-12-01 09:40:00'
+    AND _path IN
+    (
+        SELECT path
+        FROM recordings
+        WHERE schema_name = 'sensor_msgs/msg/Imu' AND start_time < '2026-12-01 09:40:00' AND end_time >= '2026-12-01 09:35:00'
+    )
+GROUP BY topic
+```
+
+```text title="Response"
+┌─topic─────┬─num_messages─┐
+│ /imu/data │        30000 │
+└───────────┴──────────────┘
+```
+
 To load the new recordings as they appear, use an [S3Queue](/reference/engines/table-engines/integrations/s3queue) table and a materialized view. The queue also loads the files that are already in the bucket, so start with an empty `recordings` table. By default it remembers only the last 1000 files and loads the older ones again, so set `tracked_files_limit` to more than the number of files in the bucket. The `_path` column of the queue does not have the name of the bucket, and the view adds it:
 
 ```sql title="Query"
@@ -482,7 +500,7 @@ LEFT ARRAY JOIN channels AS channel;
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| `input_format_mcap_allow_truncated_file` | Read a file that is truncated, for example because the recording was interrupted. Its `is_truncated` is `true`, its counts and times are `NULL`, and its arrays are empty. If the setting is disabled, such a file causes an exception. | `false` |
+| `input_format_mcap_allow_truncated_file` | Read a file that is truncated, for example because the recording was interrupted. Its `is_truncated` is `true`, its counts and times are `NULL`, and its arrays are empty. The [MCAP](/reference/formats/MCAP) format reads its messages up to the place where it ends. If the setting is disabled, such a file causes an exception. | `false` |
 )DOCS_MD"});
 }
 

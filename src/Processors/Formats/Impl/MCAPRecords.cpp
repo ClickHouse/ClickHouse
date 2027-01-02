@@ -77,6 +77,13 @@ void checkMCAPMagic(std::string_view start_of_file)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not an MCAP file: it does not start with the magic bytes");
 }
 
+void throwTruncatedMCAPFile()
+{
+    throw Exception(ErrorCodes::INCORRECT_DATA,
+        "The MCAP file is truncated: it does not end with the magic bytes, for example because the recording was interrupted. "
+        "Enable the setting `input_format_mcap_allow_truncated_file` to read such files");
+}
+
 Int64 mcapTimeToDateTime64(UInt64 nanoseconds)
 {
     return static_cast<Int64>(std::min<UInt64>(nanoseconds, std::numeric_limits<Int64>::max()));

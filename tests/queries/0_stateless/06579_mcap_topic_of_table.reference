@@ -1,0 +1,14 @@
+=== the setting of the table ===
+30	3
+10	/pose	145
+=== another topic in the query ===
+10
+=== the number of rows is in the cache ===
+30
+10
+10
+=== a table and a table function in one query ===
+30	10
+10
+10
+30

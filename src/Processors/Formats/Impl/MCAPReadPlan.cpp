@@ -1,0 +1,291 @@
+#include <Processors/Formats/Impl/MCAPReadPlan.h>
+
+#include <Common/Exception.h>
+
+#include <algorithm>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
+namespace
+{
+
+/// A channel id and the size of the entries. An entry is a time and an offset.
+constexpr UInt64 message_index_record_size = mcap_record_header_size + sizeof(UInt16) + sizeof(UInt32);
+constexpr UInt64 message_index_entry_size = 2 * sizeof(UInt64);
+
+/// A channel id, a sequence number and two times.
+constexpr UInt64 min_message_record_size = mcap_record_header_size + sizeof(UInt16) + sizeof(UInt32) + 2 * sizeof(UInt64);
+
+/// More bytes are most likely attachments without an index, so they are not read into memory.
+constexpr UInt64 max_size_outside_of_chunks = 16 * 1024 * 1024;
+/// About as many bytes arrive during the latency of one request.
+constexpr UInt64 remote_request_cost = 2 * 1024 * 1024;
+/// The same for a system call.
+constexpr UInt64 local_request_cost = 8 * 1024;
+
+/// Known only if each listed channel has a record and there is nothing else.
+std::optional<UInt64> getNumIndexedMessages(const MCAPChunkIndex & chunk)
+{
+    const UInt64 records_size = message_index_record_size * chunk.channel_ids.size();
+    if (chunk.channel_ids.empty() || chunk.message_index_length < records_size
+        || (chunk.message_index_length - records_size) % message_index_entry_size != 0)
+        return std::nullopt;
+    return (chunk.message_index_length - records_size) / message_index_entry_size;
+}
+
+MCAPChunkIndex getBoundsOutsideOfChunks(const MCAPStatistics & statistics)
+{
+    MCAPChunkIndex bounds;
+    bounds.message_start_time = statistics.message_start_time;
+    bounds.message_end_time = statistics.message_end_time;
+
+    /// Otherwise the channels are not known.
+    if (statistics.has_all_messages_in_channel_counts)
+        for (const auto & [channel_id, num_messages] : statistics.channel_message_counts)
+            if (num_messages != 0)
+                bounds.channel_ids.push_back(channel_id);
+    return bounds;
+}
+
+VectorWithMemoryTracking<const MCAPChunkIndex *> getOrderedChunks(const MCAPSummary & summary)
+{
+    VectorWithMemoryTracking<const MCAPChunkIndex *> chunks;
+    chunks.reserve(summary.chunks.size());
+    for (const auto & chunk : summary.chunks)
+        chunks.push_back(&chunk);
+    std::ranges::sort(chunks, {}, [](const auto * chunk) { return chunk->range.offset; });
+
+    UInt64 position = mcap_magic.size();
+    for (const auto * chunk : chunks)
+    {
+        if (chunk->range.offset < position || chunk->message_index_length > summary.data_end - chunk->range.end())
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Damaged MCAP file: its index of chunks has a chunk of {} bytes at {} with {} bytes of message indexes, "
+                "which is not between {} and {}. The file is read without the index if the setting `input_format_allow_seeks` is disabled",
+                chunk->range.size, chunk->range.offset, chunk->message_index_length, position, summary.data_end);
+        position = chunk->range.end() + chunk->message_index_length;
+    }
+    return chunks;
+}
+
+/// In the order of the file.
+VectorWithMemoryTracking<ByteRange> getRangesWithoutMessages(const MCAPSummary & summary)
+{
+    auto ranges = summary.metadata;
+    for (const auto & attachment : summary.attachments)
+        ranges.push_back(attachment.range);
+    std::ranges::sort(ranges, {}, &ByteRange::offset);
+    return ranges;
+}
+
+class PlanBuilder
+{
+public:
+    PlanBuilder(const MCAPSummary & summary, const MCAPReadOptions & options_, bool use_message_index_)
+        : options(options_)
+        , use_message_index(use_message_index_)
+        , ranges_without_messages(getRangesWithoutMessages(summary))
+    {
+    }
+
+    void addChunk(const MCAPChunkIndex & chunk)
+    {
+        /// The entries are not compressed.
+        if (use_message_index)
+            add(MCAPPart::Kind::MessageIndexes, {chunk.range.end(), chunk.message_index_length}, chunk.message_index_length, 0);
+        else
+            add(MCAPPart::Kind::Records, chunk.range, chunk.uncompressed_size, 1);
+    }
+
+    void skipChunk()
+    {
+        ++plan.num_pruned_chunks;
+        is_after_skipped_chunk = true;
+    }
+
+    /// Returns false if there are too many bytes.
+    bool addOutsideOfChunks(UInt64 begin, UInt64 end)
+    {
+        for (; next_without_messages < ranges_without_messages.size() && begin < end; ++next_without_messages)
+        {
+            const auto & range = ranges_without_messages[next_without_messages];
+            if (range.offset < begin || range.offset >= end || range.size > end - range.offset)
+                break;
+            if (!addRecords(begin, range.offset))
+                return false;
+            begin = range.end();
+        }
+        return addRecords(begin, end);
+    }
+
+    MCAPReadPlan plan;
+
+private:
+    const MCAPReadOptions options;
+    const bool use_message_index;
+    const VectorWithMemoryTracking<ByteRange> ranges_without_messages;
+    size_t next_without_messages = 0;
+    bool is_after_skipped_chunk = false;
+
+    [[nodiscard]] bool hasSpace(const MCAPPart & part, UInt64 size, UInt64 uncompressed_size) const
+    {
+        const auto fits = [&](UInt64 old_size, UInt64 added_size)
+        {
+            return old_size < options.max_part_size && added_size <= options.max_part_size - old_size;
+        };
+        return fits(part.size, size) && fits(part.uncompressed_size, uncompressed_size);
+    }
+
+    void add(MCAPPart::Kind kind, ByteRange range, UInt64 uncompressed_size, size_t num_chunks)
+    {
+        auto & parts = plan.parts;
+        /// Records outside of chunks go before the chunks of a part.
+        const bool is_same_part = !parts.empty() && parts.back().kind == kind && (num_chunks != 0 || parts.back().num_chunks == 0);
+
+        /// Reading over a short gap is cheaper than one more read.
+        const UInt64 gap = is_same_part ? range.offset - parts.back().ranges.back().end() : 0;
+        const bool is_same_read = is_same_part && kind == MCAPPart::Kind::Records && !is_after_skipped_chunk
+            && gap <= (options.is_remote ? remote_request_cost : local_request_cost);
+        is_after_skipped_chunk = false;
+
+        /// A remote storage answers the requests of different parts at once, so a part has one request there.
+        const UInt64 read_size = is_same_read ? gap + range.size : range.size;
+        if (!is_same_part || (options.is_remote && !is_same_read) || !hasSpace(parts.back(), read_size, uncompressed_size))
+        {
+            auto & part = parts.emplace_back();
+            part.kind = kind;
+            part.ranges.push_back(range);
+            part.size = range.size;
+        }
+        else
+        {
+            auto & part = parts.back();
+            if (is_same_read)
+                part.ranges.back().size += read_size;
+            else
+                part.ranges.push_back(range);
+            part.size += read_size;
+        }
+        parts.back().uncompressed_size += uncompressed_size;
+        parts.back().num_chunks += num_chunks;
+    }
+
+    bool addRecords(UInt64 begin, UInt64 end)
+    {
+        /// For example, the Data End record.
+        if (end - begin < min_message_record_size)
+            return true;
+        if (end - begin > max_size_outside_of_chunks)
+            return false;
+        add(MCAPPart::Kind::Records, {begin, end - begin}, end - begin, 0);
+        return true;
+    }
+};
+
+}
+
+static bool hasChannelWithSchema(const MCAPSummary & summary, UInt16 id)
+{
+    const auto it = summary.channels.find(id);
+    return it != summary.channels.end() && (it->second.schema_id == 0 || summary.schemas.contains(it->second.schema_id));
+}
+
+bool hasAllMCAPChannels(const MCAPSummary & summary)
+{
+    const auto & statistics = summary.statistics;
+    if (!statistics)
+        return false;
+
+    /// Without the counts any channel can have messages. Some writers count only the channels that have them.
+    if (statistics->channel_message_counts.empty())
+        return statistics->schema_count == summary.schemas.size()
+            && statistics->channel_count
+                == std::ranges::count_if(summary.channels, [&](const auto & channel) { return hasChannelWithSchema(summary, channel.first); });
+
+    return std::ranges::all_of(statistics->channel_message_counts, [&](const auto & count)
+    {
+        return count.second == 0 || hasChannelWithSchema(summary, count.first);
+    });
+}
+
+bool hasAllMCAPChunksAndChannels(const MCAPSummary & summary)
+{
+    if (!hasAllMCAPChannels(summary) || summary.statistics->chunk_count != summary.chunks.size())
+        return false;
+
+    return std::ranges::all_of(summary.chunks, [&](const auto & chunk)
+    {
+        return std::ranges::all_of(chunk.channel_ids, [&](UInt16 id) { return hasChannelWithSchema(summary, id); });
+    });
+}
+
+std::optional<MCAPReadPlan>
+planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_needed, const MCAPReadOptions & options)
+{
+    const auto chunks = getOrderedChunks(summary);
+
+    VectorWithMemoryTracking<UInt8> needed(chunks.size());
+    std::optional<UInt64> num_indexed_messages = 0;
+    UInt64 num_needed = 0;
+    UInt64 chunk_bytes = 0;
+    UInt64 index_bytes = 0;
+    for (size_t i = 0; i < chunks.size(); ++i)
+    {
+        const auto num_messages = getNumIndexedMessages(*chunks[i]);
+        num_indexed_messages = num_indexed_messages && num_messages ? std::optional(*num_indexed_messages + *num_messages) : std::nullopt;
+
+        needed[i] = is_chunk_needed(*chunks[i]);
+        if (needed[i])
+        {
+            ++num_needed;
+            chunk_bytes += chunks[i]->range.size;
+            index_bytes += chunks[i]->message_index_length;
+        }
+    }
+
+    const auto & statistics = *summary.statistics;
+    const bool are_all_messages_indexed = num_indexed_messages == statistics.message_count;
+
+    /// Adjacent chunks share a request, the message indexes of each chunk need their own.
+    const UInt64 request_cost = options.is_remote ? remote_request_cost : 0;
+    const UInt64 num_chunk_requests = std::min(num_needed, chunk_bytes / options.max_part_size + 1);
+    const bool use_message_index = options.can_use_message_index && are_all_messages_indexed
+        && index_bytes + num_needed * request_cost < chunk_bytes + num_chunk_requests * request_cost;
+
+    /// Only the statistics describe the messages outside of chunks. Some writers put wrong times there, so check them with the chunks.
+    /// A chunk without messages has zero times.
+    const auto is_inside_statistics = [&](const MCAPChunkIndex * chunk)
+    {
+        return statistics.message_start_time <= chunk->message_start_time && chunk->message_end_time <= statistics.message_end_time;
+    };
+    const bool can_use_statistics
+        = statistics.message_end_time != 0 && !chunks.empty() && std::ranges::all_of(chunks, is_inside_statistics);
+    const bool is_outside_of_chunks_needed
+        = num_needed != 0 || !can_use_statistics || is_chunk_needed(getBoundsOutsideOfChunks(statistics));
+
+    PlanBuilder builder(summary, options, use_message_index);
+    UInt64 position = mcap_magic.size();
+    for (size_t i = 0; i < chunks.size(); ++i)
+    {
+        if (is_outside_of_chunks_needed && !builder.addOutsideOfChunks(position, chunks[i]->range.offset))
+            return std::nullopt;
+        if (needed[i])
+            builder.addChunk(*chunks[i]);
+        else
+            builder.skipChunk();
+        position = chunks[i]->range.end() + chunks[i]->message_index_length;
+    }
+
+    if (is_outside_of_chunks_needed && !builder.addOutsideOfChunks(position, summary.data_end))
+        return std::nullopt;
+
+    return std::move(builder.plan);
+}
+
+}

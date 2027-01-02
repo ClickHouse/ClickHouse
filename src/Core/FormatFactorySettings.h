@@ -453,10 +453,26 @@ The maximum number of packets (rows) in one block produced by the `PCAP` input f
 The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
+    DECLARE(String, input_format_mcap_topic, "", R"(
+The `MCAP` input format reads only the messages of this topic. The schema inference then takes the type of the `message` column from the schema of the topic, so the fields of the messages have their own types instead of the type `JSON`. An empty string means all the topics. A table with the `MCAP` format takes the setting only from its `CREATE TABLE` query, and a `SELECT` query with another value is an error.
+)", 0, \
+        {"27.1", "", "", "New setting: the topic whose messages the `MCAP` input format reads."}) \
+    DECLARE(Bool, input_format_mcap_verify_checksums, true, R"(
+Verify the checksums of chunks when reading `MCAP` files.
+)", 0, \
+        {"27.1", true, true, "New setting: verify the checksums of chunks when reading `MCAP` files."}) \
     DECLARE(Bool, input_format_mcap_allow_truncated_file, false, R"(
-Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAPMetadata` input format returns `true` in the `is_truncated` column for such a file, `NULL` for its counts and times, and empty arrays. If the setting is disabled, such a file causes an exception.
+Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAP` input format returns the messages before the place where the file ends, without the messages of a chunk that is not whole. The `MCAPMetadata` input format returns `true` in the `is_truncated` column for such a file, `NULL` for its counts and times, and empty arrays. If the setting is disabled, such a file causes an exception.
 )", 0, \
         {"27.1", false, false, "New setting: read an `MCAP` file that is truncated."}) \
+    DECLARE(NonZeroUInt64, input_format_mcap_max_block_size, DEFAULT_BLOCK_SIZE, R"(
+The maximum number of messages (rows) in one block produced by the `MCAP` input format.
+)", 0, \
+        {"27.1", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting: the maximum number of messages in one block produced by the `MCAP` input format."}) \
+    DECLARE(NonZeroUInt64, input_format_mcap_prefer_block_bytes, DBMS_DEFAULT_BUFFER_SIZE, R"(
+The `MCAP` input format stops filling a block once its messages reach this number of bytes. A thread also reads and decompresses about as many bytes of a file at once, so a smaller value takes less memory. A thread reads at least `remote_read_min_bytes_for_seek` bytes at once from a remote storage.
+)", 0, \
+        {"27.1", DBMS_DEFAULT_BUFFER_SIZE, DBMS_DEFAULT_BUFFER_SIZE, "New setting: the `MCAP` input format stops filling a block once its messages reach this number of bytes."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \

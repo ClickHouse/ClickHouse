@@ -46,6 +46,7 @@ public:
     {
         underlying->setMapColumnsReadByOneSide(by_keys, by_values);
     }
+    void setJSONPathsToRead(const NameToNameSetMap & paths) override { underlying->setJSONPathsToRead(paths); }
     void setBytesPerRowAddedAfterReading(size_t bytes) override { underlying->setBytesPerRowAddedAfterReading(bytes); }
     size_t getApproxBytesReadForChunk() const override { return underlying->getApproxBytesReadForChunk(); }
     size_t getNumSkippedRowsWithErrors() const override { return underlying->getNumSkippedRowsWithErrors(); }

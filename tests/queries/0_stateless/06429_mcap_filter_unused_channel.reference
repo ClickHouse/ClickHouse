@@ -1,0 +1,7 @@
+=== a channel without messages, input_format_allow_seeks = 1 ===
+3
+3
+=== a channel without messages, input_format_allow_seeks = 0 ===
+3
+3
+=== the channel of a message ===

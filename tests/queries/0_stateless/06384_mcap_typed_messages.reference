@@ -1,0 +1,82 @@
+=== the type of the messages of a topic and all the fields ===
+Tuple(header Tuple(stamp Nullable(DateTime64(9)), frame_id Nullable(String)), flag Nullable(Bool), small Nullable(Int8), big Nullable(UInt64), ratio Nullable(Float32), value Nullable(Float64), name Nullable(String), short_name Nullable(String), rgb Array(UInt8), samples Array(Float64), bounded Array(Int32), tags Array(String), points Array(Tuple(x Nullable(Float32), y Nullable(Float32))), origin Tuple(x Nullable(Float64), y Nullable(Float64), z Nullable(Float64)), image Nullable(String), last Nullable(Int16))
+Row 1:
+──────
+message.header:        ('2026-01-01 00:00:00.000000005','base_link')
+message.flag:          true
+message.small:         0
+message.big:           9223372036854775808
+message.ratio:         0
+message.value:         -0
+message.name:          plain
+message.short_name:    abc
+message.rgb:           [1,2,250]
+message.samples:       []
+message.bounded:       [-1]
+message.tags:          []
+message.points:        []
+message.origin:        (1,2,3)
+message.last:          7
+length(message.image): 0
+
+Row 2:
+──────
+message.header:        ('2026-01-01 00:00:01.000000005','base_link')
+message.flag:          false
+message.small:         -1
+message.big:           9223372036854775809
+message.ratio:         0.1
+message.value:         -1.5
+message.name:          quote " and \ slash
+message.short_name:    abc
+message.rgb:           [1,2,251]
+message.samples:       [nan,2.5]
+message.bounded:       [-1,0]
+message.tags:          ['a']
+message.points:        [(0,-1)]
+message.origin:        (1,2,4)
+message.last:          6
+length(message.image): 5000
+
+Row 3:
+──────
+message.header:        ('2026-01-01 00:00:02.000000005','base_link')
+message.flag:          true
+message.small:         -2
+message.big:           9223372036854775810
+message.ratio:         0.2
+message.value:         inf
+message.name:          юникод ü
+message.short_name:    abc
+message.rgb:           [1,2,252]
+message.samples:       [0,1]
+message.bounded:       [-1,0,1]
+message.tags:          ['a','']
+message.points:        [(0,-1),(0.5,-1)]
+message.origin:        (1,2,5)
+message.last:          5
+length(message.image): 2
+=== the type without Nullable ===
+Tuple(header Tuple(stamp DateTime64(9), frame_id String), flag Bool, small Int8, big UInt64, ratio Float32, value Float64, name String, short_name String, rgb Array(UInt8), samples Array(Float64), bounded Array(Int32), tags Array(String), points Array(Tuple(x Float32, y Float32)), origin Tuple(x Float64, y Float64, z Float64), image String, last Int16)
+=== a few fields, a field of the elements of an array, the other columns ===
+/sample	2026-01-01 00:00:00.000000000	0	7	2026-01-01 00:00:00.000000005	[]	134
+/sample	2026-01-01 00:00:00.001000000	1	6	2026-01-01 00:00:01.000000005	[0]	5182
+/sample	2026-01-01 00:00:00.002000000	2	5	2026-01-01 00:00:02.000000005	[0,0.5]	200
+=== conditions on the fields of a message, JSON messages ===
+2026-01-01 00:00:00.007000000	-1
+Nullable(JSON)	2026-01-01 00:00:00.027000000	2.7
+=== a structure with the fields of several topics ===
+/sample	0	('',7,('2026-01-01 00:00:00.000000005'))
+/text	0	('line 0',NULL,('1970-01-01 00:00:00.000000000'))
+/sample	0	7	\N
+/text	0	0	line 0
+=== the number of the messages of a topic ===
+3
+6
+10
+=== files without the topic ===
+unchunked.mcap	10	145
+zstd.mcap	10	145
+=== a field of a value that is not a message ===
+1767225600
+=== errors ===

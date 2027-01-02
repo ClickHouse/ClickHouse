@@ -1,0 +1,123 @@
+#include <Processors/Formats/Impl/MCAPSequentialReader.h>
+
+#include <Common/Exception.h>
+#include <Formats/FormatSettings.h>
+#include <IO/ReadBuffer.h>
+#include <base/unaligned.h>
+
+#include <algorithm>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
+MCAPSequentialReader::MCAPSequentialReader(ReadBuffer & in_, const FormatSettings & format_settings)
+    : in(in_)
+    , allow_truncated_file(format_settings.mcap.allow_truncated_file)
+    , min_size_to_read(format_settings.mcap.prefer_block_bytes)
+    , chunk_reader(format_settings.mcap.verify_checksums)
+{
+}
+
+bool MCAPSequentialReader::read(PaddedPODArray<char> & records)
+{
+    records.clear();
+    while (section != Section::End && records.size() < min_size_to_read)
+    {
+        if (readRecord(records))
+            continue;
+        if (!allow_truncated_file)
+            throwTruncatedMCAPFile();
+        section = Section::End;
+    }
+    return !records.empty();
+}
+
+std::string_view MCAPSequentialReader::readBytes(UInt64 size)
+{
+    if (size == 0)
+        return {};
+
+    if (!in.eof() && in.available() >= size)
+    {
+        const std::string_view bytes(in.position(), size);
+        in.position() += size;
+        return bytes;
+    }
+
+    /// Grows with the input, so a damaged size does not allocate memory.
+    buffer.clear();
+    while (buffer.size() < size && !in.eof())
+    {
+        const size_t part_size = std::min<UInt64>(in.available(), size - buffer.size());
+        buffer.insert(in.position(), in.position() + part_size);
+        in.position() += part_size;
+    }
+    return {buffer.data(), buffer.size()};
+}
+
+bool MCAPSequentialReader::readRecord(PaddedPODArray<char> & records)
+{
+    if (section == Section::Magic)
+    {
+        checkMCAPMagic(readBytes(mcap_magic.size()));
+        section = Section::Data;
+    }
+
+    const std::string_view header_bytes = readBytes(mcap_record_header_size);
+    if (header_bytes.size() != mcap_record_header_size)
+        return false;
+    const MCAPRecordHeader header = MCAPRecordFields(header_bytes, "record").readHeader();
+
+    const bool has_messages = header.opcode == MCAPOpcode::Message || header.opcode == MCAPOpcode::Chunk;
+    if (section == Section::Summary && has_messages)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it has messages after the Data End record");
+
+    /// The summary section only repeats the schemas and the channels.
+    const bool is_needed = has_messages
+        || (section == Section::Data && (header.opcode == MCAPOpcode::Schema || header.opcode == MCAPOpcode::Channel));
+    if (!is_needed)
+    {
+        if (in.tryIgnore(header.size) != header.size)
+            return false;
+        if (header.opcode == MCAPOpcode::Footer)
+            return readEnd();
+        if (header.opcode == MCAPOpcode::DataEnd)
+            section = Section::Summary;
+        return true;
+    }
+
+    const std::string_view record = readBytes(header.size);
+    if (record.size() != header.size)
+        return false;
+
+    if (header.opcode == MCAPOpcode::Chunk)
+    {
+        chunk_reader.append(record, records);
+        return true;
+    }
+
+    const size_t offset = records.size();
+    records.resize(offset + mcap_record_header_size);
+    records[offset] = static_cast<char>(header.opcode);
+    unalignedStoreLittleEndian<UInt64>(records.data() + offset + sizeof(UInt8), header.size);
+    records.insert(record.data(), record.data() + record.size());
+    return true;
+}
+
+bool MCAPSequentialReader::readEnd()
+{
+    const std::string_view magic = readBytes(mcap_magic.size());
+    if (magic.size() != mcap_magic.size())
+        return false;
+    if (magic != mcap_magic || !in.eof())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it does not end with the magic bytes after the Footer record");
+    section = Section::End;
+    return true;
+}
+
+}

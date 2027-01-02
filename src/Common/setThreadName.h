@@ -104,6 +104,7 @@ namespace DB
     M(KAFKA_CLEANUP, "KafkaClnup") \
     M(LOAD_MARKS, "LoadMarksThread") \
     M(LOCAL_SERVER_PTY, "LocalServerPty") \
+    M(MCAP_DECODER, "McapDecoder") \
     M(MEMORY_WORKER, "MemoryWorker") \
     M(MERGE_MUTATE, "MergeMutate") \
     M(MERGETREE_COMMON, "Common") \

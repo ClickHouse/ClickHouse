@@ -1,0 +1,10 @@
+=== a field that a recording does not have is NULL ===
+10	1	2
+10
+1.mcap	(1,10,[3,4])
+2.mcap	(2,NULL,[])
+=== the default value of the type of the query ===
+(2,0,NULL)
+=== no recording has the topic ===
+MCAP file has no topic '/stat', which the setting `input_format_mcap_topic` selects. Number of its topics is 1: '/state'
+MCAP file has no topic 'something else', which the setting `input_format_mcap_topic` selects. Number of its topics is 1: '/state'

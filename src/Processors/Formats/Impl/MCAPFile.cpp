@@ -6,6 +6,7 @@
 #include <base/EnumReflection.h>
 
 #include <algorithm>
+#include <cstring>
 
 namespace DB
 {
@@ -59,18 +60,38 @@ std::string_view MCAPFile::readRecord(ByteRange range, MCAPOpcode opcode)
     return record.take(header.size);
 }
 
-MCAPFile::Part MCAPFile::readFromStorage(ByteRange range)
+void MCAPFile::readTo(char * to, ByteRange range, const std::function<bool(size_t)> & is_stopped) const
+{
+    if (tail.contains(range))
+        memcpy(to, tail.get(range).data(), range.size);
+    else
+        readFromStorage(to, range, is_stopped);
+}
+
+void MCAPFile::rewind()
+{
+    in.setReadUntilEnd();
+    in.seek(0, SEEK_SET);
+}
+
+MCAPFile::Part MCAPFile::readFromStorage(ByteRange range) const
 {
     Part part;
     part.offset = range.offset;
-    if (range.size == 0)
-        return part;
-
     part.bytes.resize_exact(range.size);
+    readFromStorage(part.bytes.data(), range, nullptr);
+    return part;
+}
+
+void MCAPFile::readFromStorage(char * to, ByteRange range, const std::function<bool(size_t)> & is_stopped) const
+{
+    if (range.size == 0)
+        return;
+
     size_t bytes_read = 0;
     if (can_read_at)
     {
-        bytes_read = in.readBigAt(part.bytes.data(), range.size, range.offset, nullptr);
+        bytes_read = in.readBigAt(to, range.size, range.offset, is_stopped);
     }
     else
     {
@@ -78,12 +99,12 @@ MCAPFile::Part MCAPFile::readFromStorage(ByteRange range)
         in.setReadUntilEnd();
         in.seek(range.offset, SEEK_SET);
         in.setReadUntilPosition(range.end());
-        bytes_read = in.readBig(part.bytes.data(), range.size);
+        bytes_read = in.readBig(to, range.size);
     }
-    if (bytes_read != range.size)
+    const bool is_stopped_early = is_stopped && is_stopped(bytes_read);
+    if (bytes_read != range.size && !is_stopped_early)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
             "Unexpected end of the MCAP file: {} bytes are needed at {}, and it has {}", range.size, range.offset, bytes_read);
-    return part;
 }
 
 }

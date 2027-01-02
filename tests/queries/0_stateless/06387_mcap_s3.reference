@@ -1,0 +1,10 @@
+=== all the messages, a part of them, the messages of a topic ===
+30	595871989745437959
+6000	12000	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000005999
+801	2026-01-01 00:00:00.000000100	2026-01-01 00:00:00.000000900
+145	-10
+8	9
+=== a table takes the topic only from its definition ===
+10	/pose
+chunks read	801	pruned	5199
+requests for a small file	1

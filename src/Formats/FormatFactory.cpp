@@ -417,7 +417,11 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.arrow.output_max_record_batch_bytes = settings[Setting::output_format_arrow_max_record_batch_size_bytes];
     format_settings.orc.allow_missing_columns = settings[Setting::input_format_orc_allow_missing_columns];
     format_settings.orc.row_batch_size = settings[Setting::input_format_orc_row_batch_size];
+    format_settings.mcap.topic = settings[Setting::input_format_mcap_topic];
+    format_settings.mcap.verify_checksums = settings[Setting::input_format_mcap_verify_checksums];
     format_settings.mcap.allow_truncated_file = settings[Setting::input_format_mcap_allow_truncated_file];
+    format_settings.mcap.max_block_size = settings[Setting::input_format_mcap_max_block_size];
+    format_settings.mcap.prefer_block_bytes = settings[Setting::input_format_mcap_prefer_block_bytes];
     format_settings.pcap.max_block_size = settings[Setting::input_format_pcap_max_block_size];
     format_settings.pcap.prefer_block_bytes = settings[Setting::input_format_pcap_prefer_block_bytes];
     format_settings.orc.skip_columns_with_unsupported_types_in_schema_inference = settings[Setting::input_format_orc_skip_columns_with_unsupported_types_in_schema_inference];
@@ -1584,6 +1588,33 @@ bool FormatFactory::checkIfFormatSupportsPrewhere(const String & name, const Con
     const auto & target = getCreators(name);
     auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
     return target.prewhere_support_checker && target.prewhere_support_checker(format_settings);
+}
+
+void FormatFactory::markFormatSupportsTupleElements(const String & name)
+{
+    auto & target = getOrCreateCreators(name).supports_tuple_elements;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as supporting tuple elements", name);
+    target = true;
+}
+
+bool FormatFactory::checkIfFormatSupportsTupleElements(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+{
+    return getCreators(name).supports_tuple_elements || checkIfFormatSupportsPrewhere(name, context, format_settings_);
+}
+
+void FormatFactory::registerVirtualColumns(const String & name, NamesAndTypesList virtual_columns)
+{
+    auto & target = getOrCreateCreators(name).virtual_columns;
+    if (!target.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Virtual columns of format {} are already registered", name);
+    target = std::move(virtual_columns);
+}
+
+NamesAndTypesList FormatFactory::getVirtualColumns(const String & name) const
+{
+    const auto it = dict.find(boost::to_lower_copy(name));
+    return it == dict.end() ? NamesAndTypesList{} : it->second.virtual_columns;
 }
 
 void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)

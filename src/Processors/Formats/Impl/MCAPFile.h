@@ -4,6 +4,7 @@
 #include <IO/ByteRange.h>
 #include <Processors/Formats/Impl/MCAPRecords.h>
 
+#include <functional>
 #include <optional>
 
 namespace DB
@@ -27,6 +28,14 @@ public:
     /// Returns the content of the record that takes the whole range.
     std::string_view readRecord(ByteRange range, MCAPOpcode opcode);
 
+    /// Can stop before the end if `is_stopped` returns true.
+    void readTo(char * to, ByteRange range, const std::function<bool(size_t)> & is_stopped) const;
+
+    [[nodiscard]] bool supportsParallelReads() const { return can_read_at; }
+
+    /// For reading the input without this class.
+    void rewind();
+
 private:
     struct Part
     {
@@ -45,7 +54,8 @@ private:
 
     MCAPFile(SeekableReadBuffer & in_, UInt64 file_size_);
 
-    Part readFromStorage(ByteRange range);
+    [[nodiscard]] Part readFromStorage(ByteRange range) const;
+    void readFromStorage(char * to, ByteRange range, const std::function<bool(size_t)> & is_stopped) const;
 };
 
 }

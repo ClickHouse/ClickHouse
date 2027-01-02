@@ -433,7 +433,11 @@ struct FormatSettings : FormatSettingsEnums
 
     struct MCAP
     {
+        String topic;
+        bool verify_checksums = true;
         bool allow_truncated_file = false;
+        UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
+        UInt64 prefer_block_bytes = DBMS_DEFAULT_BUFFER_SIZE;
     } mcap{};
 
     struct PCAP

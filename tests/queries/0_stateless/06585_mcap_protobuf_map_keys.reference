@@ -1,0 +1,9 @@
+=== json_type_escape_dots_in_keys = 0 ===
+{"list":[{"numbers":{"":4},"x":0}],"numbers":{"":1},"parts":{"":{"numbers":{"":3},"x":2}}}	['list','numbers.','parts..numbers.','parts..x']	1
+{"list":[],"numbers":{"":1,"":{"":2},"a":3,"b":{"":4,"c":5}}}	['list','numbers.','numbers..','numbers.a','numbers.b.','numbers.b.c']	1
+=== json_type_escape_dots_in_keys = 1 ===
+{"list":[{"numbers":{"":4},"x":0}],"numbers":{"":1},"parts":{"":{"numbers":{"":3},"x":2}}}	['list','numbers.','parts..numbers.','parts..x']	1
+{"list":[],"numbers":{"":1,".":2,"a":3,"b.":4,"b.c":5}}	['list','numbers.','numbers.%2E','numbers.a','numbers.b%2E','numbers.b%2Ec']	1
+=== the type of a topic ===
+({'':1},{'':(2,{'':3})},[(0,{'':4})])
+({'':1,'.':2,'a':3,'b.':4,'b.c':5},{},[])

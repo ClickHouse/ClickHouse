@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/NamesAndTypes.h>
 #include <Formats/FormatSettings.h>
 #include <IO/CompressionMethod.h>
 #include <Interpreters/Context_fwd.h>
@@ -247,6 +248,8 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
+        bool supports_tuple_elements{false};
+        NamesAndTypesList virtual_columns;
         NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
         Documentation documentation;
     };
@@ -429,6 +432,16 @@ public:
 
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+
+    /// Whether the format can read `t.x` without the rest of the tuple `t`. A format with PREWHERE always can.
+    void markFormatSupportsTupleElements(const String & name);
+    [[nodiscard]] bool checkIfFormatSupportsTupleElements(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+
+    /// Columns that are not in the schema of a file, so `SELECT *` does not read them, but a query can name them.
+    /// The format gets such a column in its header. It has to support a subset of columns.
+    void registerVirtualColumns(const String & name, NamesAndTypesList virtual_columns);
+    /// Empty if the format is not known yet, for example `auto`.
+    [[nodiscard]] NamesAndTypesList getVirtualColumns(const String & name) const;
 
     void markInputFormatIsText(const String & name);
     [[nodiscard]] bool checkIfInputFormatIsText(const String & name) const;

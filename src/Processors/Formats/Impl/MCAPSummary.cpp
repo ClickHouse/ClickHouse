@@ -21,18 +21,24 @@ MCAPStatistics readStatistics(std::string_view record)
     MCAPRecordFields fields(record, "Statistics record");
     MCAPStatistics statistics;
     statistics.message_count = fields.read<UInt64>();
-    /// The numbers of schemas, channels, attachments and metadata records.
-    fields.skip(sizeof(UInt16) + 3 * sizeof(UInt32));
+    statistics.schema_count = fields.read<UInt16>();
+    statistics.channel_count = fields.read<UInt32>();
+    /// The numbers of attachments and metadata records.
+    fields.skip(2 * sizeof(UInt32));
     statistics.chunk_count = fields.read<UInt32>();
     statistics.message_start_time = fields.read<UInt64>();
     statistics.message_end_time = fields.read<UInt64>();
 
     MCAPRecordFields counts = fields.readNested();
+    UInt64 num_counted_messages = 0;
     while (!counts.empty())
     {
         const auto channel_id = counts.read<UInt16>();
-        statistics.channel_message_counts[channel_id] = counts.read<UInt64>();
+        const auto num_messages = counts.read<UInt64>();
+        statistics.channel_message_counts[channel_id] = num_messages;
+        num_counted_messages += num_messages;
     }
+    statistics.has_all_messages_in_channel_counts = num_counted_messages == statistics.message_count;
     return statistics;
 }
 
@@ -52,8 +58,7 @@ MCAPChunkIndex readChunkIndex(std::string_view record, ByteRange data_section)
         message_index_offsets.skip(sizeof(UInt64));
     }
 
-    /// The length of the message indexes.
-    fields.skip(sizeof(UInt64));
+    chunk.message_index_length = fields.read<UInt64>();
     chunk.compression.assign(fields.readPrefixed());
     chunk.compressed_size = fields.read<UInt64>();
     chunk.uncompressed_size = fields.read<UInt64>();
@@ -160,9 +165,7 @@ MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_trunca
     {
         checkMCAPMagic(file.read({0, std::min<UInt64>(file.size(), mcap_magic.size())}));
         if (!allow_truncated_file)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "The MCAP file is truncated: it does not end with the magic bytes, for example because the recording was interrupted. "
-                "Enable the setting `input_format_mcap_allow_truncated_file` to read such files");
+            throwTruncatedMCAPFile();
         return summary;
     }
 
@@ -178,6 +181,7 @@ MCAPSummary readMCAPSummary(MCAPFile & file, bool with_chunks, bool allow_trunca
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Damaged MCAP file: its summary section is from {} to {}, and its Footer record is at {}",
             summary_offset, groups_end, footer_offset);
+    summary.data_end = summary_offset;
 
     const ByteRange data_section{mcap_magic.size(), summary_offset - mcap_magic.size()};
     const ByteRange groups{summary_offset, groups_end - summary_offset};

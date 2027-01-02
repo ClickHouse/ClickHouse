@@ -1,0 +1,45 @@
+=== the fields after the needed one are damaged, so they are not read ===
+1
+1
+1
+1
+{}	1
+1
+=== S3 and URL ===
+1
+1
+1
+1
+=== ROS 2 ===
+--- /sample ---
+header.stamp	['2026-01-01 00:00:00.000000005','2026-01-01 00:00:01.000000005','2026-01-01 00:00:02.000000005']	1
+header.stamp.sec	['','','']	1
+^header	['{"frame_id":"base_link","stamp":"2026-01-01 00:00:00.000000005"}','{"frame_id":"base_link","stamp":"2026-01-01 00:00:01.000000005"}','{"frame_id":"base_link","stamp":"2026-01-01 00:00:02.000000005"}']	1
+@header	['{"frame_id":"base_link","stamp":"2026-01-01 00:00:00.000000005"}','{"frame_id":"base_link","stamp":"2026-01-01 00:00:01.000000005"}','{"frame_id":"base_link","stamp":"2026-01-01 00:00:02.000000005"}']	1
+points[].y	['[]','[-1]','[-1,-1]']	1
+points	['[]','[\'{"x":0,"y":-1}\']','[\'{"x":0,"y":-1}\',\'{"x":0.5,"y":-1}\']']	1
+name.x	['','','']	1
+--- /fields ---
+part.null	['3']	1
+part.x	['4']	1
+^part	['{"null":3,"x":4}']	1
+parts[].null	['[5,7]']	1
+id	['2']	1
+=== Protobuf ===
+--- /state ---
+stamp	['2026-01-01 00:00:00.000000005','','']	1
+stamp.seconds	['','','']	1
+pose.x	['0','','']	1
+^pose	['{"level":"HIGH","x":0}','{}','{}']	1
+poses[].x	['[0.5,1.5]','[]','[]']	1
+named.a.x	['2.5','','']	1
+named	['','','']	1
+^named	['{"a":{"level":"LOW","x":2.5},"c":{"d":{"level":"LOW","x":0}}}','{}','{}']	1
+^numbers	['{"7":2,"8":5}','{}','{}']	1
+node.name	['root','','']	1
+node.child.name	['','','']	1
+level	['HIGH','LOW','9']	1
+--- /fields ---
+part.null	['3']	1
+part.x	['4']	1
+id	['2']	1

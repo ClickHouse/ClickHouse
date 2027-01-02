@@ -432,7 +432,8 @@ StorageObjectStorage::StorageObjectStorage(
     ///  * If the table contains files in different formats, with only some of them supporting
     ///    prewhere, things break.
     supports_prewhere = configuration->supportsPrewhere() && format_supports_prewhere;
-    supports_tuple_elements = format_supports_prewhere;
+    supports_tuple_elements = !format_unresolved
+        && FormatFactory::instance().checkIfFormatSupportsTupleElements(configuration->format, context, format_settings);
 
     StorageInMemoryMetadata metadata;
     metadata.setColumns(columns);
@@ -477,6 +478,7 @@ VirtualColumnsDescription StorageObjectStorage::createVirtualColumns(
 {
     auto virtual_columns_desc = VirtualColumnUtils::getVirtualsForFileLikeStorage(
         columns,
+        configuration->format,
         context,
         format_settings,
         configuration->partition_strategy_type,
@@ -783,6 +785,7 @@ void StorageObjectStorage::updateExternalDynamicMetadataIfExists(ContextPtr quer
 
     auto metadata_with_virtuals = new_metadata.withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
         new_metadata.columns,
+        configuration->format,
         query_context,
         format_settings,
         configuration->partition_strategy_type));
@@ -1001,7 +1004,7 @@ void StorageObjectStorage::read(
             {
                 if (auto rebuilt = configuration->buildStorageMetadataFromState(*state, local_context))
                     pinned = rebuilt->withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
-                        rebuilt->columns, local_context, format_settings, configuration->partition_strategy_type));
+                        rebuilt->columns, configuration->format, local_context, format_settings, configuration->partition_strategy_type));
             }
 
             storage_snapshot = std::make_shared<StorageSnapshot>(

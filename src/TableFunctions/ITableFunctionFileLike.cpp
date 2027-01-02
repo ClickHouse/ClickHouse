@@ -37,7 +37,7 @@ bool ITableFunctionFileLike::supportsReadingSubsetOfColumns(const ContextPtr & c
 
 NameSet ITableFunctionFileLike::getVirtualsToCheckBeforeUsingStructureHint() const
 {
-    return VirtualColumnUtils::getVirtualNamesForFileLikeStorage();
+    return VirtualColumnUtils::getVirtualNamesForFileLikeStorage(format);
 }
 
 void ITableFunctionFileLike::parseArguments(const ASTPtr & ast_function, ContextPtr context)

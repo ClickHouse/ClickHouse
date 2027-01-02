@@ -15,12 +15,21 @@ class MCAPFile;
 struct MCAPStatistics
 {
     UInt64 message_count = 0;
+    UInt16 schema_count = 0;
+    UInt32 channel_count = 0;
     UInt32 chunk_count = 0;
     /// The times are zero if the file has no messages.
     UInt64 message_start_time = 0;
     UInt64 message_end_time = 0;
     /// Empty if the writer did not count the messages of each channel.
     UnorderedMapWithMemoryTracking<UInt16, UInt64> channel_message_counts;
+    bool has_all_messages_in_channel_counts = false;
+
+    [[nodiscard]] bool canHaveMessages(UInt16 channel_id) const
+    {
+        const auto count = channel_message_counts.find(channel_id);
+        return !has_all_messages_in_channel_counts || (count != channel_message_counts.end() && count->second != 0);
+    }
 };
 
 struct MCAPChunkIndex
@@ -28,6 +37,8 @@ struct MCAPChunkIndex
     UInt64 message_start_time = 0;
     UInt64 message_end_time = 0;
     ByteRange range;
+    /// The message indexes are right after the chunk.
+    UInt64 message_index_length = 0;
     StringWithMemoryTracking compression;
     UInt64 compressed_size = 0;
     UInt64 uncompressed_size = 0;
@@ -56,6 +67,8 @@ struct MCAPSummary
     VectorWithMemoryTracking<MCAPAttachmentIndex> attachments;
     /// The places of the Metadata records.
     VectorWithMemoryTracking<ByteRange> metadata;
+    /// Where the summary section starts, zero without it.
+    UInt64 data_end = 0;
 };
 
 /// The Chunk Index records are most of the summary section of a long recording. Without `with_chunks`

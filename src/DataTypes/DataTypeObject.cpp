@@ -910,6 +910,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
 
             res->substreams_path.emplace_back(ISerialization::Substream::ObjectSubObject);
             res->substreams_path.back().name_of_substream = subcolumn_name;
+            res->substreams_path.back().object_path_name = *sub_object_subcolumn;
             return res;
         }
 
@@ -940,6 +941,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
                     res->data.serialization = SerializationObjectTypedPath::create(res->data.serialization, combined_path);
                 res->substreams_path.emplace_back(ISerialization::Substream::ObjectCombinedPath);
                 res->substreams_path.back().name_of_substream = subcolumn_name;
+                res->substreams_path.back().object_path_name = combined_path;
                 return res;
             }
 
@@ -966,6 +968,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
 
             res->substreams_path.emplace_back(ISerialization::Substream::ObjectCombinedPath);
             res->substreams_path.back().name_of_substream = subcolumn_name;
+            res->substreams_path.back().object_path_name = combined_path;
             return res;
         }
     }

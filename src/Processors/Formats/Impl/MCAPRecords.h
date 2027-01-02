@@ -138,6 +138,7 @@ void forEachMCAPRecord(std::string_view records, std::string_view name, F && f)
 }
 
 void checkMCAPMagic(std::string_view start_of_file);
+[[noreturn]] void throwTruncatedMCAPFile();
 
 /// The times of MCAP are unsigned nanoseconds, so the ones after the year 2262 are saturated.
 Int64 mcapTimeToDateTime64(UInt64 nanoseconds);
