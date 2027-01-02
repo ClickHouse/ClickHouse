@@ -6,6 +6,7 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -17,7 +18,6 @@
 
 #include <Core/AccurateComparison.h>
 
-#include <absl/container/inlined_vector.h>
 
 #include <algorithm>
 #include <cmath>
@@ -84,6 +84,16 @@ struct BucketState
     Float64 max_cluster_key;
     bool alive = true;
 };
+
+/// The aggregate states are the columns of the input named as the aggregates in `states_header`,
+/// which has the keys first and then the aggregates.
+ColumnsMask makeAggregatesMask(const Block & header, const Aggregator::Params & params)
+{
+    ColumnsMask mask(header.columns());
+    for (size_t i = params.keys_size; i < params.states_header.columns(); ++i)
+        mask[header.getPositionByName(params.states_header.getByPosition(i).name)] = true;
+    return mask;
+}
 
 void mergeAggregateStates(
     MutableColumns & merged_columns,
@@ -480,7 +490,7 @@ ClusterMergingTransform::ClusterMergingTransform(
     , cluster_key_names(std::move(cluster_key_names_))
     , cluster_distance(cluster_distance_)
     , dimensions(dimensions_)
-    , aggregates_mask(getAggregatesMask(input.getHeader(), params->params.aggregates))
+    , aggregates_mask(makeAggregatesMask(input.getHeader(), params->params))
 {
     if (dimensions != 1 && dimensions != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -627,7 +637,7 @@ Chunk ClusterMergingTransform::generate1D()
     VectorWithMemoryTracking<BucketState> buckets;
     /// On a hash hit we still verify `bucket_id` and the non-cluster key values before
     /// merging — guards against SipHash collisions.
-    UnorderedMapWithMemoryTracking<UInt64, absl::InlinedVector<size_t, 1>> bucket_map;
+    UnorderedMapWithMemoryTracking<UInt64, InlinedVectorWithMemoryTracking<size_t, 1>> bucket_map;
 
     /// At `distance > 0` we bucket by `floor(cluster_key / distance)`, which needs the keys in
     /// Float64's exact-integer range (hence the translation and the `2^53` guards). At
@@ -939,7 +949,7 @@ Chunk ClusterMergingTransform::generate2D()
     /// unconditionally within `d` of each other (the cell diagonal equals `d`).
     VectorWithMemoryTracking<CellState> cells;
     /// On a hash hit we still verify `(cx, cy)` and the non-cluster keys — guards SipHash collisions.
-    UnorderedMapWithMemoryTracking<UInt64, absl::InlinedVector<size_t, 1>> cell_map;
+    UnorderedMapWithMemoryTracking<UInt64, InlinedVectorWithMemoryTracking<size_t, 1>> cell_map;
 
     auto lookup_cell = [&](Int64 cx, Int64 cy, size_t probe_row, UInt64 h) -> size_t
     {
@@ -1393,7 +1403,8 @@ Chunk ClusterMergingTransform::generateString()
                     continue;
                 for (const auto & [j, count_j] : it->second)
                 {
-                    if (++probes_since_cancellation_check == CANCELLATION_CHECK_PERIOD)
+                    ++probes_since_cancellation_check;
+                    if (probes_since_cancellation_check == CANCELLATION_CHECK_PERIOD)
                     {
                         probes_since_cancellation_check = 0;
                         if (isCancelled())
