@@ -5378,29 +5378,12 @@ public:
 
     IFunctionBase::Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
-        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(func.get()))
+        if (kind == Kind::RIGHT_CONST && FunctionDateOrDateTimeBase::isDateOrDateTimeFunction(*func))
         {
-            if (dynamic_cast<FunctionDateOrDateTimeBase *>(adaptor->getFunction().get()) && kind == Kind::RIGHT_CONST)
-            {
-                auto time_zone = extractTimeZoneNameFromColumn(const_arg.column.get(), const_arg.name);
-
-                const IDataType * type_ptr = &type;
-                if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type_ptr))
-                    type_ptr = low_cardinality_type->getDictionaryType().get();
-
-                if (type_ptr->isNullable())
-                    type_ptr = static_cast<const DataTypeNullable &>(*type_ptr).getNestedType().get();
-
-                DataTypePtr type_with_time_zone;
-                if (typeid_cast<const DataTypeDateTime *>(type_ptr))
-                    type_with_time_zone = make_intrusive<DataTypeDateTime>(time_zone);
-                else if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type_ptr))
-                    type_with_time_zone = make_intrusive<DataTypeDateTime64>(dt64->getScale(), time_zone);
-                else
-                    return {}; /// In case we will have other types with time zone
-
-                return func->getMonotonicityForRange(*type_with_time_zone, left, right);
-            }
+            /// A NULL time zone makes the function return NULL for every row.
+            if (auto time_zone = FunctionDateOrDateTimeBase::tryGetConstantTimeZoneName(const_arg.column, const_arg.name))
+                return FunctionDateOrDateTimeBase::getMonotonicityForRangeWithTimeZone(*func, type, *time_zone, left, right);
+            return {};
         }
         return func->getMonotonicityForRange(type, left, right);
     }
@@ -5731,8 +5714,26 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 
                     /// next_node is the non-constant child of cur_node, so next_node->result_type
                     /// is the child's output type, which is the input type to cur_node's function.
+                    /// Bind the constant argument, so that, for example, the monotonicity of
+                    /// `toRelativeHourNum(d, 'America/New_York')` is checked in its own time zone,
+                    /// not in the time zone of the type of `d` or of the session.
                     if (is_valid_chain)
-                        is_valid_chain = allow_key_function(*cur_node->function_base, *next_node->result_type);
+                    {
+                        FunctionBasePtr func_with_const_arg = cur_node->function_base;
+                        if (cur_node->children.size() == 2 && cur_node->children[1]->column
+                            && FunctionDateOrDateTimeBase::isDateOrDateTimeFunction(*cur_node->function_base))
+                        {
+                            const auto * const_child = cur_node->children[1];
+                            ColumnPtr const_column = const_child->column;
+                            if (!isColumnConst(*const_column))
+                                const_column = ColumnConst::create(const_column->cloneResized(1), 1);
+                            ColumnWithTypeAndName const_arg{const_column, const_child->result_type, const_child->result_name};
+                            /// The argument can be `Nullable` or `LowCardinality`, see `tryGetConstantTimeZoneName`.
+                            func_with_const_arg = std::make_shared<FunctionWithOptionalConstArg>(
+                                cur_node->function_base, const_arg, FunctionWithOptionalConstArg::Kind::RIGHT_CONST);
+                        }
+                        is_valid_chain = allow_key_function(*func_with_const_arg, *next_node->result_type);
+                    }
 
                     cur_node = next_node;
                 }
