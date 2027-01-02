@@ -19,6 +19,9 @@ public:
 
     [[nodiscard]] std::optional<String> readBlob(const PuffinBlob & blob) const;
 
+    /// The bytes of `blob` as stored, compressed with its `compression_codec`.
+    [[nodiscard]] String readRawBlob(const PuffinBlob & blob) const;
+
 private:
     ReadBuffer & in;
     PuffinFooter footer;

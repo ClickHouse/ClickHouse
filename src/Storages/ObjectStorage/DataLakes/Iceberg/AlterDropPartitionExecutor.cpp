@@ -84,9 +84,6 @@ extern const char iceberg_drop_partition_pause_after_discovery[];
 namespace Iceberg
 {
 
-/// One global retry cap shared with INSERT/UPDATE/DELETE.
-static constexpr auto MAX_TRANSACTION_RETRIES = 100;
-
 namespace
 {
 

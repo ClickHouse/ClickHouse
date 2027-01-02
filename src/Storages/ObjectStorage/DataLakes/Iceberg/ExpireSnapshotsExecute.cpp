@@ -66,7 +66,7 @@ namespace Iceberg
 namespace
 {
 
-constexpr auto MAX_TRANSACTION_RETRIES = 1000;
+constexpr auto MAX_EXPIRE_RETRIES = 1000;
 
 // ---------------------------------------------------------------------------
 // Argument parsing
@@ -736,7 +736,7 @@ ExpireSnapshotsResult expireSnapshots(
     /// updates to it instead of a new metadata file.
     const bool catalog_commits_metadata = catalog && catalog->isTransactional();
 
-    int max_retries = MAX_TRANSACTION_RETRIES;
+    int max_retries = MAX_EXPIRE_RETRIES;
     for (--max_retries; max_retries > 0; --max_retries)
     {
         throwIfQueryCancelled(context, "expire_snapshots");

@@ -18,6 +18,7 @@
 
 #include <future>
 #include <map>
+#include <unordered_set>
 
 namespace DataLake
 {
@@ -28,6 +29,8 @@ namespace DB
 {
 
 class FileNamesGenerator;
+class ReadBufferFromFileBase;
+struct IcebergStatisticsNdvPendingWrite;
 
 /// Theta sketches of the distinct values of the written columns, published per snapshot as the
 /// `apache-datasketches-theta-v1` blobs of an Iceberg Puffin statistics file.
@@ -36,6 +39,48 @@ class IcebergColumnSketches : public PuffinColumnSketches<PuffinColumnThetaSketc
 public:
     /// Sketches the columns of `header` whose type has an Iceberg single-value serialization.
     IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields);
+
+    /// The field id of the column `name` in `schema_fields`, nothing if its type `type` has no theta sketch.
+    static std::optional<Int32>
+    sketchedFieldId(const String & name, const DataTypePtr & type, const Poco::JSON::Array::Ptr & schema_fields);
+};
+
+using SketchByFieldId = std::map<Int32, PuffinSerializedSketch>;
+
+/// The NDV statistics file of a snapshot in the table metadata.
+class SnapshotStatisticsNdv
+{
+public:
+    struct ParentSketches;
+
+    SnapshotStatisticsNdv(
+        const Poco::JSON::Object::Ptr & metadata_,
+        const Poco::JSON::Object::Ptr & snapshot_,
+        const Iceberg::IcebergPathResolver & resolver_,
+        ObjectStoragePtr object_storage_,
+        ContextPtr context_);
+
+    [[nodiscard]] static bool canReadParentSketches(const Poco::JSON::Object::Ptr & metadata, Int64 parent_snapshot_id);
+    [[nodiscard]] std::optional<ParentSketches> readParentSketches() const;
+    void write(
+        const SketchByFieldId & sketches,
+        const Iceberg::IcebergPathFromMetadata & path,
+        Int64 replaced_snapshot_id,
+        const std::vector<Int32> & exact_field_ids = {},
+        IcebergStatisticsNdvPendingWrite * pending_write = nullptr);
+    [[nodiscard]] bool hasExactSketches(const std::vector<Int32> & field_ids) const;
+    [[nodiscard]] MapWithMemoryTracking<Int32, String> readExactSketches(const std::vector<Int32> & field_ids) const;
+
+private:
+    [[nodiscard]] std::unique_ptr<ReadBufferFromFileBase> openStatisticsFile(const Poco::JSON::Object::Ptr & entry) const;
+    [[nodiscard]] std::unordered_set<Int32>
+    entrySketchFields(const Poco::JSON::Object::Ptr & entry, Int64 snapshot_id, bool exact_only = false) const;
+
+    Poco::JSON::Object::Ptr metadata;
+    Poco::JSON::Object::Ptr snapshot;
+    const Iceberg::IcebergPathResolver & resolver;
+    ObjectStoragePtr object_storage;
+    ContextPtr context;
 };
 
 /// Whether a commit writes statistics: `iceberg_write_table_statistics_ndv` is on. Throws if a transactional catalog commits it.
@@ -87,6 +132,9 @@ std::optional<String> writeIcebergTableStatisticsNdv(
     const ObjectStoragePtr & object_storage,
     const ContextPtr & context,
     IcebergStatisticsNdvPendingWrite * pending_write);
+
+/// The union of the sketches of each field, nothing if one of `column_sketches` is nothing.
+IcebergColumnSketches::Finished unionSketchesByField(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & column_sketches);
 
 }
 
