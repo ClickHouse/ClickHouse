@@ -11355,9 +11355,19 @@ FormatEncodingRunnerPtr Context::getFormatEncodingRunner() const
     return runner;
 }
 
+AIUsageEstimatorPtr Context::getAIUsageEstimator() const
+{
+    const auto owner = query_context.lock();
+    if (!owner)
+        return {};
+    return owner->ai_usage_estimator;
+}
+
 AIQuotaTrackerPtr Context::getAIQuotaTracker() const
 {
     auto query_context = getQueryContext();
+    if (query_context->ai_usage_estimator)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI cannot send requests to a provider");
 
     const auto & settings_ref = query_context->getSettingsRef();
 

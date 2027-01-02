@@ -78,7 +78,7 @@ public:
     {
         using Policy = SLRUCachePolicy<UInt128, AICallResult, UInt128TrivialHash, AICallResultWeight>;
         std::lock_guard lock(mutex);
-        const auto result = static_cast<const Policy &>(getPolicyLocked()).peek(key);
+        const auto result = dynamic_cast<const Policy &>(getPolicyLocked()).peek(key);
         return result && isFresh(*result, std::chrono::steady_clock::now(), getTTL()) ? AICallResultWeight{}(*result) : 0;
     }
 

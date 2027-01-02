@@ -36,7 +36,6 @@
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/AI/AIQuotaTracker.h>
 #include <Functions/AI/AIUsageEstimator.h>
 #include <Parsers/parseQuery.h>
 
@@ -126,6 +125,11 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int UNKNOWN_TABLE;
+    extern const int UNKNOWN_DATABASE;
+    extern const int UNKNOWN_IDENTIFIER;
+    extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int TABLE_IS_DROPPED;
     extern const int INCORRECT_QUERY;
     extern const int INVALID_SETTING_VALUE;
     extern const int UNKNOWN_SETTING;
@@ -549,17 +553,7 @@ BlockIO InterpreterExplainQuery::execute()
 Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind kind)
 {
     if (kind == ASTExplainQuery::AI)
-    {
-        const auto text = make_intrusive<DataTypeString>();
-        const auto count = make_intrusive<DataTypeUInt64>();
-        const auto cost = makeNullable(make_intrusive<DataTypeFloat64>());
-        return Block({
-            {text, "function"}, {text, "model"}, {count, "inputs"}, {count, "unique_inputs"},
-            {count, "cached_inputs"}, {count, "requests"}, {count, "input_tokens"},
-            {makeNullable(count), "output_tokens"}, {cost, "cost"}, {cost, "cost_without_reuse"},
-            {count, "requests_without_reuse"}, {count, "sample_rate"},
-            {make_intrusive<DataTypeUInt8>(), "depends_on_ai_result"}, {makeNullable(count), "estimated_eviction_misses"}});
-    }
+        return AIUsageEstimator::getSampleBlock();
 
     if (kind == ASTExplainQuery::ExplainKind::QueryEstimates)
     {
@@ -735,7 +729,8 @@ struct QueryAISettings
     static constexpr char name[] = "AI";
     Int64 bytes_per_token = 4;
     Int64 output_tokens = 0;
-    std::unordered_map<String, std::reference_wrapper<bool>> boolean_settings;
+    bool use_history = false;
+    std::unordered_map<String, std::reference_wrapper<bool>> boolean_settings{{"use_history", use_history}};
     std::unordered_map<String, std::reference_wrapper<Int64>> integer_settings{
         {"bytes_per_token", bytes_per_token}, {"output_tokens", output_tokens}};
 };
@@ -755,7 +750,7 @@ AIUsageEstimator::OutputLength readOutputLength(const ContextPtr & context, cons
 
     const auto & client = context->getClientInfo();
     const auto sql = fmt::format(R"(
-        SELECT sum(calls), sum(tokens) FROM
+        SELECT sum(calls), sum(tokens), count() FROM
         (
             SELECT ProfileEvents['AIAPICalls'] AS calls, ProfileEvents['AIOutputTokens'] AS tokens
             FROM {}
@@ -767,17 +762,29 @@ AIUsageEstimator::OutputLength readOutputLength(const ContextPtr & context, cons
         ))", id.getFullTableName(), quoteString(client.current_user), quoteString(client.initial_user),
         quoteString(context->getCurrentDatabase()), *ast.explained_query_hash);
 
-    ParserSelectWithUnionQuery parser;
-    auto query = parseQueryFromText(parser, sql);
-    InterpreterSelectQueryAnalyzer interpreter(query, context, SelectQueryOptions().subquery());
-    auto io = interpreter.execute();
-    PullingPipelineExecutor executor(io.pipeline);
-    Chunk chunk;
-    if (!executor.pull(chunk) || !chunk.getNumRows())
-        return {};
-    const auto & columns = chunk.getColumns();
-    const auto calls = columns[0]->getUInt(0);
-    return {columns[1]->getUInt(0), std::max<UInt64>(calls, 1), calls != 0};
+    try
+    {
+        ParserSelectWithUnionQuery parser;
+        auto query = parseQueryFromText(parser, sql);
+        InterpreterSelectQueryAnalyzer interpreter(query, context, SelectQueryOptions().subquery());
+        auto io = interpreter.execute();
+        PullingPipelineExecutor executor(io.pipeline);
+        Chunk chunk;
+        if (!executor.pull(chunk) || !chunk.getNumRows())
+            return {};
+        const auto & columns = chunk.getColumns();
+        const auto calls = columns[0]->getUInt(0);
+        return {columns[1]->getUInt(0), std::max<UInt64>(calls, 1), columns[2]->getUInt(0)};
+    }
+    catch (const Exception & e)
+    {
+        /// The log can be rotated or its schema changed between the lookup and the read.
+        if (e.code() == ErrorCodes::UNKNOWN_TABLE || e.code() == ErrorCodes::UNKNOWN_DATABASE
+            || e.code() == ErrorCodes::UNKNOWN_IDENTIFIER || e.code() == ErrorCodes::NO_SUCH_COLUMN_IN_TABLE
+            || e.code() == ErrorCodes::TABLE_IS_DROPPED || e.code() == ErrorCodes::ACCESS_DENIED)
+            return {};
+        throw;
+    }
 }
 
 struct QueryAnalyzeSettings
@@ -1081,7 +1088,6 @@ static void formatHeaderExplainAnalyze(
 struct InterpreterExplainQuery::AnalyzedInnerQuery
 {
     ContextMutablePtr ai_context;
-    AIUsageEstimatorPtr estimator;
     QueryPlan plan;
     ContextPtr context;
     QueryPlanWithParallelReplicasBuilder parallel_replicas_builder;
@@ -1135,6 +1141,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     InterpreterSetQuery::applySettingsFromQuery(query, planning_context);
 
     auto result = std::make_unique<AnalyzedInnerQuery>();
+    bool use_history = false;
 
     if (ast.getKind() == ASTExplainQuery::AI)
     {
@@ -1143,10 +1150,10 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
             throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "EXPLAIN AI requires bytes_per_token > 0 and output_tokens >= 0");
 
         /// Scope the estimator to this SELECT, including subqueries evaluated during planning.
+        use_history = settings.use_history;
         result->ai_context = planning_context;
         planning_context->setQueryContext(planning_context);
-        result->estimator = std::make_shared<AIUsageEstimator>(settings.bytes_per_token, settings.output_tokens);
-        planning_context->getAIQuotaTracker()->setUsageEstimator(result->estimator);
+        planning_context->setAIUsageEstimator(std::make_shared<AIUsageEstimator>(settings.bytes_per_token, settings.output_tokens));
     }
     else
     {
@@ -1171,11 +1178,11 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
         interpreter.getQueryPlan();
         result->ignore_quota = interpreter.ignoreQuota();
         result->ignore_limits = interpreter.ignoreLimits();
-        if (result->estimator)
+        if (auto estimator = planning_context->getAIUsageEstimator())
         {
             const auto mode = result->context->getSettingsRef()[Setting::short_circuit_function_evaluation];
-            result->estimator->analyze(*interpreter.getQueryTree(), mode != ShortCircuitFunctionEvaluation::DISABLE,
-                [&] { return readOutputLength(getContext(), ast); });
+            estimator->analyze(*interpreter.getQueryTree(), mode != ShortCircuitFunctionEvaluation::DISABLE,
+                [&] { return use_history ? readOutputLength(getContext(), ast) : AIUsageEstimator::OutputLength{}; });
         }
         result->plan = std::move(interpreter).extractQueryPlan();
     }
@@ -1680,7 +1687,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             /// out of the plan steps, so the names must be snapshotted before the pipeline consumes the plan.
             /// EXPLAIN ANALYZE rejects distributed plans above, so this covers the whole plan tree.
             PrettyNamesPerPlan precomputed_pretty_names;
-            if (!analyzed.estimator)
+            if (!analyzed.ai_context)
                 precomputed_pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(plan, /*only_built_child_plans=*/ false);
 
             plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
@@ -1730,7 +1737,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 planning_ns += watch.elapsed();
 
-                if (!analyzed.estimator)
+                if (!analyzed.ai_context)
                 {
                     const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ false);
                     chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
@@ -1750,11 +1757,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 execute_ns = watch.elapsed();
             }
 
-            if (analyzed.estimator)
+            if (analyzed.ai_context)
             {
-                for (const auto & row : analyzed.estimator->getEstimates())
-                    for (size_t i = 0; i < row.size(); ++i)
-                        res_columns[i]->insert(row[i]);
+                analyzed.ai_context->getAIUsageEstimator()->insertEstimates(analyzed.context->getSettingsRef(), res_columns);
                 insert_buf = false;
                 break;
             }

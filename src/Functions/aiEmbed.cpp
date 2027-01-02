@@ -5,7 +5,6 @@
 #include <Functions/FunctionBaseAI.h>
 #include <Functions/FunctionAccessCheck.h>
 #include <Functions/AI/IAIProvider.h>
-#include <Functions/AI/AIQuotaTracker.h>
 
 #include <Common/ProfileEvents.h>
 #include <Common/Exception.h>
@@ -134,9 +133,6 @@ public:
         size_t max_batch_size = static_cast<size_t>(settings[Setting::ai_function_embedding_max_batch_size].value);
         size_t max_concurrent_requests = static_cast<size_t>(settings[Setting::ai_function_max_concurrent_requests_per_thread].value);
 
-        /// Shared across every AI function call in the query
-        auto quota_tracker = getContext()->getAIQuotaTracker();
-
         const auto policy = FunctionBaseAI::makeRequestPolicy(getContext());
 
         /// `isNullAt` and `getDataAt` are virtual on `IColumn`, so a single path covers `ColumnString`,
@@ -178,7 +174,7 @@ public:
 
         FunctionBaseAI::embedTexts(
             provider, model, dimensions, *this, getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
-            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result,
+            inputs, max_batch_size, max_concurrent_requests, policy, context, embedding_result,
             FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
 
         auto data_col = ColumnVector<Float32>::create(); /// float32 is standard embedding API output
@@ -191,7 +187,12 @@ public:
         if (common::mulOverflow(live_rows.size(), dimensions, elements) || elements > std::numeric_limits<size_t>::max() / sizeof(Float32))
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many embedding elements for {} rows of dimension {}", live_rows.size(), dimensions);
         if (embedding_result.estimated)
+        {
             data_vec.resize_fill(elements, 0.f);
+            if (dimensions)
+                for (size_t i = 0; i < elements; i += dimensions)
+                    data_vec[i] = 1.f;
+        }
         else if (dimensions)
             data_vec.reserve(elements);
 

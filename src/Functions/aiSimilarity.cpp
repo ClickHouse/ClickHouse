@@ -5,7 +5,6 @@
 #include <Functions/FunctionBaseAI.h>
 #include <Functions/FunctionAccessCheck.h>
 #include <Functions/AI/IAIProvider.h>
-#include <Functions/AI/AIQuotaTracker.h>
 
 #include <Common/ProfileEvents.h>
 #include <Common/Exception.h>
@@ -163,9 +162,6 @@ public:
         size_t max_batch_size = static_cast<size_t>(settings[Setting::ai_function_embedding_max_batch_size].value);
         size_t max_concurrent_requests = static_cast<size_t>(settings[Setting::ai_function_max_concurrent_requests_per_thread].value);
 
-        /// Shared across every AI function call in the query
-        auto quota_tracker = getContext()->getAIQuotaTracker();
-
         const auto policy = FunctionBaseAI::makeRequestPolicy(getContext());
 
         /// `isNullAt` and `getDataAt` are virtual on `IColumn`, so a single path covers `ColumnString`,
@@ -211,11 +207,9 @@ public:
         FunctionBaseAI::EmbeddingResult embedding_result;
         FunctionBaseAI::embedTexts(
             provider, model, dimensions, *this, getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
-            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result,
+            inputs, max_batch_size, max_concurrent_requests, policy, context, embedding_result,
             FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
 
-        if (embedding_result.estimated)
-            return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
         const auto & embeddings = embedding_result.embeddings;
 
         /// The simplest implementation would be a wrapper that embeds both operands and reuses the
@@ -237,6 +231,13 @@ public:
         {
             const size_t a = left[i];
             const size_t b = right[i];
+
+            if (embedding_result.estimated)
+            {
+                null_map[i] = a == no_input;
+                scores[i] = a != no_input && inputs[a] == inputs[b] ? 1.f : 0.f;
+                continue;
+            }
 
             /// A row scores NULL when either operand had no text, an embedding it needs was skipped
             /// (quota/error), or the two vectors are not size-comparable (sanity check: both embeddings

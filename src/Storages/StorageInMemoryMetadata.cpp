@@ -12,7 +12,6 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <Functions/AI/AIQuotaTracker.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -352,14 +351,11 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     disableQueryConditionCacheIfSaltChanged(
         *new_context, queryConditionCacheSettingsSalt(context->getSettingsRef()), context->getSettingsRef()[Setting::use_query_condition_cache]);
 
-    if (context->isExplain() && context->hasQueryContext())
+    if (auto estimator = context->getAIUsageEstimator())
     {
-        if (auto estimator = context->getAIQuotaTracker()->getUsageEstimator())
-        {
-            if (sql_security_type == SQLSecurityType::NONE || new_context->getUserID() != context->getUserID())
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI cannot expose inputs of a view running under different privileges");
-            new_context->getAIQuotaTracker()->setUsageEstimator(std::move(estimator));
-        }
+        if (sql_security_type == SQLSecurityType::NONE || new_context->getUserID() != context->getUserID())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI cannot expose inputs of a view running under different privileges");
+        new_context->setAIUsageEstimator(std::move(estimator));
     }
 
     return new_context;

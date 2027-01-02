@@ -100,9 +100,9 @@ void TableFunctionExplain::parseArguments(const ASTPtr & ast_function, ContextPt
             "Table function '{}' cannot be called directly, use `SELECT * FROM (EXPLAIN ...)` syntax", getName());
 
     size_t num_args = function->arguments->children.size();
-    if (num_args != 2 && num_args != 3)
+    if (num_args < 2 || num_args > 4)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Table function '{}' requires 2 or 3 arguments, got {}", getName(), num_args);
+            "Table function '{}' requires 2 or 3 arguments, or 4 for EXPLAIN AI, got {}", getName(), num_args);
 
     const auto & kind_arg = function->arguments->children[0];
     const auto * kind_literal = kind_arg->as<ASTLiteral>();
@@ -113,6 +113,13 @@ void TableFunctionExplain::parseArguments(const ASTPtr & ast_function, ContextPt
 
     ASTExplainQuery::ExplainKind kind = ASTExplainQuery::fromString(kind_literal->value.safeGet<String>());
     auto explain_query = make_intrusive<ASTExplainQuery>(kind);
+    if (num_args == 4)
+    {
+        const auto * hash = function->arguments->children[3]->as<ASTLiteral>();
+        if (kind != ASTExplainQuery::AI || !hash || hash->value.getType() != Field::Types::UInt64)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only EXPLAIN AI accepts a query hash");
+        explain_query->explained_query_hash = hash->value.safeGet<UInt64>();
+    }
 
     const auto * settings_arg = function->arguments->children[1]->as<ASTLiteral>();
     if (!settings_arg || settings_arg->value.getType() != Field::Types::String)

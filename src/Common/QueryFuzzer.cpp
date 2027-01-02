@@ -5649,7 +5649,7 @@ void QueryFuzzer::fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuer
         {ASTExplainQuery::ExplainKind::CurrentTransaction, {}},
         {ASTExplainQuery::ExplainKind::WhatIf, {"empirical", "projection_scan_budget_rows", "index_scan_budget_rows"}},
         {ASTExplainQuery::ExplainKind::Substrait, {}},
-        {ASTExplainQuery::ExplainKind::AI, {"bytes_per_token", "output_tokens"}}};
+        {ASTExplainQuery::ExplainKind::AI, {"bytes_per_token", "output_tokens", "use_history"}}};
 
     const auto & settings = settings_by_kind.at(kind);
     if (fuzz_rand() % 50 == 0 && !changes.empty())

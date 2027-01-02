@@ -343,6 +343,8 @@ using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
 
 class AIQuotaTracker;
 using AIQuotaTrackerPtr = std::shared_ptr<AIQuotaTracker>;
+class AIUsageEstimator;
+using AIUsageEstimatorPtr = std::shared_ptr<AIUsageEstimator>;
 
 /// IRuntimeFilterLookup stores and finds per-query join runtime-filter handles under (random) names.
 /// Runtime filters optimize some JOINs by building a filter from the right side and pre-filtering the left side.
@@ -808,6 +810,7 @@ protected:
 
     /// AI-function quota usage for the current query, shared by every AI function call in it.
     mutable ResetOnCopy<AIQuotaTrackerPtr> ai_quota_tracker;
+    ResetOnCopy<AIUsageEstimatorPtr> ai_usage_estimator;
 
     /// this is a mode of parallel replicas where we set parallel_replicas_count and parallel_replicas_offset
     /// and generate specific filters on the replicas (e.g. when using parallel replicas with sample key)
@@ -2560,6 +2563,9 @@ public:
     FormatEncodingRunnerPtr getFormatEncodingRunner() const;
 
     AIQuotaTrackerPtr getAIQuotaTracker() const;
+    /// Set on the query context before planning, shared by its subqueries.
+    void setAIUsageEstimator(AIUsageEstimatorPtr estimator) { ai_usage_estimator = std::move(estimator); }
+    AIUsageEstimatorPtr getAIUsageEstimator() const;
 
     /// IRuntimeFilterLookup stores and finds per-query join runtime-filter handles by (random) names,
     /// used to optimize some JOINs by early pre-filtering the left side with a filter built from the right.

@@ -376,7 +376,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
                 "AI named collection '{}' must have '{}', or it must be passed in the parameter map", credentials, p.name);
     }
 
-    if (context->isExplain() && context->getAIQuotaTracker()->getUsageEstimator()
+    if (context->getAIUsageEstimator()
         && (!declares_model || !collection->has("model") || params.getString("model") == collection->get<String>("model")))
     {
         auto price = [&](const String & key) -> std::optional<Float64>
@@ -657,14 +657,15 @@ void FunctionBaseAI::embedTexts(
     size_t max_batch_size,
     size_t max_concurrent_requests,
     const AIRequestPolicy & policy,
-    const AIQuotaTrackerPtr & quota,
+    const ContextPtr & context,
     EmbeddingResult & result,
     const AICallResultCachePtr & result_cache,
     const AINamedCollectionConfig & collection,
     const std::optional<UUID> & user_id)
 {
+    const auto estimator = context->getAIUsageEstimator();
+    const auto quota = estimator ? nullptr : context->getAIQuotaTracker();
     const String function_name = function.getName();
-    const auto estimator = quota->getUsageEstimator();
     if (!result_cache && !estimator)
     {
         embedTextsWithoutCache(
@@ -827,9 +828,8 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
         prompt_nullable = typeid_cast<const ColumnNullable *>(prompt_column.get());
     }
 
-    /// Shared across every AI function call in the query
-    auto quota_tracker = getContext()->getAIQuotaTracker();
-    const auto estimator = quota_tracker->getUsageEstimator();
+    const auto estimator = getContext()->getAIUsageEstimator();
+    const auto quota_tracker = estimator ? nullptr : getContext()->getAIQuotaTracker();
 
     const auto policy = makeRequestPolicy(getContext());
 

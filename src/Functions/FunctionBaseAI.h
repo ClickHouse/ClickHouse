@@ -213,7 +213,7 @@ public:
         size_t max_batch_size,
         size_t max_concurrent_requests,
         const AIRequestPolicy & policy,
-        const AIQuotaTrackerPtr & quota,
+        const ContextPtr & context,
         EmbeddingResult & result,
         const AICallResultCachePtr & result_cache,
         const AINamedCollectionConfig & collection,

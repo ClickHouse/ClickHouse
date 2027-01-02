@@ -2,6 +2,7 @@
 
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/HashTable/HashSet.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -41,7 +42,7 @@ public:
     {
         UInt64 tokens = 0;
         UInt64 calls = 1;
-        bool from_history = false;
+        UInt64 history_samples = 0;
     };
 
     AIUsageEstimator(UInt64 bytes_per_token_, UInt64 output_tokens_)
@@ -59,7 +60,8 @@ public:
         SipHash prefix, const Call & call, const Inputs & inputs);
 
     /// One estimate per call, ordered by function and model.
-    VectorWithMemoryTracking<Row> getEstimates();
+    static Block getSampleBlock();
+    void insertEstimates(const Settings & settings, MutableColumns & columns);
 
 private:
     /// Keep the last resize below the sampling threshold at 2x instead of 4x.
@@ -71,14 +73,11 @@ private:
     struct Totals
     {
         UInt64 inputs = 0;
-        UInt64 bytes = 0;
         UInt64 requests = 0;
-
-        void add(UInt64 size)
-        {
-            ++inputs;
-            bytes += size;
-        }
+        UInt64 input_tokens = 0;
+        UInt64 output_tokens = 0;
+        UInt64 batch_bytes = 0;
+        UInt64 batch_inputs = 0;
     };
 
     struct Counter
@@ -87,22 +86,33 @@ private:
         String function;
         Totals all;
         Totals sent;
+        UInt64 unique_inputs = 0;
+        UInt64 cached_inputs = 0;
+        UInt64 evictions = 0;
+        bool depends_on_ai_result = false;
+
+        /// Only keys first seen in a different report row need a second set.
+        HashSet<UInt128, UInt128TrivialHash, Grower> shared_inputs;
+    };
+
+    /// A request prefix can serve several functions or collections with different prices.
+    struct RequestGroup
+    {
+        std::mutex mutex;
+        MapWithMemoryTracking<UInt128, Counter> counters;
         UInt64 cache_clock = 0;
         UInt64 unique_weight = 0;
         UInt64 written_bytes = 0;
         UInt64 cached_inputs = 0;
         UInt64 cached_weight = 0;
-        bool depends_on_ai_result = false;
 
         struct Entry
         {
-            UInt64 bytes : 63;
-            UInt64 cached : 1;
+            const Counter * owner = nullptr;
             UInt64 last_seen = 0;
         };
 
-        /// Each sampled key represents `2^skip_degree` distinct inputs.
-        HashMap<UInt128, Entry, UInt128TrivialHash, Grower> unique_inputs;
+        HashMap<UInt128, Entry, UInt128TrivialHash, Grower> entries;
         UInt8 skip_degree = 0;
 
         void halveSample();
@@ -112,9 +122,7 @@ private:
     std::mutex mutex;
     OutputLength output TSA_GUARDED_BY(mutex);
     UnorderedSetWithMemoryTracking<const IFunctionAI *> dependent_functions TSA_GUARDED_BY(mutex);
-    MapWithMemoryTracking<UInt128, Counter> counters TSA_GUARDED_BY(mutex);
+    MapWithMemoryTracking<UInt128, RequestGroup> groups TSA_GUARDED_BY(mutex);
 };
-
-using AIUsageEstimatorPtr = std::shared_ptr<AIUsageEstimator>;
 
 }
