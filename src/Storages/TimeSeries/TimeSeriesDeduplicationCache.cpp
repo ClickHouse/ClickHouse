@@ -58,21 +58,29 @@ TimeSeriesDeduplicationCache::TimePoint TimeSeriesDeduplicationCache::currentTim
 }
 
 Block TimeSeriesDeduplicationCache::filterOutWrittenRows(
-    const Block & block, size_t key_column_index, PendingRows & pending_rows, PaddedPODArray<UInt8> filter)
+    const Block & block, size_t key_column_index, PendingRows & pending_rows, PaddedPODArray<UInt8> filter, bool key_identifies_row)
 {
     const size_t indices[] = {key_column_index};
-    return filterOutWrittenRowsImpl(block, indices, pending_rows, std::move(filter));
+    return filterOutWrittenRowsImpl(block, indices, pending_rows, std::move(filter), key_identifies_row);
 }
 
 Block TimeSeriesDeduplicationCache::filterOutWrittenRows(
-    const Block & block, std::pair<size_t, size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter)
+    const Block & block,
+    std::pair<size_t, size_t> key_column_indices,
+    PendingRows & pending_rows,
+    PaddedPODArray<UInt8> filter,
+    bool key_identifies_row)
 {
     const size_t indices[] = {key_column_indices.first, key_column_indices.second};
-    return filterOutWrittenRowsImpl(block, indices, pending_rows, std::move(filter));
+    return filterOutWrittenRowsImpl(block, indices, pending_rows, std::move(filter), key_identifies_row);
 }
 
 Block TimeSeriesDeduplicationCache::filterOutWrittenRowsImpl(
-    const Block & block, std::span<const size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter)
+    const Block & block,
+    std::span<const size_t> key_column_indices,
+    PendingRows & pending_rows,
+    PaddedPODArray<UInt8> filter,
+    bool key_identifies_row)
 {
     size_t num_rows = block.rows();
     if (num_rows == 0)
@@ -85,14 +93,18 @@ Block TimeSeriesDeduplicationCache::filterOutWrittenRowsImpl(
         filter.resize_fill(num_rows, true);
     chassert(filter.size() == num_rows);
 
-    size_t num_passed_rows = excludeWrittenRowsFromFilter(block, key_column_indices, filter, pending_rows);
+    size_t num_passed_rows = excludeWrittenRowsFromFilter(block, key_column_indices, filter, pending_rows, key_identifies_row);
     return applyFilter(block, filter, num_passed_rows);
 }
 
 size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
-    const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows)
+    const Block & block,
+    std::span<const size_t> key_column_indices,
+    PaddedPODArray<UInt8> & filter,
+    PendingRows & pending_rows,
+    bool key_identifies_row)
 {
-    auto hashed_rows = hashRows(block, key_column_indices, filter);
+    auto hashed_rows = hashRows(block, key_column_indices, filter, key_identifies_row);
 
     std::vector<KeyHash> key_hashes;
     key_hashes.reserve(hashed_rows.size());
@@ -110,7 +122,7 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
 }
 
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
-    const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter)
+    const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter, bool key_identifies_row)
 {
     size_t num_rows = block.rows();
     HashedRows hashed_rows;
@@ -124,12 +136,18 @@ TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
         SipHash key_hash_calculator;
         for (size_t key_column_index : key_column_indices)
             block.getByPosition(key_column_index).column->updateHashWithValue(row, key_hash_calculator);
+        KeyHash key_hash = key_hash_calculator.get128();
 
-        SipHash row_hash_calculator;
-        for (const auto & column : block)
-            column.column->updateHashWithValue(row, row_hash_calculator);
+        RowHash row_hash = key_hash;
+        if (!key_identifies_row)
+        {
+            SipHash row_hash_calculator;
+            for (const auto & column : block)
+                column.column->updateHashWithValue(row, row_hash_calculator);
+            row_hash = row_hash_calculator.get128();
+        }
 
-        hashed_rows.push_back({.key_hash = key_hash_calculator.get128(), .row_hash = row_hash_calculator.get128(), .row_in_filter = row});
+        hashed_rows.push_back({.key_hash = key_hash, .row_hash = row_hash, .row_in_filter = row});
     }
     return hashed_rows;
 }

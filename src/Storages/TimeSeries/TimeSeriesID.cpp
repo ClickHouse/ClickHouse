@@ -138,4 +138,25 @@ bool TimeSeriesID::expressionUsesAllTags(const ASTPtr & id_generator)
     return hasIdentifier(*id_generator, TimeSeriesColumnNames::AllTags);
 }
 
+
+bool TimeSeriesID::tagsHashIs128Bit(const DataTypePtr & id_type)
+{
+    /// Only the types with a 128-bit hash in the default generator: UUID, UInt128 and FixedString(16), possibly LowCardinality-wrapped.
+    auto hash_is_128_bit = [](const IDataType & type) -> bool
+    {
+        const auto & unwrapped = removeLowCardinality(type);
+        WhichDataType which(unwrapped);
+        return which.isUUID() || which.isUInt128()
+            || (which.isFixedString() && typeid_cast<const DataTypeFixedString &>(unwrapped).getN() == 16);
+    };
+
+    /// For a two-component tuple the id is a hash of the metric name and a hash of the tags.
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(id_type.get()))
+    {
+        const auto & element_types = tuple_type->getElements();
+        return element_types.size() == 2 && hash_is_128_bit(*element_types[1]);
+    }
+    return hash_is_128_bit(*id_type);
+}
+
 }
