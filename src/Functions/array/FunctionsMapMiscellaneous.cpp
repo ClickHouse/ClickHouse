@@ -457,6 +457,21 @@ struct MapToSubcolumnAdapter
     static ColumnPtr wrapColumn(ColumnPtr column) { return column; }
 };
 
+/// Adapter for functions that return the array of keys or values itself.
+template <typename Name, size_t position>
+struct MapReturnSubcolumnAdapter : public MapToSubcolumnAdapter<Name, position>
+{
+    /// The generic path would expand LowCardinality in both keys and values, although only one of them is returned.
+    static ColumnPtr executeWithLowCardinalityColumns(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t)
+    {
+        const auto * column_map = checkAndGetColumn<ColumnMap>(arguments[0].column.get());
+        if (!column_map)
+            return nullptr;
+
+        return recursiveRemoveLowCardinality(MapToSubcolumnAdapter<Name, position>::extractNestedColumn(*column_map));
+    }
+};
+
 /// A special function that works like the following:
 /// mapKeyLike(pattern, key, value) <=> key LIKE pattern
 /// It is used to mimic lambda: (key, value) -> key LIKE pattern.
@@ -729,14 +744,16 @@ struct NameMapKeys
     static constexpr auto name = "mapKeys";
     static constexpr auto signature = "(Map(K : Any, V : Any)) -> Array(K)";
 };
-using FunctionMapKeys = FunctionMapToArrayAdapter<FunctionIdentity, MapToSubcolumnAdapter<NameMapKeys, 0>, NameMapKeys>;
+using FunctionMapKeys = FunctionWithLowCardinalityFastPath<
+    FunctionMapToArrayAdapter<FunctionIdentity, MapReturnSubcolumnAdapter<NameMapKeys, 0>, NameMapKeys>>;
 
 struct NameMapValues
 {
     static constexpr auto name = "mapValues";
     static constexpr auto signature = "(Map(K : Any, V : Any)) -> Array(V)";
 };
-using FunctionMapValues = FunctionMapToArrayAdapter<FunctionIdentity, MapToSubcolumnAdapter<NameMapValues, 1>, NameMapValues>;
+using FunctionMapValues = FunctionWithLowCardinalityFastPath<
+    FunctionMapToArrayAdapter<FunctionIdentity, MapReturnSubcolumnAdapter<NameMapValues, 1>, NameMapValues>>;
 
 struct NameMapEntries
 {

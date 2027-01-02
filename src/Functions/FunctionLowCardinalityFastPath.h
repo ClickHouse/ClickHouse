@@ -37,7 +37,7 @@ concept HasLowCardinalityFastPath = requires(
   *
   * The mixin inherits from Base instead of wrapping it, because IFunction has dozens of other
   * virtual methods (isDeterministic, getMonotonicityForRange, ...) that a wrapper would have to
-  * forward one by one, and a missed one would go unnoticed. Only five methods are overridden:
+  * forward one by one, and a missed one would go unnoticed. Only six methods are overridden:
   *
   * - useDefaultImplementationForLowCardinalityColumns() returns false, so executeImpl sees the
   *   original LowCardinality columns.
@@ -64,6 +64,10 @@ concept HasLowCardinalityFastPath = requires(
   *   whenever an argument type contains LowCardinality, since disabling the conversion also
   *   changes how the return type is deduced (a LowCardinality(Nullable) argument no longer makes
   *   the result Nullable, and the result type is no longer wrapped in LowCardinality).
+  *
+  * - isResultIndependentOfNullability() is answered by the plain Base instance: the values are
+  *   the same, and the default implementation would return false because of the first override
+  *   above.
   */
 template <typename Base>
 requires HasLowCardinalityFastPath<Base>
@@ -92,6 +96,11 @@ public:
 
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return delegate->isResultIndependentOfNullability(arguments, result_type);
+    }
 
     using Base::getReturnTypeImpl;
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
