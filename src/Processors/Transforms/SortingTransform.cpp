@@ -982,6 +982,8 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
     {
         last_key_cursor = nullptr;
         chunks.clear();
+        /// The copies a source made of its input go with it: the last output is processed while the merge is alive.
+        sources.clear();
     }
 
     if (merged_rows == 0 && chunks.empty())

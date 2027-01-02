@@ -587,12 +587,14 @@ Chunk makePayloadChunk(const std::vector<std::pair<UInt64, std::string>> & rows,
 }
 
 /// A chunk of `rows` rows sorted by `key`, with a `FixedString(1024)` payload held the given way: a value in every
-/// thousandth row, the rest default.
-Chunk makeWideChunk(size_t first_key, size_t rows, Held held)
+/// thousandth row, the rest default; the column sparse, or full.
+Chunk makeWideChunk(size_t first_key, size_t rows, Held held, bool sparse = true)
 {
     auto key = ColumnUInt64::create();
     auto tag = ColumnUInt8::create();
-    auto payload = ColumnSparse::create(ColumnFixedString::create(1024));
+    MutableColumnPtr payload = ColumnFixedString::create(1024);
+    if (sparse)
+        payload = ColumnSparse::create(std::move(payload));
     for (size_t row = 0; row < rows; ++row)
     {
         key->insertValue(first_key + row);
@@ -1058,4 +1060,31 @@ TEST(MergeSorter, InputBytesCountSparsePayloadsAsFull)
             EXPECT_GE(MergeSorter::materializedBytesOf(wrapped) - key_bytes, payload_bytes);
         }
     }
+}
+
+TEST(MergeSorter, MixedReplicatedSparsePayloadGoesWithTheInputs)
+{
+    /// A `Replicated` payload, sparse in one chunk and full in another, is merged into a full one, the sparse chunk
+    /// converted for it. Once the merge has finished, nothing of the inputs stays: the last output is processed
+    /// downstream while the merge is alive.
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(1024), "payload")});
+    Int64 held = 0;
+    peakBytesOf([&]
+    {
+        Chunks chunks;
+        chunks.push_back(makeWideChunk(0, 8000, Held::Replicated));
+        chunks.push_back(makeWideChunk(8000, 8000, Held::Replicated, /*sparse=*/false));
+        auto sorter = std::make_unique<MergeSorter>(
+            header, std::move(chunks), bindSortDescription(ascending(), *header), 4096, 16000);
+        size_t rows = 0;
+        while (auto chunk = sorter->read())
+            rows += chunk.getNumRows();
+        EXPECT_EQ(rows, 16000);
+        CurrentThread::flushUntrackedMemory();
+        held = CurrentThread::get().memory_tracker.get();
+    });
+    /// The converted copy of the sparse chunk alone would be 8 MiB.
+    EXPECT_LT(held, 1 << 20);
 }

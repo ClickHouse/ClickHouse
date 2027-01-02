@@ -116,7 +116,38 @@ SETTINGS max_threads = 1, max_block_size = 8192,
     max_bytes_ratio_before_external_sort = 0,
     optimize_read_in_order = 0, query_plan_optimize_lazy_materialization = 0;
 
+CREATE TABLE repro_mixed_replicated (id UInt64, p FixedString(4096))
+ENGINE = MergeTree ORDER BY id
+SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5, min_bytes_for_wide_part = 0, index_granularity = 8192;
+
+SYSTEM STOP MERGES repro_mixed_replicated;
+
+INSERT INTO repro_mixed_replicated
+SELECT number, if(number = 0, 'x', '') FROM numbers(32768)
+SETTINGS max_threads = 1, max_block_size = 8192;
+
+INSERT INTO repro_mixed_replicated
+SELECT number + 100000, 'dense' FROM numbers(8192)
+SETTINGS max_threads = 1, max_block_size = 8192;
+
+-- The payload is `Replicated` with a sparse nested column in some chunks and a full one in others: the merge makes it
+-- full, converting the sparse chunks, and releases them with the inputs, before the last output goes downstream.
+SELECT sum(sipHash64(repeat(concat(p, '!'), 20)))
+FROM
+(
+    SELECT id % 8192 * 2 + x AS k, p
+    FROM repro_mixed_replicated ARRAY JOIN [0, 1] AS x
+    ORDER BY k LIMIT 1000
+)
+SETTINGS max_threads = 1, max_block_size = 8192,
+    optimize_read_in_order = 0, query_plan_optimize_lazy_materialization = 0,
+    enable_lazy_columns_replication = 1, query_plan_lift_up_array_join = 0,
+    max_bytes_before_remerge_sort = 0, max_bytes_before_external_sort = 0,
+    max_bytes_ratio_before_external_sort = 0,
+    max_untracked_memory = 1, max_memory_usage = '72Mi';
+
 DROP TABLE repro_sparse_remerge;
 DROP TABLE repro_tuple_sparse;
 DROP TABLE repro_replicated_sparse;
 DROP TABLE repro_interleaved_sparse;
+DROP TABLE repro_mixed_replicated;
