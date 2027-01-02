@@ -7,8 +7,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/quoteString.h>
-#include <boost/range/algorithm/set_algorithm.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <algorithm>
 #include <base/sort.h>
 
 
@@ -112,7 +111,8 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
 
     if (ast.current_user && !all)
     {
-        chassert(current_user_id);
+        if (!current_user_id)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "CURRENT_USER requires a user in the current context");
         ids.insert(*current_user_id);
     }
 
@@ -125,7 +125,8 @@ void RolesOrUsersSet::init(const ASTRolesOrUsersSet & ast, const AccessControl *
 
     if (ast.except_current_user)
     {
-        chassert(current_user_id);
+        if (!current_user_id)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "CURRENT_USER requires a user in the current context");
         except_ids.insert(*current_user_id);
     }
 
@@ -333,7 +334,7 @@ std::vector<UUID> RolesOrUsersSet::getMatchingIDs() const
     if (all)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "getAllMatchingIDs() can't get ALL ids without access_control");
     std::vector<UUID> res;
-    boost::range::set_difference(ids, except_ids, std::back_inserter(res));
+    std::ranges::set_difference(ids, except_ids, std::back_inserter(res), std::less{});
     return res;
 }
 
@@ -367,8 +368,8 @@ bool operator ==(const RolesOrUsersSet & lhs, const RolesOrUsersSet & rhs)
 std::vector<UUID> RolesOrUsersSet::findDependencies() const
 {
     std::vector<UUID> res;
-    boost::range::copy(ids, std::back_inserter(res));
-    boost::range::copy(except_ids, std::back_inserter(res));
+    std::ranges::copy(ids, std::back_inserter(res));
+    std::ranges::copy(except_ids, std::back_inserter(res));
     return res;
 }
 
@@ -409,7 +410,7 @@ void RolesOrUsersSet::replaceDependencies(const std::unordered_map<UUID, UUID> &
         }
     }
 
-    boost::range::copy(new_ids, std::inserter(ids, ids.end()));
+    std::ranges::copy(new_ids, std::inserter(ids, ids.end()));
     new_ids.clear();
 
     for (auto it = except_ids.begin(); it != except_ids.end();)
@@ -428,7 +429,7 @@ void RolesOrUsersSet::replaceDependencies(const std::unordered_map<UUID, UUID> &
         }
     }
 
-    boost::range::copy(new_ids, std::inserter(except_ids, except_ids.end()));
+    std::ranges::copy(new_ids, std::inserter(except_ids, except_ids.end()));
 }
 
 void RolesOrUsersSet::copyDependenciesFrom(const RolesOrUsersSet & src, const std::unordered_set<UUID> & dependencies_ids)

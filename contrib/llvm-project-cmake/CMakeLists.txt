@@ -10,6 +10,7 @@ else()
 endif()
 
 option (ENABLE_EMBEDDED_COMPILER "Enable JIT compilation" ${ENABLE_EMBEDDED_COMPILER_DEFAULT})
+option (LLVM_TRIM_FOR_JIT "Leave out the parts of LLVM that the JIT never runs" ON)
 option (ENABLE_BLAKE3 "Enable BLAKE3 function" ${ENABLE_LIBRARIES})
 
 if (ENABLE_GPU AND NOT ENABLE_EMBEDDED_COMPILER)
@@ -113,7 +114,16 @@ else()
     add_compile_definitions(BLAKE3_NO_AVX512 BLAKE3_NO_AVX2 BLAKE3_NO_SSE41 BLAKE3_NO_SSE2)
 endif()
 
-# Include source file lists
+# The GPU engine compiles expressions into PTX at run time, see `src/GPU/GPUJIT.h`.
+if (ENABLE_GPU AND ENABLE_EMBEDDED_COMPILER)
+    set (LLVM_ENABLE_NVPTX 1)
+    include(${LLVM_CMAKE_DIR}/sources/LLVMNVPTX.cmake)
+else()
+    set (LLVM_ENABLE_NVPTX 0)
+endif()
+
+# The common lists contain the sources used by the trimmed X86 and AArch64 builds.
+# Other backends and the untrimmed JIT add their own dependencies in the same lists.
 include(${LLVM_CMAKE_DIR}/sources/LLVMDemangle.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMSupport.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMTableGen.cmake)
@@ -181,14 +191,6 @@ endif()
 
 if (ENABLE_XRAY)
     include(${LLVM_CMAKE_DIR}/sources/LLVMXRay.cmake)
-endif()
-
-# The GPU engine compiles expressions into PTX at run time, see `src/GPU/GPUJIT.h`.
-if (ENABLE_GPU AND ENABLE_EMBEDDED_COMPILER)
-    set (LLVM_ENABLE_NVPTX 1)
-    include(${LLVM_CMAKE_DIR}/sources/LLVMNVPTX.cmake)
-else()
-    set (LLVM_ENABLE_NVPTX 0)
 endif()
 
 #
@@ -341,7 +343,6 @@ set(LLVM_COMPILE_DEFINITIONS
 #   and the GPU engine optimize their modules with this pipeline and never ask for them, so the generated code is the
 #   same (about 3.5 MiB of the binary).
 # Turn the option off to print the assembly of the compiled code (`PRINT_ASSEMBLY` in `CHJIT.cpp`).
-option (LLVM_TRIM_FOR_JIT "Leave out the parts of LLVM that the JIT never runs" ON)
 if (LLVM_TRIM_FOR_JIT)
     list (APPEND LLVM_COMPILE_DEFINITIONS
         LLVM_DISABLE_GLOBAL_ISEL
@@ -924,6 +925,15 @@ add_dependencies(llvm_tablegen_outputs llvm_gen_vt)
 #
 function(add_llvm_library name)
     cmake_parse_arguments(ARG "NO_TABLEGEN" "" "SOURCES;DEPENDS" ${ARGN})
+
+    if (NOT ARG_SOURCES)
+        # Nothing of this library is linked into ClickHouse, but other libraries still depend on it.
+        add_library(${name} INTERFACE)
+        if(ARG_DEPENDS)
+            target_link_libraries(${name} INTERFACE ${ARG_DEPENDS})
+        endif()
+        return()
+    endif()
 
     add_library(${name} STATIC ${ARG_SOURCES})
 

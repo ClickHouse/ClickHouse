@@ -186,7 +186,7 @@ public:
     void chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
     void fixDynamicStructure() override { values->fixDynamicStructure(); }
     bool hasStatistics() const override { return values->hasStatistics(); }
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
+    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings) override;
 
     size_t getNumberOfTrailingDefaults() const
     {
@@ -226,8 +226,8 @@ public:
         [[nodiscard]] size_t ALWAYS_INLINE getValueIndex() const { return isDefault() ? 0 : current_offset + 1; }
         [[nodiscard]] size_t ALWAYS_INLINE getCurrentRow() const { return current_row; }
         [[nodiscard]] size_t ALWAYS_INLINE getCurrentOffset() const { return current_offset; }
-        size_t ALWAYS_INLINE increaseCurrentRow() { return ++current_row; }
-        size_t ALWAYS_INLINE increaseCurrentOffset() { return ++current_offset; }
+        size_t ALWAYS_INLINE increaseCurrentRow() { ++current_row; return current_row; }
+        size_t ALWAYS_INLINE increaseCurrentOffset() { ++current_offset; return current_offset; }
 
         /// Moves the iterator forward to the given row, which must not be behind the current one.
         /// Amortized constant time when the visited rows are increasing.

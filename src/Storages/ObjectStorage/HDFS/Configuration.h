@@ -63,7 +63,7 @@ public:
     /// Therefore in the below methods we use supports_partial_prefix=false.
     [[nodiscard]] Path getRawPath() const override { return path; }
     void setRawPath(const Path & p) override { path = p; }
-    [[nodiscard]] std::string_view getRawURI() const override { return url; }
+    [[nodiscard]] String getRawURI() const override { return url; }
     /// The raw URI is only the authority, so grants never filter paths, and any path is checked as the authority.
     [[nodiscard]] String getURIForAccessCheck(const String & /*write_path*/) const override { return url; }
 
@@ -76,7 +76,7 @@ public:
 
     void check(ContextPtr context) override;
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback /*refresh_credentials_callback*/) override;
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr /*credentials_provider*/) override;
 
     void addStructureAndFormatToArgsIfNeeded(
         ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure) override;

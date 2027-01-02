@@ -550,7 +550,7 @@ bool MergeTreeIndexConditionCuckooFilter::traverseFunction(const RPNBuilderTreeN
             /// Granules where the path is absent can be skipped only if the argument is `NULL` there. It is not
             /// for a non-nullable type, where `isNotNull` is always true, nor for a `CAST` of a non-nullable
             /// subcolumn to a nullable type, e.g. `CAST(j.x.:Array(Int64), 'Nullable(String)')` gives `'[]'`.
-            auto missing_value = tryGetJSONPathMissingValue(arg);
+            auto missing_value = createMissingJSONPathColumn(arg);
             if (!missing_value || !missing_value->isNullAt(0))
                 return false;
 
@@ -727,7 +727,7 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeIn(
         /// Check safety: we cannot skip a granule where the path is absent when the set matches the
         /// value the key takes there. It is not always the default of the key type: a `CAST` around
         /// the subcolumn converts the missing value of the subcolumn.
-        auto missing_value = tryGetJSONPathMissingValue(key_node);
+        auto missing_value = createMissingJSONPathColumn(key_node);
         if (!missing_value)
             return false;
 
@@ -1192,9 +1192,7 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeEquals(
         if (function_name != "equals")
             return false;
 
-        auto key_type = key_node.getDAGNode()->result_type;
-        auto missing_value = tryGetJSONPathMissingValue(key_node);
-        if (!missing_value || !isJSONPathFilterSafe(missing_value, key_type, value_field, value_type))
+        if (!isJSONPathFilterSafe(key_node, value_field, value_type))
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;

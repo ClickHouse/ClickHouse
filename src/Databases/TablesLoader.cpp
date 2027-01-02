@@ -6,6 +6,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMetrics.h>
@@ -35,9 +36,9 @@ TablesLoader::TablesLoader(ContextMutablePtr global_context_, Databases database
     log = getLogger("TablesLoader");
 }
 
-LoadTaskPtrs TablesLoader::loadTablesAsync(LoadJobSet load_after)
+LoadTaskPtrs TablesLoader::loadTablesAsync(const LoadJobSet & load_after)
 {
-    bool need_resolve_dependencies = !global_context->getConfigRef().has("ignore_table_dependencies_on_metadata_loading");
+    bool need_resolve_dependencies = !global_context->getConfigRefSlow().has("ignore_table_dependencies_on_metadata_loading");
 
     /// Load all Lazy, MySQL, PostgreSQL, SQLite, etc databases first.
     /// Note that this loading is NOT async because it should be fast and it cannot have any dependencies
@@ -104,7 +105,7 @@ LoadTaskPtrs TablesLoader::loadTablesAsync(LoadJobSet load_after)
     return result;
 }
 
-LoadTaskPtrs TablesLoader::startupTablesAsync(LoadJobSet startup_after)
+LoadTaskPtrs TablesLoader::startupTablesAsync(const LoadJobSet & startup_after)
 {
     LoadTaskPtrs result;
     std::unordered_map<String, LoadTaskPtrs> startup_database; /// database name -> all its tables startup tasks
@@ -167,6 +168,8 @@ LoadTaskPtrs TablesLoader::startupTablesAsync(LoadJobSet startup_after)
 
 void TablesLoader::buildDependencyGraph()
 {
+    std::unordered_multimap<UUID, StorageID> time_series_by_inner_uuid;
+
     for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
     {
         auto new_ref_dependencies = getDependenciesFromCreateQuery(global_context, table_name, table_metadata.ast, global_context->getCurrentDatabase(), /*can_throw*/ false, /*validate_current_database*/ false);
@@ -186,6 +189,26 @@ void TablesLoader::buildDependencyGraph()
         /// We're adding `new_loading_dependencies` to the graph here even if they're empty because
         /// we need to have all tables from `metadata.parsed_tables` in the graph.
         all_loading_dependencies.addDependencies(table_name, new_loading_dependencies);
+
+        const auto & create_query = table_metadata.ast->as<const ASTCreateQuery &>();
+        if (create_query.is_time_series_table && create_query.targets)
+        {
+            for (const auto & target : create_query.targets->targets)
+                if (target.table_id.empty() && target.inner_uuid != UUIDHelpers::Nil)
+                    time_series_by_inner_uuid.emplace(target.inner_uuid, StorageID{table_name});
+        }
+    }
+
+    /// A `TimeSeries` table finds its inner tables by UUID, and such a lookup doesn't wait until a table is loaded.
+    /// So it must be started up after them, like a materialized view after its target.
+    if (!time_series_by_inner_uuid.empty())
+    {
+        for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
+        {
+            auto [begin, end] = time_series_by_inner_uuid.equal_range(table_metadata.ast->as<const ASTCreateQuery &>().uuid);
+            for (auto it = begin; it != end; ++it)
+                mv_to_dependencies.addDependency(it->second, StorageID{table_name});
+        }
     }
 
     referential_dependencies.log();

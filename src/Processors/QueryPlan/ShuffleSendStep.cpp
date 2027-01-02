@@ -12,6 +12,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <Core/ColumnNumbers.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypeFactory.h>
 
 namespace DB
@@ -19,6 +20,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -39,7 +41,7 @@ QueryPipelineBuilderPtr ShuffleSendStep::updatePipeline(QueryPipelineBuilders pi
     if (pipeline.getNumStreams() > max_scatter_streams)
         pipeline.resize(max_scatter_streams);
 
-    /// Combine small chunks: every chunk becomes one packet for each destination. This is ahead of the
+    /// Combine small chunks: every chunk becomes at least one packet for each destination. This is ahead of the
     /// scatter, so a destination that does not read cannot hold back the rows that the transform keeps.
     ProgressiveSquashingChunksTransform::addToPipeline(pipeline, settings.max_block_size);
 
@@ -47,7 +49,7 @@ QueryPipelineBuilderPtr ShuffleSendStep::updatePipeline(QueryPipelineBuilders pi
     /// sink would serialize its whole bucket alone.
     auto serializer = [&](const SharedHeader & header) -> ProcessorPtr
     {
-        return settings.exchange_lookup->createSerializer(header, exchange_id);
+        return settings.exchange_lookup->createSerializer(header, exchange_id, /*advisory=*/ false);
     };
 
     if (key_names.empty())
@@ -65,8 +67,9 @@ QueryPipelineBuilderPtr ShuffleSendStep::updatePipeline(QueryPipelineBuilders pi
         for (const auto & key_name : key_names)
             key_columns.push_back(stream_header->getPositionByName(key_name));
 
-        /// Repartition the data so that stream i carries exactly the rows of bucket i.
-        scatterByPartition(pipeline, num_buckets, key_columns, hash_cast_types, serializer);
+        /// Repartition the data so that stream i carries exactly the rows of bucket i. The receiving task usually hashes
+        /// the rows by the same keys again: for its streams, and in the hash tables of `GROUP BY` and `JOIN`.
+        scatterByPartition(pipeline, num_buckets, key_columns, hash_cast_types, serializer, mix_key_hash);
     }
     size_t bucket = 0;
     pipeline.setSinks([&](const SharedHeader & header, Pipe::StreamType stream_type)
@@ -97,9 +100,9 @@ void deserializeNames(Names & names, ReadBuffer & in)
 {
     size_t size = 0;
     readVarUInt(size, in);
-    names.resize(size);
+    names.clear();
     for (size_t i = 0; i < size; ++i)
-        readStringBinary(names[i], in);
+        readStringBinary(names.emplace_back(), in);
 }
 
 }
@@ -113,6 +116,9 @@ void ShuffleSendStep::serialize(Serialization & ctx) const
     writeVarUInt(hash_cast_types.size(), ctx.out);
     for (const auto & type : hash_cast_types)
         writeStringBinary(type ? type->getName() : "", ctx.out);
+
+    if (ctx.step_version >= 1)
+        writeBinary(mix_key_hash, ctx.out);
 }
 
 std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & ctx)
@@ -125,11 +131,12 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
 
     size_t num_buckets = 0;
     readVarUInt(num_buckets, ctx.in);
+    if (num_buckets == 0)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "ShuffleSendStep must have at least one bucket");
 
     size_t hash_cast_count = 0;
     readVarUInt(hash_cast_count, ctx.in);
     DataTypes hash_cast_types;
-    hash_cast_types.reserve(hash_cast_count);
     for (size_t i = 0; i < hash_cast_count; ++i)
     {
         String type_name;
@@ -137,13 +144,20 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
         hash_cast_types.push_back(type_name.empty() ? nullptr : DataTypeFactory::instance().get(type_name));
     }
 
-    return std::make_unique<ShuffleSendStep>(ctx.input_headers.front(), exchange_id, std::move(key_names), num_buckets, std::move(hash_cast_types));
+    /// The workers that run version 0 do not mix the hash, and all workers must send equal keys to the same bucket.
+    bool mix_key_hash = false;
+    if (ctx.step_version >= 1)
+        readBinary(mix_key_hash, ctx.in);
+
+    return std::make_unique<ShuffleSendStep>(
+        ctx.input_headers.front(), exchange_id, std::move(key_names), num_buckets, std::move(hash_cast_types), mix_key_hash);
 }
 
 void registerShuffleSendStep(QueryPlanStepRegistry & registry);
 void registerShuffleSendStep(QueryPlanStepRegistry & registry)
 {
-    registry.registerStep("ShuffleSend", ShuffleSendStep::deserialize);
+    const QueryPlanStepRegistry::StepVersions versions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SHUFFLE_KEY_HASH_MIX}};
+    registry.registerStep("ShuffleSend", ShuffleSendStep::deserialize, versions);
 }
 
 }

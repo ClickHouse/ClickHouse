@@ -15,8 +15,10 @@ namespace ErrorCodes
 
 ISource::~ISource() = default;
 
+/// A port header describes the shape of a stream, not its contents, so it carries no rows. A caller may pass
+/// a block that doubles as a value carrier: a dictionary sample block seeds row 0 with the declared defaults.
 ISource::ISource(SharedHeader header, bool enable_auto_progress)
-    : IProcessor({}, {std::move(header)})
+    : IProcessor({}, {header->rows() ? std::make_shared<const Block>(header->cloneEmpty()) : std::move(header)})
     , auto_progress(enable_auto_progress)
     , output(outputs.front())
 {
@@ -88,7 +90,10 @@ void ISource::progress(size_t read_rows, size_t read_bytes)
 std::optional<ISource::ReadProgress> ISource::getReadProgress()
 {
     std::lock_guard lock(read_progress_mutex);
-    if (finished && read_progress.read_bytes == 0 && read_progress.total_rows_approx == 0)
+    /// A finished source may still have rows to report without bytes, e.g. the rows that `PREWHERE` filtered out of the last
+    /// row groups of a Parquet file, if the file has none of the columns that the query reads.
+    if (finished && read_progress.read_rows == 0 && read_progress.read_bytes == 0 && read_progress.total_rows_approx == 0
+        && read_progress.total_bytes == 0)
         return {};
 
     ReadProgressCounters res_progress;

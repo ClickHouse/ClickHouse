@@ -65,6 +65,8 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    /// The rows of a block share one generator. With a seed, the result for a row is then determined by the rows before it.
+    [[nodiscard]] bool isBlockDependent(const DataTypes & arguments) const override { return arguments.size() == Traits::max_num_params; }
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayShuffleImpl<Traits>>(); }
 
@@ -139,8 +141,8 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
         {
             if (arguments.size() > 1)
             {
-                const auto * val = arguments[1].column.get();
-                return val->getUInt(0);
+                /// A negative limit, clamped to Int64 and read as UInt64, is 2^63 or more: the whole array, as for a native -1.
+                return clampIntegerColumnToInt64(arguments[1].column)->getUInt(0);
             }
         }
         return 0;
@@ -150,7 +152,7 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
 }
 
 template <typename Traits>
-ColumnPtr FunctionArrayShuffleImpl<Traits>::executeGeneric(const ColumnArray & array, pcg64_fast & rng, size_t limit [[maybe_unused]])
+ColumnPtr FunctionArrayShuffleImpl<Traits>::executeGeneric(const ColumnArray & array, pcg64_fast & rng, size_t limit)
 {
     ColumnArray::OffsetsView offsets = array.getOffsets();
 

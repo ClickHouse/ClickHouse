@@ -1,5 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is disabled under parallel replicas, and the shortlist below depends on it)
 -- The shortlist is computed from integer popcounts of the codes, so it is the same on every platform. Code sizes that are
 -- not a multiple of 16 bytes: rabitq 136 dims (17 bytes), rabitq 1000 dims (125 bytes), turboquant 1000 dims (two codes).
 

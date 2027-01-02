@@ -1,0 +1,45 @@
+FINAL
+3
+1	new	2
+2	only	1
+FINAL join
+4
+1	new	b
+FINAL union
+1	b
+1	new
+2	only
+FINAL nested view
+1	new	2
+2	only	1
+FINAL parameterized view
+1	new	2
+FINAL view table function
+1	new	2
+2	only	1
+FINAL view over remote
+1	new	2
+2	only	1
+FINAL on tables without FINAL support
+2
+2
+SAMPLE
+1
+1
+1
+1
+SAMPLE union
+1
+SAMPLE array join
+1
+SAMPLE nested view
+1
+SAMPLE view over remote
+1
+SAMPLE refused
+SAMPLE on a DEFINER or NONE view
+10000
+1
+10000
+1
+1

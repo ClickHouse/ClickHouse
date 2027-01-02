@@ -70,6 +70,15 @@ ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_, MutableColumn
 
     if (null_map && isColumnConst(*std::as_const(null_map)))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnNullable cannot have constant null map");
+
+    /// `Nothing` has no values, so every row of `Nullable(Nothing)` is NULL.
+    if (std::as_const(nested_column)->getDataType() == TypeIndex::Nothing)
+    {
+        const size_t rows = std::as_const(nested_column)->size();
+        const auto * map = null_map ? &assert_cast<const ColumnUInt8 &>(*std::as_const(null_map)) : nullptr;
+        if (!map || map->size() != rows || !memoryIsByte(map->getData().data(), 0, rows, 1))
+            null_map = ColumnUInt8::create(rows, static_cast<UInt8>(1));
+    }
 }
 
 ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_)
@@ -97,7 +106,8 @@ void updateHashWithZeros(SipHash & hash, size_t size)
 void ColumnNullable::materializeNullMapSlow()
 {
     /// The nested column may be shared, read its size through the const view.
-    null_map = ColumnUInt8::create(std::as_const(nested_column)->size(), static_cast<UInt8>(0));
+    const bool is_nothing = std::as_const(nested_column)->getDataType() == TypeIndex::Nothing;
+    null_map = ColumnUInt8::create(std::as_const(nested_column)->size(), static_cast<UInt8>(is_nothing));
     ProfileEvents::increment(ProfileEvents::NullableNullMapMaterializations);
 }
 
@@ -279,6 +289,33 @@ void ColumnNullable::updateHashFast(SipHash & hash) const
     nested_column->updateHashFast(hash);
 }
 
+VectorWithMemoryTracking<MutableColumnPtr> ColumnNullable::scatter(size_t num_columns, SelectorView selector) const
+{
+    VectorWithMemoryTracking<MutableColumnPtr> parts = nested_column->scatter(num_columns, selector);
+    for (auto & part : parts)
+        part = ColumnNullable::create(std::move(part));
+
+    /// Only the parts that receive a NULL get a null map, as with `insertFrom`.
+    if (const auto map = tryGetNullMapData())
+    {
+        VectorWithMemoryTracking<size_t> positions(num_columns);
+        VectorWithMemoryTracking<UInt8 *> part_null_maps(num_columns);
+        for (size_t row = 0; row < selector.size(); ++row)
+        {
+            const size_t part = selector[row];
+            if (const UInt8 is_null = (*map)[row])
+            {
+                if (!part_null_maps[part])
+                    part_null_maps[part] = assert_cast<ColumnNullable &>(*parts[part]).getNullMapData().data();
+                part_null_maps[part][positions[part]] = is_null;
+            }
+            ++positions[part];
+        }
+    }
+
+    return parts;
+}
+
 MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
 {
     MutableColumnPtr new_nested_col = nested_column->cloneResized(new_size);
@@ -368,11 +405,9 @@ Int64 ColumnNullable::getInt(size_t n) const
 
 void ColumnNullable::insertData(const char * pos, size_t length)
 {
-    if (pos == nullptr)
+    if (pos == nullptr || onlyNull())
     {
-        materializeNullMap();
-        nested_column->insertDefault();
-        getNullMapData().push_back(true);
+        insertDefault();
     }
     else
     {
@@ -432,11 +467,14 @@ void ColumnNullable::deserializeAndInsertFromArena(ReadBuffer & in, const IColum
     UInt8 val = 0;
     readBinaryLittleEndian<UInt8>(val, in);
 
-    if (val != 0)
+    /// A row of `Nullable(Nothing)` is NULL even if the data has a value for it, which is still read.
+    /// Other columns keep the flag byte as it is: the serialized key of a row is made from it.
+    const UInt8 null_flag = onlyNull() ? UInt8{1} : val;
+    if (null_flag)
         materializeNullMap();
 
     if (hasNullMap())
-        getNullMapData().push_back(val);
+        getNullMapData().push_back(null_flag);
 
     if (val == 0)
         nested_column->deserializeAndInsertFromArena(in, settings);
@@ -572,6 +610,12 @@ void ColumnNullable::insertRangesFrom(std::span<const SourceRange> ranges)
 
 void ColumnNullable::insertFromNotNullable(const IColumn & src, size_t n)
 {
+    if (onlyNull())
+    {
+        insertDefault();
+        return;
+    }
+
     nested_column->insertFrom(src, n);
     if (hasNullMap())
         getNullMapData().push_back(false);
@@ -579,6 +623,12 @@ void ColumnNullable::insertFromNotNullable(const IColumn & src, size_t n)
 
 void ColumnNullable::insertRangeFromNotNullable(const IColumn & src, size_t start, size_t length)
 {
+    if (onlyNull())
+    {
+        insertManyDefaults(length);
+        return;
+    }
+
     nested_column->insertRangeFrom(src, start, length);
     if (hasNullMap())
         getNullMapData().resize_fill(getNullMapData().size() + length);
@@ -1521,7 +1571,7 @@ bool ColumnNullable::dynamicStructureEquals(const IColumn & rhs) const
     return rhs_nullable && nested_column->dynamicStructureEquals(rhs_nullable->getNestedColumn());
 }
 
-void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
@@ -1533,7 +1583,7 @@ void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTrackin
 
         nested_source_columns.push_back(source_nullable->getNestedColumnPtr());
     }
-    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns);
+    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns, settings);
 }
 
 void ColumnNullable::gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> *)
