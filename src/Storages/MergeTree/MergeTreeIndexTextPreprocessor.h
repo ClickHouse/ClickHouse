@@ -6,6 +6,7 @@
 namespace DB
 {
 
+struct Array;
 struct ColumnWithTypeAndName;
 struct IndexDescription;
 
@@ -22,6 +23,10 @@ public:
 
     /// Applies the preprocessor expression to a constant string.
     [[nodiscard]] String processConstant(const String & input) const;
+
+    /// Array needles are already tokens. Preserve their boundaries, order and duplicates.
+    /// Remove NULL results and report whether any were removed. Empty strings remain distinct.
+    [[nodiscard]] bool processArrayNeedles(Array & needles, bool skip_empty) const;
 
     [[nodiscard]] bool hasActions() const { return !original_actions.getActions().empty(); }
 

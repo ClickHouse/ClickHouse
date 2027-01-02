@@ -164,6 +164,8 @@ SELECT count() FROM t_text_search WHERE hasAllTokens(j.s.:`String`, ['Foo']) SET
 SELECT count() FROM t_text_search WHERE hasAllTokens(j.s.:`String`, ['Foo']) SETTINGS use_skip_indexes = 1;
 SELECT count() FROM t_text_search WHERE hasAnyTokens(j.s.:`String`, ['Foo']) SETTINGS use_skip_indexes = 1;
 SELECT hasAllTokens(j.s.:`String`, ['Foo']), hasAllTokens(j.s, ['Foo']) FROM t_text_search;
+-- Only the unhinted path lowercases both the haystack and the array needle.
+SELECT hasAllTokens(j.s.:`String`, ['foo']), hasAllTokens(j.s, ['foo']) FROM t_text_search;
 
 -- Only index analysis drops the hint: the query reads and resolves the name as written.
 CREATE TABLE t_join_left (j JSON(a UInt32)) ENGINE = MergeTree ORDER BY tuple();

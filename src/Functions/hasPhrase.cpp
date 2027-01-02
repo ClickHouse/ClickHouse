@@ -413,7 +413,7 @@ If `phrase` is an [Array(String)](/reference/data-types/array), its elements are
 including duplicates. Empty phrase elements are ignored, because no tokenizer produces an empty token.
 
 <Note>
-When a text index defines a [preprocessor](/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (for example `lowerUTF8`), `hasPhrase` applies it to both `input` and `phrase` before tokenization.
+When a text index defines a [preprocessor](/reference/engines/table-engines/mergetree-family/textindexes#creating-a-text-index) (for example `lowerUTF8`), `hasPhrase` applies it to `input` and to a [String](/reference/data-types/string) `phrase` before tokenization. For an [Array(String)](/reference/data-types/array) `phrase`, it processes each non-empty element once and treats each non-empty result as a single token, even if it contains separators.
 The preprocessor is part of the index definition, so it is applied wherever the function is evaluated: in the `WHERE`/`PREWHERE` filter, in the `SELECT` list, and independently of whether the index is read (e.g. `SETTINGS use_skip_indexes = 0`).
 </Note>
 

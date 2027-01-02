@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 
 #include <Core/ColumnWithTypeAndName.h>
+#include <Core/Field.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
@@ -218,6 +219,58 @@ ASTPtr MergeTreeIndexTextPreprocessor::getExpressionAST(const String & col_name)
 ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForColumn(const String & col_name, const DataTypePtr & col_type) const
 {
     return buildActionsDAGFromAST(getExpressionAST(col_name), {{col_name, col_type}});
+}
+
+bool MergeTreeIndexTextPreprocessor::processArrayNeedles(Array & needles, bool skip_empty) const
+{
+    if (needles.empty() || actions_for_constant.getActions().empty())
+        return false;
+
+    const auto should_process = [skip_empty](const Field & element)
+    {
+        return element.getType() == Field::Types::String && (!skip_empty || !element.safeGet<String>().empty());
+    };
+
+    auto input = ColumnString::create();
+    input->reserve(needles.size());
+    for (const auto & element : needles)
+    {
+        if (should_process(element))
+        {
+            const auto & token = element.safeGet<String>();
+            input->insertData(token.data(), token.size());
+        }
+    }
+
+    if (input->empty())
+        return false;
+
+    const auto output = executeUnaryExpressionActions(
+        actions_for_constant, input->getPtr(), make_intrusive<DataTypeString>(), preprocessor_column_name, input->size());
+
+    size_t row = 0;
+    size_t kept = 0;
+    for (size_t i = 0; i < needles.size(); ++i)
+    {
+        auto & element = needles[i];
+        if (should_process(element))
+        {
+            const size_t current_row = row;
+            ++row;
+            if (output->isNullAt(current_row))
+                continue;
+
+            element.safeGet<String>() = output->getDataAt(current_row);
+        }
+
+        if (kept != i)
+            needles[kept] = std::move(element);
+        ++kept;
+    }
+
+    const bool had_null = kept != needles.size();
+    needles.resize(kept);
+    return had_null;
 }
 
 String MergeTreeIndexTextPreprocessor::processConstant(const String & input) const
