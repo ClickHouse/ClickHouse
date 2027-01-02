@@ -105,6 +105,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/adaptFiltersToSnapshot.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -304,7 +305,6 @@ StorageMerge::StorageMerge(
         database_is_regexp_,
         source_database_name_or_regexp_,
         source_table_regexp_, {})
-    , refresh_children_in_read(keep_inferred_source_metadata && columns_.empty())
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_.empty()
@@ -1153,42 +1153,6 @@ StorageMetadataHandle StorageMerge::getInMemoryMetadataPtr(ContextPtr query_cont
     return std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals)));
 }
 
-void StorageMerge::updateExternalDynamicMetadataIfExists(ContextPtr query_context)
-{
-    if (refresh_children_in_read)
-        return;
-
-    /// The planner checks pushed-down filters against the children's metadata, so a data lake child takes its new snapshot here, not in `read`.
-    const auto & access = query_context->getAccess();
-    QueryStatusPtr query_status = query_context->getProcessListElementSafe();
-    try
-    {
-        traverseTablesUntilImpl(query_context, this, database_name_or_regexp, [&](const StoragePtr & table)
-        {
-            /// A child left unrefreshed by `timeout_overflow_mode = 'break'` is not read: `createChildrenPlans` stops at the same check.
-            if (query_status && !query_status->checkTimeLimit())
-                return true;
-
-            const auto id = table->getStorageID();
-            if (!access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name))
-                return false;
-
-            /// An unreachable child must not fail `DESCRIBE` or a query that skips it by `_table`.
-            child_refresh_errors.refresh(query_context, table, [&]
-            {
-                resolveStorageProxyLoading(table)->updateExternalDynamicMetadataIfExists(query_context);
-            });
-            return false;
-        });
-    }
-    catch (const Exception & e)
-    {
-        /// As in `getInMemoryMetadataPtr`: a missing source database must not fail `DESCRIBE`, and a read still throws.
-        if (e.code() != ErrorCodes::UNKNOWN_DATABASE && e.code() != ErrorCodes::DATABASE_ACCESS_DENIED)
-            throw;
-    }
-}
-
 void StorageMerge::read(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -1909,17 +1873,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             /// Filter DAGs can be modified by optimizations, so each child must own its own copy:
             /// otherwise optimizing one child's plan invalidates the sibling headers that were
-            /// derived from the shared object.
-            if (modified_query_info.prewhere_info)
-                modified_query_info.prewhere_info = std::make_shared<PrewhereInfo>(modified_query_info.prewhere_info->clone());
-            if (modified_query_info.row_level_filter)
-            {
-                auto row_level_filter_copy = std::make_shared<FilterDAGInfo>();
-                row_level_filter_copy->actions = modified_query_info.row_level_filter->actions.clone();
-                row_level_filter_copy->column_name = modified_query_info.row_level_filter->column_name;
-                row_level_filter_copy->do_remove_column = modified_query_info.row_level_filter->do_remove_column;
-                modified_query_info.row_level_filter = std::move(row_level_filter_copy);
-            }
+            /// derived from the shared object. The child may also have changed its column types
+            /// since the planner allowed these filters, e.g. in the refresh of a data lake table.
+            adaptFiltersToSnapshot(modified_query_info, nested_storage_snapshot, modified_context);
 
             /// The columns read for the `ALIAS` columns of the child are the inputs of their expressions, and the columns
             /// that the query reads from the `Merge` table that the child resolves (see `getModifiedQueryInfo`).
@@ -2987,18 +2943,15 @@ void ReadFromMerge::RowPolicyData::addCreatingSetsStep(QueryPlan & plan, Context
 
 StorageMetadataPtr ReadFromMerge::getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const
 {
-    const auto & merge = assert_cast<const StorageMerge &>(*storage_merge);
-    if (auto it = merge.inferred_source_metadata.find(storage->getStorageID());
-        it != merge.inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage))
+    const auto & inferred_source_metadata = assert_cast<const StorageMerge &>(*storage_merge).inferred_source_metadata;
+    if (auto it = inferred_source_metadata.find(storage->getStorageID());
+        it != inferred_source_metadata.end() && (it->first.hasUUID() || it->second.storage.lock() == storage))
     {
         return it->second.metadata;
     }
 
-    /// Otherwise `StorageMerge::updateExternalDynamicMetadataIfExists` refreshed the child before planning.
-    if (merge.refresh_children_in_read)
-        resolveStorageProxy(storage)->updateExternalDynamicMetadataIfExists(query_context);
-    else
-        merge.child_refresh_errors.rethrow(query_context, storage);
+    /// The analyzer refreshes only the outer storage, so a data lake child would keep the snapshot of its last direct query.
+    resolveStorageProxy(storage)->updateExternalDynamicMetadataIfExists(query_context);
     const auto metadata_handle = storage->getInMemoryMetadataPtr(query_context, false);
     /// Returning the handle itself would convert it as an rvalue, which `StorageMetadataHandle` forbids.
     StorageMetadataPtr child_metadata = metadata_handle;

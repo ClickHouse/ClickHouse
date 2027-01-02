@@ -44,6 +44,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/adaptFiltersToSnapshot.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -592,22 +593,6 @@ StorageMetadataHandle StorageMaterializedView::getInMemoryMetadataPtr(ContextPtr
     return std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals_desc)));
 }
 
-void StorageMaterializedView::updateExternalDynamicMetadataIfExists(ContextPtr query_context)
-{
-    if (!fixed_uuid)
-        return;
-
-    if (auto target = tryGetTargetTable())
-    {
-        /// An unreachable target must not fail `DESCRIBE`.
-        target_refresh_errors.refresh(query_context, target, [&]
-        {
-            auto view_metadata = getInMemoryMetadataPtr(query_context, false);
-            resolveStorageProxyLoading(target)->updateExternalDynamicMetadataIfExists(view_metadata->getSQLSecurityOverriddenContext(query_context));
-        });
-    }
-}
-
 void StorageMaterializedView::readImpl(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -630,16 +615,19 @@ void StorageMaterializedView::readImpl(
     {
         storage = getTargetTable();
         lock = storage->lockForShare(context->getCurrentQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
-        /// Not refreshed again, the planner checked the snapshot of `updateExternalDynamicMetadataIfExists`.
-        /// Another query can still make a newer schema visible in between; that race is not handled here.
-        target_refresh_errors.rethrow(local_context, storage);
     }
     else
     {
         std::tie(storage, lock) = refresher->getAndLockTargetTable(getTargetTableId(), context);
-        /// A refresh may have replaced the target since `updateExternalDynamicMetadataIfExists`.
-        storage->updateExternalDynamicMetadataIfExists(context);
     }
+
+    /// For datalake target tables (e.g. IcebergLocal), we must refresh external metadata
+    /// before reading. Without this call the storage snapshot will lack the
+    /// datalake_table_state, causing a LOGICAL_ERROR in iterate().
+    /// Normally updateExternalDynamicMetadataIfExists is called by the analyzer/interpreter
+    /// on the outermost storage, but for materialized views that is the view itself
+    /// (which is a no-op), not the target table.
+    storage->updateExternalDynamicMetadataIfExists(context);
 
     auto target_metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     auto target_storage_snapshot = storage->getStorageSnapshot(target_metadata_snapshot, context);
@@ -664,6 +652,8 @@ void StorageMaterializedView::readImpl(
 
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
+    /// The target may have changed its column types since the planner allowed these filters, e.g. in the refresh above.
+    adaptFiltersToSnapshot(src_table_query_info, target_storage_snapshot, context);
 
     /// `context` has a query context of its own only for a `DEFINER` / `NONE` view.
     if (local_context->hasQueryContext() && context->hasQueryContext()
