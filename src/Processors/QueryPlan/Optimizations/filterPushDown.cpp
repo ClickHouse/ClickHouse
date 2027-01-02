@@ -1588,6 +1588,55 @@ static bool predicateReadsFloatingPointValue(const FilterStep & filter)
     });
 }
 
+/// Moves the filter of `parent_node` below `child_node`, a step whose output header is each of its input headers and
+/// over which the filter commutes; the caller is responsible for both. The step is rebuilt by `make_step` with the output header of
+/// the filter on each input, the first branch gets the filter itself and the others a clone of it.
+template <typename MakeStep>
+[[nodiscard]] static size_t pushDownFilterIntoEveryBranch(
+    QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node, MakeStep && make_step)
+{
+    auto & parent = parent_node->step;
+    QueryPlanStepPtr & child = child_node->step;
+    auto * filter = assert_cast<FilterStep *>(parent.get());
+
+    SharedHeaders input_headers(child->getInputHeaders().size(), filter->getOutputHeader());
+
+    ///               - Something
+    /// Filter - Step - Something
+    ///               - Something
+
+    child = make_step(std::move(input_headers));
+
+    std::swap(parent, child);
+    std::swap(parent_node->children, child_node->children);
+    std::swap(parent_node->children.front(), child_node->children.front());
+
+    ///      - Filter - Something
+    /// Step - Something
+    ///      - Something
+
+    for (size_t i = 1; i < parent_node->children.size(); ++i)
+    {
+        auto & filter_node = nodes.emplace_back();
+        filter_node.children.push_back(parent_node->children[i]);
+        parent_node->children[i] = &filter_node;
+
+        auto new_filter = std::make_unique<FilterStep>(
+            filter_node.children.front()->step->getOutputHeader(),
+            filter->getBoundExpression().clone(),
+            filter->getFilterOutput(),
+            filter->removesFilterColumn());
+        new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+        filter_node.step = std::move(new_filter);
+    }
+
+    ///      - Filter - Something
+    /// Step - Filter - Something
+    ///      - Filter - Something
+
+    return 3;
+}
+
 static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
 {
     auto & parent = parent_node->step;
@@ -1662,46 +1711,11 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
             return 0;
     }
 
-    auto input_headers = child->getInputHeaders();
-
-    for (auto & input_header : input_headers)
-        input_header = expected_output;
-
-    ///                          - Something
-    /// Filter - IntersectExcept - Something
-    ///                          - Something
-
-    child = std::make_unique<IntersectOrExceptStep>(
-        input_headers, intersect_or_except->getOperator(), intersect_or_except->getMaxThreads());
-
-    std::swap(parent, child);
-    std::swap(parent_node->children, child_node->children);
-    std::swap(parent_node->children.front(), child_node->children.front());
-
-    ///                - Filter - Something
-    /// IntersectExcept - Something
-    ///                - Something
-
-    for (size_t i = 1; i < parent_node->children.size(); ++i)
+    return pushDownFilterIntoEveryBranch(parent_node, nodes, child_node, [&](SharedHeaders input_headers)
     {
-        auto & filter_node = nodes.emplace_back();
-        filter_node.children.push_back(parent_node->children[i]);
-        parent_node->children[i] = &filter_node;
-
-        auto new_filter = std::make_unique<FilterStep>(
-            filter_node.children.front()->step->getOutputHeader(),
-            filter->getBoundExpression().clone(),
-            filter->getFilterOutput(),
-            filter->removesFilterColumn());
-        new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
-        filter_node.step = std::move(new_filter);
-    }
-
-    ///                - Filter - Something
-    /// IntersectExcept - Filter - Something
-    ///                - Filter - Something
-
-    return 3;
+        return std::make_unique<IntersectOrExceptStep>(
+            std::move(input_headers), intersect_or_except->getOperator(), intersect_or_except->getMaxThreads());
+    });
 }
 
 /// Whether a conjunct might fix a column to a single value, and so let a read go in order:
@@ -2039,46 +2053,10 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
         /// Union does not change header.
         /// We can push down filter and update header.
-        auto union_input_headers = child->getInputHeaders();
-        auto expected_output = filter->getOutputHeader();
-
-        for (auto & input_header : union_input_headers)
-            input_header = expected_output;
-
-        ///                - Something
-        /// Filter - Union - Something
-        ///                - Something
-
-        child = std::make_unique<UnionStep>(union_input_headers, union_step->getMaxThreads(), union_step->isNarrowingAllowed());
-
-        std::swap(parent, child);
-        std::swap(parent_node->children, child_node->children);
-        std::swap(parent_node->children.front(), child_node->children.front());
-
-        ///       - Filter - Something
-        /// Union - Something
-        ///       - Something
-
-        for (size_t i = 1; i < parent_node->children.size(); ++i)
+        return pushDownFilterIntoEveryBranch(parent_node, nodes, child_node, [&](SharedHeaders input_headers)
         {
-            auto & filter_node = nodes.emplace_back();
-            filter_node.children.push_back(parent_node->children[i]);
-            parent_node->children[i] = &filter_node;
-
-            auto new_filter = std::make_unique<FilterStep>(
-                filter_node.children.front()->step->getOutputHeader(),
-                filter->getBoundExpression().clone(),
-                filter->getFilterOutput(),
-                filter->removesFilterColumn());
-            new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
-            filter_node.step = std::move(new_filter);
-        }
-
-        ///       - Filter - Something
-        /// Union - Filter - Something
-        ///       - Filter - Something
-
-        return 3;
+            return std::make_unique<UnionStep>(std::move(input_headers), union_step->getMaxThreads(), union_step->isNarrowingAllowed());
+        });
     }
 
     if (auto updated_steps = tryPushDownOverIntersectOrExceptStep(parent_node, nodes, child_node))
