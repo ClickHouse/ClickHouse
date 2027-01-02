@@ -62,7 +62,7 @@ SQLQueryPiece applyHistogramQuantile(
     ///                ifNull(toFloat64OrNull(timeSeriesExtractTag(group, 'le')), nan)),
     ///            values) AS values
     /// FROM <subquery>
-    /// WHERE isNotNull(toFloat64OrNull(timeSeriesExtractTag(group, 'le')))
+    /// WHERE NOT isNaN(toFloat64OrNull(timeSeriesExtractTag(group, 'le')))
     /// GROUP BY new_group
     ASTPtr aggregation_query;
     {
@@ -150,15 +150,14 @@ SQLQueryPiece applyHistogramQuantile(
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(expression.select_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        /// Prometheus silently drops input series whose `le` label is missing or cannot be
-        /// parsed as a float, so for example a pure non-histogram input produces an empty
-        /// result. This filter applies before the out-of-range phi short-circuit above:
-        /// even for an out-of-range phi only series with a parsable `le` produce output.
-        builder.where = makeASTFunction("isNotNull",
-            makeASTFunction("toFloat64OrNull",
-                makeASTFunction("timeSeriesExtractTag",
-                    make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                    make_intrusive<ASTLiteral>("le"))));
+        /// Missing or malformed bounds become NULL and are filtered out by WHERE.
+        /// Reject NaN before grouping, even for an out-of-range phi. Keep +Inf.
+        builder.where = makeASTFunction("not",
+            makeASTFunction("isNaN",
+                makeASTFunction("toFloat64OrNull",
+                    makeASTFunction("timeSeriesExtractTag",
+                        make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                        make_intrusive<ASTLiteral>("le")))));
 
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
 
