@@ -1,0 +1,40 @@
+-- two names are swapped: scalar subquery
+1	(22,2)
+2	(22,4)
+-- two names are swapped: EXISTS
+1
+2
+-- two names are swapped: LATERAL
+1	10	1
+1	12	1
+2	2	2
+2	20	2
+-- two names are swapped: in the branches of UNION ALL
+1	(44,4)
+2	(44,8)
+-- two names are swapped: above UNION ALL
+1	2
+2	2
+-- an aggregate has the name of its argument: EXISTS and NOT EXISTS
+2
+1
+-- an aggregate and a key exchange their names
+2
+-- count() without an alias at two levels
+1	1
+2	0
+-- an expression has the name of its argument
+1
+-- an expression has the name of its argument: above UNION ALL
+1	2
+2	0
+-- an equality above UNION ALL, GROUP BY in the branches
+1	20
+2	\N
+-- an equality above UNION ALL, UNION ALL in the branches
+1	40
+2	\N
+-- plan: the same name at all levels
+0
+-- plan: two names are swapped
+0
