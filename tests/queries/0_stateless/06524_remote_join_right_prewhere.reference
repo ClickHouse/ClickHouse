@@ -1,0 +1,18 @@
+Local tables
+3
+Remote tables
+3
+3
+LEFT JOIN, the condition is applied before the join
+0	0
+1	\N
+2	0
+3	\N
+4	0
+Every step of a recursive CTE
+0
+1
+Parallel replicas
+0
+2
+4

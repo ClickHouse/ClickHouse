@@ -2222,7 +2222,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     PlannerContextPtr & planner_context,
     bool is_single_table_expression,
     bool wrap_read_columns_in_subquery,
-    QueryTreeNodePtr & query_prewhere)
+    const QueryTreeNodePtr & query_prewhere)
 {
     const auto & query_context = planner_context->getQueryContext();
     const auto & settings = query_context->getSettingsRef();
@@ -2237,14 +2237,14 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         table_expression = buildSubqueryToReadColumnsFromTableExpression(columns, table_expression, query_context);
 
         /** Once wrapped, this table is read by the nested planner, so keep its `PREWHERE` with that read.
-          * Drop it from the outer query and from this table's initiator actions: otherwise
+          * Drop it from this table's initiator actions: otherwise
           * `appendSetsFromActionsDAG` still treats the original `IN` sets as useful, and they
           * stay not-ready after the nested planner built a separate copy.
+          * The query keeps its `PREWHERE`: the caller may send it to a shard or plan it again.
           */
         if (query_prewhere && table_expression_data.getPrewhereFilterActions())
         {
             table_expression->as<QueryNode &>().getPrewhere() = query_prewhere->clone();
-            query_prewhere = {};
             table_expression_data.resetPrewhereFilterActions();
         }
     }
