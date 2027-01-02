@@ -84,7 +84,11 @@ def flavor_cmake_options(cmake_cmd, official, is_private):
     # Without debug info the ThinLTO link is much faster. Private PR builds keep
     # it to allow deploying to staging.
     if not is_private and "ENABLE_THINLTO=1" in cmake_cmd:
-        return " -DDISABLE_ALL_DEBUG_SYMBOLS=1"
+        options = " -DDISABLE_ALL_DEBUG_SYMBOLS=1"
+        # Of these builds, build_profile_hook.py uploads the time traces only for Arm.
+        if "toolchain-x86_64" in cmake_cmd:
+            options += " -DENABLE_BUILD_PROFILING=0"
+        return options
     return ""
 
 # The limited clang-tidy check (merge queue) uses the full tidy build's cmake

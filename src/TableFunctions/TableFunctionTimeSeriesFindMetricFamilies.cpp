@@ -1,6 +1,5 @@
 #include <TableFunctions/TableFunctionTimeSeriesFindMetricFamilies.h>
 
-#include <Common/MapWithMemoryTracking.h>
 #include <Core/QualifiedTableName.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -10,9 +9,6 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
-
-#include <algorithm>
-#include <array>
 
 
 namespace DB
@@ -44,67 +40,38 @@ void TableFunctionTimeSeriesFindMetricFamilies::parseArguments(const ASTPtr & as
 
     auto & args = args_func.arguments->children;
 
-    /// Every argument can be given by name (`name = value`). The positional arguments get the names of their positions,
-    /// so the values of the arguments are read by name only.
-    static constexpr std::array<std::string_view, 3> argument_names = {"database", "table", "metric_family"};
-
-    MapWithMemoryTracking<String, ASTPtr> named_args;
-    auto add_named_arg = [&](const String & arg_name, const ASTPtr & value)
-    {
-        if (std::ranges::find(argument_names, std::string_view{arg_name}) == argument_names.end())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no argument '{}'", name, arg_name);
-        if (!named_args.emplace(arg_name, value).second)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
-                            name, arg_name);
-    };
-
-    /// The positional arguments go first, the named arguments follow them.
+    /// The positional arguments `table` or `database, table` go first, the optional argument `metric_family = value` follows them.
     ASTs positional_args;
+    ASTPtr metric_family_arg;
     for (const auto & arg : args)
     {
         if (const auto * equals = arg->as<ASTFunction>();
             equals && (equals->name == "equals") && equals->arguments && equals->arguments->children.size() == 2
             && equals->arguments->children[0]->as<ASTIdentifier>())
         {
-            add_named_arg(equals->arguments->children[0]->as<ASTIdentifier>()->name(), equals->arguments->children[1]);
+            auto arg_name = equals->arguments->children[0]->as<ASTIdentifier>()->name();
+            if (arg_name != "metric_family")
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no named argument '{}'", name, arg_name);
+            if (metric_family_arg)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
+                                name, arg_name);
+            metric_family_arg = equals->arguments->children[1];
             continue;
         }
-        if (!named_args.empty())
+        if (metric_family_arg)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the positional argument {} after a named argument",
                             name, arg->formatForErrorMessage());
         positional_args.push_back(arg);
     }
 
-    /// The positional arguments are `table` or `database, table`.
-    switch (positional_args.size())
-    {
-        case 0:
-            break;
-        case 1:
-            add_named_arg("table", positional_args[0]);
-            break;
-        case 2:
-            add_named_arg("database", positional_args[0]);
-            add_named_arg("table", positional_args[1]);
-            break;
-        default:
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                            "Table function '{}' requires the positional arguments to be 'table' or 'database, table', "
-                            "got {} positional arguments",
-                            name, positional_args.size());
-    }
+    if ((positional_args.size() != 1) && (positional_args.size() != 2))
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                        "Table function '{}' requires the positional arguments to be 'table' or 'database, table', "
+                        "got {} positional arguments",
+                        name, positional_args.size());
 
-    /// Returns the value of an argument, or nullptr if the argument isn't given.
-    auto find_named_arg = [&](const String & arg_name) -> ASTPtr
-    {
-        auto it = named_args.find(arg_name);
-        return (it != named_args.end()) ? it->second : nullptr;
-    };
-
-    auto table_arg = find_named_arg("table");
-    if (!table_arg)
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires the argument 'table'", name);
-    auto database_arg = find_named_arg("database");
+    auto database_arg = (positional_args.size() == 2) ? positional_args[0] : ASTPtr{};
+    auto table_arg = positional_args.back();
 
     StorageID time_series_storage_id = StorageID::createEmpty();
 
@@ -146,7 +113,7 @@ void TableFunctionTimeSeriesFindMetricFamilies::parseArguments(const ASTPtr & as
         storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
 
     std::optional<String> metric_family;
-    if (auto metric_family_arg = find_named_arg("metric_family"))
+    if (metric_family_arg)
         metric_family = getStringConstArgument(metric_family_arg, context, "metric_family");
 
     config = {};
@@ -197,7 +164,6 @@ this function returns the same columns for any `TimeSeries` table and returns no
 ```sql
 timeSeriesFindMetricFamilies(table[, metric_family = ...])
 timeSeriesFindMetricFamilies(database, table[, metric_family = ...])
-timeSeriesFindMetricFamilies([database = ..., ]table = ...[, metric_family = ...])
 ```
 
 ## Arguments {#arguments}
@@ -210,10 +176,8 @@ timeSeriesFindMetricFamilies([database = ..., ]table = ...[, metric_family = ...
   by this name and not by the name of its time series `http_request_duration_seconds_bucket`.
   Optional, all the metric families are returned when it's omitted.
 
-The positional arguments are `table` or `database, table`. The arguments `database` and `table` can also be given by name (`name = value`)
-after the positional ones, in any order; the argument `metric_family` is given by name only,
-e.g. `timeSeriesFindMetricFamilies(mytable, metric_family = 'http_requests')`
-or `timeSeriesFindMetricFamilies(database = 'mydb', table = 'mytable')`.
+The positional arguments are `table` or `database, table`. The argument `metric_family` is given by name only (`name = value`)
+after the positional ones, e.g. `timeSeriesFindMetricFamilies(mytable, metric_family = 'http_requests')`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
 (for example in its `WITH` clause).
 

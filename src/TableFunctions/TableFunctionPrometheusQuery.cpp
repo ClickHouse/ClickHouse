@@ -60,31 +60,24 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
 
     auto & args = args_func.arguments->children;
 
-    /// Every argument can be given by name (`name = value`): `database`, `table`, `query`, and the optional `time`, `start_time`,
-    /// `end_time`, `step`, `lookback_delta`. The positional arguments get the names of their positions,
-    /// so the values of the arguments are read by name only.
-    static constexpr std::array<std::string_view, 8> argument_names
-        = {"database", "table", "query", "time", "start_time", "end_time", "step", "lookback_delta"};
-
-    MapWithMemoryTracking<String, ASTPtr> named_args;
-    auto add_named_arg = [&](const String & arg_name, const ASTPtr & value)
-    {
-        if (std::ranges::find(argument_names, std::string_view{arg_name}) == argument_names.end())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no argument '{}'", name, arg_name);
-        if (!named_args.emplace(arg_name, value).second)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
-                            name, arg_name);
-    };
+    /// The arguments after `query` are given by name (`name = value`).
+    static constexpr std::array<std::string_view, 5> named_argument_names = {"time", "start_time", "end_time", "step", "lookback_delta"};
 
     /// The positional arguments go first, the named arguments follow them.
     ASTs positional_args;
+    MapWithMemoryTracking<String, ASTPtr> named_args;
     for (const auto & arg : args)
     {
         if (const auto * equals = arg->as<ASTFunction>();
             equals && (equals->name == "equals") && equals->arguments && equals->arguments->children.size() == 2
             && equals->arguments->children[0]->as<ASTIdentifier>())
         {
-            add_named_arg(equals->arguments->children[0]->as<ASTIdentifier>()->name(), equals->arguments->children[1]);
+            auto arg_name = equals->arguments->children[0]->as<ASTIdentifier>()->name();
+            if (std::ranges::find(named_argument_names, std::string_view{arg_name}) == named_argument_names.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no named argument '{}'", name, arg_name);
+            if (!named_args.emplace(arg_name, equals->arguments->children[1]).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
+                                name, arg_name);
             continue;
         }
         if (!named_args.empty())
@@ -93,43 +86,24 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
         positional_args.push_back(arg);
     }
 
-    /// The positional arguments are `table, query` or `database, table, query`, the other arguments are given by name only.
-    switch (positional_args.size())
-    {
-        case 0:
-            break;
-        case 2:
-            add_named_arg("table", positional_args[0]);
-            add_named_arg("query", positional_args[1]);
-            break;
-        case 3:
-            add_named_arg("database", positional_args[0]);
-            add_named_arg("table", positional_args[1]);
-            add_named_arg("query", positional_args[2]);
-            break;
-        default:
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                            "Table function '{}' requires the positional arguments to be 'table, query' or 'database, table, query', "
-                            "got {} positional arguments. The arguments 'time', 'start_time', 'end_time' and 'step' are given by name, "
-                            "for example time = now()",
-                            name, positional_args.size());
-    }
+    /// The positional arguments are `table, query` or `database, table, query`.
+    if ((positional_args.size() != 2) && (positional_args.size() != 3))
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                        "Table function '{}' requires the positional arguments to be 'table, query' or 'database, table, query', "
+                        "got {} positional arguments. The arguments 'time', 'start_time', 'end_time' and 'step' are given by name, "
+                        "for example time = now()",
+                        name, positional_args.size());
 
-    /// Returns the value of an argument, or nullptr if an optional argument isn't given.
-    auto find_named_arg = [&](const String & arg_name, bool required = false) -> ASTPtr
+    auto database_arg = (positional_args.size() == 3) ? positional_args[0] : ASTPtr{};
+    auto table_arg = positional_args[positional_args.size() - 2];
+    auto query_arg = positional_args.back();
+
+    /// Returns the value of an argument given by name, or nullptr if the argument isn't given.
+    auto find_named_arg = [&](const String & arg_name) -> ASTPtr
     {
         auto it = named_args.find(arg_name);
-        if (it != named_args.end())
-            return it->second;
-        if (required)
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                            "Table function '{}' requires the argument '{}'", name, arg_name);
-        return nullptr;
+        return (it != named_args.end()) ? it->second : nullptr;
     };
-
-    auto table_arg = find_named_arg("table", /* required = */ true);
-    auto query_arg = find_named_arg("query", /* required = */ true);
-    auto database_arg = find_named_arg("database");
 
     /// Read before the table is looked up: a wrong type of this argument is the first sign of a wrong order of the arguments.
     const auto query_value = evaluateConstantExpressionAsColumn(query_arg, context);
@@ -260,7 +234,7 @@ StoragePrometheusQuery::Configuration TableFunctionPrometheusQuery::resolveConfi
         if (lookback_delta <= 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' requires the argument 'lookback_delta' to be positive, got {} seconds",
                             name, toString(lookback_delta, time_scale));
-        evaluation_settings.instant_selector_window = lookback_delta;
+        evaluation_settings.lookback_delta = lookback_delta;
     }
 
     res.promql_query = std::make_shared<PrometheusQueryTree>(std::move(promql_query));
@@ -335,7 +309,6 @@ Evaluates a prometheus query using data from a TimeSeries table, either at one e
 prometheusQuery(table, query, time = ...[, lookback_delta = ...])
 prometheusQuery(table, query, start_time = ..., end_time = ..., step = ...[, lookback_delta = ...])
 prometheusQuery(database, table, query, ...)
-prometheusQuery([database = ..., ]table = ..., query = ..., ...)
 ```
 
 ## Arguments {#arguments}
@@ -354,10 +327,11 @@ prometheusQuery([database = ..., ]table = ..., query = ..., ...)
 Either `time` or all three of `start_time`, `end_time` and `step` must be specified.
 With `time` the function evaluates the query at one evaluation time, like the endpoint `/api/v1/query` of the Prometheus HTTP API.
 With `start_time`, `end_time` and `step` it evaluates the query over a range of evaluation times, like the endpoint `/api/v1/query_range`.
+The setting [promql_max_points_per_series](/reference/settings/session-settings/promql#promql_max_points_per_series) limits the resolution of such a query:
+the query is rejected if `(end_time - start_time) / step` is greater than the value of the setting.
 
 The positional arguments are `table, query` or `database, table, query`. The other arguments are given by name only (`name = value`)
 after the positional ones, in any order, e.g. `prometheusQuery(mytable, 'up', time = now() - INTERVAL 1 HOUR, lookback_delta = INTERVAL 1 MINUTE)`.
-The arguments `database`, `table` and `query` can be given by name too, e.g. `prometheusQuery(database = 'mydb', table = 'mytable', query = 'up', time = now())`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
 (for example in its `WITH` clause). `lookback_delta` must be positive.
 

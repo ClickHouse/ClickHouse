@@ -169,6 +169,14 @@ public:
 
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
+    std::unique_ptr<BlockAllocation> allocateUniqueKeyBlock(
+        IMergeTreeDataPart & part, const std::vector<DeduplicationHash> & deduplication_hashes, const MergeTreeTransactionPtr & txn) override;
+    void publishUniqueKeyPart(
+        MutableDataPartPtr & part,
+        const std::vector<DeduplicationHash> & deduplication_hashes,
+        const MergeTreeTransactionPtr & txn,
+        const ContextPtr & context) override;
+
     /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
     /// so the part is moved to `detached` with the prefix `fsync-failed`, and it is removed from the deduplication log,
     /// so that a retry of the insert writes the data again, even after a restart of the server.
@@ -604,13 +612,14 @@ private:
     /// cleanup iteration re-checks it to fail closed even when the stop callback is delayed.
     bool canRunDestructiveCleanup() const override;
 
+    /// Makes the result `part` of a merge or mutation Active under `txn`, retiring `source_parts`.
+    void publishUniqueKeyMerge(
+        MutableDataPartPtr & part, const DataPartsVector & source_parts, const MergeTreeTransactionPtr & txn);
+
     friend class MergeTreeSink;
     friend class MergeTreeSinkPatch;
     friend class MergeTreeData;
     friend class MergePlainMergeTreeTask;
-    /// Publishes a unique-key merge, so it needs the same reach as `MergePlainMergeTreeTask`:
-    /// the rename runs inside the commit's critical section.
-    friend class UniqueKeyTxnCommit;
     friend class MutatePlainMergeTreeTask;
     friend class MergeTreeCleanupThread;
 

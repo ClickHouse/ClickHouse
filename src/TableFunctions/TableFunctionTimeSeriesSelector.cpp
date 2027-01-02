@@ -132,31 +132,25 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
 
     using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
 
-    /// Every argument can be given by name (`name = value`): `database`, `table`, `selector`, and the optional `min_time`,
-    /// `max_time`, `return_columns`, `store_tags_in_context`, `tag_name`. The positional arguments get the names of their positions,
-    /// so the values of the arguments are read by name only.
-    static constexpr std::array<std::string_view, 8> argument_names
-        = {"database", "table", "selector", "min_time", "max_time", "return_columns", "store_tags_in_context", "tag_name"};
-
-    MapWithMemoryTracking<String, ASTPtr> named_args;
-    auto add_named_arg = [&](const String & arg_name, const ASTPtr & value)
-    {
-        if (std::ranges::find(argument_names, std::string_view{arg_name}) == argument_names.end())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no argument '{}'", name, arg_name);
-        if (!named_args.emplace(arg_name, value).second)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
-                            name, arg_name);
-    };
+    /// The optional arguments are given by name (`name = value`).
+    static constexpr std::array<std::string_view, 5> named_argument_names
+        = {"min_time", "max_time", "return_columns", "store_tags_in_context", "tag_name"};
 
     /// The positional arguments go first, the named arguments follow them.
     ASTs positional_args;
+    MapWithMemoryTracking<String, ASTPtr> named_args;
     for (const auto & arg : args)
     {
         if (const auto * equals = arg->as<ASTFunction>();
             equals && (equals->name == "equals") && equals->arguments && equals->arguments->children.size() == 2
             && equals->arguments->children[0]->as<ASTIdentifier>())
         {
-            add_named_arg(equals->arguments->children[0]->as<ASTIdentifier>()->name(), equals->arguments->children[1]);
+            auto arg_name = equals->arguments->children[0]->as<ASTIdentifier>()->name();
+            if (std::ranges::find(named_argument_names, std::string_view{arg_name}) == named_argument_names.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no named argument '{}'", name, arg_name);
+            if (!named_args.emplace(arg_name, equals->arguments->children[1]).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
+                                name, arg_name);
             continue;
         }
         if (!named_args.empty())
@@ -166,41 +160,22 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     }
 
     /// The positional arguments are `table, selector` or `database, table, selector`.
-    switch (positional_args.size())
-    {
-        case 0:
-            break;
-        case 2:
-            add_named_arg("table", positional_args[0]);
-            add_named_arg("selector", positional_args[1]);
-            break;
-        case 3:
-            add_named_arg("database", positional_args[0]);
-            add_named_arg("table", positional_args[1]);
-            add_named_arg("selector", positional_args[2]);
-            break;
-        default:
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                            "Table function '{}' requires the positional arguments to be 'table, selector' or 'database, table, selector', "
-                            "got {} positional arguments",
-                            name, positional_args.size());
-    }
+    if ((positional_args.size() != 2) && (positional_args.size() != 3))
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                        "Table function '{}' requires the positional arguments to be 'table, selector' or 'database, table, selector', "
+                        "got {} positional arguments",
+                        name, positional_args.size());
 
-    /// Returns the value of an argument, or nullptr if an optional argument isn't given.
-    auto find_named_arg = [&](const String & arg_name, bool required = false) -> ASTPtr
+    auto database_arg = (positional_args.size() == 3) ? positional_args[0] : ASTPtr{};
+    auto table_arg = positional_args[positional_args.size() - 2];
+    auto selector_arg = positional_args.back();
+
+    /// Returns the value of an argument given by name, or nullptr if the argument isn't given.
+    auto find_named_arg = [&](const String & arg_name) -> ASTPtr
     {
         auto it = named_args.find(arg_name);
-        if (it != named_args.end())
-            return it->second;
-        if (required)
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                            "Table function '{}' requires the argument '{}'", name, arg_name);
-        return nullptr;
+        return (it != named_args.end()) ? it->second : nullptr;
     };
-
-    auto table_arg = find_named_arg("table", /* required = */ true);
-    auto selector_arg = find_named_arg("selector", /* required = */ true);
-    auto database_arg = find_named_arg("database");
 
     StorageID time_series_storage_id = StorageID::createEmpty();
 
@@ -454,7 +429,6 @@ This function is similar to [range selectors](https://prometheus.io/docs/prometh
 ```sql
 timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
 timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
-timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
 ```
 
 ## Arguments {#arguments}
@@ -476,10 +450,9 @@ timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ..
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.
 
-The positional arguments are `table, selector` or `database, table, selector`. Every argument can be given by name (`name = value`)
-after the positional ones, in any order; the arguments `min_time`, `max_time`, `return_columns`, `store_tags_in_context` and `tag_name` are given by name only,
-e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')`
-or `timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}')`.
+The positional arguments are `table, selector` or `database, table, selector`. The other arguments are given by name only (`name = value`)
+after the positional ones, in any order,
+e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
 (for example in its `WITH` clause).
 
@@ -581,11 +554,11 @@ FROM timeSeriesSelector(mytable, 'http_requests', return_columns = 'tag_value', 
 ORDER BY tag_value
 ```
 
-All the arguments given by name:
+The table given with its database:
 
 ```sql
 SELECT id, samples
-FROM timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')
+FROM timeSeriesSelector('mydb', 'mytable', 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')
 ```
 )DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{}, read_only_properties);
 }
