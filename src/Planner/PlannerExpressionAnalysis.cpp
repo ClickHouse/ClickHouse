@@ -22,6 +22,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Analyzer/WindowNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/InterpolateNode.h>
@@ -222,6 +223,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     auto & query_node = query_tree->as<QueryNode &>();
 
     auto aggregate_function_nodes = collectAggregateFunctionNodes(query_tree);
+    validateAggregateAndWindowFunctionArguments(aggregate_function_nodes);
     auto aggregates_descriptions = extractAggregateDescriptions(aggregate_function_nodes, *planner_context);
 
     ColumnsWithTypeAndName available_columns_after_aggregation;
@@ -455,6 +457,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
     if (window_function_nodes.empty())
         return {};
 
+    validateAggregateAndWindowFunctionArguments(window_function_nodes);
     auto window_descriptions = extractWindowDescriptions(window_function_nodes, *planner_context);
 
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);

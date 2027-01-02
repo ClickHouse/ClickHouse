@@ -1,0 +1,41 @@
+--- JSONEachRowWithProgress
+progress before the set is ready: OK
+total: OK
+meta: 1, rows: 10
+Connection: Keep-Alive
+X-ClickHouse-Format: JSONEachRowWithProgress
+total, the response starts after the planning: OK
+--- JSONStringsEachRowWithProgress
+progress before the set is ready: OK
+total: OK
+meta: 1, rows: 10
+Connection: Keep-Alive
+X-ClickHouse-Format: JSONStringsEachRowWithProgress
+total, the response starts after the planning: OK
+--- JSONCompactEachRowWithProgress
+progress before the set is ready: OK
+total: OK
+meta: 1, rows: 10
+Connection: Keep-Alive
+X-ClickHouse-Format: JSONCompactEachRowWithProgress
+total, the response starts after the planning: OK
+--- JSONCompactStringsEachRowWithProgress
+progress before the set is ready: OK
+total: OK
+meta: 1, rows: 10
+Connection: Keep-Alive
+X-ClickHouse-Format: JSONCompactStringsEachRowWithProgress
+total, the response starts after the planning: OK
+--- framing
+progress before the set is ready: OK
+event: progress
+event: data
+--- an error in the subquery
+HTTP/1.1 200
+Error in the subquery
+HTTP/1.1 500
+Error in the subquery
+HTTP/1.1 500
+--- a format that the framing rejects
+HTTP/1.1 400
+is not compatible with framing formats

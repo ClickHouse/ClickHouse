@@ -2,6 +2,7 @@
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -197,6 +198,21 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         }
 
         applyActionsToSortDescription(properties->sort_description, expr, out_to_skip);
+        return std::move(*properties);
+    }
+
+    if (const auto * array_join_step = typeid_cast<const ArrayJoinStep *>(parent->step.get()))
+    {
+        /// replicated rows keep their order, an expanded column does not
+        const auto & header = *array_join_step->getOutputHeader();
+        const auto & joined_columns = array_join_step->getColumns();
+        auto & description = properties->sort_description;
+        description.erase(
+            std::ranges::find_if(description, [&](const SortColumnDescription & column)
+            {
+                return !header.has(column.column_name) || std::ranges::contains(joined_columns, column.column_name);
+            }),
+            description.end());
         return std::move(*properties);
     }
 
