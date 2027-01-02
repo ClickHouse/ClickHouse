@@ -109,11 +109,11 @@ SELECT count(), min(extra) FROM $MIXED;
 tar -xf "$DATA/special_paths.tar" -C "$EXTRACTED"
 cd "$EXTRACTED" || exit 1
 
-# Iceberg 'time' is read as Int64 microseconds since midnight.
+# Iceberg 'time' is read as `Time64(6)`.
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'partition_time';
 SELECT * FROM icebergLocal('data/persistent/partition_time/default.db/partition_time') ORDER BY ALL;
-SELECT user_id FROM icebergLocal('data/persistent/partition_time/default.db/partition_time') WHERE partition_col = 45296000000;
+SELECT user_id FROM icebergLocal('data/persistent/partition_time/default.db/partition_time') WHERE partition_col = '12:34:56';
 
 SELECT 'partition_timestamp';
 SELECT * FROM icebergLocal('data/persistent/partition_timestamp/default.db/partition_timestamp') ORDER BY ALL;
