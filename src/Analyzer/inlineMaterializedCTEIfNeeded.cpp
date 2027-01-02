@@ -25,6 +25,8 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -590,6 +592,132 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
     return !is_used_elsewhere;
 }
 
+/// Whether the function of `function_node`, evaluated after the aggregation of a subquery, cannot throw an exception
+/// and is cheap, so it does not matter for how many rows of the aggregation result it is evaluated.
+/// The random number generators ignore their arguments, which are checked separately. Arithmetic is allowed only
+/// of native numbers. A comparison is allowed only of two native numbers, two strings or two dates of the same type:
+/// others may convert or rescale their arguments (e.g. a `String` with a number, or `Decimal` values), which can throw.
+bool isNonThrowingFunctionAfterAggregation(const FunctionNode & function_node)
+{
+    static const std::unordered_set<std::string_view> logical_functions
+        = {"and", "or", "not", "xor", "if", "multiIf", "isNull", "isNotNull", "tuple", "grouping", "rand", "rand32", "rand64", "generateUUIDv4"};
+    static const std::unordered_set<std::string_view> arithmetic_functions
+        = {"plus", "minus", "multiply", "divide", "negate", "abs"};
+    static const std::unordered_set<std::string_view> comparison_functions
+        = {"equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals"};
+
+    if (!function_node.isOrdinaryCall())
+        return false;
+
+    const auto & function_name = function_node.getFunctionName();
+    if (logical_functions.contains(function_name))
+        return true;
+
+    auto get_type = [](const QueryTreeNodePtr & argument) { return removeNullable(removeLowCardinality(argument->getResultType())); };
+    const auto & arguments = function_node.getArguments().getNodes();
+
+    /// Of native numbers, they wrap around on overflow, and `divide` returns a floating-point number.
+    if (arithmetic_functions.contains(function_name))
+        return !arguments.empty()
+            && std::ranges::all_of(arguments, [&](const QueryTreeNodePtr & argument) { return isNativeNumber(get_type(argument)); })
+            && isNativeNumber(removeNullable(function_node.getResultType()));
+
+    if (!comparison_functions.contains(function_name) || arguments.size() != 2)
+        return false;
+
+    auto lhs = get_type(arguments[0]);
+    auto rhs = get_type(arguments[1]);
+    if (isNativeNumber(lhs) && isNativeNumber(rhs))
+        return true;
+    if (isStringOrFixedString(lhs) && isStringOrFixedString(rhs))
+        return true;
+    return (isDate(lhs) || isDate32(lhs) || isDateTime(lhs)) && lhs->equals(*rhs);
+}
+
+/// Whether the resolved subquery of a CTE evaluates an expression after its aggregation that can throw an exception
+/// or is not cheap: anything but the keys of the aggregation, aggregate functions, columns, constants and the functions
+/// allowed by `isNonThrowingFunctionAfterAggregation` of them, in the projection, `HAVING`, `ORDER BY`, `LIMIT BY`
+/// and `QUALIFY`. An inlined reference evaluates such an expression only for the rows of the aggregation result
+/// it reads: a reference can read only a prefix of them (e.g. with `LIMIT`) or filter them (the filter is pushed down
+/// into the subquery), while a materialized CTE evaluates it for all rows, and it can throw for the rows that the query
+/// discards, e.g. `intDiv(1, 1 - number)` over `GROUP BY number` read with `LIMIT 1`. The arguments of the aggregate
+/// functions and the keys are evaluated for all input rows before the aggregation anyway.
+bool evaluatesExpressionsAfterAggregation(const QueryTreeNodePtr & subquery)
+{
+    if (const auto * union_node = subquery->as<UnionNode>())
+    {
+        for (const auto & query : union_node->getQueries().getNodes())
+            if (evaluatesExpressionsAfterAggregation(query))
+                return true;
+        return false;
+    }
+
+    const auto * query_node = subquery->as<QueryNode>();
+    if (!query_node)
+        return true;
+
+    VectorWithMemoryTracking<QueryTreeNodePtr> keys;
+    if (query_node->hasGroupBy())
+    {
+        for (const auto & key_or_grouping_set : query_node->getGroupBy().getNodes())
+        {
+            if (query_node->isGroupByWithGroupingSets())
+            {
+                for (const auto & key : key_or_grouping_set->as<ListNode &>().getNodes())
+                    keys.push_back(key);
+            }
+            else
+                keys.push_back(key_or_grouping_set);
+        }
+    }
+
+    VectorWithMemoryTracking<QueryTreeNodePtr> nodes_to_process = {query_node->getProjectionNode()};
+    if (query_node->hasHaving())
+        nodes_to_process.push_back(query_node->getHaving());
+    if (query_node->hasOrderBy())
+        nodes_to_process.push_back(query_node->getOrderByNode());
+    if (query_node->hasLimitBy())
+        nodes_to_process.push_back(query_node->getLimitByNode());
+    if (query_node->hasQualify())
+        nodes_to_process.push_back(query_node->getQualify());
+
+    while (!nodes_to_process.empty())
+    {
+        auto node = std::move(nodes_to_process.back());
+        nodes_to_process.pop_back();
+
+        auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::COLUMN)
+            continue;
+
+        if (std::ranges::any_of(keys, [&](const QueryTreeNodePtr & key) { return key->isEqualLocal(*node, {.compare_aliases = false}); }))
+            continue;
+
+        if (node_type == QueryTreeNodeType::LIST || node_type == QueryTreeNodeType::SORT)
+        {
+            for (const auto & child : node->getChildren())
+                if (child)
+                    nodes_to_process.push_back(child);
+            continue;
+        }
+
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node)
+            return true;
+
+        if (function_node->isAggregationCall())
+            continue;
+
+        if (!isNonThrowingFunctionAfterAggregation(*function_node))
+            return true;
+
+        for (const auto & argument : function_node->getArguments().getNodes())
+            nodes_to_process.push_back(argument);
+    }
+
+    return false;
+}
+
 /// An automatically materialized CTE (see the setting `enable_automatic_cte_materialization`) must not make the query
 /// do more work than inlining it at each reference. It is inlined at all references when:
 /// - a reference is filtered by a column that is a key of the aggregation of the CTE: the filter is pushed down
@@ -598,6 +726,9 @@ bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_i
 /// - a column of the CTE is not used by any reference and it is not needed to calculate the rows of the CTE
 ///   (see `canPruneColumnOfSubquery`): it is not calculated in an inlined subquery, while a materialized CTE
 ///   calculates all of its columns;
+/// - the CTE evaluates an expression after its aggregation that can throw an exception or is not cheap
+///   (see `evaluatesExpressionsAfterAggregation`): an inlined reference evaluates it only for the rows it reads,
+///   while a materialized CTE evaluates it for all rows;
 /// - a reference is inside a query that reads a remote table (e.g. `Distributed`), directly, from a subquery in `FROM`
 ///   or through a view or a `Merge` table, including its subqueries:
 ///   that query is sent to the shards, where an inlined subquery (e.g. of `IN` or of a local `JOIN`) is calculated
@@ -733,6 +864,12 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
         const auto & subquery = subqueries[materialized_cte.get()];
         if (!subquery)
             continue;
+
+        if (evaluatesExpressionsAfterAggregation(subquery))
+        {
+            materialized_cte->must_inline = true;
+            continue;
+        }
 
         const auto & cte_used_columns = used_columns[materialized_cte.get()];
         const auto projection_columns = getSubqueryProjectionColumns(subquery);

@@ -1,0 +1,12 @@
+-- prefix of the aggregation result
+1
+1
+-- filter of a reference above an expression of an aggregate
+0
+1
+-- the same is inlined
+0
+-- keys, aggregates and expressions that cannot throw stay materialized
+1
+-- a comparison of `Decimal` values is inlined, as it may rescale them
+0
