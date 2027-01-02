@@ -368,6 +368,9 @@ public:
     /// Kafka, NATS or RabbitMQ: a broker that la Casa del Dolor feeds
     [[nodiscard]] bool isAnyStreamingEngine(bool as_alias = false) const;
 
+    /// Parses the data it consumes in the background as the definer, so its table takes `SQL SECURITY`
+    [[nodiscard]] bool supportsSQLSecurity() const { return isAnyStreamingEngine() || isAnyQueueEngine() || isFileLogEngine(); }
+
     /// File, S3, AzureBlobStorage or URL: one data file that la Casa del Dolor may write
     [[nodiscard]] bool isDataFileEngine() const;
 
