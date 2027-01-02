@@ -454,13 +454,14 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (file_size <= 8)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet file too short: {} bytes", file_size);
 
-    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
+    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read (less where requests are
+    /// cheap) usually covers the footer.
     if (footer_read_size == 0)
     {
         const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, max_kept_bytes_before_footer));
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
-        footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
+        footer_read_size = second_read_is_cheap ? 64ul << 10 : prefetcher.remoteFooterReadSize(adaptive_read_size);
     }
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.
@@ -2522,10 +2523,14 @@ void Reader::initializePrefetches()
                     data_pages_extra_bytes = std::min(100uz, file_size - data_page_offset - column.data_pages_bytes);
             }
 
+            /// Lazy materialization reads only the pages containing the requested rows. Don't
+            /// attach the entire chunk to a nearby read before we split it at page boundaries.
+            const bool read_selected_pages = format_filter_info->rows_to_read
+                && (column.offset_index_prefetch || !column.offset_index.page_locations.empty() || column.locate_pages_from_headers);
             column.data_pages_prefetch = prefetcher.registerRange(
                 size_t(column.meta->meta_data.data_page_offset),
                 column.data_pages_bytes + data_pages_extra_bytes,
-                /*likely_to_be_used=*/ true);
+                /*likely_to_be_used=*/ !read_selected_pages);
         }
     }
 
@@ -3978,8 +3983,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         if (rows_to_read)
         {
             /// Lazy materialization: one coarse range covering the requested rows of this row group.
-            /// The exact row set is applied through the subgroup filters below; page-level reads
-            /// stay exact because `determinePagesToPrefetch` checks the filter per page.
+            /// The subgroup filters below and `determinePagesToPrefetch` use the exact row set.
             const auto [slice_begin, slice_end] = row_group.requested_rows_slice;
             chassert(slice_begin < slice_end); // row groups with no requested rows are skipped in prefilterAndInitRowGroups
             num_range_sets += 1;
@@ -4385,6 +4389,8 @@ void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & 
             }
         }
 
+        const auto & rows_to_read = format_filter_info->rows_to_read;
+        auto [requested_idx, requested_end] = row_group.requested_rows_slice;
         size_t ranges_idx = 0;
         for (size_t page_idx = 0; page_idx < locations.size(); ++page_idx)
         {
@@ -4394,6 +4400,15 @@ void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & 
             size_t page_end = size_t(page_idx + 1 < locations.size() ? locations[page_idx + 1].first_row_index : row_group.meta->num_rows);
             if (ranges_idx < row_ranges.size() && row_ranges[ranges_idx].first < page_end)
             {
+                /// The range for lazy materialization spans the first to last requested row. Leave
+                /// out pages in between that contain none of them before `splitRange` coalesces reads.
+                if (rows_to_read)
+                {
+                    while (requested_idx < requested_end && (*rows_to_read)[requested_idx] - row_group.start_global_row_idx < size_t(loc.first_row_index))
+                        ++requested_idx;
+                    if (requested_idx == requested_end || (*rows_to_read)[requested_idx] - row_group.start_global_row_idx >= page_end)
+                        continue;
+                }
                 column.data_pages.push_back(DataPage {.meta = &loc, .end_row_idx = page_end});
                 page_byte_ranges.emplace_back(size_t(loc.offset), size_t(loc.compressed_page_size));
             }

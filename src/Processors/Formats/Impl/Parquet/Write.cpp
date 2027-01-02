@@ -1992,8 +1992,18 @@ void writeColumnImpl(
         {
             def_size = encodeRepDefLevelsRLE(s.def.data() + def_offset, def_count, s.max_def, /*length_prefix*/ !data_page_v2, encoded);
 
-            for (size_t i = def_offset; i < def_offset + def_count; ++i)
-                ++s.column_chunk.meta_data.size_statistics.definition_level_histogram[s.def[i]];
+            auto & histogram = s.column_chunk.meta_data.size_statistics.definition_level_histogram;
+            if (s.max_def == 1 && s.max_rep == 0)
+            {
+                /// The page counts already distinguish nulls from present values.
+                histogram[0] += static_cast<Int64>(def_count - data_count);
+                histogram[1] += static_cast<Int64>(data_count);
+            }
+            else
+            {
+                for (size_t i = def_offset; i < def_offset + def_count; ++i)
+                    ++histogram[s.def[i]];
+            }
         }
 
         /// Append the values, and reset the encoder for the next page.
@@ -2985,7 +2995,7 @@ void writeFileFooter(FileWriteState & file,
                 }
                 geo_columns_metadata.push_back({column_name, geom_meta});
             }
-            else if (options.write_geometry_logical_type && type->getCustomName() && type->getCustomName()->getName() == "Geometry")
+            else if (type->getCustomName() && type->getCustomName()->getName() == "Geometry")
             {
                 /// An empty list of geometry types means that any type can be present. Without the
                 /// metadata, readers (including older versions of ClickHouse) that rely only on the
