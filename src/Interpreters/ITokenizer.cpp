@@ -996,6 +996,18 @@ bool AsciiCJKTokenizer::nextInString(
     return false;
 }
 
+namespace
+{
+
+/// A colon, a dot or a single quote joins the characters around it into one token of `AsciiCJKTokenizer`,
+/// depending on both of them.
+bool isAsciiCJKConnector(char c)
+{
+    return c == ':' || c == '.' || c == '\'';
+}
+
+}
+
 bool AsciiCJKTokenizer::nextInStringLike(const char * data, size_t length, size_t & __restrict pos, String & token) const
 {
     token.clear();
@@ -1099,8 +1111,15 @@ bool AsciiCJKTokenizer::nextInStringLike(const char * data, size_t length, size_
             }
 
             /// Token must contain at least one alphanumeric character. Tokens adjacent to unescaped wildcards are
-            /// discarded, since their boundaries are ambiguous.
-            if (token_alnum_count > 0 && (!last_glob_pos || (*last_glob_pos + 1 != pos && *last_glob_pos + 1 != token_start)))
+            /// discarded, since their boundaries are ambiguous. So are tokens with only a connector in between:
+            /// it can join the token with the characters that the wildcard stands for.
+            const bool wildcard_before = last_glob_pos
+                && (*last_glob_pos + 1 == token_start
+                    || (*last_glob_pos + 2 == token_start && isAsciiCJKConnector(data[token_start - 1])));
+            const bool wildcard_after = (last_glob_pos && *last_glob_pos + 1 == pos)
+                || (!escaped && pos + 1 < length && isAsciiCJKConnector(data[pos]) && (data[pos + 1] == '%' || data[pos + 1] == '_'));
+
+            if (token_alnum_count > 0 && !wildcard_before && !wildcard_after)
             {
                 /// If we consumed a backslash but the escaped char didn't continue the token, back up so the next call
                 /// re-parses `\X` with proper escape context.
@@ -1147,13 +1166,6 @@ bool AsciiCJKTokenizer::nextInStringLike(const char * data, size_t length, size_
 
 namespace
 {
-
-/// A colon, a dot or a single quote joins the characters around it into one token of `AsciiCJKTokenizer`,
-/// depending on both of them.
-bool isAsciiCJKConnector(char c)
-{
-    return c == ':' || c == '.' || c == '\'';
-}
 
 /// Same as the word-boundary filtering above: a token of a substring is a token of a value containing the substring
 /// only if both of its boundaries are inside the substring. Additionally, a connector on the edge of the substring

@@ -1,0 +1,31 @@
+-- LIKE
+[1]
+[1]
+[2]
+[2]
+[3]
+[3]
+[4]
+[4]
+[5]
+[5]
+[6]
+[6]
+[1]
+[1]
+-- the index still prunes
+1
+1
+-- mapContainsKeyLike
+[1]
+[1]
+-- mapContainsValueLike
+[2]
+[2]
+-- tokensForLikePattern
+[]
+['foo']
+[]
+['foo']
+['foo']
+['foo']
