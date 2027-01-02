@@ -227,20 +227,22 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
 
     /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for `timeSeriesIdToTags`,
     /// false by default.
+    bool store_tags_in_context = false;
     if (auto store_tags_arg = find_named_arg("store_tags_in_context"))
     {
         const auto store_tags_value = evaluateConstantExpressionAsColumn(store_tags_arg, context);
         if (!isBool(removeLowCardinalityAndNullable(store_tags_value.getType())) || store_tags_value.isNull())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'store_tags_in_context' must be a literal with type Bool, got {}",
                             store_tags_value.isNull() ? "NULL" : store_tags_value.getType()->getName());
-        parsed_args.store_tags_in_context = store_tags_value.getBool();
+        store_tags_in_context = store_tags_value.getBool();
     }
 
-    if (parsed_args.store_tags_in_context && ((return_columns == ReturnColumns::TagName) || (return_columns == ReturnColumns::TagValue)))
+    if (store_tags_in_context && ((return_columns == ReturnColumns::TagName) || (return_columns == ReturnColumns::TagValue)))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' with the argument 'return_columns' = {} returns no identifiers of time series, "
             "so it can't be used with the argument 'store_tags_in_context' = true",
             name, quoteString(toString(return_columns)));
+    parsed_args.store_tags_in_context = store_tags_in_context;
 
     /// The argument `tag_name` names the tag whose values 'tag_value' returns.
     auto tag_name_arg = find_named_arg("tag_name");
