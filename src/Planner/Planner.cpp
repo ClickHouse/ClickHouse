@@ -498,6 +498,10 @@ static bool isPlanEligibleForSubqueryCache(const SelectQueryOptions & select_que
     if (select_query_options.build_logical_plan)
         return false;
 
+    /// The reader can fill the cache and sets the lifetime of its entries, so a row policy must not depend on it.
+    if (query_context->areExternalTablesIsolated())
+        return false;
+
     const auto uses_plan_based_parallel_replicas = [](const ContextPtr & context)
     {
         return context->getSettingsRef()[Setting::parallel_replicas_plan_based] && context->canUseParallelReplicasOnInitiator();

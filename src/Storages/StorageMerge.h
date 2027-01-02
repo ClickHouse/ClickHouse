@@ -312,9 +312,12 @@ private:
         String name;       /// "size" in  "size String Alias formatReadableSize(size_bytes)"
         DataTypePtr type;  /// String in "size String Alias formatReadableSize(size_bytes)", or something different came from query
         ASTPtr expression; /// formatReadableSize(size_bytes) in "size String Alias formatReadableSize(size_bytes)"
+        ContextPtr policy_context; /// Set if the row policy of the child reads the column: the context to analyze `expression` in.
     };
 
     using Aliases = std::vector<AliasData>;
+
+    class RowPolicyData;
 
     SelectQueryInfo getModifiedQueryInfo(const ContextMutablePtr & modified_context,
         const StorageWithLockAndName & storage_with_lock_and_name,
@@ -324,7 +327,8 @@ private:
         bool & is_smallest_column_requested,
         Aliases & aliases,
         bool cast_drifted_columns,
-        const NameSet & child_dependency_names) const;
+        const NameSet & child_dependency_names,
+        const RowPolicyData * row_policy_data) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -357,7 +361,14 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
+        [[nodiscard]] const std::vector<ContextPtr> & getContexts() const { return policy_contexts; }
+
+        /// The policy contexts of the databases whose policies read the column.
+        [[nodiscard]] std::vector<ContextPtr> getContextsForColumn(const String & column_name) const;
+
     private:
+        std::vector<ContextPtr> policy_contexts;
+        std::unordered_map<String, std::vector<ContextPtr>> column_contexts;
         std::string filter_column_name; // complex filter, may contain logic operations
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;

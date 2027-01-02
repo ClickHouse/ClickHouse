@@ -218,7 +218,13 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     const auto & database = context->getCurrentDatabase();
     if (!database.empty() && database != new_context->getCurrentDatabase())
-        new_context->setCurrentDatabase(database);
+    {
+        /// The database of a row policy on a table function is not in the catalog: see `makeContextForRowPolicyFilter`.
+        if (context->areExternalTablesIsolated())
+            new_context->setCurrentDatabaseUnchecked(database);
+        else
+            new_context->setCurrentDatabase(database);
+    }
 
     new_context->setInsertionTable(context->getInsertionTable(), context->getInsertionTableColumnNames(), context->getInsertionTableColumnsDescription());
     new_context->setInsertSource(context->getInsertSource());
@@ -239,6 +245,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
     new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
     new_context->setIsExplain(context->isExplain());
+    /// A view that a row policy reads is a part of the policy.
+    if (context->areExternalTablesIsolated())
+        new_context->isolateExternalTables();
     if (context->isExplainWhatIf())
         new_context->setExplainWhatIf();
 

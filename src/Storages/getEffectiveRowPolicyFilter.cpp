@@ -87,13 +87,14 @@ bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & s
     }
 }
 
-ContextPtr makeContextForRowPolicyFilter(const ContextPtr & context)
+ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context, const String & database)
 {
-    if (!context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
-        return context;
-
     auto policy_context = Context::createCopy(context);
-    policy_context->setSetting("enable_case_insensitive_syntax", false);
+    policy_context->isolateExternalTables();
+    /// Unchecked: a policy on a table function is `ON _table_function.<name>`, which is not a database of the catalog.
+    policy_context->setCurrentDatabaseUnchecked(database);
+    if (policy_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        policy_context->setSetting("enable_case_insensitive_syntax", false);
     return policy_context;
 }
 

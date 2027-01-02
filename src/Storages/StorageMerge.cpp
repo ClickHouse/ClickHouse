@@ -1854,7 +1854,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                         is_smallest_column_requested,
                         aliases,
                         cast_drifted_columns,
-                        child_dependency_names);
+                        child_dependency_names,
+                        row_policy_data_opt ? &*row_policy_data_opt : nullptr);
 
                 if (can_cache && !is_smallest_column_requested)
                 {
@@ -1934,6 +1935,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
+            if (row_policy_data_opt)
+                for (const auto & policy_context : row_policy_data_opt->getContexts())
+                    child.plan.addInterpreterContext(policy_context);
             child.distributed_plan_local_object = modified_context->getDistributedPlanLocalObject();
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
@@ -2196,7 +2200,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     bool & is_smallest_column_requested,
     Aliases & aliases,
     bool cast_drifted_columns,
-    const NameSet & child_dependency_names) const
+    const NameSet & child_dependency_names,
+    const RowPolicyData * row_policy_data) const
 {
     const auto & [database_name, storage, storage_lock, table_name, _] = storage_with_lock_and_name;
     const StorageID current_storage_id = storage->getStorageID();
@@ -2412,10 +2417,28 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 // Replace all references to ALIAS columns in the query by expressions.
                 if (is_alias || is_subcolumn_of_alias)
                 {
-                    QueryTreeNodePtr fake_node = std::make_shared<IdentifierNode>(Identifier{column});
+                    auto resolve_alias_column = [&](const ContextPtr & alias_context)
+                    {
+                        QueryTreeNodePtr node = std::make_shared<IdentifierNode>(Identifier{column});
+                        QueryAnalysisPass query_analysis_pass(modified_query_info.table_expression);
+                        query_analysis_pass.run(node, alias_context);
+                        return node;
+                    };
 
-                    QueryAnalysisPass query_analysis_pass(modified_query_info.table_expression);
-                    query_analysis_pass.run(fake_node, modified_context);
+                    const auto policy_contexts = row_policy_data ? row_policy_data->getContextsForColumn(column) : std::vector<ContextPtr>{};
+                    ContextPtr column_policy_context = policy_contexts.empty() ? nullptr : policy_contexts.front();
+                    QueryTreeNodePtr fake_node = resolve_alias_column(column_policy_context ? column_policy_context : modified_context);
+
+                    /// The column is computed once for the policies of all the databases.
+                    for (size_t i = 1; i < policy_contexts.size(); ++i)
+                        if (!fake_node->isEqual(*resolve_alias_column(policy_contexts[i])))
+                            throw Exception(
+                                ErrorCodes::NOT_IMPLEMENTED,
+                                "Cannot read table {} through the table {}: row policies of tables in different databases read its column {}, "
+                                "whose ALIAS expression has a name without a database. Qualify the name with a database in the ALIAS expression",
+                                current_storage_id.getNameForLogs(),
+                                storage_merge->getStorageID().getNameForLogs(),
+                                backQuoteIfNeed(column));
 
                     /// An ALIAS column resolves to a ColumnNode carrying its expression, a subcolumn
                     /// of one to a FunctionNode that owns no expression of its own.
@@ -2430,7 +2453,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     visitor.visit(column_node);
 
                     column_name_to_node.emplace(column, column_node);
-                    aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
+                    aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST(), .policy_context = column_policy_context });
                     add_subcolumn_of_owning_alias();
                 }
                 else
@@ -2825,46 +2848,72 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
     /// policy and a correctness bug: a scalar subquery such as `USING x <= (SELECT max(v) FROM limits)` gets
     /// replaced by its value in the cache and is then frozen for the rest of the server's lifetime.
     /// `generateFilterActions` in `InterpreterSelectQuery` clones for the same reason.
-    ASTPtr expr = row_policy_filter_ptr->expression->clone();
-
-    /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column
-    /// (an `ALIAS` such as `concat(_table, ':', tenant)`). Then the policy reads the `ALIAS` column and is applied above the read.
-    if (!storage_columns.getAliases().empty())
+    std::vector<FilterDAGInfo> parts;
+    for (const auto & [database, expression] : row_policy_filter_ptr->getExpressionsByDatabase())
     {
-        ColumnsDescription columns_with_virtuals = storage_columns;
-        for (const auto & virtual_column : storage_metadata_snapshot->virtuals)
-            if (!columns_with_virtuals.has(virtual_column.name))
-                columns_with_virtuals.add(ColumnDescription(virtual_column.name, virtual_column.type));
+        ASTPtr expr = expression->clone();
+        const auto & policy_context = policy_contexts.emplace_back(makeContextForRowPolicyFilter(local_context, database));
 
-        ASTPtr expanded_expr = expr->clone();
-        replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(expanded_expr, storage_columns, {});
-        replaceAliasColumnsInQuery(expanded_expr, columns_with_virtuals, {}, local_context);
-
-        RequiredSourceColumnsVisitor::Data required_columns_data;
-        RequiredSourceColumnsVisitor(required_columns_data).visit(expanded_expr);
-        const auto required_columns = required_columns_data.requiredColumns();
-        bool reads_only_storage_columns = std::ranges::all_of(required_columns, [&](const auto & column_name)
+        /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column
+        /// (an `ALIAS` such as `concat(_table, ':', tenant)`). Then the policy reads the `ALIAS` column and is applied above the read.
+        if (!storage_columns.getAliases().empty())
         {
-            return storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name)
-                || !occursOutsideLambdaArguments(expanded_expr, column_name, {});
-        });
+            ColumnsDescription columns_with_virtuals = storage_columns;
+            for (const auto & virtual_column : storage_metadata_snapshot->virtuals)
+                if (!columns_with_virtuals.has(virtual_column.name))
+                    columns_with_virtuals.add(ColumnDescription(virtual_column.name, virtual_column.type));
 
-        if (reads_only_storage_columns)
-            expr = std::move(expanded_expr);
+            ASTPtr expanded_expr = expr->clone();
+            replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(expanded_expr, storage_columns, {});
+            replaceAliasColumnsInQuery(expanded_expr, columns_with_virtuals, {}, policy_context);
+
+            RequiredSourceColumnsVisitor::Data required_columns_data;
+            RequiredSourceColumnsVisitor(required_columns_data).visit(expanded_expr);
+            const auto required_columns = required_columns_data.requiredColumns();
+            bool reads_only_storage_columns = std::ranges::all_of(required_columns, [&](const auto & column_name)
+            {
+                return storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name)
+                    || !occursOutsideLambdaArguments(expanded_expr, column_name, {});
+            });
+
+            if (reads_only_storage_columns)
+                expr = std::move(expanded_expr);
+        }
+
+        /// Leave the predicate's `IN (subquery)` sets unbuilt and keep them: `addFilterTransform` plants
+        /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
+        /// `addStorageFilter` build it as an ordered set and prune granules.
+        std::vector<FutureSetFromSubqueryPtr> part_subquery_sets;
+        auto part_dag = analyzeExpressionToActionsDAG(
+            expr, needed_columns, policy_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &part_subquery_sets);
+        subquery_sets.insert(subquery_sets.end(), part_subquery_sets.begin(), part_subquery_sets.end());
+
+        for (const auto & column_name : part_dag.getRequiredColumnsNames())
+            column_contexts[column_name].push_back(policy_context);
+
+        parts.push_back(FilterDAGInfo{std::move(part_dag), expr->getColumnName()});
     }
 
-    /// Leave the predicate's `IN (subquery)` sets unbuilt and keep them: `addFilterTransform` plants
-    /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
-    /// `addStorageFilter` build it as an ordered set and prune granules.
-    actions_dag = analyzeExpressionToActionsDAG(
-        expr, needed_columns, local_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
+    /// All the source columns are kept after the filter, also a column that is the filter of a part.
+    if (parts.size() > 1)
+    {
+        for (auto & part : parts)
+        {
+            ActionsDAG::NodeRawConstPtrs part_outputs{&part.actions.findInOutputs(part.column_name)};
+            part_outputs.insert(part_outputs.end(), part.actions.getInputs().begin(), part.actions.getInputs().end());
+            part.actions.getOutputs() = std::move(part_outputs);
+        }
+    }
+
+    auto filter = andRowPolicyFilterParts(std::move(parts), needed_columns, local_context);
+    actions_dag = std::move(filter.actions);
 
     /// The filter column is dropped from the stream after filtering, so it must be a dedicated
     /// column that does not coincide with a data column. Wrap the policy predicate in a
     /// uniquely-named alias and make the post-filter outputs exactly the source columns plus that
     /// alias. Dropping the alias then leaves the data columns intact, and no synthetic predicate
     /// output (e.g. greater(a, 1) for "USING a > 1") leaks downstream. See commit message.
-    const auto & filter_node = actions_dag.findInOutputs(expr->getColumnName());
+    const auto & filter_node = actions_dag.findInOutputs(filter.column_name);
 
     filter_column_name = makeUniqueRowPolicyFilterColumnName(actions_dag, needed_columns);
     const auto & alias_node = actions_dag.addAlias(filter_node, filter_column_name);
@@ -2926,6 +2975,12 @@ void ReadFromMerge::RowPolicyData::extendNames(Names & names) const
 Names ReadFromMerge::RowPolicyData::getRequiredColumnsNames() const
 {
     return filter_actions->getRequiredColumns();
+}
+
+std::vector<ContextPtr> ReadFromMerge::RowPolicyData::getContextsForColumn(const String & column_name) const
+{
+    auto it = column_contexts.find(column_name);
+    return it == column_contexts.end() ? std::vector<ContextPtr>{} : it->second;
 }
 
 void ReadFromMerge::RowPolicyData::addStorageFilter(SourceStepWithFilter * step) const
@@ -3307,8 +3362,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         for (const auto & alias : aliases)
         {
             ActionsDAG actions_dag(pipe_columns);
+            const auto & alias_context = alias.policy_context ? alias.policy_context : local_context;
 
-            QueryTreeNodePtr query_tree = buildQueryTree(alias.expression, local_context);
+            QueryTreeNodePtr query_tree = buildQueryTree(alias.expression, alias_context);
             query_tree->setAlias(alias.name);
 
             /// `ALIAS` expressions are stored SQL: read table names in them as written.
@@ -3318,7 +3374,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 /*replaced_storage_=*/ nullptr,
                 /*view_source_in_subqueries_=*/ false,
                 /*allow_compound_table_identifier_qualification_=*/ false);
-            query_analysis_pass.run(query_tree, local_context);
+            query_analysis_pass.run(query_tree, alias_context);
 
             /// On the query info cache path nothing registered this expression's sets.
             collectSets(query_tree, *modified_query_info.planner_context);
