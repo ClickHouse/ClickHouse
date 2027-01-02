@@ -1534,10 +1534,9 @@ TEST(AccessRights, MultipleAccessTypesPartialRevoke)
 /// its serialized form is used as part of a session's privilege identity in the query-result cache and the
 /// asynchronous-insert queue keys. That serialization must be *precise*: the backward-compatibility widening
 /// that `formatElementsWithoutOptions(precise=false)` / `toString` apply for the benefit of old replicas
-/// collapses distinct source-level limits (e.g. `READ ON FILE` and `WRITE ON FILE`, which both fold to the
-/// whole `FILE` source when `enable_read_write_grants` is off) into one string. If the identity used that
-/// widened form, a read-only source token and a write-only source token would share a cache entry / flush
-/// bucket, so `AccessRightsElements::toStringPrecise` must keep them distinct.
+/// may rewrite source-level limits (a bidirectional `READ, WRITE ON FILE` folds to the deprecated `FILE ON *.*`
+/// when `enable_read_write_grants` is off). If the identity used that rewritten form, distinct credentials
+/// could share a cache entry / flush bucket, so `AccessRightsElements::toStringPrecise` must keep them distinct.
 TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
 {
     AccessRightsElements read_file;
@@ -1545,14 +1544,16 @@ TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
     AccessRightsElements write_file;
     write_file.emplace_back(AccessFlags(AccessType::WRITE), "FILE");
 
-    /// The backward-compatibility widening (used by the rest of the PR for old-replica compatibility) folds
-    /// both source limits to the same string. `makeBackwardCompatible` treats `enable_read_write_grants` as
-    /// off by default, so this holds regardless of whether a global context is present.
-    WriteBufferFromOwnString widened_read;
-    WriteBufferFromOwnString widened_write;
-    read_file.formatElementsWithoutOptions(widened_read, /*precise=*/false);
-    write_file.formatElementsWithoutOptions(widened_write, /*precise=*/false);
-    ASSERT_EQ(widened_read.str(), widened_write.str());
+    /// The backward-compatible serialization only folds the bidirectional `READ|WRITE` form into the deprecated
+    /// syntax: a unidirectional `READ` or `WRITE` keeps its direction, otherwise an old replica would widen it to
+    /// both directions. `makeBackwardCompatible` treats `enable_read_write_grants` as off by default, so this
+    /// holds regardless of whether a global context is present.
+    WriteBufferFromOwnString compat_read;
+    WriteBufferFromOwnString compat_write;
+    read_file.formatElementsWithoutOptions(compat_read, /*precise=*/false);
+    write_file.formatElementsWithoutOptions(compat_write, /*precise=*/false);
+    ASSERT_EQ(compat_read.str(), "READ ON FILE");
+    ASSERT_EQ(compat_write.str(), "WRITE ON FILE");
 
     /// The precise serialization (used to derive credential identity) keeps them distinct.
     ASSERT_NE(read_file.toStringPrecise(), write_file.toStringPrecise());

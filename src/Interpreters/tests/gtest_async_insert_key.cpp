@@ -151,7 +151,7 @@ TEST(AsyncInsertKey, AuthenticationGrantsUsePreciseSerialization)
 {
     /// Force the shared global context to exist so the (non-precise) `toString` serialization observes the
     /// server toggles. `enable_read_write_grants` defaults to false, under which the backward-compatibility
-    /// widening drops the distinguishing source filter — exactly the collapse the key must avoid.
+    /// rewriting is active.
     auto & access_control = getMutableContext().context->getAccessControl();
     ASSERT_FALSE(access_control.isEnabledReadWriteGrants());
 
@@ -178,12 +178,12 @@ TEST(AsyncInsertKey, AuthenticationGrantsUsePreciseSerialization)
         return AsynchronousInsertQueue::InsertQuery(query, {}, {}, {}, grants, {}, {}, {}, {}, {}, settings, kind);
     };
 
-    /// Two credentials that differ only by the source filter. Under the default `enable_read_write_grants=0`
-    /// the widening `toString` drops the filter, so both stringify identically — the credential-collapse a
-    /// `toString`-based key would suffer from. The precise serialization keeps them distinct.
+    /// Two credentials that differ only by the source filter. Neither serialization may drop the filter:
+    /// the backward-compatible `toString` keeps it (dropping it would widen the grant to the whole source),
+    /// and the precise serialization keeps it as well.
     auto read_a = make_source_grant(AccessType::READ, "S3", "bucket-a/.*");
     auto read_b = make_source_grant(AccessType::READ, "S3", "bucket-b/.*");
-    EXPECT_EQ(read_a->toString(), read_b->toString());
+    EXPECT_NE(read_a->toString(), read_b->toString());
     EXPECT_NE(read_a->toStringPrecise(), read_b->toStringPrecise());
 
     /// So the keys, which use the precise serialization, never coalesce the two limits into one flush.
@@ -192,8 +192,7 @@ TEST(AsyncInsertKey, AuthenticationGrantsUsePreciseSerialization)
     EXPECT_NE(key_a.hash, key_b.hash);
     EXPECT_NE(key_a, key_b);
 
-    /// Source read/write limits (`READ ON FILE` vs `WRITE ON FILE`) are likewise collapsed by the widening
-    /// list serialization but kept distinct by the precise form the key uses.
+    /// Source read/write limits (`READ ON FILE` vs `WRITE ON FILE`) are kept distinct by the precise form the key uses.
     auto read_file = std::make_shared<AccessRightsElements>();
     read_file->emplace_back(AccessFlags(AccessType::READ), "FILE");
     auto write_file = std::make_shared<AccessRightsElements>();
