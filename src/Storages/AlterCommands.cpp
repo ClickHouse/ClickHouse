@@ -105,6 +105,7 @@ namespace ErrorCodes
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
@@ -556,7 +557,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         const auto & ast_stat_decl = command_ast->statistics_decl->as<ASTStatisticsDeclaration &>();
 
         command.statistics_columns = ast_stat_decl.getColumnNames();
-        command.statistics_types = ast_stat_decl.getTypeNames();
+        if (ast_stat_decl.types)
+            command.statistics_types = ast_stat_decl.getTypeNames();
         command.if_not_exists = command_ast->if_not_exists;
 
         return command;
@@ -867,6 +869,41 @@ std::optional<AlterCommand> AlterCommand::extractSettingsResets()
     return reset_command;
 }
 
+
+/// The statistics for `ADD STATISTICS` without `TYPE`: the types from the setting `auto_statistics_types` of the table,
+/// but for each column only those which support its data type.
+static std::vector<std::pair<String, ColumnStatisticsDescription>> getStatisticsFromTableSettings(
+    const std::vector<String> & column_names, const StorageInMemoryMetadata & metadata, const MergeTreeSettings * settings_defaults)
+{
+    if (!settings_defaults)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ADD STATISTICS` without `TYPE` is supported only for MergeTree tables");
+
+    /// Read from `metadata`, because a preceding command of the same `ALTER` may have changed the setting.
+    const Field types_in_table = metadata.getSettingChange("auto_statistics_types");
+    const String types = types_in_table.isNull()
+        ? (*settings_defaults)[MergeTreeSetting::auto_statistics_types].value
+        : types_in_table.safeGet<String>();
+    if (types.empty())
+        throw Exception(ErrorCodes::ILLEGAL_STATISTICS,
+            "Cannot add statistics without `TYPE`, because the setting `auto_statistics_types` of the table is empty. Specify `TYPE`");
+
+    ColumnStatisticsDescription all_statistics;
+    all_statistics.types_to_desc = parseColumnStatisticsFromString(types, /*is_implicit=*/ false);
+
+    std::vector<std::pair<String, ColumnStatisticsDescription>> result;
+    result.reserve(column_names.size());
+    for (const auto & column_name : column_names)
+    {
+        const auto data_type = metadata.columns.getPhysical(column_name).type;
+        auto statistics = MergeTreeStatisticsFactory::instance().cloneWithSupportedStatistics(all_statistics, data_type);
+        if (statistics.empty())
+            throw Exception(ErrorCodes::ILLEGAL_STATISTICS,
+                "Cannot add statistics for column {} of type {}: none of the `auto_statistics_types` of the table ('{}') support this data type",
+                backQuote(column_name), data_type->getName(), types);
+        result.emplace_back(column_name, std::move(statistics));
+    }
+    return result;
+}
 
 void AlterCommand::apply(
     StorageInMemoryMetadata & metadata,
@@ -1232,7 +1269,9 @@ void AlterCommand::apply(
             }
         }
 
-        auto stats_vec = ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns);
+        auto stats_vec = statistics_decl->as<const ASTStatisticsDeclaration &>().types
+            ? ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns)
+            : getStatisticsFromTableSettings(statistics_columns, metadata, settings_defaults);
         for (const auto & [stats_column_name, stats] : stats_vec)
         {
             metadata.columns.modify(stats_column_name,
@@ -1969,7 +2008,8 @@ bool AlterCommand::isDropOrRename() const
         || type == Type::RENAME_COLUMN;
 }
 
-std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets) const
+std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(
+    StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets, const MergeTreeSettings * settings_defaults) const
 {
     if (!getMutationStageDecision(metadata, context).requires_mutation)
     {
@@ -1977,7 +2017,7 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(Storage
         /// to the metadata so that subsequent commands see the updated state. For example,
         /// ADD COLUMN followed by RENAME COLUMN needs the new column to be visible.
         if (!ignore)
-            apply(metadata, context, share_nested_offsets);
+            apply(metadata, context, share_nested_offsets, /*columns_before_alter=*/ nullptr, settings_defaults);
         return {};
     }
 
@@ -2030,7 +2070,7 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(Storage
     const auto & settings = context->getSettingsRef();
     result.max_parser_depth = settings[Setting::max_parser_depth];
     result.max_parser_backtracks = settings[Setting::max_parser_backtracks];
-    apply(metadata, context, share_nested_offsets);
+    apply(metadata, context, share_nested_offsets, /*columns_before_alter=*/ nullptr, settings_defaults);
     return result;
 }
 
@@ -3341,7 +3381,13 @@ static MutationCommand createMaterializeTTLCommand()
     return command;
 }
 
-MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters, bool share_nested_offsets) const
+MutationCommands AlterCommands::getMutationCommands(
+    StorageInMemoryMetadata metadata,
+    bool materialize_ttl,
+    ContextPtr context,
+    bool with_alters,
+    bool share_nested_offsets,
+    const MergeTreeSettings * settings_defaults) const
 {
     /// Save a copy of the original metadata before applying commands.
     /// We need it for isTTLAlter check below, because apply() updates TTL in metadata,
@@ -3361,7 +3407,7 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     MutationCommands result;
     for (const auto & alter_cmd : *this)
     {
-        if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
+        if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets, settings_defaults); mutation_cmd)
         {
             result.push_back(*mutation_cmd);
         }

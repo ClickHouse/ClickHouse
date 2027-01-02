@@ -1,0 +1,38 @@
+--- Only the types supported by each named column are added ---
+alias_col	
+arr	basic
+id	basic,uniq_v2
+s	basic,uniq_v2
+untouched	basic(auto),uniq_v2(auto)
+--- The added statistics are explicit, they stay when automatic statistics are disabled ---
+alias_col	
+arr	basic
+id	basic,uniq_v2
+s	basic,uniq_v2
+untouched	
+--- Types from the table settings ---
+f	TDigest,basic
+id	TDigest(auto),basic(auto)
+s	basic(auto)
+--- No column is changed if one of them supports none of the types ---
+f	TDigest,basic
+id	TDigest(auto)
+s	
+--- Several commands in one ALTER: each command sees the changes of the previous ones ---
+f	TDigest,basic
+id	basic
+new_col	TDigest,basic(auto)
+s	basic(auto)
+--- Together with a text index with a preprocessor, which makes the permission check apply all the commands first ---
+f	String	basic(auto)
+id	UInt64	basic
+new_col	UInt64	TDigest,basic(auto)
+s	String	basic
+--- Through an Alias table ---
+f	String	basic
+id	UInt64	basic
+new_col	UInt64	TDigest,basic(auto)
+s	String	basic
+--- The types are chosen for the new data type of the column, and after a reset the default types are used ---
+x	String	basic
+1

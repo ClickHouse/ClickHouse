@@ -80,6 +80,8 @@ void ASTStatisticsDeclaration::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTExpressionList>("types");
     if (child)
     {
+        if (child->children.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`StatisticsDeclaration` 'types' must not be empty during AST JSON deserialization");
         for (const auto & type : child->children)
             if (!type || !type->as<ASTFunction>())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "`StatisticsDeclaration` 'types' must contain only statistic-type functions during AST JSON deserialization");

@@ -45,6 +45,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTStatisticsDeclaration.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
@@ -219,6 +220,20 @@ void checkModifiedQueryPermissions(
     }
 }
 
+/// The default of `auto_statistics_types` comes from the config of each replica. With different defaults the replicas would
+/// add different statistics, and a replica with an empty default would fail to execute the query and all the queries after it.
+void rejectStatisticsWithoutTypeInReplicatedDatabase(const ASTAlterQuery & alter)
+{
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::ADD_STATISTICS && !command.statistics_decl->as<const ASTStatisticsDeclaration &>().types)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "`ADD STATISTICS` without `TYPE` is not supported in a Replicated database, "
+                "because its replicas may have different defaults of `auto_statistics_types`. Specify `TYPE`");
+    }
+}
+
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
 void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
@@ -276,13 +291,16 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     bool share_nested = true;
     if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
         share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+    /// Not only for `MergeTree`: the metadata of an `Alias` is the metadata of its target, which can be a `MergeTree` table.
+    const auto & settings_defaults
+        = table->supportsReplication() ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
 
     StorageInMemoryMetadata metadata_copy = *metadata;
     commands.prepare(metadata_copy, share_nested);
     table->checkAlterIsPossible(commands, context);
     /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
     removeImplicitStatistics(metadata_copy.columns);
-    commands.apply(metadata_copy, context, share_nested);
+    commands.apply(metadata_copy, context, share_nested, &settings_defaults);
 
 }
 
@@ -1051,6 +1069,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         checkRefreshDependencies(alter, table_id.database_name, getContext());
         /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
         rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
+        rejectStatisticsWithoutTypeInReplicatedDatabase(alter);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         /// The access check above covers the statement, but not what its execution resolves and evaluates after the entries

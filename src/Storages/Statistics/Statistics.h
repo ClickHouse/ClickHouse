@@ -312,6 +312,9 @@ private:
     Creators creators;
 };
 
+/// Parses a list of statistics types in the format of the setting `auto_statistics_types`.
+ColumnStatisticsDescription::StatisticsTypeDescMap parseColumnStatisticsFromString(const String & str, bool is_implicit);
+
 void removeImplicitStatistics(ColumnsDescription & columns);
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str);
 
