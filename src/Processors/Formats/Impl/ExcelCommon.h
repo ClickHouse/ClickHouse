@@ -167,7 +167,7 @@ bool insertCell(
 class ColumnTypeInferrer
 {
 public:
-    void add(const Cell & cell);
+    void add(const Cell & cell, bool date1904);
     void addMissing() { has_empty = true; }
     [[nodiscard]] DataTypePtr getType(const FormatSettings & format_settings) const;
 

@@ -191,7 +191,7 @@ public:
             for (size_t i = 0; i < inferrers.size(); ++i)
             {
                 if (i < cells.size())
-                    inferrers[i].add(cells[i]);
+                    inferrers[i].add(cells[i], range_reader->isDate1904());
                 else
                     inferrers[i].addMissing();
             }

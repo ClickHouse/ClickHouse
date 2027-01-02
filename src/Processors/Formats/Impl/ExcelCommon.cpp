@@ -53,7 +53,8 @@ constexpr Int64 DAYS_FROM_1900_EPOCH_TO_UNIX_EPOCH = 25569;
 /// The number of days between 1904-01-01 and 1970-01-01.
 constexpr Int64 DAYS_FROM_1904_EPOCH_TO_UNIX_EPOCH = 24107;
 /// The serial number of 9999-12-31 in the 1900 date system, the last day Excel can represent.
-constexpr double MAX_SERIAL = 2958465;
+constexpr Int64 MAX_SERIAL = 2958465;
+constexpr Int64 MAX_SERIAL_1904 = MAX_SERIAL - (DAYS_FROM_1900_EPOCH_TO_UNIX_EPOCH - DAYS_FROM_1904_EPOCH_TO_UNIX_EPOCH);
 
 constexpr UInt32 MILLISECONDS_IN_DAY = 86400000;
 
@@ -652,6 +653,9 @@ std::optional<LocalDateTime> serialToLocalDateTime(double serial, bool date1904)
     /// Excel stores times with the precision of milliseconds, but the double may be slightly off.
     Int64 total_milliseconds = std::llround(serial * MILLISECONDS_IN_DAY);
     Int64 days = total_milliseconds / MILLISECONDS_IN_DAY;
+    /// Rounding to milliseconds can carry a time on the last day into the next year.
+    if (days > (date1904 ? MAX_SERIAL_1904 : MAX_SERIAL))
+        return {};
 
     LocalDateTime result;
     result.milliseconds_of_day = static_cast<UInt32>(total_milliseconds % MILLISECONDS_IN_DAY);
@@ -671,7 +675,7 @@ std::optional<double> localDateTimeToSerial(Int64 days_since_epoch, double secon
     Int64 serial_days = days_since_epoch + DAYS_FROM_1900_EPOCH_TO_UNIX_EPOCH;
     if (serial_days < 61)
         --serial_days;
-    if (serial_days < 1 || static_cast<double>(serial_days) > MAX_SERIAL)
+    if (serial_days < 1 || serial_days > MAX_SERIAL)
         return {};
     return static_cast<double>(serial_days) + seconds_of_day / 86400.0;
 }
@@ -681,7 +685,7 @@ std::optional<double> localDateTimeToSerial(Int64 days_since_epoch, double secon
     if (!date1904)
         return localDateTimeToSerial(days_since_epoch, seconds_of_day);
     Int64 serial_days = days_since_epoch + DAYS_FROM_1904_EPOCH_TO_UNIX_EPOCH;
-    if (serial_days < 0 || static_cast<double>(serial_days) > MAX_SERIAL - 1462)
+    if (serial_days < 0 || serial_days > MAX_SERIAL_1904)
         return {};
     return static_cast<double>(serial_days) + seconds_of_day / 86400.0;
 }
@@ -1002,7 +1006,7 @@ bool insertCell(
     return true;
 }
 
-void ColumnTypeInferrer::add(const Cell & cell)
+void ColumnTypeInferrer::add(const Cell & cell, bool date1904)
 {
     switch (cell.type)
     {
@@ -1027,7 +1031,7 @@ void ColumnTypeInferrer::add(const Cell & cell)
                 case NumberFormatKind::Date:
                 case NumberFormatKind::DateTime:
                     /// A number that is not a valid Excel date (Excel shows `#####` for it) is read as a plain number.
-                    if (serialToLocalDateTime(cell.number, /*date1904=*/ false))
+                    if (serialToLocalDateTime(cell.number, date1904))
                     {
                         if (cell.format == NumberFormatKind::Date)
                             has_date = true;
