@@ -1,0 +1,34 @@
+eq	1
+in	1
+in_uint32	1
+in_300	3
+in_true	2
+not_in	2
+not_in	3
+mt_where	1
+mt_prewhere	1
+nested	1
+2	UInt32
+5	String
+true	Bool
+true	Bool
+2	UInt32
+json_in	1
+json_in_true	2
+json_in_float	3
+wide_uint128	1
+wide_int256	1
+2	Int64
+2	UInt32	\N
+true	LowCardinality(Bool)
+true	LowCardinality(Bool)
+2	Int64
+true	Bool
+true	Bool	[true]	[true]
+7	UInt32	[7]
+bool_uint128	1
+bool_float	1
+true	Bool
+uint512	1
+int512	1
+1970-01-01	Date32
