@@ -181,7 +181,8 @@ namespace
         size_t next_node = 0;
         while (next_node < nodes.size())
         {
-            const LoadedLibrary * node = nodes[next_node++];
+            const LoadedLibrary * node = nodes[next_node];
+            ++next_node;
             for (LoadedLibrary * dependency : node->dependencyList())
                 add_node(dependency);
             for (const LoadedLibrary * dependency : node->relocationDependencies())
