@@ -570,9 +570,9 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
     /// The columns of the `Merge` table that the target table does not have are not written, as they are read
     /// as defaults from it. The target table fills in its other columns with its defaults. The `MATERIALIZED`
     /// columns of the `Merge` table are already computed by the outer `INSERT`, so they are written as well.
-    /// A `MATERIALIZED` column of the target table is written only when the `Merge` table computes it with the same
-    /// expression: it may depend on an `EPHEMERAL` column, which is not forwarded, so the target table could not
-    /// compute it again. Otherwise, the target table computes it itself, as with a direct `INSERT`.
+    /// A `MATERIALIZED` column of the target table is written only when the `Merge` table computes it identically:
+    /// it may depend on an `EPHEMERAL` column, which is not forwarded, so the target table could not compute it again.
+    /// Otherwise, the target table computes it itself, as with a direct `INSERT`.
     const auto target_insertable = target_metadata->getSampleBlockInsertable();
     const auto & merge_columns = metadata_snapshot->getColumns();
     const auto & target_columns = target_metadata->getColumns();
@@ -581,8 +581,62 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
         auto target_default = target_columns.getDefault(name);
         if (!target_default || target_default->kind != ColumnDefaultKind::Materialized)
             return false;
-        auto merge_default = merge_columns.getDefault(name);
-        return merge_default && *merge_default == *target_default;
+
+        /// The same expression text is not enough: the outer `INSERT` evaluates it with the values of the columns of
+        /// the `Merge` table, before they are converted to the types of the target table, and the columns it references
+        /// can be computed differently themselves (e.g. `ALIAS` columns with different expressions). So the column and
+        /// every column its expression references, transitively through their defaults, must have the same type and
+        /// the same default in both tables. The names that are not columns of either table (e.g. lambda arguments) are
+        /// skipped.
+        std::vector<String> to_check{name};
+        std::unordered_set<String> checked;
+        while (!to_check.empty())
+        {
+            String column = std::move(to_check.back());
+            to_check.pop_back();
+            if (!checked.insert(column).second)
+                continue;
+
+            auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+            auto target_column = target_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+            if (!merge_column && !target_column)
+                continue;
+            if (!merge_column || !target_column || !merge_column->type->equals(*target_column->type))
+                return false;
+
+            /// The default of a subcolumn is that of the column it belongs to.
+            if (merge_column->isSubcolumn() || target_column->isSubcolumn())
+            {
+                if (!merge_column->isSubcolumn() || !target_column->isSubcolumn()
+                    || merge_column->getNameInStorage() != target_column->getNameInStorage())
+                    return false;
+                to_check.push_back(merge_column->getNameInStorage());
+                continue;
+            }
+
+            auto merge_column_default = merge_columns.getDefault(column);
+            auto target_column_default = target_columns.getDefault(column);
+            if (merge_column_default.has_value() != target_column_default.has_value())
+                return false;
+            if (!merge_column_default)
+                continue;
+            if (!(*merge_column_default == *target_column_default))
+                return false;
+
+            std::vector<const IAST *> nodes{merge_column_default->expression.get()};
+            while (!nodes.empty())
+            {
+                const IAST * node = nodes.back();
+                nodes.pop_back();
+                if (!node)
+                    continue;
+                if (const auto * identifier = node->as<ASTIdentifier>())
+                    to_check.push_back(identifier->name());
+                for (const auto & child : node->children)
+                    nodes.push_back(child.get());
+            }
+        }
+        return true;
     };
     Names columns_to_insert;
     for (const auto & column : metadata_snapshot->getSampleBlock())
