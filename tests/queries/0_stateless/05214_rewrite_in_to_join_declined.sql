@@ -19,6 +19,12 @@ SELECT '-- IN with a constant left argument';
 SELECT countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
 FROM (EXPLAIN SELECT count() FROM t WHERE 1 IN (SELECT k FROM s));
 
+SELECT '-- IN with a SimpleAggregateFunction target';
+SELECT countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
+FROM (EXPLAIN SELECT materialize(toUInt8(2)) IN (SELECT anySimpleState(toUInt8(1))));
+SELECT materialize(toUInt8(2)) IN (SELECT anySimpleState(toUInt8(1)));
+SELECT materialize(toUInt8(1)) IN (SELECT anySimpleState(true));
+
 SELECT '-- IN inside PREWHERE';
 SELECT countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
 FROM (EXPLAIN SELECT count() FROM t PREWHERE id IN (SELECT k FROM s));
