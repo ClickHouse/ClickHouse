@@ -1,0 +1,39 @@
+-- tokenizer
+[1]
+[1]
+[1]
+[2]
+[2]
+[1]
+[1]
+[1]
+-- the hint is used
+1
+1
+-- preprocessor
+[1]
+[1]
+[1]
+[2]
+-- Nullable
+[1]
+[1]
+[1]
+[2]
+[3]
+-- mapValues
+[1]
+[1]
+[1]
+[2]
+-- mapKeys: the index does not change the search in the value
+[1]
+[1]
+[1]
+-- one part without the index
+[1,2]
+[1,2]
+[1,2]
+[1,2]
+-- a search inside the expression of another index: the wrapper does not change the result
+1
