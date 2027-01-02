@@ -32,6 +32,10 @@ public:
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName & arguments) const override;
 
     bool isStateful() const override { return function->isStateful(); }
+    bool isBlockDependent() const override { return function->isBlockDependent(); }
+    bool isBooleanValued() const override { return function->isBooleanValued(); }
+    bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
+    std::optional<Names> getUsedArgumentNames() const override { return function->getUsedArgumentNames(); }
     bool hasObservableSideEffects() const override { return function->hasObservableSideEffects(); }
     bool isVolumeReducing() const override { return function->isVolumeReducing(); }
     bool isExpensive() const override { return function->isExpensive(); }
