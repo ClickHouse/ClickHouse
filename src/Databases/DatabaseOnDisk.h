@@ -101,11 +101,22 @@ public:
     void checkTablesLimit(size_t tables_to_add = 1) const;
     void checkTablesLimitUnlocked(size_t tables_to_add = 1) const TSA_REQUIRES(mutex);
 
+    /// Throws `TOO_MANY_ROWS` if adding the rows of `table` (`ATTACH`, `UNDROP`, `RENAME`) would exceed `max_rows`.
+    void checkRowsLimit(const StoragePtr & table, const String & table_name) const;
+    void checkRowsLimit(UInt64 attaching_rows, const String & table_name) const;
+
     /// Supports `ALTER DATABASE ... MODIFY SETTING max_tables = ...` for Atomic and Ordinary
     /// databases. Other engines derived from this class reject the query.
     void applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context) override;
 
 protected:
+    void createTableImpl(
+        ContextPtr context,
+        const String & table_name,
+        const StoragePtr & table,
+        const ASTPtr & query,
+        bool check_rows_limit);
+
     static constexpr const char * create_suffix = ".tmp";
     static constexpr const char * drop_suffix = ".tmp_drop";
     static constexpr const char * detached_suffix = ".detached";

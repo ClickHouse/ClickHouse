@@ -246,6 +246,12 @@ public:
     /// This is distinct from `isExternal`, which classifies whether the engine supports ClickHouse internal table types.
     virtual bool isRemoteDatabase() const { return false; }
 
+    /// Active rows of the database's tables, for `system.databases.rows`; nullopt if not tracked.
+    virtual std::optional<UInt64> getCurrentRowCount() const { return {}; }
+
+    /// The database's `max_rows` limit; 0 means unlimited/unsupported.
+    virtual UInt64 getMaxRows() const { return 0; }
+
     /// Readers see either the old or the new table contents during replacement.
     /// Required by non-`APPEND` refreshable materialized views. An engine that returns true must also
     /// assign non-nil table UUIDs and support `EXCHANGE TABLES`, because a refresh replaces the target via
