@@ -5,6 +5,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tarfile
 from concurrent.futures import ThreadPoolExecutor
 
 from ci.defs.defs import ArtifactConfigs, ArtifactNames, BuildTypes, ToolSet
@@ -469,6 +470,8 @@ def download_thinlto_cache(info, release_type, official):
     cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
+    # Older than everything the links of this build read or write; see publish_thinlto_cache.
+    Shell.check(f"touch {THINLTO_CACHE_MARKER}")
     # Read-only builds in the main repo read anonymously; publishers keep credentials.
     anonymous = not publishes and info.repo_name == "ClickHouse/ClickHouse"
     atime = records_access_time(THINLTO_CACHE_DIR)
@@ -498,37 +501,44 @@ def download_thinlto_cache(info, release_type, official):
     return None
 
 
-def unpack_thinlto_cache(info, archive):
-    if not Shell.check(
-        f"set -o pipefail; zstd -d {archive} --stdout | tar -xf - -C {THINLTO_CACHE_DIR}",
-        verbose=True,
-    ):
-        # A partially extracted entry must not be used.
-        print("WARNING: failed to extract the ThinLTO cache, the links optimize every module")
-        Shell.check(f"rm -rf {THINLTO_CACHE_DIR} && mkdir -p {THINLTO_CACHE_DIR}")
-    Shell.check(f"rm -f {archive}")
-    print(f"ThinLTO cache: {len(os.listdir(THINLTO_CACHE_DIR))} entries restored")
-    if info.pr_number == 0:
-        # lld reads only the entries the links use, which updates their access time; see publish_thinlto_cache.
-        Shell.check(f"touch {THINLTO_CACHE_MARKER}")
-        restored = os.stat(THINLTO_CACHE_MARKER).st_mtime_ns - 60 * 10**9
-        for entry in os.scandir(THINLTO_CACHE_DIR):
-            if entry.is_file():
-                os.utime(entry.path, ns=(restored, entry.stat().st_mtime_ns))
+def unpack_thinlto_cache(archive):
+    """Runs while the build compiles: an entry appears in the cache when it is complete, so a link finds it whole or not at all."""
+    restored = os.path.getmtime(THINLTO_CACHE_MARKER) - 60
+    partial = f"{THINLTO_CACHE_DIR}.partial"
+    entries = 0
+    with subprocess.Popen(["zstd", "-d", archive, "--stdout"], stdout=subprocess.PIPE) as zstd:
+        with tarfile.open(fileobj=zstd.stdout, mode="r|") as tar:
+            for entry in tar:
+                path = f"{THINLTO_CACHE_DIR}/{os.path.basename(entry.name)}"
+                # A link that missed the entry may have written it already.
+                if not entry.isfile() or os.path.exists(path):
+                    continue
+                with open(partial, "wb") as f:
+                    shutil.copyfileobj(tar.extractfile(entry), f, 16 * 1024)
+                os.utime(partial, (restored, entry.mtime))
+                os.rename(partial, path)
+                entries += 1
+        zstd.stdout.read()  # the padding after the last entry
+    assert zstd.returncode == 0, f"Failed to decompress {archive}"
+    os.remove(archive)
+    print(f"ThinLTO cache: {entries} entries restored")
 
 
 def publish_thinlto_cache(info, release_type, official):
     cache_name = thinlto_cache_name(release_type, official)
-    if os.path.exists(THINLTO_CACHE_MARKER):
-        # Keep the entries this build's links read or wrote.
-        Shell.check(
-            f"find {THINLTO_CACHE_DIR} -type f ! -anewer {THINLTO_CACHE_MARKER} -delete",
-            verbose=True,
-        )
+    # Keep the entries this build's links read or wrote: lld reads only the entries they use, which updates the access time.
+    Shell.check(
+        f"find {THINLTO_CACHE_DIR} -type f ! -anewer {THINLTO_CACHE_MARKER} -delete",
+        verbose=True,
+    )
     print(f"ThinLTO cache: {len(os.listdir(THINLTO_CACHE_DIR))} entries to publish")
     archive = f"{temp_dir}/{release_type}.tar.zst"
+    # In the order of their first use (the write for an entry of this build, else the first read, later ones are not
+    # recorded with `relatime`), so that the next build first restores the entries of the tools it links and runs early.
+    first_use = f"'(' -newer {THINLTO_CACHE_MARKER} -printf '%T@ %P\\n' -o -printf '%A@ %P\\n' ')'"
     if Shell.check(
-        f"set -o pipefail; tar -cf - -C {THINLTO_CACHE_DIR} . | zstd -T0 -1 -q -f -o {archive}",
+        f"set -o pipefail; find {THINLTO_CACHE_DIR} -type f {first_use} | sort -n | cut -d' ' -f2"
+        f" | tar -cf - -C {THINLTO_CACHE_DIR} -T - | zstd -T0 -1 -q -f -o {archive}",
         verbose=True,
     ):
         for name in (f"{cache_name}/{info.sha}", cache_name):
@@ -615,7 +625,7 @@ def main():
     thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private)
     thinlto_cache_download = thinlto_cache_unpack = None
     if thinlto_cache:
-        # Only the links read the cache: it is downloaded during the checkout and unpacked during cmake.
+        # Only the links read the cache: it is downloaded during the checkout and unpacked during cmake and the build.
         thinlto_cache_executor = ThreadPoolExecutor(max_workers=1)
         thinlto_cache_download = thinlto_cache_executor.submit(download_thinlto_cache, info, release_type, official)
         cmake_cmd += f" -DTHINLTO_CACHE_DIR={THINLTO_CACHE_DIR}"
@@ -671,7 +681,7 @@ def main():
         # under a relative path.
         archive = thinlto_cache_download.result()
         if archive:
-            thinlto_cache_unpack = thinlto_cache_executor.submit(unpack_thinlto_cache, info, archive)
+            thinlto_cache_unpack = thinlto_cache_executor.submit(unpack_thinlto_cache, archive)
         thinlto_cache_executor.shutdown(wait=False)
 
     version = None
@@ -757,9 +767,6 @@ def main():
                 shutil.copy2(ninja_log_seed, f"{build_dir}/.ninja_log")
                 print(f"Pre-seeded .ninja_log from {ninja_log_seed}")
             Shell.check("ninja --version", verbose=True)
-
-    if thinlto_cache_unpack:
-        thinlto_cache_unpack.result()
 
     # Activate FIPS-permissive config for OpenSSL
     os.environ["OPENSSL_CONF"] = "/etc/ssl/openssl.cnf"
@@ -927,6 +934,8 @@ def main():
         run_shell_with_output("Output programs", f"ls -l {build_dir}/programs/")
         Shell.check("pwd")
         res = results[-1].is_ok()
+        if thinlto_cache_unpack:
+            thinlto_cache_unpack.result()
         if res and thinlto_cache and info.pr_number == 0:
             publish_thinlto_cache(info, release_type, official)
 
