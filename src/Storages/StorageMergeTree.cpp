@@ -1224,6 +1224,7 @@ void StorageMergeTree::alter(
     auto settings_defaults = getDefaultSettings();
     commands.apply(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+    normalizeChangedDiskDefinition(new_metadata, old_metadata, local_context);
 
     bool granularity_changed = false;
     if (std::ranges::any_of(commands, [](const AlterCommand & command)

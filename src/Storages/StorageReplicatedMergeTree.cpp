@@ -7447,6 +7447,7 @@ void StorageReplicatedMergeTree::alter(
     auto settings_defaults = getDefaultSettings();
     commands.apply(
         future_metadata, query_context, (*old_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+    normalizeChangedDiskDefinition(future_metadata, *metadata_snapshot, query_context);
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(future_metadata, *old_settings);
     addImplicitStatistics(future_metadata.columns, auto_statistics_types);

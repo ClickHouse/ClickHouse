@@ -2609,12 +2609,25 @@ def test_dynamic_s3_disk_persisted_opt_in_survives_reload(started_cluster):
     instance.query("INSERT INTO t_dynamic_disk SELECT * FROM numbers(100)", settings=allow)
     assert instance.query("SELECT count() FROM t_dynamic_disk").strip() == "100"
 
+    # `ALTER TABLE ... MODIFY SETTING disk` with the table's own definition stores the opt-in like `CREATE TABLE`.
+    altered_disk_def = f"disk(type = s3, name = 'altered_dynamic_disk', endpoint = '{disk_endpoint}altered/', use_environment_credentials = 1)"
+    instance.query("DROP TABLE IF EXISTS t_dynamic_disk_altered SYNC")
+    instance.query(
+        f"CREATE TABLE t_dynamic_disk_altered (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = {altered_disk_def}",
+        settings=allow,
+    )
+    instance.query("INSERT INTO t_dynamic_disk_altered SELECT * FROM numbers(100)", settings=allow)
+    instance.query(f"ALTER TABLE t_dynamic_disk_altered MODIFY SETTING disk = {altered_disk_def}", settings=allow)
+    assert instance.query("SELECT count() FROM t_dynamic_disk_altered", settings=allow).strip() == "100"
+
     # The opt-in is persisted in the disk definition, so after a restart (no session opt-in in the reload
     # context) the disk keeps its server credentials and the table is still readable -- no anonymous downgrade.
     instance.restart_clickhouse()
     assert instance.query("SELECT count() FROM t_dynamic_disk").strip() == "100"
+    assert instance.query("SELECT count() FROM t_dynamic_disk_altered").strip() == "100"
 
     instance.query("DROP TABLE t_dynamic_disk SYNC")
+    instance.query("DROP TABLE t_dynamic_disk_altered SYNC")
 
 
 def test_dynamic_s3_disk_user_marker_is_not_honored(started_cluster):
