@@ -1,4 +1,5 @@
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
+#include <algorithm>
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -17,11 +18,22 @@ namespace DB
 namespace
 {
 
+struct RewriteContext
+{
+    const ColumnsDescription & columns;
+    const String & session_timezone;
+    Names lambda_arguments;
+    bool modified = false;
+};
+
 /// Returns the DateTime/DateTime64 column type if `identifier_name` refers to
 /// a DateTime column without an explicit timezone. Returns nullptr otherwise.
-DataTypePtr getDateTimeColumnType(const String & identifier_name, const ColumnsDescription & columns)
+DataTypePtr getDateTimeColumnType(const String & identifier_name, const RewriteContext & context)
 {
-    const auto * desc = columns.tryGet(identifier_name);
+    if (std::ranges::find(context.lambda_arguments, identifier_name) != context.lambda_arguments.end())
+        return nullptr;
+
+    const auto * desc = context.columns.tryGet(identifier_name);
     if (!desc)
         return nullptr;
 
@@ -57,7 +69,7 @@ ASTPtr wrapWithTimezone(const ASTPtr & literal_ast, const DataTypePtr & datetime
 /// For a comparison like `column >= 'datetime-string'`, try to wrap the string
 /// literal with an explicit timezone cast. Modifies the AST in place.
 /// Returns true if any literal was wrapped.
-bool tryWrapComparisonLiteral(ASTFunction & function, const ColumnsDescription & columns, const String & timezone)
+bool tryWrapComparisonLiteral(ASTFunction & function, const RewriteContext & context)
 {
     if (!function.arguments || function.arguments->children.size() != 2)
         return false;
@@ -69,11 +81,11 @@ bool tryWrapComparisonLiteral(ASTFunction & function, const ColumnsDescription &
     /// Check left=identifier, right=string-literal
     if (const auto * id = left->as<ASTIdentifier>())
     {
-        if (auto dt = getDateTimeColumnType(id->name(), columns))
+        if (auto dt = getDateTimeColumnType(id->name(), context))
         {
             if (const auto * lit = right->as<ASTLiteral>(); lit && lit->value.getType() == Field::Types::String)
             {
-                right = wrapWithTimezone(right, dt, timezone);
+                right = wrapWithTimezone(right, dt, context.session_timezone);
                 wrapped = true;
             }
         }
@@ -82,11 +94,11 @@ bool tryWrapComparisonLiteral(ASTFunction & function, const ColumnsDescription &
     /// Check right=identifier, left=string-literal (e.g. '2000-01-01' <= time)
     if (const auto * id = right->as<ASTIdentifier>())
     {
-        if (auto dt = getDateTimeColumnType(id->name(), columns))
+        if (auto dt = getDateTimeColumnType(id->name(), context))
         {
             if (const auto * lit = left->as<ASTLiteral>(); lit && lit->value.getType() == Field::Types::String)
             {
-                left = wrapWithTimezone(left, dt, timezone);
+                left = wrapWithTimezone(left, dt, context.session_timezone);
                 wrapped = true;
             }
         }
@@ -97,7 +109,7 @@ bool tryWrapComparisonLiteral(ASTFunction & function, const ColumnsDescription &
 
 /// For an IN expression like `column IN ('dt1', 'dt2')`, wrap each string literal.
 /// Returns true if any literal was wrapped.
-bool tryWrapInLiterals(ASTFunction & function, const ColumnsDescription & columns, const String & timezone)
+bool tryWrapInLiterals(ASTFunction & function, const RewriteContext & context)
 {
     if (!function.arguments || function.arguments->children.size() != 2)
         return false;
@@ -109,7 +121,7 @@ bool tryWrapInLiterals(ASTFunction & function, const ColumnsDescription & column
     if (!id)
         return false;
 
-    auto dt = getDateTimeColumnType(id->name(), columns);
+    auto dt = getDateTimeColumnType(id->name(), context);
     if (!dt)
         return false;
 
@@ -123,7 +135,7 @@ bool tryWrapInLiterals(ASTFunction & function, const ColumnsDescription & column
         {
             if (const auto * lit = child->as<ASTLiteral>(); lit && lit->value.getType() == Field::Types::String)
             {
-                child = wrapWithTimezone(child, dt, timezone);
+                child = wrapWithTimezone(child, dt, context.session_timezone);
                 wrapped = true;
             }
         }
@@ -148,15 +160,13 @@ bool tryWrapInLiterals(ASTFunction & function, const ColumnsDescription & column
 class RewriteDateTimeLiteralsMatcher
 {
 public:
-    struct Data
-    {
-        const ColumnsDescription & columns;
-        const String & session_timezone;
-        bool modified = false;
-    };
+    using Data = RewriteContext;
 
     static bool needChildVisit(const ASTPtr & ast, const ASTPtr & /*child*/)
     {
+        /// Lambda bodies are visited explicitly with their parameters in scope.
+        if (const auto * function = ast->as<ASTFunction>(); function && isASTLambdaFunction(*function))
+            return false;
         return !ast->as<ASTSelectQuery>();
     }
 
@@ -171,7 +181,7 @@ public:
     /// Wrap string literal in UPDATE SET when the target column is DateTime without explicit timezone
     static void visit(ASTAssignment & assignment, Data & data)
     {
-        auto dt = getDateTimeColumnType(assignment.column_name, data.columns);
+        auto dt = getDateTimeColumnType(assignment.column_name, data);
         if (!dt)
             return;
 
@@ -185,14 +195,26 @@ public:
 
     static void visit(ASTFunction & function, Data & data)
     {
-        if (comparison_functions.contains(function.name))
+        if (isASTLambdaFunction(function))
         {
-            if (tryWrapComparisonLiteral(function, data.columns, data.session_timezone))
+            auto & arguments = function.arguments->children;
+            const auto & parameters = arguments[0]->as<ASTFunction &>().arguments->children;
+            const auto previous_size = data.lambda_arguments.size();
+            for (const auto & parameter : parameters)
+                if (const auto * id = parameter->as<ASTIdentifier>())
+                    data.lambda_arguments.push_back(id->name());
+
+            InDepthNodeVisitor<RewriteDateTimeLiteralsMatcher, true>(data).visit(arguments[1]);
+            data.lambda_arguments.resize(previous_size);
+        }
+        else if (comparison_functions.contains(function.name))
+        {
+            if (tryWrapComparisonLiteral(function, data))
                 data.modified = true;
         }
         else if (in_functions.contains(function.name))
         {
-            if (tryWrapInLiterals(function, data.columns, data.session_timezone))
+            if (tryWrapInLiterals(function, data))
                 data.modified = true;
         }
     }
@@ -220,7 +242,7 @@ ASTPtr rewriteDateTimeLiteralsWithTimezone(
         children.erase(it);
     };
 
-    RewriteDateTimeLiteralsMatcher::Data data{columns, session_timezone, false};
+    RewriteDateTimeLiteralsMatcher::Data data{columns, session_timezone, {}};
     RewriteDateTimeLiteralsVisitor visitor(data);
 
     if (new_command.update_assignments)
