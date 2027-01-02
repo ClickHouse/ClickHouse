@@ -6,7 +6,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# A gRPC cancel stops work that checks only the process list (`sleepEachRow`), both for a SELECT and for an INSERT SELECT.
+# A gRPC cancel stops work that checks only the process list (`sleepEachRow`), both for a SELECT and for an INSERT SELECT,
+# and is reported as a cancel, not as an error, when the output format is finalized after it (`Parquet` with parallel encoding).
 python3 - "$CURDIR/../../../utils/grpc-client/pb2" "$CLICKHOUSE_DATABASE" <<'EOF'
 import os
 import sys
@@ -45,6 +46,8 @@ with grpc.insecure_channel(f"localhost:{os.environ.get('CLICKHOUSE_PORT_GRPC', '
             "1", {"max_block_size": "100", "function_sleep_max_microseconds_per_block": "600000000"}),
         ("insert select", "INSERT INTO t SELECT sleepEachRow(3) FROM numbers(100)",
             "1", {"max_block_size": "100", "function_sleep_max_microseconds_per_block": "600000000"}),
+        ("select parquet", "SELECT number, sleepEachRow(0.5) FROM numbers(100) FORMAT Parquet",
+            "read_rows >= 4", {"max_block_size": "1", "max_threads": "2", "output_format_parquet_parallel_encoding": "1"}),
     ):
         query_id = f"{database}_{uuid.uuid4().hex}"
 
