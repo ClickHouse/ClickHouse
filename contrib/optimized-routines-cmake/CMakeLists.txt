@@ -30,7 +30,7 @@
 # deliberately not used: on 128-bit-SVE cores (Graviton4) they are up to 3x
 # slower than the NEON/MTE ones.
 #
-# memcpy/memmove are the exception and are selected at runtime, see
+# memcpy/memmove/memset are the exception and are selected at runtime, see
 # dispatch.c. The AdvSIMD memcpy alone was 12-17% slower than glibc's
 # ifunc-selected __memcpy_sve on Graviton 3/4 (isValidUTF8, upperUTF8,
 # Parquet/ORC reads in the perf suite); memcpy-sve.S, which uses SVE only for
@@ -41,6 +41,15 @@
 # same trampoline prefers the MOPS variants (memcpy-mops.S, memmove-mops.S:
 # the Armv8.8 cpyf*/cpy* instructions, as glibc does) on cores that have
 # them.
+#
+# memset replaces musl's vendored 2020 AOR memset.S. The current AOR memset.S
+# and memset-sve.S handle small sizes with fewer branches: on Neoverse-V2,
+# memset of uniformly distributed 0-64 byte sizes takes 2.4 ns with
+# memset-sve.S against 4.6 ns with musl's, 0-256 bytes 6.2 ns against 7.7 ns;
+# fixed sizes and large blocks are on par, except fixed 512-byte zeroing,
+# 13 ns against 11 ns. libcBench shows the same on Cortex-A76, Neoverse-N1 and
+# Apple M1 for the AdvSIMD memset.S. The dispatch is the one of memcpy:
+# memset-mops.S on cores with MOPS, memset-sve.S with SVE, memset.S otherwise.
 #
 # AOR's SVE2 strchr (strchr-sve2.S) is deliberately not used. Its main loop
 # aligns the pointer down to the vector length and then reads whole vectors,
@@ -69,6 +78,9 @@ set(SRCS
     "${AOR_SOURCE_DIR}/string/aarch64/memcpy-sve.S"
     "${AOR_SOURCE_DIR}/string/aarch64/memcpy-mops.S"
     "${AOR_SOURCE_DIR}/string/aarch64/memmove-mops.S"
+    "${AOR_SOURCE_DIR}/string/aarch64/memset.S"
+    "${AOR_SOURCE_DIR}/string/aarch64/memset-sve.S"
+    "${AOR_SOURCE_DIR}/string/aarch64/memset-mops.S"
     "${AOR_SOURCE_DIR}/string/aarch64/memcmp.S"
     "${AOR_SOURCE_DIR}/string/aarch64/memchr-mte.S"
     "${AOR_SOURCE_DIR}/string/aarch64/strlen.S"
@@ -82,8 +94,8 @@ set_target_properties(aor PROPERTIES FOLDER "contrib/optimized-routines-cmake")
 
 # AOR asm entry points carry internal names (__memcmp_aarch64, ...); rename
 # them to the public symbols during preprocessing of the .S files. The
-# memcpy/memmove variants keep their internal names: the public
-# memcpy/memmove are the trampolines in dispatch.c.
+# memcpy/memmove/memset variants keep their internal names: the public
+# memcpy/memmove/memset are the trampolines in dispatch.c.
 set_source_files_properties("${AOR_SOURCE_DIR}/string/aarch64/memcmp.S"
     PROPERTIES COMPILE_DEFINITIONS "__memcmp_aarch64=memcmp")
 set_source_files_properties("${AOR_SOURCE_DIR}/string/aarch64/memchr-mte.S"
