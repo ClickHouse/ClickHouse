@@ -81,6 +81,8 @@ DETACH TABLE elected;
 ATTACH TABLE elected;
 "
 show_table
+# The outdated source part is loaded asynchronously after `ATTACH`, and `system.parts` does not show it until then.
+$CLICKHOUSE_CLIENT -q "SYSTEM WAIT LOADING PARTS elected"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND NOT active AND rows = 3"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE elected"
