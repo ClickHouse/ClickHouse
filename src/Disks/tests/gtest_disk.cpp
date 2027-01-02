@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <IO/ReadHelpers.h>
+#include <IO/ReadPipeline.h>
 #include <IO/WriteHelpers.h>
 #include <Disks/tests/gtest_disk.h>
 #include <atomic>
@@ -101,6 +102,32 @@ TEST_F(DiskTest, writeFile)
 
     EXPECT_EQ("test data", data);
     EXPECT_EQ(data.size(), disk->getFileSize("test_file"));
+}
+
+
+TEST_F(DiskTest, MetadataReplacedBeforeOpen)
+{
+    auto write = [&](const String & path, const String & contents)
+    {
+        auto out = disk->writeFile(path);
+        writeString(contents, *out);
+        out->finalize();
+    };
+
+    write("t.sql", "short");
+    DB::ReadPipeline pipeline;
+    auto settings = DB::getReadSettingsForMetadata();
+    settings.reader_executor.enabled = false;
+    settings.use_page_cache_for_local_disks = false;
+    disk->prepareRead("t.sql", settings, std::nullopt, pipeline);
+
+    const String replacement(settings.local_fs_settings.buffer_size + 1, 'x');
+    write("new.sql", replacement);
+    disk->replaceFile("new.sql", "t.sql");
+    auto in = pipeline.build();
+    String contents;
+    readStringUntilEOF(contents, *in);
+    EXPECT_EQ(contents, replacement);
 }
 
 

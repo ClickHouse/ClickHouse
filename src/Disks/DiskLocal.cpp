@@ -446,7 +446,13 @@ void DiskLocal::prepareRead(
     /// an empty file.
     auto full_path_string = pathToString(full_path);
     PlatformFileVersion file_version_info;
-    const bool is_regular_file = 0 == platformFileVersion(full_path_string, file_version_info) && file_version_info.is_regular_file;
+    /// A plain sequential read (in particular, a metadata read) needs no size up front.
+    /// An atomic replacement between `stat` and `open` would give it the previous inode's
+    /// EOF and truncate the new contents. Keep the size for caches, the executor and direct I/O.
+    const bool need_file_info = settings.local_fs_settings.method != LocalFSReadMethod::read
+        || settings.use_page_cache_for_local_disks || settings.reader_executor.enabled
+        || (settings.local_fs_settings.direct_io_threshold && read_hint.value_or(0) >= settings.local_fs_settings.direct_io_threshold);
+    const bool is_regular_file = need_file_info && 0 == platformFileVersion(full_path_string, file_version_info) && file_version_info.is_regular_file;
     const size_t file_size = is_regular_file ? static_cast<size_t>(file_version_info.size) : StoredObject::UnknownSize;
 
     StoredObject obj(full_path_string, full_path_string, file_size);
