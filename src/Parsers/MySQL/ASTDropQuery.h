@@ -42,7 +42,7 @@ public:
     //drop or truncate
     bool is_truncate{false};
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     String getID(char /*delim*/) const override {return "ASTDropQuery" ;}
 
 protected:

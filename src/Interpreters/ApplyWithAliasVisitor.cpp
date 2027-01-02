@@ -21,16 +21,17 @@ void ApplyWithAliasVisitor::visit(ASTPtr & ast, const Data & data)
 {
     checkStackSize();
 
-    if (auto * node_select = ast->as<ASTSelectQuery>())
+    if (auto * node_select = ast->assumeMutableRef().as<ASTSelectQuery>())
     {
         std::optional<Data> new_data;
         if (auto with = node_select->with())
         {
             std::set<String> current_names;
-            for (auto & child : with->children)
+            auto & with_children = with->assumeMutableRef().children;
+            for (auto & child : with_children)
             {
                 visit(child, new_data ? *new_data : data);
-                if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(child.get()))
+                if (const auto * ast_with_alias = dynamic_cast<const ASTWithAlias *>(child.get()))
                 {
                     if (!new_data)
                         new_data = data;
@@ -41,7 +42,7 @@ void ApplyWithAliasVisitor::visit(ASTPtr & ast, const Data & data)
             for (const auto & with_alias : data.exprs)
             {
                 if (!current_names.contains(with_alias.first))
-                    with->children.push_back(data.budget->clone(with_alias.second));
+                    with_children.push_back(data.budget->clone(with_alias.second));
             }
         }
         else if (!data.exprs.empty())
@@ -59,7 +60,7 @@ void ApplyWithAliasVisitor::visit(ASTPtr & ast, const Data & data)
         }
     }
     else
-        for (auto & child : ast->children)
+        for (auto & child : ast->assumeMutableRef().children)
             visit(child, data);
 }
 

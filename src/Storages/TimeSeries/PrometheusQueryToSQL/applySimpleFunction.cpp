@@ -155,19 +155,16 @@ SQLQueryPiece applySimpleFunction(
     bool need_array_map = !array_map_source_arrays.empty();
     if (need_array_map)
     {
-        auto tuple = makeASTFunction("tuple");
-        tuple->arguments->children = std::move(array_map_lambda_args);
+        auto tuple = makeASTFunction("tuple", std::move(array_map_lambda_args));
 
-        auto array_map_function = makeASTFunction("arrayMap", makeASTFunction("lambda", tuple, std::move(expression)));
+        ASTs array_map_arguments;
+        array_map_arguments.push_back(makeASTFunction("lambda", std::move(tuple), std::move(expression)));
+        array_map_arguments.insert(array_map_arguments.end(), array_map_source_arrays.begin(), array_map_source_arrays.end());
 
-        array_map_function->arguments->children.insert(array_map_function->arguments->children.end(),
-            array_map_source_arrays.begin(), array_map_source_arrays.end());
-
-        expression = std::move(array_map_function);
+        expression = makeASTFunction("arrayMap", std::move(array_map_arguments));
     }
 
-    builder.select_list.push_back(std::move(expression));
-    builder.select_list.back()->setAlias((res.store_method == StoreMethod::SINGLE_SCALAR) ? ColumnNames::Value : ColumnNames::Values);
+    builder.select_list.push_back(setAlias(std::move(expression), (res.store_method == StoreMethod::SINGLE_SCALAR) ? ColumnNames::Value : ColumnNames::Values));
 
     builder.from_table = table_to_select_from;
 

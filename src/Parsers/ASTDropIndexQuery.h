@@ -24,7 +24,7 @@ public:
 
     String getID(char delim) const override;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -37,10 +37,16 @@ public:
     QueryKind getQueryKind() const override { return QueryKind::Drop; }
 
     /// Convert ASTDropIndexQuery to ASTAlterCommand
-    ASTPtr convertToASTAlterCommand() const;
+    MutableASTPtr convertToASTAlterCommand() const;
 
 protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &index_name);
+        ASTQueryWithTableAndOutput::forEachPointerToChild(f);
+    }
 };
 
 }

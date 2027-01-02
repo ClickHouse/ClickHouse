@@ -146,16 +146,18 @@ bool ParserRolesOrUsersSet::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     if (!names.empty())
     {
-        result->names = make_intrusive<ASTUserNamesWithHost>();
-        result->names->children.swap(names);
+        auto names_ast = make_intrusive<ASTUserNamesWithHost>();
+        names_ast->children.swap(names);
+        result->names = std::move(names_ast);
         if (result->names->hasQueryParameters())
             result->children.push_back(result->names);
     }
 
     if (!except_names.empty())
     {
-        result->except_names = make_intrusive<ASTUserNamesWithHost>();
-        result->except_names->children.swap(except_names);
+        auto except_names_ast = make_intrusive<ASTUserNamesWithHost>();
+        except_names_ast->children.swap(except_names);
+        result->except_names = std::move(except_names_ast);
         if (result->except_names->hasQueryParameters())
             result->children.push_back(result->except_names);
     }

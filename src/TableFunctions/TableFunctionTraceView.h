@@ -50,7 +50,7 @@ private:
     /// The result columns are fixed, so `CREATE TABLE ... AS traceView(...)` needs no proxy storage to find them.
     bool hasStaticStructure() const override { return true; }
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 

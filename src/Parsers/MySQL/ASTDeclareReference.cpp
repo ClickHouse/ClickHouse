@@ -29,7 +29,7 @@ static bool parseReferenceOption(IParser::Pos & pos, ASTDeclareReference::Refere
     return true;
 }
 
-ASTPtr ASTDeclareReference::clone() const
+MutableASTPtr ASTDeclareReference::clone() const
 {
     auto res = make_intrusive<ASTDeclareReference>(*this);
     res->children.clear();

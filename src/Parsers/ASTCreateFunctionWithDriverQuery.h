@@ -51,7 +51,7 @@ public:
 
     String getID(char delim) const override;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
@@ -63,6 +63,16 @@ public:
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 
     String getFunctionName() const;
+
+protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &function_name_ast);
+        f(nullptr, &arguments_ast);
+        f(nullptr, &return_type_ast);
+        for (auto & [_, argument] : engine_arguments)
+            f(nullptr, &argument);
+    }
 };
 
 }

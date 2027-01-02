@@ -23,7 +23,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTWindowDefinition::clone() const
+MutableASTPtr ASTWindowDefinition::clone() const
 {
     auto result = make_intrusive<ASTWindowDefinition>();
 
@@ -209,7 +209,7 @@ void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & 
         writeASTNewLine(ostr, format_frame.indent - 1);
 }
 
-ASTPtr ASTWindowListElement::clone() const
+MutableASTPtr ASTWindowListElement::clone() const
 {
     auto result = make_intrusive<ASTWindowListElement>();
 

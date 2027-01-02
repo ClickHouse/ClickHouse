@@ -40,7 +40,7 @@ Block InterpreterExistsQuery::getSampleBlock()
 
 QueryPipeline InterpreterExistsQuery::executeImpl()
 {
-    ASTQueryWithTableAndOutput * exists_query = nullptr;
+    const ASTQueryWithTableAndOutput * exists_query = nullptr;
     bool result = false;
 
     if (exists_query = query_ptr->as<ASTExistsTableQuery>(); exists_query)

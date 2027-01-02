@@ -33,7 +33,7 @@ void StorageSystemResources::fillData(MutableColumns & res_columns, ContextPtr c
     const auto & entities = storage->getAllEntities();
     for (const auto & [key, ast] : entities)
     {
-        if (auto * resource = typeid_cast<ASTCreateResourceQuery *>(ast.get()))
+        if (const auto * resource = typeid_cast<const ASTCreateResourceQuery *>(ast.get()))
         {
             res_columns[0]->insert(key.name);
             {

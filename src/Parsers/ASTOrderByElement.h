@@ -46,7 +46,7 @@ public:
 
     String getID(char) const override { return "OrderByElement"; }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTOrderByElement>(*this);
         clone->cloneChildren();
@@ -108,7 +108,7 @@ class ASTStorageOrderByElement : public IAST
 public:
     int direction = 1; /// 1 for ASC, -1 for DESC
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTStorageOrderByElement>(*this);
         clone->cloneChildren();

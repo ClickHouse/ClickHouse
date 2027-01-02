@@ -485,7 +485,7 @@ TEST(ParserCreateMaskingPolicyQuery, FormatWithoutRolesKeepsToNone)
 
         ASTPtr ast = parseQuery(parser, test_case.query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << test_case.query;
-        ast->as<ASTCreateMaskingPolicyQuery &>().roles = nullptr;
+        IAST::mutateInPlace(ast).as<ASTCreateMaskingPolicyQuery &>().roles = nullptr;
 
         const String formatted = ast->formatWithSecretsOneLine();
         EXPECT_EQ(test_case.expected, formatted) << "query: " << test_case.query;
@@ -577,10 +577,12 @@ TEST_P(ParserTest, parseQuery)
                 }
 
                 ASTPtr ast_clone2 = ast_clone->clone();
-                /// Break `ast_clone2`, it should not affect `ast_clone` if `clone()` implemented properly
-                for (auto & child : ast_clone2->children)
+                /// Break `ast_clone2`, it should not affect `ast_clone` if `clone()` implemented properly.
+                /// The children are modified in place, without copy-on-write:
+                /// a child that is shared with `ast_clone` has to be noticed.
+                for (const auto & child : ast_clone2->children)
                 {
-                    if (auto * identifier = dynamic_cast<ASTIdentifier *>(child.get()))
+                    if (auto * identifier = dynamic_cast<ASTIdentifier *>(&child->assumeMutableRef()))
                         identifier->setShortName("new_name");
                 }
 
@@ -1251,7 +1253,7 @@ TEST(RemoveSettingsFromQuery, PrunesEmptySettingsAndKeepsQueryParseable)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         /// No owner may keep an empty SETTINGS node.
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "empty SETTINGS left for: " << query;
@@ -1271,7 +1273,7 @@ TEST(RemoveSettingsFromQuery, PrunesEmptySettingsAndKeepsQueryParseable)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
         const String formatted = ast->formatWithSecretsOneLine();
@@ -1314,7 +1316,7 @@ TEST(RemoveSettingsFromQuery, StripsResetToDefaultOverrides)
         /// Sanity: a safety setting really is parked in default_settings before the strip.
         ASSERT_TRUE(settingNamePresent(ast, "max_rows_to_read")) << "setup: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         /// No safety setting may survive, in either list, in any clause.
         for (const auto & name : safety_settings)
@@ -1338,7 +1340,7 @@ TEST(RemoveSettingsFromQuery, StripsResetToDefaultOverrides)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         EXPECT_TRUE(settingNamePresent(ast, "max_threads")) << "dropped a non-safety `= DEFAULT`";
         EXPECT_FALSE(settingNamePresent(ast, "max_rows_to_read")) << "kept a safety `= DEFAULT`";
@@ -1383,7 +1385,7 @@ TEST(RemoveSettingsFromQuery, StripsRepeatedOverrides)
         /// Sanity: the duplicate really is parsed as two separate entries before the strip.
         ASSERT_GT(countSettingOccurrences(ast, "max_rows_to_read"), 1u) << "setup: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         /// Every copy of every safety setting must be gone, in either list, in any clause.
         for (const auto & name : safety_settings)
@@ -1431,13 +1433,13 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        auto * backup_query = ast->as<ASTBackupQuery>();
+        const auto * backup_query = ast->as<ASTBackupQuery>();
         ASSERT_NE(nullptr, backup_query) << "expected a BACKUP query";
         /// Sanity: the cap really is parked in the out-of-children `settings` slot before the strip.
         ASSERT_NE(nullptr, backup_query->settings);
         ASSERT_NE(nullptr, backup_query->settings->as<ASTSetQuery>()->changes.tryGet("max_execution_time"));
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         /// The whole clause held only the cap, so it must be pruned (no bare `SETTINGS`).
         EXPECT_EQ(nullptr, backup_query->settings) << "empty BACKUP SETTINGS node not pruned";
@@ -1455,9 +1457,9 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
-        auto * backup_query = ast->as<ASTBackupQuery>();
+        const auto * backup_query = ast->as<ASTBackupQuery>();
         ASSERT_NE(nullptr, backup_query);
         ASSERT_NE(nullptr, backup_query->settings) << "dropped a non-safety BACKUP setting";
         EXPECT_EQ(nullptr, backup_query->settings->as<ASTSetQuery>()->changes.tryGet("max_execution_time"))
@@ -1478,7 +1480,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "empty CREATE storage SETTINGS not pruned";
         const String formatted = ast->formatWithSecretsOneLine();
@@ -1497,7 +1499,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
         const String formatted = ast->formatWithSecretsOneLine();
@@ -1517,7 +1519,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "empty CREATE AS SELECT SETTINGS not pruned";
         const String formatted = ast->formatWithSecretsOneLine();
@@ -1570,13 +1572,14 @@ TEST(RemoveSettingsFromQuery, ToleratesSettingsSlotDesyncedFromChildren)
         /// every erased settings node alive for the whole test body so the slot stays valid-but-desynced.
         std::vector<ASTPtr> kept_alive;
         std::vector<IAST *> desynced_owners;
-        std::vector<IAST *> nodes{ast.get()};
+        /// The tree has just been parsed and nothing else refers to its nodes, so they are modified in place.
+        std::vector<IAST *> nodes{&IAST::mutateInPlace(ast)};
         while (!nodes.empty())
         {
             auto * node = nodes.back();
             nodes.pop_back();
 
-            IAST * settings_slot = nullptr;
+            const IAST * settings_slot = nullptr;
             if (auto * insert_query = node->as<ASTInsertQuery>())
                 settings_slot = insert_query->settings_ast.get();
             else if (auto * storage = node->as<ASTStorage>())
@@ -1605,12 +1608,12 @@ TEST(RemoveSettingsFromQuery, ToleratesSettingsSlotDesyncedFromChildren)
 
             for (const auto & child : node->children)
                 if (child)
-                    nodes.push_back(child.get());
+                    nodes.push_back(&child->assumeMutableRef());
         }
         ASSERT_FALSE(desynced_owners.empty()) << "setup: SETTINGS node was not in children for: " << query;
 
         /// Must not throw: before the fix this aborted with "AST subtree not found in children".
-        EXPECT_NO_THROW(removeSettingsFromQuery(ast, safety_settings)) << "query: " << query;
+        EXPECT_NO_THROW(removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings)) << "query: " << query;
 
         /// Assert on the carrier's own slot, not through the tree: the desynced node is no longer in
         /// `children`, so the `settingNamePresent` walk below cannot see it and would pass even if the
@@ -1663,7 +1666,7 @@ TEST(RemoveSettingsFromQuery, ClearsStorageSettingsSlotNotBackedByAnOwningChild)
     ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
     ASSERT_NE(nullptr, ast) << "query: " << query;
 
-    auto * create = ast->as<ASTCreateQuery>();
+    auto * create = IAST::mutateInPlace(ast).as<ASTCreateQuery>();
     ASSERT_NE(nullptr, create);
     ASSERT_NE(nullptr, create->storage);
     ASSERT_NE(nullptr, create->storage->settings);
@@ -1673,7 +1676,7 @@ TEST(RemoveSettingsFromQuery, ClearsStorageSettingsSlotNotBackedByAnOwningChild)
     /// but is no longer backed by an owning child of `storage`. A fuzzer that drops the last
     /// storage-owned reference reaches the same shape (only then the node may be freed) - the strip must
     /// decide by the owning child alone, so it cannot tell this apart from freed and must fail closed.
-    auto & storage_children = create->storage->children;
+    auto & storage_children = create->mutableChild(create->storage).children;
     ASTPtr moved;
     for (const auto & child : storage_children)
         if (child.get() == create->storage->settings)
@@ -1687,7 +1690,7 @@ TEST(RemoveSettingsFromQuery, ClearsStorageSettingsSlotNotBackedByAnOwningChild)
         storage_children.end());
     create->children.push_back(moved);
 
-    EXPECT_NO_THROW(removeSettingsFromQuery(ast, safety_settings)) << "query: " << query;
+    EXPECT_NO_THROW(removeSettingsFromQuery(*create, safety_settings)) << "query: " << query;
 
     /// Fail-closed: the slot is cleared (not stripped in place), so the surrounding CREATE never
     /// re-serializes a pointer it cannot prove live. The whole clause goes with it - the safety cap and
@@ -1750,7 +1753,7 @@ TEST(RemoveSettingsFromQuery, StripsBlockFormingOverrides)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         /// No block-forming override may survive, in either list, in any clause (a `= DEFAULT` survivor
         /// would reset the pinned small value back to the large default on re-parse).
@@ -1776,7 +1779,7 @@ TEST(RemoveSettingsFromQuery, StripsBlockFormingOverrides)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        removeSettingsFromQuery(ast, safety_settings);
+        removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
         EXPECT_FALSE(hasEmptySettingsNode(ast)) << "query: " << query;
         const String formatted = ast->formatWithSecretsOneLine();
@@ -1791,14 +1794,14 @@ TEST(RemoveSettingsFromQuery, StripsBlockFormingOverrides)
 /// fall back to the whole-AST `removeSettingsFromQuery`, which also strips the timeouts the user wrote
 /// inside nested subqueries and thereby fails the expectations below - demonstrating the regression.
 template <typename Ast>
-auto stripTopLevelTimeoutCarriers(const Ast & ast, std::span<const std::string_view> names, int)
+auto stripTopLevelTimeoutCarriers(Ast & ast, std::span<const std::string_view> names, int)
     -> decltype(removeSettingsFromQueryTopLevel(ast, names))
 {
     return removeSettingsFromQueryTopLevel(ast, names);
 }
 
 template <typename Ast>
-void stripTopLevelTimeoutCarriers(const Ast & ast, std::span<const std::string_view> names, Int64)
+void stripTopLevelTimeoutCarriers(Ast & ast, std::span<const std::string_view> names, Int64)
 {
     removeSettingsFromQuery(ast, names);
 }
@@ -1837,7 +1840,7 @@ TEST(RemoveSettingsFromQuery, TopLevelVariantSparesNestedSubqueries)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        stripTopLevelTimeoutCarriers(ast, leaf_timeout_settings, 0);
+        stripTopLevelTimeoutCarriers(IAST::mutateInPlace(ast), leaf_timeout_settings, 0);
 
         EXPECT_EQ(expected_nested_survivors, countSettingOccurrences(ast, "max_execution_time")) << "query: " << query;
         EXPECT_EQ(0u, countSettingOccurrences(ast, "timeout_overflow_mode")) << "query: " << query;
@@ -1857,7 +1860,7 @@ TEST(RemoveSettingsFromQuery, TopLevelVariantSparesNestedSubqueries)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        stripTopLevelTimeoutCarriers(ast, leaf_timeout_settings, 0);
+        stripTopLevelTimeoutCarriers(IAST::mutateInPlace(ast), leaf_timeout_settings, 0);
 
         EXPECT_EQ(0u, countSettingOccurrences(ast, "max_execution_time")) << "query: " << query;
         /// ParserInsertQuery parks the trailing SETTINGS on both the INSERT clause and the SELECT,
@@ -1898,7 +1901,7 @@ TEST(BackupSettingsDefault, OnClusterRebuildCarriesDefaultedNames)
     ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
     ASSERT_NE(nullptr, ast) << "query: " << query;
 
-    auto * backup_query = ast->as<ASTBackupQuery>();
+    const auto * backup_query = ast->as<ASTBackupQuery>();
     ASSERT_NE(nullptr, backup_query) << "expected a BACKUP query";
     /// All four names are in `default_settings` before the rewrite, so the checks below are not vacuous.
     ASSERT_NE(nullptr, backup_query->settings);
@@ -1907,7 +1910,7 @@ TEST(BackupSettingsDefault, OnClusterRebuildCarriesDefaultedNames)
 
     ASTPtr rewritten = backup_query->getRewrittenASTWithoutOnCluster({.default_database = "d", .host_id = "h"});
     ASSERT_NE(nullptr, rewritten);
-    auto * rewritten_backup = rewritten->as<ASTBackupQuery>();
+    const auto * rewritten_backup = rewritten->as<ASTBackupQuery>();
     ASSERT_NE(nullptr, rewritten_backup);
     ASSERT_NE(nullptr, rewritten_backup->settings);
     const auto & rebuilt = rewritten_backup->settings->as<const ASTSetQuery &>();

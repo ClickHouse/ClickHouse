@@ -77,7 +77,7 @@ private:
 
     static void visit(ASTPtr & ast, Data & data);
 
-    static void visit(ASTIdentifier &, ASTPtr &, Data &);
+    static void visit(const ASTIdentifier &, ASTPtr &, Data &);
     static void visit(ASTTablesInSelectQueryElement &, const ASTPtr &, Data &);
     static void visit(ASTSelectQuery &, const ASTPtr &, Data &);
 

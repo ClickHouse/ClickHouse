@@ -68,7 +68,7 @@ static String getEngineFull(const ContextPtr & ctx, const DatabasePtr & database
     }
 
     ASTPtr ast = database->getCreateDatabaseQuery();
-    auto * ast_create = ast->as<ASTCreateQuery>();
+    const auto * ast_create = ast->as<ASTCreateQuery>();
 
     if (!ast_create || !ast_create->storage)
         return {};

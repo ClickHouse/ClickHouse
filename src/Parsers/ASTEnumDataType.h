@@ -20,7 +20,7 @@ public:
     Values values;
 
     String getID(char delim) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     /// `values` are stored directly (not as AST children), so the generic `ASTDataType` JSON

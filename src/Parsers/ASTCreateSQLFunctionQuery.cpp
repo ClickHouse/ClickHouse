@@ -16,7 +16,7 @@ extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTCreateSQLFunctionQuery::clone() const
+MutableASTPtr ASTCreateSQLFunctionQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateSQLFunctionQuery>(*this);
     res->children.clear();

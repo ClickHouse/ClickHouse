@@ -20,8 +20,8 @@ public:
     using Type = ASTSystemQuery::Type;
     /// Returns the privileges required to run the query `ON CLUSTER`.
     using AccessOnClusterFn = std::function<AccessRightsElements(const ASTSystemQuery &)>;
-    using ExecuteFn = std::function<BlockIO(ASTSystemQuery &, SystemCommandContext &)>;
-    using ActionFn = std::function<void(ASTSystemQuery &, SystemCommandContext &)>;
+    using ExecuteFn = std::function<BlockIO(const ASTSystemQuery &, SystemCommandContext &)>;
+    using ActionFn = std::function<void(const ASTSystemQuery &, SystemCommandContext &)>;
 
     static SystemCommandFactory & instance();
 

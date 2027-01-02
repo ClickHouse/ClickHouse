@@ -55,7 +55,7 @@ class ITableFunctionXDBC : public ITableFunction
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     void startBridgeIfNot(ContextPtr context) const;
 
@@ -108,20 +108,20 @@ private:
 };
 
 
-void ITableFunctionXDBC::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void ITableFunctionXDBC::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & args_func = ast_function->as<ASTFunction &>();
+    auto & args_func = ast_function.as<ASTFunction &>();
 
     if (!args_func.arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function '{}' must have arguments.", getName());
 
-    ASTs & args = args_func.arguments->children;
+    ASTs & args = args_func.mutableChild(args_func.arguments).children;
 
     if (args.empty() || args.size() > 3)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Table function '{0}' requires 1, 2 or 3 arguments: {0}(named_collection) or {0}('DSN', table) or {0}('DSN', schema, table)", getName());
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(ast_function->children.at(0)->children, context, xdbcSecretArguments()))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(ast_function.children.at(0)->children, context, xdbcSecretArguments()))
     {
         if (Poco::toLower(getName()) == "jdbc")
         {

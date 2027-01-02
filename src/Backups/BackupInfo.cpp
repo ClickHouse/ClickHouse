@@ -194,9 +194,10 @@ namespace
         /// The AST may be shared with the query, so it must not be modified in place.
         auto res = make_intrusive<ASTFunction>();
         res->name = func->name;
-        res->arguments = make_intrusive<ASTExpressionList>();
-        res->arguments->children = std::move(kept);
-        res->children.push_back(res->arguments);
+        auto arguments = make_intrusive<ASTExpressionList>();
+        arguments->children = std::move(kept);
+        res->arguments = arguments;
+        res->children.push_back(std::move(arguments));
         return res;
     }
 
@@ -477,9 +478,10 @@ BackupInfo BackupInfo::withoutS3Credentials(ContextPtr context) const
         if (!value_is_literal || redacted != *value)
         {
             /// The AST may be shared with the query, so it must not be modified in place.
-            ASTPtr cloned = kv_arg->clone();
-            cloned->as<ASTFunction>()->arguments->children[1] = make_intrusive<ASTLiteral>(redacted);
-            kv_arg = cloned;
+            auto cloned = kv_arg->clone();
+            auto & cloned_function = cloned->as<ASTFunction &>();
+            cloned_function.mutableChild(cloned_function.arguments).children[1] = make_intrusive<ASTLiteral>(redacted);
+            kv_arg = std::move(cloned);
         }
     }
 

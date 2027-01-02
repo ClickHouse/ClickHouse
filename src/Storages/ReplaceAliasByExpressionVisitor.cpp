@@ -43,7 +43,8 @@ void ReplaceAliasByExpressionMatcher::visit(const ASTFunction & function, ASTPtr
         if (data.private_aliases.insert(name).second)
             local_aliases.push_back(name);
 
-    Visitor(data).visit(function.arguments->children[1]);
+    /// The body of the lambda is rewritten in place: the caller of the visitor owns the tree as a whole.
+    Visitor(data).visit(function.arguments->assumeMutableRef().children[1]);
 
     for (const auto & name : local_aliases)
         data.private_aliases.erase(name);

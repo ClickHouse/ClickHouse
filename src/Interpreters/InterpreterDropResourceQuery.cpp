@@ -18,7 +18,7 @@ namespace ErrorCodes
 
 BlockIO InterpreterDropResourceQuery::execute()
 {
-    ASTDropResourceQuery & drop_resource_query = query_ptr->as<ASTDropResourceQuery &>();
+    const ASTDropResourceQuery & drop_resource_query = query_ptr->as<ASTDropResourceQuery &>();
 
     AccessRightsElements access_rights_elements;
     access_rights_elements.emplace_back(AccessType::DROP_RESOURCE);

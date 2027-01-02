@@ -129,6 +129,8 @@ void rejectOuterFilterForQueryBackedExternalSourceIfStrict(
   *   `array`, `map`, and - for the `Regular` escaping style, where no dialect field visitor rejects them
   *   at format time - literals containing an `Array` / `Map` or a tuple with fewer than two elements)
   *   throw `BAD_ARGUMENTS` instead of being sent to the external database as SQL it cannot parse.
+  *
+  * The tree behind `node` is rewritten in place, so the caller must own it as a whole: pass a copy (`clone`).
   */
 void normalizeSubqueryForExternalDatabase(ASTPtr & node, LiteralEscapingStyle literal_escaping_style);
 

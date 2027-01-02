@@ -16,7 +16,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTShowColumnsQuery::clone() const
+MutableASTPtr ASTShowColumnsQuery::clone() const
 {
     auto res = make_intrusive<ASTShowColumnsQuery>(*this);
     res->children.clear();
@@ -31,10 +31,11 @@ ASTPtr ASTShowColumnsQuery::clone() const
     return res;
 }
 
-void ASTShowColumnsQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTShowColumnsQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     f(nullptr, &where_expression);
     f(nullptr, &limit_length);
+    ASTQueryWithOutput::forEachPointerToChild(f);
 }
 
 void ASTShowColumnsQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const

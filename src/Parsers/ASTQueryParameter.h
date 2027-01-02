@@ -19,7 +19,7 @@ public:
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return String("QueryParameter") + delim + name + ':' + type; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 

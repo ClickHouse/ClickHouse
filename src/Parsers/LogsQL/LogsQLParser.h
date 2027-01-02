@@ -285,7 +285,7 @@ private:
 
     /// Applies extracted/formatted values to the layer: replaces existing columns
     /// (when `use_replace`) or appends new computed columns.
-    void applyComputedFields(Layer & layer, const VectorWithMemoryTracking<std::pair<String, ASTPtr>> & fields, bool use_replace);
+    void applyComputedFields(Layer & layer, VectorWithMemoryTracking<std::pair<String, ASTPtr>> fields, bool use_replace);
 
     /// Parses the optional `if (<filters>)` clause used by several pipes. Returns nullptr if absent or empty.
     ASTPtr parseOptionalIfCondition();

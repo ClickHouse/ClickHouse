@@ -33,9 +33,9 @@ namespace
 {
     String getEntityName(const ASTPtr & ast)
     {
-        if (auto * create = typeid_cast<ASTCreateWorkloadQuery *>(ast.get()))
+        if (const auto * create = typeid_cast<const ASTCreateWorkloadQuery *>(ast.get()))
             return create->getWorkloadName();
-        if (auto * create = typeid_cast<ASTCreateResourceQuery *>(ast.get()))
+        if (const auto * create = typeid_cast<const ASTCreateResourceQuery *>(ast.get()))
             return create->getResourceName();
         return "unknown-workload-entity";
     }
@@ -43,7 +43,7 @@ namespace
     CostUnit getResourceUnit(const ASTPtr & ast)
     {
         // CPU resource must have exactly one access mode specified
-        if (auto * create = typeid_cast<ASTCreateResourceQuery *>(ast.get()))
+        if (const auto * create = typeid_cast<const ASTCreateResourceQuery *>(ast.get()))
             return create->unit;
         return CostUnit::IOByte;
     }
@@ -51,7 +51,7 @@ namespace
 
 WorkloadResourceManager::NodeInfo::NodeInfo(CostUnit unit_, const ASTPtr & ast, const String & resource_name, bool admission_uses_priority)
 {
-    auto * create = assert_cast<ASTCreateWorkloadQuery *>(ast.get());
+    const auto * create = assert_cast<const ASTCreateWorkloadQuery *>(ast.get());
     name = create->getWorkloadName();
     parent = create->getWorkloadParent();
     unit = unit_;
@@ -283,7 +283,7 @@ void WorkloadResourceManager::Workload::updateWorkload(const ASTPtr & new_entity
 
 String WorkloadResourceManager::Workload::getParent() const
 {
-    return assert_cast<ASTCreateWorkloadQuery *>(workload_entity.get())->getWorkloadParent();
+    return assert_cast<const ASTCreateWorkloadQuery *>(workload_entity.get())->getWorkloadParent();
 }
 
 WorkloadResourceManager::WorkloadResourceManager(std::shared_ptr<IWorkloadEntityStorage> storage_, bool query_slot_admission_uses_priority_)

@@ -40,9 +40,10 @@ namespace
     {
         auto function = make_intrusive<ASTFunction>();
         function->name = function_name;
-        function->arguments = make_intrusive<ASTExpressionList>();
-        function->children.push_back(function->arguments);
-        function->arguments->children = std::move(arguments);
+        auto arguments_list = make_intrusive<ASTExpressionList>();
+        arguments_list->children = std::move(arguments);
+        function->arguments = arguments_list;
+        function->children.push_back(std::move(arguments_list));
         return function;
     }
 

@@ -46,7 +46,7 @@ private:
     const char * getStorageEngineName() const override { return "Redis"; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     RedisConfiguration configuration;
     String structure;
@@ -73,13 +73,13 @@ ColumnsDescription TableFunctionRedis::getActualTableStructure(ContextPtr contex
     return parseColumnsListFromString(structure, context);
 }
 
-void TableFunctionRedis::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionRedis::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    auto & func_args = ast_function.as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'redis' must have arguments.");
 
-    ASTs & args = func_args.arguments->children;
+    ASTs & args = func_args.mutableChild(func_args.arguments).children;
 
     if (args.size() < 3)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bad arguments count when creating Redis table function");

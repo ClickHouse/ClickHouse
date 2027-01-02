@@ -28,7 +28,7 @@ namespace
 {
 
 /// An expression list with a single asterisk: `*`, optionally with a transformer, e.g. `* EXCEPT (a, b)`.
-ASTPtr makeAsteriskList(ASTPtr transformer = nullptr)
+boost::intrusive_ptr<ASTExpressionList> makeAsteriskList(ASTPtr transformer = nullptr)
 {
     auto asterisk = make_intrusive<ASTAsterisk>();
     if (transformer)
@@ -48,9 +48,10 @@ ASTPtr makeAsteriskList(ASTPtr transformer = nullptr)
 ASTPtr wrapIntoUnion(ASTPtr query)
 {
     auto res = make_intrusive<ASTSelectWithUnionQuery>();
-    res->list_of_selects = make_intrusive<ASTExpressionList>();
-    res->list_of_selects->children.push_back(std::move(query));
-    res->children.push_back(res->list_of_selects);
+    auto list_of_selects = make_intrusive<ASTExpressionList>();
+    list_of_selects->children.push_back(std::move(query));
+    res->list_of_selects = list_of_selects;
+    res->children.push_back(std::move(list_of_selects));
     return res;
 }
 
@@ -232,8 +233,8 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
             if (!exp_list_for_select_clause.parse(pos, extend_list, expected))
                 return false;
 
-            ASTPtr select_list = makeAsteriskList();
-            for (auto & child : extend_list->children)
+            auto select_list = makeAsteriskList();
+            for (auto & child : IAST::mutateInPlace(extend_list).children)
                 select_list->children.push_back(std::move(child));
 
             query = wrapIntoUnion(wrapQueryIntoSelect(std::move(query), pending_alias, std::move(select_list)));
@@ -348,12 +349,12 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
             }
 
             auto select_list = make_intrusive<ASTExpressionList>();
-            ASTPtr group_by_list;
+            boost::intrusive_ptr<ASTExpressionList> group_by_list;
 
             if (group_list)
             {
                 group_by_list = make_intrusive<ASTExpressionList>();
-                for (auto & group_elem : group_list->children)
+                for (auto & group_elem : IAST::mutateInPlace(group_list).children)
                 {
                     /// The GROUP BY clause contains the same expressions, but without aliases.
                     auto group_by_elem = group_elem->clone();
@@ -365,7 +366,7 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
                 }
             }
 
-            for (auto & aggregate_elem : aggregate_list->children)
+            for (auto & aggregate_elem : IAST::mutateInPlace(aggregate_list).children)
                 select_list->children.push_back(std::move(aggregate_elem));
 
             auto select = wrapQueryIntoSelect(std::move(query), pending_alias, std::move(select_list));
@@ -482,14 +483,15 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
                 query = query_union->list_of_selects->children.at(0);
 
             auto res = make_intrusive<ASTSelectWithUnionQuery>();
-            res->list_of_selects = make_intrusive<ASTExpressionList>();
-            res->list_of_selects->children.push_back(std::move(query));
+            auto list_of_selects = make_intrusive<ASTExpressionList>();
+            list_of_selects->children.push_back(std::move(query));
             for (auto & elem : elements)
-                res->list_of_selects->children.push_back(std::move(elem));
-            res->children.push_back(res->list_of_selects);
+                list_of_selects->children.push_back(std::move(elem));
+            res->list_of_selects = list_of_selects;
+            res->children.push_back(std::move(list_of_selects));
             res->list_of_modes = SelectUnionModes(elements.size(), mode);
 
-            query = res;
+            query = std::move(res);
         }
         else
         {
@@ -499,7 +501,7 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
             /// spelling is allowed as well, with the input of the operator as its left side:
             /// FROM lhs |> , rhs   ->   SELECT * FROM (SELECT * FROM lhs), rhs
             auto select = wrapQueryIntoSelect(std::move(query), pending_alias);
-            auto & tables = select->refTables()->children;
+            auto & tables = select->mutableChild(select->refTables()).children;
 
             ASTPtr element;
             if (!ParserTablesInSelectQueryElement(false).parse(pos, element, expected))
@@ -544,8 +546,8 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
             const auto * query_union = query->as<ASTSelectWithUnionQuery>();
             if (query_union && query_union->list_of_selects->children.size() == 1)
             {
-                if (auto * select = query_union->list_of_selects->children.front()->as<ASTSelectQuery>();
-                    select && !select->settings())
+                if (const auto * single_select = query_union->list_of_selects->children.front()->as<ASTSelectQuery>();
+                    single_select && !single_select->settings())
                 {
                     s_settings.ignore(pos, expected);
 
@@ -554,14 +556,17 @@ bool ParserPipeOperators::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
                     if (!parser_settings.parse(pos, settings, expected))
                         return false;
 
+                    auto & mutable_union = IAST::mutateInPlace(query).as<ASTSelectWithUnionQuery &>();
+                    auto & select = mutable_union.mutableChild(mutable_union.list_of_selects).mutableChild(0).as<ASTSelectQuery &>();
+
                     /// SETTINGS goes before INTERPOLATE in the order of children of ParserSelectQuery,
                     /// which is checked when the formatted AST is parsed back.
-                    ASTPtr interpolate = select->interpolate();
+                    ASTPtr interpolate = select.interpolate();
                     if (interpolate)
-                        select->setExpression(ASTSelectQuery::Expression::INTERPOLATE, {});
-                    select->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
+                        select.setExpression(ASTSelectQuery::Expression::INTERPOLATE, {});
+                    select.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
                     if (interpolate)
-                        select->setExpression(ASTSelectQuery::Expression::INTERPOLATE, std::move(interpolate));
+                        select.setExpression(ASTSelectQuery::Expression::INTERPOLATE, std::move(interpolate));
                 }
             }
         }

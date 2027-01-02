@@ -61,7 +61,7 @@ struct StorageObjectStorageSettings
 
     STORAGE_OBJECT_STORAGE_SETTINGS_SUPPORTED_TYPES(StorageObjectStorageSettings, DECLARE_SETTING_SUBSCRIPT_OPERATOR)
 
-    void loadFromQuery(ASTSetQuery & settings_ast);
+    void loadFromQuery(const ASTSetQuery & settings_ast);
 
     void loadFromSettingsChanges(const SettingsChanges & changes);
 

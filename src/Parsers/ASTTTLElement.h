@@ -48,7 +48,7 @@ public:
 
     String getID(char) const override { return "TTLElement"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -68,7 +68,7 @@ protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
     /// A visitor that replaces a child has to be able to repair the members that point to it.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 
 private:
     int ttl_expr_pos;

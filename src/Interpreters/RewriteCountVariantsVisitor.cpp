@@ -23,10 +23,11 @@ void RewriteCountVariantsVisitor::visit(ASTPtr & node)
     if (node->as<ASTSubquery>() || node->as<ASTTableExpression>() || node->as<ASTArrayJoin>())
         return;
 
-    for (auto & child : node->children)
+    auto & ast = node->assumeMutableRef();
+    for (auto & child : ast.children)
         visit(child);
 
-    if (auto * func = node->as<ASTFunction>())
+    if (auto * func = ast.as<ASTFunction>())
         visit(*func);
 }
 
@@ -40,7 +41,7 @@ void RewriteCountVariantsVisitor::visit(ASTFunction & func)
     if (name != "sum" && name != "count")
         return;
 
-    auto & func_arguments = func.arguments->children;
+    const auto & func_arguments = func.arguments->children;
 
     const auto * first_arg_literal = func_arguments[0]->as<ASTLiteral>();
     if (!first_arg_literal)
@@ -65,7 +66,7 @@ void RewriteCountVariantsVisitor::visit(ASTFunction & func)
         return;
 
     func.name = "count";
-    func.arguments->children.clear();
+    func.arguments->assumeMutableRef().children.clear();
 }
 
 }

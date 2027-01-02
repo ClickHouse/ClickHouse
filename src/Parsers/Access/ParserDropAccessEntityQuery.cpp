@@ -98,7 +98,7 @@ bool ParserDropAccessEntityQuery::parseImpl(Pos & pos, ASTPtr & node, Expected &
         ASTPtr names_list;
         if (!ParserUserNamesWithHost(/*allow_query_parameter=*/ true, /*parse_host_pattern=*/ false).parse(pos, names_list, expected))
             return false;
-        names = boost::static_pointer_cast<ASTUserNamesWithHost>(names_list);
+        names = boost::static_pointer_cast<ASTUserNamesWithHost>(IAST::mutate(std::move(names_list)));
     }
     else if (type == AccessEntityType::ROW_POLICY)
     {
@@ -107,7 +107,7 @@ bool ParserDropAccessEntityQuery::parseImpl(Pos & pos, ASTPtr & node, Expected &
         parser.allowOnCluster();
         if (!parser.parse(pos, ast, expected))
             return false;
-        row_policy_names = boost::static_pointer_cast<ASTRowPolicyNames>(ast);
+        row_policy_names = boost::static_pointer_cast<ASTRowPolicyNames>(IAST::mutate(std::move(ast)));
         cluster = std::exchange(row_policy_names->cluster, "");
     }
     else if (type == AccessEntityType::MASKING_POLICY)

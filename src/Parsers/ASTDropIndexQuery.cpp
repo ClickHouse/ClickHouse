@@ -20,7 +20,7 @@ String ASTDropIndexQuery::getID(char delim) const
     return "DropIndexQuery" + (delim + getDatabase()) + delim + getTable();
 }
 
-ASTPtr ASTDropIndexQuery::clone() const
+MutableASTPtr ASTDropIndexQuery::clone() const
 {
     auto res = make_intrusive<ASTDropIndexQuery>(*this);
     res->children.clear();
@@ -129,7 +129,7 @@ void ASTDropIndexQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings
     formatOnCluster(ostr, settings);
 }
 
-ASTPtr ASTDropIndexQuery::convertToASTAlterCommand() const
+MutableASTPtr ASTDropIndexQuery::convertToASTAlterCommand() const
 {
     auto command = make_intrusive<ASTAlterCommand>();
 

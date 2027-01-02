@@ -104,7 +104,7 @@ void MySQLSettings::loadFromQueryContext(ContextPtr context, ASTStorage & storag
             storage_def.set(storage_def.settings, settings_ast);
         }
 
-        auto & changes = storage_def.settings->changes;
+        auto & changes = storage_def.mutableChild(storage_def.settings).changes;
         if (changes.end() == std::find_if(
                 changes.begin(), changes.end(),
                 [](const SettingChange & c) { return c.name == setting_name; }))

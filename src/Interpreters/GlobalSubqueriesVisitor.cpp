@@ -141,7 +141,7 @@ void GlobalSubqueriesMatcher::visit(ASTFunction & func, ASTPtr &, Data & data)
          && (func.name == "in" || func.name == "notIn" || func.name == "nullIn" || func.name == "notNullIn"))
         || func.name == "globalIn" || func.name == "globalNotIn" || func.name == "globalNullIn" || func.name == "globalNotNullIn")
     {
-        ASTPtr & ast = func.arguments->children[1];
+        ASTPtr & ast = func.arguments->assumeMutableRef().children[1];
         if (enable_parallel_processing_of_joins)
         {
             /// We don't enable parallel replicas for IN (subquery)

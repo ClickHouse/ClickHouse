@@ -40,19 +40,19 @@ public:
 
         for (const auto & child_ast : query->children)
         {
-            if (typeid_cast<ASTJSONPathRoot *>(child_ast.get()))
+            if (typeid_cast<const ASTJSONPathRoot *>(child_ast.get()))
             {
                 visitors.emplace_back(std::in_place_type<VisitorJSONPathRoot<JSONParser>>, child_ast);
             }
-            else if (typeid_cast<ASTJSONPathMemberAccess *>(child_ast.get()))
+            else if (typeid_cast<const ASTJSONPathMemberAccess *>(child_ast.get()))
             {
                 visitors.emplace_back(std::in_place_type<VisitorJSONPathMemberAccess<JSONParser>>, child_ast);
             }
-            else if (typeid_cast<ASTJSONPathRange *>(child_ast.get()))
+            else if (typeid_cast<const ASTJSONPathRange *>(child_ast.get()))
             {
                 visitors.emplace_back(std::in_place_type<VisitorJSONPathRange<JSONParser>>, child_ast);
             }
-            else if (typeid_cast<ASTJSONPathStar *>(child_ast.get()))
+            else if (typeid_cast<const ASTJSONPathStar *>(child_ast.get()))
             {
                 visitors.emplace_back(std::in_place_type<VisitorJSONPathStar<JSONParser>>, child_ast);
             }

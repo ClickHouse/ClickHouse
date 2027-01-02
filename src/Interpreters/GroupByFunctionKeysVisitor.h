@@ -19,14 +19,14 @@ struct KeepFunctionMatcher
         bool & keep_key;
     };
 
-    using Visitor = InDepthNodeVisitor<KeepFunctionMatcher, true>;
+    using Visitor = ConstInDepthNodeVisitor<KeepFunctionMatcher, true>;
 
     static bool needChildVisit(const ASTPtr & node, const ASTPtr &)
     {
         return !(node->as<ASTFunction>());
     }
 
-    static void visit(ASTFunction * function_node, Data & data)
+    static void visit(const ASTFunction * function_node, Data & data)
     {
         if ((function_node->arguments->children).empty())
         {
@@ -40,7 +40,7 @@ struct KeepFunctionMatcher
         }
     }
 
-    static void visit(ASTIdentifier * ident, Data & data)
+    static void visit(const ASTIdentifier * ident, Data & data)
     {
         if (!data.key_names_to_keep.contains(ident->shortName()))
         {
@@ -55,11 +55,11 @@ struct KeepFunctionMatcher
         if (data.keep_key)
             return;
 
-        if (auto * function_node = ast->as<ASTFunction>())
+        if (const auto * function_node = ast->as<ASTFunction>())
         {
             visit(function_node, data);
         }
-        else if (auto * ident = ast->as<ASTIdentifier>())
+        else if (const auto * ident = ast->as<ASTIdentifier>())
         {
             visit(ident, data);
         }
@@ -70,7 +70,7 @@ struct KeepFunctionMatcher
     }
 };
 
-using KeepFunctionVisitor = InDepthNodeVisitor<KeepFunctionMatcher, true>;
+using KeepFunctionVisitor = ConstInDepthNodeVisitor<KeepFunctionMatcher, true>;
 
 class GroupByFunctionKeysMatcher
 {
@@ -85,7 +85,7 @@ public:
         return !(node->as<ASTFunction>());
     }
 
-    static void visit(ASTFunction * function_node, Data & data)
+    static void visit(const ASTFunction * function_node, Data & data)
     {
         bool keep_key = false;
         KeepFunctionVisitor::Data keep_data{data.key_names_to_keep, keep_key};
@@ -97,7 +97,7 @@ public:
 
     static void visit(const ASTPtr & ast, Data & data)
     {
-        if (auto * function_node = ast->as<ASTFunction>())
+        if (const auto * function_node = ast->as<ASTFunction>())
         {
             if (function_node->arguments && !function_node->arguments->children.empty())
                 visit(function_node, data);
@@ -105,6 +105,6 @@ public:
     }
 };
 
-using GroupByFunctionKeysVisitor = InDepthNodeVisitor<GroupByFunctionKeysMatcher, true>;
+using GroupByFunctionKeysVisitor = ConstInDepthNodeVisitor<GroupByFunctionKeysMatcher, true>;
 
 }

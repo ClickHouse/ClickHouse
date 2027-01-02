@@ -621,7 +621,7 @@ void StorageRedis::truncate(const ASTPtr & query, const StorageMetadataPtr &, Co
 {
     auto connection = getRedisConnection(pool, configuration);
 
-    auto * truncate_query = query->as<ASTDropQuery>();
+    const auto * truncate_query = query->as<ASTDropQuery>();
     chassert(truncate_query != nullptr);
 
     RedisCommand cmd_flush_db("FLUSHDB");

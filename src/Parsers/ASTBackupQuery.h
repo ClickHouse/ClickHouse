@@ -125,22 +125,22 @@ public:
     static void setCurrentDatabase(Elements & elements, const String & current_database);
     void setCurrentDatabase(const String & current_database) { setCurrentDatabase(elements, current_database); }
 
-    static ASTPtr fromSnapshotQuery(const ASTSnapshotQuery & query);
+    static MutableASTPtr fromSnapshotQuery(const ASTSnapshotQuery & query);
 
     /// The partitions of the elements, `settings` and `cluster_host_ids` are among `children` as well,
     /// so they are changed with `setElements`, `setSettings` and `setClusterHostIDs`.
     Elements elements;
 
-    ASTFunction * backup_name = nullptr;
+    const ASTFunction * backup_name = nullptr;
 
     ASTPtr settings;
 
     /// Base backup. Only differences made after the base backup will be included in a newly created backup,
     /// so this setting allows to make an incremental backup.
-    ASTFunction * base_backup_name = nullptr;
+    const ASTFunction * base_backup_name = nullptr;
 
     /// Base snapshot for lightweight snapshot-based backups. Specified using the FROM_SNAPSHOT clause.
-    ASTFunction * base_snapshot_name = nullptr;
+    const ASTFunction * base_snapshot_name = nullptr;
 
     /// List of cluster's hosts' IDs if this is a BACKUP/RESTORE ON CLUSTER command.
     ASTPtr cluster_host_ids;
@@ -151,7 +151,7 @@ public:
     void setClusterHostIDs(ASTPtr cluster_host_ids_);
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & fs, FormatState &, FormatStateStacked) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -161,11 +161,11 @@ public:
     /// `ASTSetQuery` does not know the settings of the command itself, so the secret ones are checked here.
     bool hasSecretParts() const override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&backup_name), nullptr);
-        f(reinterpret_cast<IAST **>(&base_backup_name), nullptr);
-        f(reinterpret_cast<IAST **>(&base_snapshot_name), nullptr);
+        f(reinterpret_cast<const IAST **>(&backup_name), nullptr);
+        f(reinterpret_cast<const IAST **>(&base_backup_name), nullptr);
+        f(reinterpret_cast<const IAST **>(&base_snapshot_name), nullptr);
         f(nullptr, &settings);
         f(nullptr, &cluster_host_ids);
         for (auto & element : elements)
@@ -175,6 +175,7 @@ public:
             for (auto & partition : *element.partitions)
                 f(nullptr, &partition);
         }
+        ASTQueryWithOutput::forEachPointerToChild(f);
     }
 
 private:

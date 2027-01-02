@@ -18,7 +18,7 @@ void registerSystemCommandsUnsupported(SystemCommandFactory & factory)
 
     auto register_unknown = [&](Type type, SystemCommandFactory::AccessOnClusterFn access_on_cluster)
     {
-        factory.registerCommand(type, std::move(access_on_cluster), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+        factory.registerCommand(type, std::move(access_on_cluster), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
         {
             throwUnknownSystemQueryType();
         });
@@ -39,7 +39,7 @@ void registerSystemCommandsUnsupported(SystemCommandFactory & factory)
         factory.registerCommand(
             type,
             globalAccessOnCluster(AccessType::SYSTEM_REPLICA_READINESS),
-            [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+            [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
             {
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Not implemented");
             });

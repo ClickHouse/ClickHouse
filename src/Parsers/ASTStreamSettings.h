@@ -25,7 +25,7 @@ struct ASTStreamSettings : public IAST
 
 public:
     String getID(char) const override { return "ASTStreamSettings"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     bool hasTweaks() const;
 
@@ -38,7 +38,7 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 };

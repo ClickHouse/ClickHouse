@@ -58,8 +58,9 @@ struct RenderedCreateQueryFields
 /// The only place that reads the settings, so a rendering cannot disagree with its options.
 RenderOptions resolveRenderOptions(const ContextPtr & context);
 
-/// Modifies `ast` in place when the UUID has to be hidden. A null `ast` renders as empty strings.
+/// When the UUID has to be hidden, it is removed from `ast` itself if nobody else refers to it, and from a copy otherwise.
+/// A null `ast` renders as empty strings.
 RenderedCreateQueryPtr
-renderCreateQuery(const ASTPtr & ast, const RenderOptions & options, RenderedCreateQueryFields fields = {});
+renderCreateQuery(ASTPtr ast, const RenderOptions & options, RenderedCreateQueryFields fields = {});
 
 }

@@ -99,12 +99,12 @@ ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterAST
     if (type == Type::DROP_DATABASE_REPLICA)
         return removeOnCluster<ASTSystemQuery>(clone());
 
-    auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
+    auto query_ptr = clone();
     if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
         for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)
             if (entry.first.empty())
                 entry.first = params.default_database;
-    return query_ptr;
+    return removeOnCluster<ASTSystemQuery>(std::move(query_ptr), params.default_database);
 }
 
 void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const

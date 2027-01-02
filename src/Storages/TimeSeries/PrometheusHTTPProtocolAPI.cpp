@@ -893,7 +893,7 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
     /// of the time series with `timeSeriesIdToGroup`, so the table function registers them (`store_tags_in_context = true`).
     PrometheusQueryToSQL::SelectQueryBuilder samples_builder;
     samples_builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID)));
-    samples_builder.select_list.back()->setAlias(group_column);
+    IAST::mutateInPlace(samples_builder.select_list.back()).setAlias(group_column);
     samples_builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples));
     samples_builder.from_table_function = makeTimeSeriesSelector(
         match_params,
@@ -911,7 +911,7 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
 
     /// timeSeriesGroupToTags(group) AS tags
     builder.select_list.push_back(makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(group_column)));
-    builder.select_list.back()->setAlias(TimeSeriesColumnNames::Tags);
+    IAST::mutateInPlace(builder.select_list.back()).setAlias(TimeSeriesColumnNames::Tags);
 
     /// The latest sample of a series is found on a grid of the single point `now`. If several samples have the same
     /// timestamp, a real value beats a NaN, then the greatest wins (the rule of the instant query).
@@ -929,14 +929,14 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
 
     /// (<last_sample> AS last_sample).value AS last_value
     builder.select_list.push_back(makeASTFunction("tupleElement", std::move(last_sample), make_intrusive<ASTLiteral>(String{"value"})));
-    builder.select_list.back()->setAlias(last_value_column);
+    IAST::mutateInPlace(builder.select_list.back()).setAlias(last_value_column);
 
     /// toDateTime64(last_sample.timestamp, 3) AS last_timestamp
     builder.select_list.push_back(makeASTFunction(
         "toDateTime64",
         makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(last_sample_column), make_intrusive<ASTLiteral>(String{"timestamp"})),
         make_intrusive<ASTLiteral>(UInt64{time_scale})));
-    builder.select_list.back()->setAlias(last_timestamp_column);
+    IAST::mutateInPlace(builder.select_list.back()).setAlias(last_timestamp_column);
 
     builder.group_by.push_back(make_intrusive<ASTIdentifier>(group_column));
 

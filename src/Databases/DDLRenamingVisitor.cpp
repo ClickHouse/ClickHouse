@@ -92,7 +92,7 @@ namespace
 
         if (create.targets)
         {
-            for (auto & target : create.targets->targets)
+            for (auto & target : create.mutableChild(create.targets).targets)
             {
                 auto & table_id = target.table_id;
                 if (!table_id.database_name.empty() && !table_id.table_name.empty())
@@ -114,7 +114,7 @@ namespace
         if (!expr.database_and_table_name)
             return;
 
-        ASTIdentifier * identifier = dynamic_cast<ASTIdentifier *>(expr.database_and_table_name.get());
+        const ASTIdentifier * identifier = dynamic_cast<const ASTIdentifier *>(expr.database_and_table_name.get());
         if (!identifier)
             return;
 
@@ -132,9 +132,10 @@ namespace
 
         /// A table reference carries state besides its name, notably the alias the surrounding query
         /// refers to, so rename it in place instead of substituting a newly built node.
-        if (auto * table_reference = expr.database_and_table_name->as<ASTTableIdentifier>())
+        if (expr.database_and_table_name->as<ASTTableIdentifier>())
         {
-            table_reference->resetTable(new_qualified_name.database, new_qualified_name.table);
+            auto & table_reference = expr.mutableChild<ASTTableIdentifier>(expr.database_and_table_name);
+            table_reference.resetTable(new_qualified_name.database, new_qualified_name.table);
             return;
         }
 
@@ -153,7 +154,7 @@ namespace
         if (!refresh.dependencies)
             return;
 
-        for (auto & child : refresh.dependencies->children)
+        for (auto & child : refresh.mutableChild(refresh.dependencies).children)
         {
             const auto * identifier = child ? child->as<ASTTableIdentifier>() : nullptr;
             /// A parameterized name is only known when the view is called, so it has no name to rename.
@@ -189,34 +190,44 @@ namespace
         if (!info || !info->is_local || info->table_name.table.empty())
             return;
 
-        auto * source_list = dictionary.source->elements->as<ASTExpressionList>();
+        const auto * source_list = dictionary.source->elements->as<ASTExpressionList>();
         if (!source_list)
             return;
 
-        auto & source_elements = source_list->children;
+        const auto & source_elements = source_list->children;
 
-        Field * database_name_field = nullptr;
-        Field * table_name_field = nullptr;
+        /// The positions of the elements of the source that keep the names, and the names.
+        std::optional<size_t> database_name_pos;
+        std::optional<size_t> table_name_pos;
+        const Field * database_name_field = nullptr;
+        const Field * table_name_field = nullptr;
 
-        for (const auto & source_element : source_elements)
+        for (size_t pos = 0; pos < source_elements.size(); ++pos)
         {
+            const auto & source_element = source_elements[pos];
             if (!source_element)
                 continue;
 
-            auto * pair = source_element->as<ASTPair>();
+            const auto * pair = source_element->as<ASTPair>();
             if (!pair || !pair->second)
                 continue;
 
-            auto * literal = pair->second->as<ASTLiteral>();
+            const auto * literal = pair->second->as<ASTLiteral>();
             if (!literal)
                 continue;
 
             if (literal->value.getType() == Field::Types::String)
             {
                 if (pair->first == "db")
+                {
+                    database_name_pos = pos;
                     database_name_field = &literal->value;
+                }
                 else if (pair->first == "table")
+                {
+                    table_name_pos = pos;
                     table_name_field = &literal->value;
+                }
             }
         }
 
@@ -228,8 +239,15 @@ namespace
                 auto new_qualified_name = data.renaming_map.getNewTableName(qualified_name);
                 if (new_qualified_name != qualified_name)
                 {
-                    *database_name_field = new_qualified_name.database;
-                    *table_name_field = new_qualified_name.table;
+                    auto & source = dictionary.mutableChild(dictionary.source);
+                    auto & elements = source.mutableChild(source.elements);
+                    auto set_value = [&](size_t pos, const String & value)
+                    {
+                        auto & pair = elements.mutableChild(pos).as<ASTPair &>();
+                        pair.mutableChild(pair.second).as<ASTLiteral &>().value = value;
+                    };
+                    set_value(*database_name_pos, new_qualified_name.database);
+                    set_value(*table_name_pos, new_qualified_name.table);
                 }
             }
         }
@@ -237,14 +255,14 @@ namespace
 
     /// Replaces a qualified table name in a specified function's argument.
     /// It can be either a string or an identifier with a dot in the middle.
-    void replaceTableNameInArgument(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
+    void replaceTableNameInArgument(ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
     {
         /// Just ignore incorrect arguments, proper exception will be thrown later
         if (!function.arguments || function.arguments->children.size() <= arg_idx)
             return;
 
-        auto & arg = function.arguments->as<ASTExpressionList>()->children[arg_idx];
-        if (auto * literal = arg->as<ASTLiteral>())
+        const auto & arg = function.arguments->children[arg_idx];
+        if (const auto * literal = arg->as<ASTLiteral>())
         {
             if (literal->value.getType() != Field::Types::String)
                 return;
@@ -255,7 +273,7 @@ namespace
                 return;
 
             auto new_qualified_name = data.renaming_map.getNewTableName(*maybe_qualified_name);
-            literal->value = new_qualified_name.getFullName();
+            function.mutableChild(function.arguments).mutableChild(arg_idx).as<ASTLiteral &>().value = new_qualified_name.getFullName();
             return;
         }
 
@@ -272,20 +290,20 @@ namespace
                 return;
 
             auto new_qualified_name = data.renaming_map.getNewTableName(qualified_name);
-            arg = make_intrusive<ASTTableIdentifier>(new_qualified_name.database, new_qualified_name.table);
+            function.mutableChild(function.arguments).children[arg_idx]
+                = make_intrusive<ASTTableIdentifier>(new_qualified_name.database, new_qualified_name.table);
             return;
         }
     }
 
     /// Replaces a qualified database name in a specified function's argument.
-    void replaceDatabaseNameInArguments(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
+    void replaceDatabaseNameInArguments(ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
     {
         /// Just ignore incorrect arguments, proper exception will be thrown later
         if (!function.arguments || function.arguments->children.size() <= arg_idx)
             return;
 
-        auto & arg = function.arguments->as<ASTExpressionList>()->children[arg_idx];
-        auto * literal = arg->as<ASTLiteral>();
+        const auto * literal = function.arguments->children[arg_idx]->as<ASTLiteral>();
         if (!literal || (literal->value.getType() != Field::Types::String))
             return;
 
@@ -294,7 +312,7 @@ namespace
             return;
 
         auto new_database_name = data.renaming_map.getNewDatabaseName(database_name);
-        literal->value = new_database_name;
+        function.mutableChild(function.arguments).mutableChild(arg_idx).as<ASTLiteral &>().value = new_database_name;
     }
 
     void visitTableEngine(ASTStorage & storage, const DDLRenamingVisitor::Data & data)
@@ -306,32 +324,33 @@ namespace
         {
             /// Syntax: CREATE TABLE table_name(<fields>) engine = Dictionary('dictionary_name')
             /// We'll try to replace the dictionary name.
-            replaceTableNameInArgument(*storage.engine, data, 0);
+            replaceTableNameInArgument(storage.mutableChild(storage.engine), data, 0);
         }
         else if (storage.engine->name == "Merge")
         {
             /// Syntax: CREATE TABLE ... Engine=Merge(db_name, tables_regexp)
             /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
-            replaceDatabaseNameInArguments(*storage.engine, data, 0);
+            replaceDatabaseNameInArguments(storage.mutableChild(storage.engine), data, 0);
         }
         else if (storage.engine->name == "Overlay" && storage.engine->arguments)
         {
             /// Syntax: CREATE DATABASE ... ENGINE = Overlay(db_name, ...): every argument is a source database.
-            for (size_t i = 0; i < storage.engine->arguments->children.size(); ++i)
+            auto & engine = storage.mutableChild(storage.engine);
+            for (size_t i = 0; i < engine.arguments->children.size(); ++i)
             {
-                auto & arg = storage.engine->arguments->children[i];
+                const auto & arg = engine.arguments->children[i];
                 if (const auto * identifier = arg->as<ASTIdentifier>(); identifier && !identifier->compound())
                 {
                     if (auto new_name = data.renaming_map.getNewDatabaseName(identifier->name()); new_name != identifier->name())
-                        arg = make_intrusive<ASTLiteral>(new_name);
+                        engine.mutableChild(engine.arguments).children[i] = make_intrusive<ASTLiteral>(new_name);
                 }
                 else
-                    replaceDatabaseNameInArguments(*storage.engine, data, i);
+                    replaceDatabaseNameInArguments(engine, data, i);
             }
         }
     }
 
-    void visitFunction(const ASTFunction & function, const DDLRenamingVisitor::Data & data)
+    void visitFunction(ASTFunction & function, const DDLRenamingVisitor::Data & data)
     {
         if (functionIsJoinGet(function.name) || functionIsDictGet(function.name))
         {
@@ -352,17 +371,20 @@ namespace
 
 void DDLRenamingVisitor::visit(ASTPtr ast, const Data & data)
 {
-    if (auto * create = ast->as<ASTCreateQuery>())
+    /// The query is renamed in place: whoever runs the visitor owns the tree as a whole.
+    auto & node = ast->assumeMutableRef();
+
+    if (auto * create = node.as<ASTCreateQuery>())
         visitCreateQuery(*create, data);
-    else if (auto * expr = ast->as<ASTTableExpression>())
+    else if (auto * expr = node.as<ASTTableExpression>())
         visitTableExpression(*expr, data);
-    else if (auto * refresh = ast->as<ASTRefreshStrategy>())
+    else if (auto * refresh = node.as<ASTRefreshStrategy>())
         visitRefreshStrategy(*refresh, data);
-    else if (auto * function = ast->as<ASTFunction>())
+    else if (auto * function = node.as<ASTFunction>())
         visitFunction(*function, data);
-    else if (auto * dictionary = ast->as<ASTDictionary>())
+    else if (auto * dictionary = node.as<ASTDictionary>())
         visitDictionaryDef(*dictionary, data);
-    else if (auto * storage = ast->as<ASTStorage>())
+    else if (auto * storage = node.as<ASTStorage>())
         visitTableEngine(*storage, data);
 }
 
@@ -426,10 +448,11 @@ QualifiedTableName DDLRenamingMap::getNewTableName(const QualifiedTableName & ol
 }
 
 
-void renameDatabaseAndTableNameInCreateQuery(ASTPtr ast, const DDLRenamingMap & renaming_map, const ContextPtr & global_context)
+void renameDatabaseAndTableNameInCreateQuery(IAST & ast, const DDLRenamingMap & renaming_map, const ContextPtr & global_context)
 {
-    DDLRenamingVisitor::Data data{ast, renaming_map, global_context};
-    DDLRenamingVisitor::Visitor{data}.visit(ast);
+    ASTPtr ast_ptr = ast.ptr();
+    DDLRenamingVisitor::Data data{ast_ptr, renaming_map, global_context};
+    DDLRenamingVisitor::Visitor{data}.visit(ast_ptr);
 }
 
 }

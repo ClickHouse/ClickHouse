@@ -24,7 +24,7 @@ public:
     explicit ASTExpressionList(char separator_ = ',') { setSeparator(separator_); }
     String getID(char) const override { return "ExpressionList"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
     void formatImplMultiline(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const;

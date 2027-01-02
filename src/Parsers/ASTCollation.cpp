@@ -13,7 +13,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-    ASTPtr ASTCollation::clone() const
+    MutableASTPtr ASTCollation::clone() const
     {
         auto res = make_intrusive<ASTCollation>(*this);
         res->collation = collation->clone();

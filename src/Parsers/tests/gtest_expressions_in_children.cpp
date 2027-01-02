@@ -134,6 +134,7 @@ bool keepsExpressionsInMembers(const IAST & node)
 /// another node into `children` of the parent and tells the parent to update the members that
 /// point to the old one. The children of the classes above are replaced with copies as well,
 /// so a member that is not updated is left with the subtree that still has its markers.
+/// The tree belongs to the test as a whole, and its nodes are modified in place, as these visitors do.
 void replaceMarkers(IAST & node)
 {
     const bool replace_every_child = keepsExpressionsInMembers(node);
@@ -153,7 +154,7 @@ void replaceMarkers(IAST & node)
         if (child != old_child)
             node.updatePointerToChild(old_child.get(), child);
 
-        replaceMarkers(*child);
+        replaceMarkers(child->assumeMutableRef());
     }
 }
 
@@ -181,12 +182,12 @@ TEST(ExpressionsInChildren, MembersFollowReplacedChildren)
         ASTPtr ast = parse(query);
         const ASTPtr expected = parse(boost::replace_all_copy(query, "marker", "replaced"));
 
-        replaceMarkers(*ast);
+        replaceMarkers(IAST::mutateInPlace(ast));
         EXPECT_EQ(ast->formatWithSecretsOneLine(), expected->formatWithSecretsOneLine()) << query;
         EXPECT_EQ(ast->getTreeHash(/*ignore_aliases=*/ false), expected->getTreeHash(/*ignore_aliases=*/ false)) << query;
 
         /// The same for the copy, whose members point to its own children.
-        ASTPtr copy = parse(query)->clone();
+        MutableASTPtr copy = parse(query)->clone();
         replaceMarkers(*copy);
         EXPECT_EQ(copy->formatWithSecretsOneLine(), expected->formatWithSecretsOneLine()) << query;
     }
@@ -245,7 +246,7 @@ TEST(ExpressionsInChildren, BackupSettingsAreChildren)
     };
 
     ASTPtr ast = parse("BACKUP TABLE t TO Disk('d', 'p') SETTINGS id = 'x', cluster_host_ids = [['h']]");
-    auto & backup = ast->as<ASTBackupQuery &>();
+    auto & backup = IAST::mutateInPlace(ast).as<ASTBackupQuery &>();
     ASSERT_TRUE(backup.settings);
     ASSERT_TRUE(backup.cluster_host_ids);
     EXPECT_TRUE(is_child(backup, backup.settings));

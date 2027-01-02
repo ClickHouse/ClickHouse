@@ -100,8 +100,7 @@ SQLQueryPiece applyAggregationOperatorQuantile(
         ASTPtr new_group = transformGroupASTForAggregationOperator(
             operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), res.metric_name_count, /*drop_metric_name=*/ true);
 
-        builder.select_list.push_back(std::move(new_group));
-        builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+        builder.select_list.push_back(setAlias(std::move(new_group), ColumnNames::NewGroup));
 
         ASTPtr quantile_expr;
         if (const_phi_out_of_range)
@@ -180,8 +179,7 @@ SQLQueryPiece applyAggregationOperatorQuantile(
                 makeASTFunction("quantileExactInclusiveForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values)),
                 getPhi(std::move(phi_arg), context));
         }
-        builder.select_list.push_back(std::move(quantile_expr));
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+        builder.select_list.push_back(setAlias(std::move(quantile_expr), ColumnNames::Values));
 
         if (operator_node->by || operator_node->without)
             builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
@@ -196,8 +194,7 @@ SQLQueryPiece applyAggregationOperatorQuantile(
 
         SelectQueryBuilder builder;
         builder.from_table = context.subqueries.back().name;
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup), ColumnNames::Group));
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
         builder.where = makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

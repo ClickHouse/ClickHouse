@@ -109,7 +109,7 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
     if (tryExtractConstValueFromCondition(condition_expr, condition))
     {
         ASTPtr replace_ast = condition ? then_expr : else_expr;
-        bool replacement_supports_alias = dynamic_cast<ASTWithAlias *>(replace_ast.get());
+        bool replacement_supports_alias = dynamic_cast<const ASTWithAlias *>(replace_ast.get());
         String if_alias = ast->tryGetAlias();
         /// We cannot set the resulting alias if the replace ast does not support it (e.g. ASTAsterisk), so it's better to do nothing
         if (!if_alias.empty() && !replacement_supports_alias)
@@ -121,7 +121,7 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
         if (replace_alias.empty())
         {
             if (!if_alias.empty())
-                replace_ast->setAlias(if_alias);
+                replace_ast->assumeMutableRef().setAlias(if_alias);
             ast = replace_ast;
         }
         else
@@ -129,7 +129,7 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
             /// Only copy of one node is required here.
             /// But IAST has only method for deep copy of subtree.
             /// This can be a reason of performance degradation in case of deep queries.
-            ASTPtr replace_ast_deep_copy = replace_ast->clone();
+            auto replace_ast_deep_copy = replace_ast->clone();
             if (!if_alias.empty())
                 replace_ast_deep_copy->setAlias(if_alias);
             ast = replace_ast_deep_copy;
@@ -137,7 +137,7 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
 
         if (!if_alias.empty())
         {
-            ast->setAlias(if_alias);
+            ast->assumeMutableRef().setAlias(if_alias);
             auto alias_it = aliases.find(if_alias);
             if (alias_it != aliases.end() && alias_it->second.get() == child_copy.get())
                 alias_it->second = ast;

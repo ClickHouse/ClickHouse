@@ -20,7 +20,7 @@ public:
     String table;
 
     String getID(char) const override { return "ShowIndexes"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     QueryKind getQueryKind() const override { return QueryKind::Show; }
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -28,7 +28,7 @@ public:
 protected:
     /// `where_expression` is a separate pointer to a node that `children` holds too, so a visitor
     /// that replaces a child has to be able to repair it.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 

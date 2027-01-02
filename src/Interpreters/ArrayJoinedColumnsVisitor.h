@@ -27,7 +27,7 @@ namespace ErrorCodes
 class ArrayJoinedColumnsMatcher
 {
 public:
-    using Visitor = InDepthNodeVisitor<ArrayJoinedColumnsMatcher, true>;
+    using Visitor = ConstInDepthNodeVisitor<ArrayJoinedColumnsMatcher, true>;
 
     struct Data
     {
@@ -37,7 +37,7 @@ public:
         NameToNameMap & array_join_result_to_source;
     };
 
-    static bool needChildVisit(ASTPtr & node, const ASTPtr & child)
+    static bool needChildVisit(const ASTPtr & node, const ASTPtr & child)
     {
         if (node->as<ASTTablesInSelectQuery>())
             return false;
@@ -48,7 +48,7 @@ public:
         return true;
     }
 
-    static void visit(ASTPtr & ast, Data & data)
+    static void visit(const ASTPtr & ast, Data & data)
     {
         if (const auto * t = ast->as<ASTIdentifier>())
             visit(*t, ast, data);
@@ -57,16 +57,16 @@ public:
     }
 
 private:
-    static void visit(const ASTSelectQuery & node, ASTPtr &, Data & data)
+    static void visit(const ASTSelectQuery & node, const ASTPtr &, Data & data)
     {
         auto [array_join_expression_list, _] = node.arrayJoinExpressionList();
         if (!array_join_expression_list)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "No ARRAY JOIN");
 
-        std::vector<ASTPtr *> out;
+        std::vector<const ASTPtr *> out;
         out.reserve(array_join_expression_list->children.size());
 
-        for (ASTPtr & ast : array_join_expression_list->children)
+        for (const ASTPtr & ast : array_join_expression_list->children)
         {
             const String nested_table_name = ast->getColumnName();
             const String nested_table_alias = ast->getAliasOrColumnName();
@@ -80,15 +80,15 @@ private:
             data.array_join_alias_to_name[nested_table_alias] = nested_table_name;
             data.array_join_name_to_alias[nested_table_name] = nested_table_alias;
 
-            for (ASTPtr & child2 : ast->children)
+            for (const ASTPtr & child2 : ast->children)
                 out.emplace_back(&child2);
         }
 
-        for (ASTPtr * add_node : out)
+        for (const ASTPtr * add_node : out)
             Visitor(data).visit(*add_node);
     }
 
-    static void visit(const ASTIdentifier & node, ASTPtr &, Data & data)
+    static void visit(const ASTIdentifier & node, const ASTPtr &, Data & data)
     {
         NameToNameMap & array_join_name_to_alias = data.array_join_name_to_alias;
         NameToNameMap & array_join_alias_to_name = data.array_join_alias_to_name;

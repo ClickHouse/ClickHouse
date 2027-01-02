@@ -49,7 +49,7 @@ void setTransformerAlias(ASTPtr & node, const String & alias)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot set alias '{}' on '{}': the column transformer expression expands to an asterisk or "
             "COLUMNS matcher, which does not support aliases", alias, node->formatForErrorMessage());
-    node->setAlias(alias);
+    IAST::mutateInPlace(node).setAlias(alias);
 }
 
 void applyColumnsApplyTransformer(const ASTColumnsApplyTransformer & transformer, ASTs & nodes)
@@ -72,29 +72,29 @@ void applyColumnsApplyTransformer(const ASTColumnsApplyTransformer & transformer
         if (transformer.lambda)
         {
             auto body = transformer.lambda->as<const ASTFunction &>().arguments->children.at(1)->clone();
-            std::stack<ASTPtr> stack;
-            stack.push(body);
+            std::stack<IAST *> stack;
+            stack.push(body.get());
             while (!stack.empty())
             {
-                auto ast = stack.top();
+                IAST * ast = stack.top();
                 stack.pop();
-                for (auto & child : ast->children)
+                for (size_t i = 0; i < ast->children.size(); ++i)
                 {
-                    if (auto arg_name = tryGetIdentifierName(child); arg_name && arg_name == lambda_argument_name)
+                    if (auto arg_name = tryGetIdentifierName(ast->children[i]); arg_name && arg_name == lambda_argument_name)
                     {
-                        child = column->clone();
+                        ast->children[i] = column->clone();
                         continue;
                     }
-                    stack.push(child);
+                    stack.push(&ast->mutableChild(i));
                 }
             }
-            column = body;
+            column = std::move(body);
         }
         else
         {
             auto function = makeASTFunction(transformer.func_name, column);
             function->parameters = transformer.parameters;
-            column = function;
+            column = std::move(function);
         }
         if (!transformer.column_name_prefix.empty())
             setTransformerAlias(column, transformer.column_name_prefix + name);
@@ -136,7 +136,7 @@ void applyColumnsExceptTransformer(const ASTColumnsExceptTransformer & transform
 
         for (auto it = nodes.begin(); it != nodes.end();)
         {
-            if (auto * id = (*it)->as<ASTIdentifier>())
+            if (const auto * id = (*it)->as<ASTIdentifier>())
             {
                 if (RE2::PartialMatch(id->shortName(), *regexp))
                 {
@@ -160,17 +160,17 @@ void applyColumnsExceptTransformer(const ASTColumnsExceptTransformer & transform
 }
 
 
-void replaceChildren(ASTPtr & node, const ASTPtr & replacement, const String & name)
+void replaceChildren(IAST & node, const ASTPtr & replacement, const String & name)
 {
-    for (auto & child : node->children)
+    for (size_t i = 0; i < node.children.size(); ++i)
     {
-        if (const auto * id = child->as<ASTIdentifier>())
+        if (const auto * id = node.children[i]->as<ASTIdentifier>())
         {
             if (id->shortName() == name)
-                child = replacement->clone();
+                node.children[i] = replacement->clone();
         }
         else
-            replaceChildren(child, replacement, name);
+            replaceChildren(node.mutableChild(i), replacement, name);
     }
 }
 
@@ -180,7 +180,7 @@ void applyColumnsReplaceTransformer(const ASTColumnsReplaceTransformer & transfo
     std::map<String, ASTPtr> replace_map;
     for (const auto & replace_child : transformer.children)
     {
-        auto & replacement = replace_child->as<ASTColumnsReplaceTransformer::Replacement &>();
+        const auto & replacement = replace_child->as<ASTColumnsReplaceTransformer::Replacement &>();
         if (replace_map.contains(replacement.name))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Expressions in columns transformer REPLACE should not contain the same replacement more than once");
@@ -199,15 +199,15 @@ void applyColumnsReplaceTransformer(const ASTColumnsReplaceTransformer & transfo
                 replace_map.erase(replace_it);
             }
         }
-        else if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(column.get()))
+        else if (const auto * ast_with_alias = dynamic_cast<const ASTWithAlias *>(column.get()))
         {
             auto replace_it = replace_map.find(ast_with_alias->alias);
             if (replace_it != replace_map.end())
             {
                 auto new_ast = replace_it->second->clone();
-                ast_with_alias->alias = ""; // remove the old alias as it's useless after replace transformation
-                replaceChildren(new_ast, column, replace_it->first);
-                column = new_ast;
+                dynamic_cast<ASTWithAlias &>(IAST::mutateInPlace(column)).alias = ""; // remove the old alias as it's useless after replace transformation
+                replaceChildren(*new_ast, column, replace_it->first);
+                column = std::move(new_ast);
                 setTransformerAlias(column, replace_it->first);
                 replace_map.erase(replace_it);
             }

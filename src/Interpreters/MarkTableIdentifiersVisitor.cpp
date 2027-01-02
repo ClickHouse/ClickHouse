@@ -19,7 +19,7 @@ namespace
         if (!func.arguments || (func.arguments->children.size() <= argument_pos))
             return;
         auto arg = func.arguments->children[argument_pos];
-        auto * identifier = arg->as<ASTIdentifier>();
+        const auto * identifier = arg->as<ASTIdentifier>();
         if (!identifier)
             return;
         if (aliases.contains(identifier->name()))
@@ -27,7 +27,7 @@ namespace
         auto table_identifier = identifier->createTable();
         if (!table_identifier)
             return;
-        func.arguments->children[argument_pos] = table_identifier;
+        func.arguments->assumeMutableRef().children[argument_pos] = table_identifier;
     }
 }
 
@@ -43,7 +43,7 @@ bool MarkTableIdentifiersMatcher::needChildVisit(ASTPtr & node, const ASTPtr & c
 
 void MarkTableIdentifiersMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * node_func = ast->as<ASTFunction>())
+    if (auto * node_func = ast->assumeMutableRef().as<ASTFunction>())
         visit(*node_func, data);
 }
 

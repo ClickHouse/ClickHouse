@@ -16,16 +16,16 @@ TEST(ParserSubpartition, AllSubpatitionOptions)
     MySQLParser::ParserDeclareSubPartition p_subpartition;
     ASTPtr ast = parseQuery(p_subpartition, input.data(), input.data() + input.size(), "", 0, 0, 0);
 
-    ASTDeclareSubPartition * declare_subpartition = ast->as<ASTDeclareSubPartition>();
+    const ASTDeclareSubPartition * declare_subpartition = ast->as<ASTDeclareSubPartition>();
     EXPECT_EQ(declare_subpartition->logical_name, "subpartition_name");
-    ASTDeclareOptions * declare_options = declare_subpartition->options->as<ASTDeclareOptions>();
-    EXPECT_EQ(declare_options->changes["engine"]->as<ASTIdentifier>()->name(), "engine_name");
-    EXPECT_EQ(declare_options->changes["comment"]->as<ASTLiteral>()->value.safeGet<String>(), "subpartition comment");
-    EXPECT_EQ(declare_options->changes["data_directory"]->as<ASTLiteral>()->value.safeGet<String>(), "data_directory");
-    EXPECT_EQ(declare_options->changes["index_directory"]->as<ASTLiteral>()->value.safeGet<String>(), "index_directory");
-    EXPECT_EQ(declare_options->changes["min_rows"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
-    EXPECT_EQ(declare_options->changes["max_rows"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1000);
-    EXPECT_EQ(declare_options->changes["tablespace"]->as<ASTIdentifier>()->name(), "table_space_name");
+    const ASTDeclareOptions * declare_options = declare_subpartition->options->as<ASTDeclareOptions>();
+    EXPECT_EQ(declare_options->changes.at("engine")->as<ASTIdentifier>()->name(), "engine_name");
+    EXPECT_EQ(declare_options->changes.at("comment")->as<ASTLiteral>()->value.safeGet<String>(), "subpartition comment");
+    EXPECT_EQ(declare_options->changes.at("data_directory")->as<ASTLiteral>()->value.safeGet<String>(), "data_directory");
+    EXPECT_EQ(declare_options->changes.at("index_directory")->as<ASTLiteral>()->value.safeGet<String>(), "index_directory");
+    EXPECT_EQ(declare_options->changes.at("min_rows")->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
+    EXPECT_EQ(declare_options->changes.at("max_rows")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1000);
+    EXPECT_EQ(declare_options->changes.at("tablespace")->as<ASTIdentifier>()->name(), "table_space_name");
 }
 
 TEST(ParserSubpartition, OptionalSubpatitionOptions)
@@ -34,11 +34,11 @@ TEST(ParserSubpartition, OptionalSubpatitionOptions)
     MySQLParser::ParserDeclareSubPartition p_subpartition;
     ASTPtr ast = parseQuery(p_subpartition, input.data(), input.data() + input.size(), "", 0, 0, 0);
 
-    ASTDeclareSubPartition * declare_subpartition = ast->as<ASTDeclareSubPartition>();
+    const ASTDeclareSubPartition * declare_subpartition = ast->as<ASTDeclareSubPartition>();
     EXPECT_EQ(declare_subpartition->logical_name, "subpartition_name");
-    ASTDeclareOptions * declare_options = declare_subpartition->options->as<ASTDeclareOptions>();
-    EXPECT_EQ(declare_options->changes["engine"]->as<ASTIdentifier>()->name(), "engine_name");
-    EXPECT_EQ(declare_options->changes["min_rows"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
-    EXPECT_EQ(declare_options->changes["max_rows"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1000);
-    EXPECT_EQ(declare_options->changes["tablespace"]->as<ASTIdentifier>()->name(), "table_space_name");
+    const ASTDeclareOptions * declare_options = declare_subpartition->options->as<ASTDeclareOptions>();
+    EXPECT_EQ(declare_options->changes.at("engine")->as<ASTIdentifier>()->name(), "engine_name");
+    EXPECT_EQ(declare_options->changes.at("min_rows")->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
+    EXPECT_EQ(declare_options->changes.at("max_rows")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1000);
+    EXPECT_EQ(declare_options->changes.at("tablespace")->as<ASTIdentifier>()->name(), "table_space_name");
 }

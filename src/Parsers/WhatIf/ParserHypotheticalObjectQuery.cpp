@@ -79,7 +79,7 @@ bool ParserHypotheticalObjectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected
             if (!parser_create_idx_decl.parse(pos, index_decl, expected))
                 return false;
 
-            index_decl->as<ASTIndexDeclaration &>().name = object_name->as<ASTIdentifier &>().name();
+            IAST::mutateInPlace(index_decl).as<ASTIndexDeclaration &>().name = object_name->as<ASTIdentifier &>().name();
 
             query->index_decl = index_decl;
             query->children.push_back(index_decl);

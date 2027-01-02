@@ -25,7 +25,7 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTAssignment>(*this);
         res->children = { expression()->clone() };
@@ -38,7 +38,7 @@ protected:
         settings.writeIdentifier(ostr, column_name, /*ambiguous=*/false);
         ostr << " = ";
 
-        if (auto ast = boost::dynamic_pointer_cast<ASTWithAlias>(expression()); ast && !ast->alias.empty())
+        if (auto ast = boost::dynamic_pointer_cast<const ASTWithAlias>(expression()); ast && !ast->alias.empty())
         {
             frame.need_parens = true;
         }

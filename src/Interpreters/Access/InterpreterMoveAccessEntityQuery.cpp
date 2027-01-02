@@ -19,7 +19,8 @@ namespace ErrorCodes
 
 BlockIO InterpreterMoveAccessEntityQuery::execute()
 {
-    auto & query = query_ptr->as<ASTMoveAccessEntityQuery &>();
+    /// The query is modified in place: it is distributed `ON CLUSTER` and logged by the caller as it was executed.
+    auto & query = query_ptr->assumeMutableRef().as<ASTMoveAccessEntityQuery &>();
     auto & access_control = getContext()->getAccessControl();
     getContext()->checkAccess(getRequiredAccess());
 

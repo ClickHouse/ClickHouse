@@ -240,8 +240,9 @@ PartitionKeyFromSpec buildPartitionKeyFromSpec(
     std::unordered_set<String> partition_columns_seen;
     auto partition_key_ast = make_intrusive<ASTFunction>();
     partition_key_ast->name = "tuple";
-    partition_key_ast->arguments = make_intrusive<DB::ASTExpressionList>();
-    partition_key_ast->children.push_back(partition_key_ast->arguments);
+    auto partition_key_arguments = make_intrusive<DB::ASTExpressionList>();
+    partition_key_ast->arguments = partition_key_arguments;
+    partition_key_ast->children.push_back(partition_key_arguments);
 
     for (size_t i = 0; i != partition_specification_json->size(); ++i)
     {
@@ -262,7 +263,7 @@ PartitionKeyFromSpec buildPartitionKeyFromSpec(
         if (partition_ast == nullptr)
             continue;
 
-        partition_key_ast->as<ASTFunction>()->arguments->children.emplace_back(std::move(partition_ast));
+        partition_key_arguments->children.emplace_back(std::move(partition_ast));
         /// One source column may back several partition fields (e.g. hours(ts) and identity ts).
         /// The tuple key AST keeps one child per field, but getKeyFromAST resolves identifiers
         /// against these input columns, which must contain each source column at most once.

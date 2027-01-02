@@ -26,7 +26,7 @@ public:
     bool empty() const { return parent_profile.empty() && setting_name.empty(); }
 
     String getID(char) const override { return "SettingsProfileElement"; }
-    ASTPtr clone() const override { return make_intrusive<ASTSettingsProfileElement>(*this); }
+    MutableASTPtr clone() const override { return make_intrusive<ASTSettingsProfileElement>(*this); }
     bool hasSecretParts() const override;
 
 protected:
@@ -40,7 +40,7 @@ protected:
 class ASTSettingsProfileElements : public IAST
 {
 public:
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+    VectorWithMemoryTracking<boost::intrusive_ptr<const ASTSettingsProfileElement>> elements;
 
     bool empty() const;
 
@@ -48,7 +48,7 @@ public:
     size_t getNumberOfProfiles() const;
 
     String getID(char) const override { return "SettingsProfileElements"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     bool hasSecretParts() const override;
 
     void setUseInheritKeyword(bool use_inherit_keyword_);
@@ -70,15 +70,15 @@ protected:
 class ASTAlterSettingsProfileElements : public IAST
 {
 public:
-    boost::intrusive_ptr<ASTSettingsProfileElements> add_settings;
-    boost::intrusive_ptr<ASTSettingsProfileElements> modify_settings;
-    boost::intrusive_ptr<ASTSettingsProfileElements> drop_settings;
+    boost::intrusive_ptr<const ASTSettingsProfileElements> add_settings;
+    boost::intrusive_ptr<const ASTSettingsProfileElements> modify_settings;
+    boost::intrusive_ptr<const ASTSettingsProfileElements> drop_settings;
 
     bool drop_all_settings = false;
     bool drop_all_profiles = false;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     bool hasSecretParts() const override;
 
     void add(ASTAlterSettingsProfileElements && other);

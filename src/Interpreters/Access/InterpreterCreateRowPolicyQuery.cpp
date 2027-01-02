@@ -60,7 +60,9 @@ namespace
 BlockIO InterpreterCreateRowPolicyQuery::execute()
 {
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, getContext());
-    auto & query = updated_query_ptr->as<ASTCreateRowPolicyQuery &>();
+    /// The query is modified in place (it is the query of this interpreter, or its own copy without `ON CLUSTER`):
+    /// it is distributed `ON CLUSTER` and logged by the caller as it was executed.
+    auto & query = updated_query_ptr->assumeMutableRef().as<ASTCreateRowPolicyQuery &>();
     auto required_access = getRequiredAccess();
 
     /// Reject invalid filters on user-facing CREATE/ALTER only. Deserialization of persisted
@@ -71,9 +73,9 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
 
     /// A filter is resolved again for every reader, so the spelling of `toTime` chosen by the settings of this query is written out.
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
-        for (const auto & [filter_type, filter] : query.filters)
+        for (auto & [filter_type, filter] : query.filters)
             if (filter)
-                replaceLegacyToTime(*filter);
+                replaceLegacyToTime(query.mutableChild(filter));
 
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());

@@ -84,14 +84,14 @@ public:
     explicit StorageCommands(const SystemCommandContext & command_context) : SystemCommandContext(command_context) {}
 
     void restartDisk(const String & disk_name);
-    void scheduleMerge(ASTSystemQuery & query);
+    void scheduleMerge(const ASTSystemQuery & query);
     void syncMerges();
     void loadPrimaryKeys();
     void unloadPrimaryKeys();
     void loadOrUnloadPrimaryKeysImpl(bool load);
-    void flushDistributed(ASTSystemQuery & query);
-    void flushObjectStorageQueue(ASTSystemQuery & query);
-    void resetFileLog(ASTSystemQuery & query);
+    void flushDistributed(const ASTSystemQuery & query);
+    void flushObjectStorageQueue(const ASTSystemQuery & query);
+    void resetFileLog(const ASTSystemQuery & query);
 };
 
 void StorageCommands::restartDisk(const String & disk_name)
@@ -147,7 +147,7 @@ void StorageCommands::restartDisk(const String & disk_name)
         disk->refresh(/*not_sooner_than_milliseconds=*/ 0);
 }
 
-void StorageCommands::scheduleMerge(ASTSystemQuery & query)
+void StorageCommands::scheduleMerge(const ASTSystemQuery & query)
 {
     getContext()->checkAccess(AccessType::SYSTEM_MERGES, table_id);
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
@@ -263,7 +263,7 @@ void StorageCommands::loadOrUnloadPrimaryKeysImpl(bool load)
     }
 }
 
-void StorageCommands::flushDistributed(ASTSystemQuery & query)
+void StorageCommands::flushDistributed(const ASTSystemQuery & query)
 {
     getContext()->checkAccess(AccessType::SYSTEM_FLUSH_DISTRIBUTED, table_id);
 
@@ -285,7 +285,7 @@ void StorageCommands::flushDistributed(ASTSystemQuery & query)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} is not distributed", table_id.getNameForLogs());
 }
 
-void StorageCommands::flushObjectStorageQueue(ASTSystemQuery & query)
+void StorageCommands::flushObjectStorageQueue(const ASTSystemQuery & query)
 {
     auto context = getContext();
     context->checkAccess(AccessType::SYSTEM_FLUSH_OBJECT_STORAGE_QUEUE, table_id);
@@ -303,7 +303,7 @@ void StorageCommands::flushObjectStorageQueue(ASTSystemQuery & query)
     queue->waitForPathToBeProcessed(query.queue_path, context);
 }
 
-void StorageCommands::resetFileLog([[maybe_unused]] ASTSystemQuery & query)
+void StorageCommands::resetFileLog([[maybe_unused]] const ASTSystemQuery & query)
 {
     getContext()->checkAccess(AccessType::SYSTEM_RESET_FILELOG, table_id);
 #if USE_FILELOG
@@ -330,12 +330,12 @@ void registerSystemCommandsStorage(SystemCommandFactory & factory)
 {
     using Type = ASTSystemQuery::Type;
 
-    auto register_command = [&](Type type, SystemCommandFactory::AccessOnClusterFn access_on_cluster, std::function<void(ASTSystemQuery &, StorageCommands &)> action)
+    auto register_command = [&](Type type, SystemCommandFactory::AccessOnClusterFn access_on_cluster, std::function<void(const ASTSystemQuery &, StorageCommands &)> action)
     {
         factory.registerCommand(
             type,
             std::move(access_on_cluster),
-            [action_fn = std::move(action)](ASTSystemQuery & query, SystemCommandContext & context)
+            [action_fn = std::move(action)](const ASTSystemQuery & query, SystemCommandContext & context)
             {
                 StorageCommands commands(context);
                 action_fn(query, commands);
@@ -343,47 +343,47 @@ void registerSystemCommandsStorage(SystemCommandFactory & factory)
             });
     };
 
-    register_command(Type::SCHEDULE_MERGE, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_MERGES), [](ASTSystemQuery & query, StorageCommands & commands)
+    register_command(Type::SCHEDULE_MERGE, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_MERGES), [](const ASTSystemQuery & query, StorageCommands & commands)
     {
         commands.scheduleMerge(query);
     });
 
-    register_command(Type::SYNC_MERGES, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_MERGES), [](ASTSystemQuery &, StorageCommands & commands)
+    register_command(Type::SYNC_MERGES, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_MERGES), [](const ASTSystemQuery &, StorageCommands & commands)
     {
         commands.syncMerges();
     });
 
-    register_command(Type::LOAD_PRIMARY_KEY, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_LOAD_PRIMARY_KEY), [](ASTSystemQuery &, StorageCommands & commands)
+    register_command(Type::LOAD_PRIMARY_KEY, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_LOAD_PRIMARY_KEY), [](const ASTSystemQuery &, StorageCommands & commands)
     {
         commands.loadPrimaryKeys();
     });
 
-    register_command(Type::UNLOAD_PRIMARY_KEY, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_UNLOAD_PRIMARY_KEY), [](ASTSystemQuery &, StorageCommands & commands)
+    register_command(Type::UNLOAD_PRIMARY_KEY, tableOrGlobalAccessOnCluster(AccessType::SYSTEM_UNLOAD_PRIMARY_KEY), [](const ASTSystemQuery &, StorageCommands & commands)
     {
         commands.unloadPrimaryKeys();
     });
 
-    register_command(Type::FLUSH_DISTRIBUTED, tableAccessOnCluster(AccessType::SYSTEM_FLUSH_DISTRIBUTED), [](ASTSystemQuery & query, StorageCommands & commands)
+    register_command(Type::FLUSH_DISTRIBUTED, tableAccessOnCluster(AccessType::SYSTEM_FLUSH_DISTRIBUTED), [](const ASTSystemQuery & query, StorageCommands & commands)
     {
         commands.flushDistributed(query);
     });
 
-    register_command(Type::FLUSH_OBJECT_STORAGE_QUEUE, tableAccessOnCluster(AccessType::SYSTEM_FLUSH_OBJECT_STORAGE_QUEUE), [](ASTSystemQuery & query, StorageCommands & commands)
+    register_command(Type::FLUSH_OBJECT_STORAGE_QUEUE, tableAccessOnCluster(AccessType::SYSTEM_FLUSH_OBJECT_STORAGE_QUEUE), [](const ASTSystemQuery & query, StorageCommands & commands)
     {
         commands.flushObjectStorageQueue(query);
     });
 
-    register_command(Type::RESET_FILELOG, tableAccessOnCluster(AccessType::SYSTEM_RESET_FILELOG), [](ASTSystemQuery & query, StorageCommands & commands)
+    register_command(Type::RESET_FILELOG, tableAccessOnCluster(AccessType::SYSTEM_RESET_FILELOG), [](const ASTSystemQuery & query, StorageCommands & commands)
     {
         commands.resetFileLog(query);
     });
 
-    register_command(Type::RESTART_DISK, globalAccessOnCluster(AccessType::SYSTEM_RESTART_DISK), [](ASTSystemQuery & query, StorageCommands & commands)
+    register_command(Type::RESTART_DISK, globalAccessOnCluster(AccessType::SYSTEM_RESTART_DISK), [](const ASTSystemQuery & query, StorageCommands & commands)
     {
         commands.restartDisk(query.disk);
     });
 
-    factory.registerSimpleCommand(Type::WAIT_BLOBS_CLEANUP, AccessType::SYSTEM_WAIT_BLOBS_CLEANUP, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::WAIT_BLOBS_CLEANUP, AccessType::SYSTEM_WAIT_BLOBS_CLEANUP, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto disk_ptr = context.getContext()->getDisk(query.disk);
         auto * object_disk = dynamic_cast<DiskObjectStorage *>(disk_ptr.get());
@@ -397,14 +397,14 @@ void registerSystemCommandsStorage(SystemCommandFactory & factory)
         object_disk->waitBlobsCleanup();
     });
 
-    factory.registerSimpleCommand(Type::FLUSH_LOGS, AccessType::SYSTEM_FLUSH_LOGS, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::FLUSH_LOGS, AccessType::SYSTEM_FLUSH_LOGS, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto system_logs = context.getContext()->getSystemLogs();
         context.getContext()->onQueryExecutionStarted();
         system_logs.flush(query.tables);
     });
 
-    factory.registerSimpleCommand(Type::FLUSH_ASYNC_INSERT_QUEUE, AccessType::SYSTEM_FLUSH_ASYNC_INSERT_QUEUE, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::FLUSH_ASYNC_INSERT_QUEUE, AccessType::SYSTEM_FLUSH_ASYNC_INSERT_QUEUE, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto * queue = context.getContext()->tryGetAsynchronousInsertQueue();
         if (!queue)
@@ -425,7 +425,7 @@ void registerSystemCommandsStorage(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::UNFREEZE,
         globalAccessOnCluster(AccessType::SYSTEM_UNFREEZE),
-        [](ASTSystemQuery & query, SystemCommandContext & context)
+        [](const ASTSystemQuery & query, SystemCommandContext & context)
         {
             context.getContext()->checkAccess(AccessType::SYSTEM_UNFREEZE);
             context.getContext()->onQueryExecutionStarted();

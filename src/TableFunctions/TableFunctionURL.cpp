@@ -120,10 +120,11 @@ VectorWithMemoryTracking<size_t> TableFunctionURL::skipAnalysisForArguments(cons
     return result;
 }
 
-void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
+void TableFunctionURL::parseArguments(IAST & ast, ContextPtr context)
 {
     /// Clone ast function, because we can modify it's arguments like removing headers.
-    ITableFunctionFileLike::parseArguments(ast->clone(), context);
+    auto ast_copy = ast.clone();
+    ITableFunctionFileLike::parseArguments(*ast_copy, context);
 }
 
 void TableFunctionURL::setResolvedSubqueryOfWrapper(const String & function_name, const QueryTreeNodePtr & subquery)
@@ -304,7 +305,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
 
     /// The arguments of the delegate come from the same definition. A stored one must load as with the delegate itself:
     /// e.g. an S3 URL with user information from an older version is ignored, not rejected.
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context, arguments_from_stored_definition, creates_table);
+    delegate = TableFunctionFactory::instance().get(*delegate_ast, context, arguments_from_stored_definition, creates_table);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate

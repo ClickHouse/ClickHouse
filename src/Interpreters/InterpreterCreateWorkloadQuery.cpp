@@ -18,7 +18,7 @@ namespace ErrorCodes
 
 BlockIO InterpreterCreateWorkloadQuery::execute()
 {
-    ASTCreateWorkloadQuery & create_workload_query = query_ptr->as<ASTCreateWorkloadQuery &>();
+    const ASTCreateWorkloadQuery & create_workload_query = query_ptr->as<ASTCreateWorkloadQuery &>();
 
     AccessRightsElements access_rights_elements;
     access_rights_elements.emplace_back(AccessType::CREATE_WORKLOAD);

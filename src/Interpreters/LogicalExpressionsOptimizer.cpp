@@ -50,7 +50,7 @@ void LogicalExpressionsOptimizer::perform()
         return;
 
     size_t position = 0;
-    for (auto & column : select_query->select()->children)
+    for (const auto & column : select_query->select()->children)
     {
         bool inserted = column_to_position.emplace(column.get(), position).second;
 
@@ -86,7 +86,7 @@ void LogicalExpressionsOptimizer::perform()
 
 void LogicalExpressionsOptimizer::reorderColumns()
 {
-    auto & columns = select_query->select()->children;
+    auto & columns = select_query->select()->assumeMutableRef().children;
     size_t cur_position = 0;
 
     while (cur_position < columns.size())
@@ -129,7 +129,7 @@ void LogicalExpressionsOptimizer::collectDisjunctiveEqualityChains()
                 /// The chain of elements of the OR expression.
                 for (const auto & child : expression_list->children)
                 {
-                    auto * equals = child->as<ASTFunction>();
+                    const auto * equals = child->as<ASTFunction>();
                     if (equals && equals->alias.empty() && equals->name == "equals" && equals->children.size() == 1)
                     {
                         const auto * equals_expression_list = equals->children[0]->as<ASTExpressionList>();
@@ -163,12 +163,12 @@ void LogicalExpressionsOptimizer::collectDisjunctiveEqualityChains()
         }
         else
         {
-            for (auto & child : to_node->children)
+            for (const auto & child : to_node->children)
             {
                 if (!child->as<ASTSelectQuery>())
                 {
                     if (!visited_nodes.contains(child.get()))
-                        to_visit.push_back(Edge(to_node, &*child));
+                        to_visit.push_back(Edge(to_node, &child->assumeMutableRef()));
                     else
                     {
                         /// If the node is an OR function, update the information about its parents.
@@ -195,14 +195,20 @@ void LogicalExpressionsOptimizer::collectDisjunctiveEqualityChains()
 namespace
 {
 
-inline ASTs & getFunctionOperands(const ASTFunction * or_function)
+inline const ASTs & getFunctionOperands(const ASTFunction * or_function)
 {
     return or_function->children[0]->children;
 }
 
+/// The operands of a function of the query that is being optimized, to modify them in place.
+inline ASTs & getMutableFunctionOperands(const ASTFunction * or_function)
+{
+    return or_function->children[0]->assumeMutableRef().children;
 }
 
-bool LogicalExpressionsOptimizer::isLowCardinalityEqualityChain(const std::vector<ASTFunction *> & functions) const
+}
+
+bool LogicalExpressionsOptimizer::isLowCardinalityEqualityChain(const std::vector<const ASTFunction *> & functions) const
 {
     if (functions.size() <= 1)
         return false;
@@ -211,7 +217,7 @@ bool LogicalExpressionsOptimizer::isLowCardinalityEqualityChain(const std::vecto
         return false;
 
     /// Check if the identifier has LowCardinality type.
-    auto & first_operands = getFunctionOperands(functions.at(0));
+    const auto & first_operands = getFunctionOperands(functions.at(0));
 
     if (first_operands.empty())
         return false;
@@ -258,11 +264,11 @@ bool LogicalExpressionsOptimizer::mayOptimizeDisjunctiveEqualityChain(const Disj
         return false;
 
     /// We check that the right-hand sides of all equalities have the same type.
-    auto & first_operands = getFunctionOperands(equality_functions[0]);
+    const auto & first_operands = getFunctionOperands(equality_functions[0]);
     const auto * first_literal = first_operands[1]->as<ASTLiteral>();
     for (size_t i = 1; i < equality_functions.size(); ++i)
     {
-        auto & operands = getFunctionOperands(equality_functions[i]);
+        const auto & operands = getFunctionOperands(equality_functions[i]);
         const auto * literal = operands[1]->as<ASTLiteral>();
 
         if (literal->value.getType() != first_literal->value.getType())
@@ -296,7 +302,7 @@ void LogicalExpressionsOptimizer::addInExpression(const DisjunctiveEqualityChain
     /// Get the expression `expr` from the chain `expr = x1 OR ... OR expr = xN`
     ASTPtr equals_expr_lhs;
     {
-        auto * function = equality_functions[0];
+        const auto * function = equality_functions[0];
         const auto & operands = getFunctionOperands(function);
         equals_expr_lhs = operands[0];
     }
@@ -309,7 +315,7 @@ void LogicalExpressionsOptimizer::addInExpression(const DisjunctiveEqualityChain
 
     /// 2. Insert the new IN expression.
 
-    auto & operands = getFunctionOperands(or_with_expression.or_function);
+    auto & operands = getMutableFunctionOperands(or_with_expression.or_function);
     operands.push_back(in_function);
 }
 
@@ -327,7 +333,7 @@ void LogicalExpressionsOptimizer::cleanupOrExpressions()
             continue;
 
         const auto & or_with_expression = chain.first;
-        auto & operands = getFunctionOperands(or_with_expression.or_function);
+        auto & operands = getMutableFunctionOperands(or_with_expression.or_function);
         garbage_map.emplace(or_with_expression.or_function, operands.end());
     }
 
@@ -339,7 +345,7 @@ void LogicalExpressionsOptimizer::cleanupOrExpressions()
             continue;
 
         const auto & or_with_expression = chain.first;
-        auto & operands = getFunctionOperands(or_with_expression.or_function);
+        auto & operands = getMutableFunctionOperands(or_with_expression.or_function);
         const auto & equality_functions = equalities.functions;
 
         auto it = garbage_map.find(or_with_expression.or_function);
@@ -359,7 +365,7 @@ void LogicalExpressionsOptimizer::cleanupOrExpressions()
         const auto * function = entry.first;
         auto first_erased = entry.second;
 
-        auto & operands = getFunctionOperands(function);
+        auto & operands = getMutableFunctionOperands(function);
         operands.erase(first_erased, operands.end());
     }
 }
@@ -374,7 +380,7 @@ void LogicalExpressionsOptimizer::fixBrokenOrExpressions()
 
         const auto & or_with_expression = chain.first;
         const auto * or_function = or_with_expression.or_function;
-        auto & operands = getFunctionOperands(or_with_expression.or_function);
+        const auto & operands = getFunctionOperands(or_with_expression.or_function);
 
         if (operands.size() == 1)
         {

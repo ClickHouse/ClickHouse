@@ -18,7 +18,7 @@ namespace ErrorCodes
 
 BlockIO InterpreterCreateResourceQuery::execute()
 {
-    ASTCreateResourceQuery & create_resource_query = query_ptr->as<ASTCreateResourceQuery &>();
+    const ASTCreateResourceQuery & create_resource_query = query_ptr->as<ASTCreateResourceQuery &>();
 
     AccessRightsElements access_rights_elements;
     access_rights_elements.emplace_back(AccessType::CREATE_RESOURCE);

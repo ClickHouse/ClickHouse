@@ -114,9 +114,9 @@ void BaseExternalTable::parseStructureFromStructureField(const std::string & arg
     if (!columns_list_raw)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while parsing table structure: {}", error);
 
-    for (auto & child : columns_list_raw->children)
+    for (const auto & child : columns_list_raw->children)
     {
-        auto * column = child->as<ASTNameTypePair>();
+        const auto * column = child->as<ASTNameTypePair>();
         /// We use `formatWithPossiblyHidingSensitiveData` instead of `getColumnNameWithoutAlias` because `column->type` is an ASTFunction.
         /// `getColumnNameWithoutAlias` will return name of the function with `(arguments)` even if arguments is empty.
         if (column)

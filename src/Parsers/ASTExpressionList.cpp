@@ -8,7 +8,7 @@
 namespace DB
 {
 
-ASTPtr ASTExpressionList::clone() const
+MutableASTPtr ASTExpressionList::clone() const
 {
     auto clone = make_intrusive<ASTExpressionList>(*this);
     clone->cloneChildren();

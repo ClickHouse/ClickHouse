@@ -38,18 +38,18 @@ bool hasQueryOutputOptions(const IAST * node)
     return query_with_output && query_with_output->hasOutputOptions();
 }
 
-ASTPtr JSONObjectReader::readIdentifierChild(const char * key) const
+MutableASTPtr JSONObjectReader::readIdentifierChild(const char * key) const
 {
-    ASTPtr child = readChild(key);
+    MutableASTPtr child = readChild(key);
     if (child && !dynamic_cast<const ASTIdentifier *>(child.get()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Expected an identifier for key '{}' during AST JSON deserialization", key);
     return child;
 }
 
-ASTPtr JSONObjectReader::readSpecialFunctionChild(const char * key, const char * function_name) const
+MutableASTPtr JSONObjectReader::readSpecialFunctionChild(const char * key, const char * function_name) const
 {
-    ASTPtr child = readChild(key);
+    MutableASTPtr child = readChild(key);
     if (!child)
         return nullptr;
 
@@ -109,9 +109,9 @@ void rejectArgumentlessFunctions(const IAST & ast, const char * key)
 
 }
 
-ASTPtr JSONObjectReader::readExpressionChild(const char * key) const
+MutableASTPtr JSONObjectReader::readExpressionChild(const char * key) const
 {
-    ASTPtr child = readChild(key);
+    MutableASTPtr child = readChild(key);
     if (child)
         rejectArgumentlessFunctions(*child, key);
     return child;
@@ -128,9 +128,9 @@ ASTs JSONObjectReader::readExpressionChildren() const
     return result;
 }
 
-ASTPtr JSONObjectReader::readFunctionChildWithExpressionArguments(const char * key) const
+MutableASTPtr JSONObjectReader::readFunctionChildWithExpressionArguments(const char * key) const
 {
-    ASTPtr child = readChildOfType<ASTFunction>(key);
+    MutableASTPtr child = readChildOfType<ASTFunction>(key);
     if (child)
     {
         if (const auto & arguments = child->as<ASTFunction &>().arguments)
@@ -144,9 +144,9 @@ void JSONObjectReader::screenArgumentlessFunctions(const IAST & ast, const char 
     rejectArgumentlessFunctions(ast, key);
 }
 
-ASTPtr JSONObjectReader::readStringLiteralChild(const char * key) const
+MutableASTPtr JSONObjectReader::readStringLiteralChild(const char * key) const
 {
-    ASTPtr child = readChild(key);
+    MutableASTPtr child = readChild(key);
     if (!child)
         return nullptr;
     const auto * literal = child->as<ASTLiteral>();
@@ -156,9 +156,9 @@ ASTPtr JSONObjectReader::readStringLiteralChild(const char * key) const
     return child;
 }
 
-ASTPtr JSONObjectReader::readPartitionListChild(const char * key) const
+MutableASTPtr JSONObjectReader::readPartitionListChild(const char * key) const
 {
-    ASTPtr child = readChild(key);
+    MutableASTPtr child = readChild(key);
     if (!child)
         return nullptr;
 

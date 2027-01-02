@@ -53,7 +53,7 @@ bool ParserDeclareSubPartition::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-ASTPtr ASTDeclareSubPartition::clone() const
+MutableASTPtr ASTDeclareSubPartition::clone() const
 {
     auto res = make_intrusive<ASTDeclareSubPartition>(*this);
     res->children.clear();

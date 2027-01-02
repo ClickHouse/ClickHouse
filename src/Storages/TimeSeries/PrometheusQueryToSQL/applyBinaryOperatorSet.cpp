@@ -74,8 +74,7 @@ ASTPtr makeJoinKeyColumn(String & side, ASTPtr && join_group, ConverterContext &
     SelectQueryBuilder builder;
     builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
     builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
-    join_group->setAlias(ColumnNames::JoinGroup);
-    builder.select_list.push_back(std::move(join_group));
+    builder.select_list.push_back(setAlias(std::move(join_group), ColumnNames::JoinGroup));
     builder.from_table = side;
 
     context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), builder.getSelectQuery(), SQLSubqueryType::TABLE});

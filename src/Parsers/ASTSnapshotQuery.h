@@ -29,14 +29,15 @@ public:
     };
 
     Element element;
-    ASTFunction * snapshot_destination = nullptr;
+    const ASTFunction * snapshot_destination = nullptr;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     QueryKind getQueryKind() const override;
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&snapshot_destination), nullptr);
+        f(reinterpret_cast<const IAST **>(&snapshot_destination), nullptr);
+        ASTQueryWithOutput::forEachPointerToChild(f);
     }
 
 protected:

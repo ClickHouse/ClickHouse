@@ -46,9 +46,9 @@ namespace
 /// A parenthesized operand of a set operation with a `SETTINGS` clause of its own keeps its
 /// `ASTSelectWithUnionQuery` wrapper (see `ParserUnionQueryElement`): `SELECT ... UNION ALL (SELECT ... SETTINGS x = 1)`.
 /// It is still a simple `SELECT`, and the clause stays on the `ASTSelectQuery`, so look through the wrapper.
-ASTSelectQuery * getSimpleSelectQuery(const ASTPtr & operand)
+const ASTSelectQuery * getSimpleSelectQuery(const ASTPtr & operand)
 {
-    if (auto * query = operand->as<ASTSelectQuery>())
+    if (const auto * query = operand->as<ASTSelectQuery>())
         return query;
     if (const auto * union_query = operand->as<ASTSelectWithUnionQuery>())
     {
@@ -58,34 +58,51 @@ ASTSelectQuery * getSimpleSelectQuery(const ASTPtr & operand)
     return nullptr;
 }
 
-StorageID extractDependentTableFromSelectQuery(ASTSelectQuery & query, ContextPtr context, bool add_default_db = true)
+/// The same for the first operand of a query that the caller owns, to modify it.
+ASTSelectQuery * getFirstSimpleSelectQueryForModification(ASTSelectWithUnionQuery & select)
 {
-    if (add_default_db)
+    IAST & operand = select.mutableChild(select.list_of_selects).mutableChild(0);
+    if (auto * query = operand.as<ASTSelectQuery>())
+        return query;
+    if (auto * union_query = operand.as<ASTSelectWithUnionQuery>())
     {
-        AddDefaultDatabaseVisitor visitor(context, context->getCurrentDatabase());
-        visitor.visit(query);
+        if (union_query->list_of_selects->children.size() == 1)
+            return union_query->mutableChild(union_query->list_of_selects).mutableChild(0).as<ASTSelectQuery>();
     }
+    return nullptr;
+}
 
+StorageID extractDependentTableFromSelectQuery(const ASTSelectQuery & query)
+{
     if (auto db_and_table = getDatabaseAndTable(query, 0))
     {
         return StorageID(db_and_table->database, db_and_table->table/*, db_and_table->uuid*/);
     }
     if (auto subquery = extractTableExpression(query, 0))
     {
-        auto * ast_select = subquery->as<ASTSelectWithUnionQuery>();
+        const auto * ast_select = subquery->as<ASTSelectWithUnionQuery>();
         if (!ast_select)
             throw Exception(
                 ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW,
                 "StorageMaterializedView cannot be created from table functions ({})",
                 subquery->formatForErrorMessage());
 
-        auto * inner_query = getSimpleSelectQuery(ast_select->list_of_selects->children.at(0));
+        const auto * inner_query = getSimpleSelectQuery(ast_select->list_of_selects->children.at(0));
         if (!inner_query)
             throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW support query with multiple simple UNION [ALL] only");
 
-        return extractDependentTableFromSelectQuery(*inner_query, context, false);
+        return extractDependentTableFromSelectQuery(*inner_query);
     }
     return StorageID::createEmpty();
+}
+
+/// Adds the default database to the tables of `query`, which the caller owns, and then extracts the table.
+StorageID addDefaultDatabaseAndExtractDependentTableFromSelectQuery(ASTSelectQuery & query, ContextPtr context)
+{
+    AddDefaultDatabaseVisitor visitor(context, context->getCurrentDatabase());
+    visitor.visit(query);
+
+    return extractDependentTableFromSelectQuery(query);
 }
 
 
@@ -93,7 +110,7 @@ void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
 {
     for (const auto & children : select.list_of_selects->children)
     {
-        auto * query = getSimpleSelectQuery(children);
+        const auto * query = getSimpleSelectQuery(children);
 
         if (query == nullptr)
             throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW support query with multiple simple UNION [ALL] only");
@@ -117,9 +134,11 @@ void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
 SelectQueryDescription SelectQueryDescription::getSelectQueryFromASTForMatView(const ASTPtr & select, bool refreshable, ContextPtr context)
 {
     SelectQueryDescription result;
-    result.select_query = select->as<ASTSelectWithUnionQuery &>().clone();
 
-    ASTSelectWithUnionQuery & query = result.select_query->as<ASTSelectWithUnionQuery &>();
+    /// A copy of the query: it is modified below, before anybody else can see it.
+    auto select_query = select->as<ASTSelectWithUnionQuery &>().clone();
+    ASTSelectWithUnionQuery & query = select_query->as<ASTSelectWithUnionQuery &>();
+    result.select_query = std::move(select_query);
 
     /// Skip all the checks, none of them apply to refreshable views.
     /// Don't assign select_table_id. This way no materialized view dependency gets registered,
@@ -129,9 +148,9 @@ SelectQueryDescription SelectQueryDescription::getSelectQueryFromASTForMatView(c
 
     checkAllowedQueries(query);
     /// We trigger only for the first found table
-    ASTSelectQuery & new_inner_query = *getSimpleSelectQuery(query.list_of_selects->children.at(0));
+    ASTSelectQuery & new_inner_query = *getFirstSimpleSelectQueryForModification(query);
     /// Extracting first found table ID
-    result.select_table_id = extractDependentTableFromSelectQuery(new_inner_query, context);
+    result.select_table_id = addDefaultDatabaseAndExtractDependentTableFromSelectQuery(new_inner_query, context);
     result.inner_query = new_inner_query.clone();
 
     return result;

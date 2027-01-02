@@ -38,7 +38,7 @@ private:
     String getUsedNamedCollectionName() const override { return configuration ? configuration->named_collection_name : String{}; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     std::shared_ptr<BigQueryConfiguration> configuration;
     /// Shared with the resulting storage so that an OAuth access token minted during schema inference
@@ -88,13 +88,14 @@ ColumnsDescription TableFunctionBigQuery::getActualTableStructure(ContextPtr con
     return columnsDescriptionFromBigQuerySchema(*fetched_fields);
 }
 
-void TableFunctionBigQuery::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionBigQuery::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    auto & func_args = ast_function.as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function 'bigquery' must have arguments");
 
-    configuration = std::make_shared<BigQueryConfiguration>(BigQueryConfiguration::fromArguments(func_args.arguments->children, context));
+    configuration = std::make_shared<BigQueryConfiguration>(
+        BigQueryConfiguration::fromArguments(func_args.mutableChild(func_args.arguments).children, context));
     configuration->checkHeaders(context);
     /// The token provider only stores the configuration here; no network request is made until a token
     /// is actually needed (during schema inference or execution).

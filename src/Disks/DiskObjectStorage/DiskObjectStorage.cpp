@@ -179,7 +179,7 @@ DiskObjectStorage::DiskObjectStorage(
 
                     if (resource) // CREATE RESOURCE
                     {
-                        auto * create = typeid_cast<ASTCreateResourceQuery *>(resource.get());
+                        const auto * create = typeid_cast<const ASTCreateResourceQuery *>(resource.get());
                         chassert(create);
                         for (const auto & [mode, disk] : create->operations)
                         {

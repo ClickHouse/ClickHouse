@@ -37,13 +37,13 @@ ColumnsDescription TableFunctionArrowFlight::getActualTableStructure(ContextPtr 
     return StorageArrowFlight::getTableStructureFromData(connection, config.dataset_name, context);
 }
 
-void TableFunctionArrowFlight::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionArrowFlight::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    auto & func_args = ast_function.as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'arrowFlight' must have arguments.");
 
-    ASTs & args = func_args.arguments->children;
+    ASTs & args = func_args.mutableChild(func_args.arguments).children;
     config = StorageArrowFlight::getConfiguration(args, context);
 
     /// ArrowFlightConnection will establish connection lazily.

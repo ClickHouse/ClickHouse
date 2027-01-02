@@ -48,7 +48,7 @@ String ASTPartition::getID(char delim) const
     return "Partition_ID" + (delim + id_string);
 }
 
-ASTPtr ASTPartition::clone() const
+MutableASTPtr ASTPartition::clone() const
 {
     auto res = make_intrusive<ASTPartition>(*this);
     res->children.clear();

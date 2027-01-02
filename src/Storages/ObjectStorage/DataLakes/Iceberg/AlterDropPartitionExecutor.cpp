@@ -192,8 +192,9 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
             String name = normalizeIcebergTransformFunctionName(function->name);
             if (name != function->name)
             {
-                element = element->clone();
-                element->as<ASTFunction &>().name = std::move(name);
+                auto renamed = element->clone();
+                renamed->as<ASTFunction &>().name = std::move(name);
+                element = std::move(renamed);
             }
         }
         Field value = evaluateConstantExpression(element, context).first;

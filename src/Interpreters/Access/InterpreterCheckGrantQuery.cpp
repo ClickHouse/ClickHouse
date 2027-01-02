@@ -14,7 +14,8 @@ namespace DB
 
 BlockIO InterpreterCheckGrantQuery::execute()
 {
-    auto & query = query_ptr->as<ASTCheckGrantQuery &>();
+    /// The query is modified in place: the caller logs it as it was executed.
+    auto & query = query_ptr->assumeMutableRef().as<ASTCheckGrantQuery &>();
 
     /// Collect access rights elements which will be checked.
     AccessRightsElements & elements_to_check_grant = query.access_rights_elements;

@@ -27,8 +27,7 @@ public:
 
     static void updateStructureAndFormatArgumentsIfNeeded(ASTFunction * table_function, const String & structure_, const String & format_, const ContextPtr & context)
     {
-        auto * expression_list = table_function->arguments->as<ASTExpressionList>();
-        ASTs & args = expression_list->children;
+        ASTs & args = table_function->mutableChild(table_function->arguments).children;
 
         if (args.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected empty list of arguments for {}Cluster table function", Base::name);
@@ -50,10 +49,11 @@ public:
     [[nodiscard]] bool isClusterFunction() const override { return true; }
 
 protected:
-    void parseArguments(const ASTPtr & ast, ContextPtr context) override
+    void parseArguments(IAST & ast, ContextPtr context) override
     {
         /// Clone ast function, because we can modify its arguments like removing cluster_name
-        Base::parseArguments(ast->clone(), context);
+        auto ast_copy = ast.clone();
+        Base::parseArguments(*ast_copy, context);
     }
 
     void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override

@@ -40,7 +40,7 @@ public:
     bool canBeUsedToCreateTable() const override { return false; }
     bool dependsOnCurrentUserGrants() const override { return true; }
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
 private:
@@ -75,13 +75,13 @@ private:
     String source_index_name;
 };
 
-void TableFunctionMergeTreeTextIndex::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionMergeTreeTextIndex::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    ASTs & args_func = ast_function->children;
+    ASTs & args_func = ast_function.children;
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function ({}) must have arguments", quoteString(getName()));
 
-    ASTs & args = args_func.at(0)->children;
+    const ASTs & args = args_func.at(0)->children;
     if (args.size() != 3)
         throw Exception(
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,

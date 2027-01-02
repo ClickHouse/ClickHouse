@@ -79,10 +79,11 @@ namespace
 
                 SelectQueryBuilder builder;
                 builder.from_table = inner_subquery_name;
-                builder.select_list.push_back(makeASTFunction("arrayMap",
-                    makeASTLambda({"x"}, convertScalarToK(make_intrusive<ASTIdentifier>("x"))),
-                    make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-                builder.select_list.back()->setAlias(ColumnNames::Values);
+                builder.select_list.push_back(setAlias(
+                    makeASTFunction("arrayMap",
+                        makeASTLambda({"x"}, convertScalarToK(make_intrusive<ASTIdentifier>("x"))),
+                        make_intrusive<ASTIdentifier>(ColumnNames::Values)),
+                    ColumnNames::Values));
 
                 context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), builder.getSelectQuery(), SQLSubqueryType::SCALAR});
                 return make_intrusive<ASTIdentifier>(context.subqueries.back().name);
@@ -182,8 +183,7 @@ SQLQueryPiece applyLimitAggregationOperator(
                 make_intrusive<ASTIdentifier>(ColumnNames::Group),
                 make_intrusive<ASTIdentifier>(ColumnNames::Values));
 
-        builder.select_list.push_back(std::move(aggregate_function));
-        builder.select_list.back()->setAlias(ColumnNames::SelectedGroups);
+        builder.select_list.push_back(setAlias(std::move(aggregate_function), ColumnNames::SelectedGroups));
 
         if (operator_node->by || operator_node->without)
         {
@@ -213,11 +213,9 @@ SQLQueryPiece applyLimitAggregationOperator(
         auto array_join_expr = makeASTFunction("arrayJoin", make_intrusive<ASTIdentifier>(ColumnNames::SelectedGroups));
         array_join_expr->setAlias("p");
 
-        builder.select_list.push_back(makeASTFunction("tupleElement", array_join_expr, make_intrusive<ASTLiteral>(1u)));
-        builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
+        builder.select_list.push_back(setAlias(makeASTFunction("tupleElement", array_join_expr, make_intrusive<ASTLiteral>(1u)), ColumnNames::JoinGroup));
 
-        builder.select_list.push_back(makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("p"), make_intrusive<ASTLiteral>(2u)));
-        builder.select_list.back()->setAlias(ColumnNames::StepsMask);
+        builder.select_list.push_back(setAlias(makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("p"), make_intrusive<ASTLiteral>(2u)), ColumnNames::StepsMask));
 
         step2_query = builder.getSelectQuery();
     }
@@ -235,15 +233,16 @@ SQLQueryPiece applyLimitAggregationOperator(
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
-        builder.select_list.push_back(makeASTFunction("arrayMap",
-            makeASTLambda({"x", "m"},
-                makeASTFunction("if",
-                    make_intrusive<ASTIdentifier>("m"),
-                    make_intrusive<ASTIdentifier>("x"),
-                    make_intrusive<ASTLiteral>(Field{} /* NULL */))),
-            make_intrusive<ASTIdentifier>(ColumnNames::Values),
-            make_intrusive<ASTIdentifier>(ColumnNames::StepsMask)));
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+        builder.select_list.push_back(setAlias(
+            makeASTFunction("arrayMap",
+                makeASTLambda({"x", "m"},
+                    makeASTFunction("if",
+                        make_intrusive<ASTIdentifier>("m"),
+                        make_intrusive<ASTIdentifier>("x"),
+                        make_intrusive<ASTLiteral>(Field{} /* NULL */))),
+                make_intrusive<ASTIdentifier>(ColumnNames::Values),
+                make_intrusive<ASTIdentifier>(ColumnNames::StepsMask)),
+            ColumnNames::Values));
 
         /// If the grid is not materialized (the setting `enable_materialized_cte` is disabled), it's evaluated
         /// here a second time, which is still correct because group ids are the same within one query,

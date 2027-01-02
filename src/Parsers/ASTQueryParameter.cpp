@@ -47,7 +47,7 @@ void ASTQueryParameter::formatImplWithoutAlias(WriteBuffer & ostr, const FormatS
     ostr << '{' << name << ':' << type << '}';
 }
 
-ASTPtr ASTQueryParameter::clone() const
+MutableASTPtr ASTQueryParameter::clone() const
 {
     auto ret = make_intrusive<ASTQueryParameter>(*this);
     ret->cloneChildren();

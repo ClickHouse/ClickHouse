@@ -244,7 +244,7 @@ bool isSimpleAggregateFunctionAST(const IAST & ast)
 }
 
 /// The `SimpleAggregateFunction(f, T)` node of `Nullable(SimpleAggregateFunction(f, T))` or `LowCardinality(...)`.
-ASTDataType * getWrappedSimpleAggregateFunction(const IAST & ast)
+const ASTDataType * getWrappedSimpleAggregateFunction(const IAST & ast)
 {
     const auto * wrapper = ast.as<ASTDataType>();
     if (!wrapper || (wrapper->name != "Nullable" && wrapper->name != "LowCardinality"))
@@ -276,34 +276,53 @@ bool hasWrappedSimpleAggregateFunction(const IAST & ast)
     return false;
 }
 
-void moveWrappersIntoSimpleAggregateFunction(ASTPtr & ast)
+/// `Nullable(SimpleAggregateFunction(f, T))` -> `SimpleAggregateFunction(f, Nullable(T))`, the same for `LowCardinality`
+/// and for the nested `SimpleAggregateFunction(f, SimpleAggregateFunction(g, T))`.
+/// `wrapper_node` is a node of a tree that the caller owns exclusively, it is modified in place.
+ASTPtr moveWrapperIntoSimpleAggregateFunction(IAST & wrapper_node)
 {
-    if (isVariantAST(*ast))
+    const String wrapper_name = wrapper_node.as<ASTDataType &>().name;
+    auto & wrapper_arguments = wrapper_node.mutableChild(0);
+    IAST * simple = &wrapper_arguments.mutableChild(0);
+    while (true)
+    {
+        auto & arguments = simple->mutableChild(0);
+        if (!isSimpleAggregateFunctionAST(*arguments.children[1]))
+        {
+            arguments.children[1] = makeASTDataType(wrapper_name, arguments.children[1]);
+            break;
+        }
+        simple = &arguments.mutableChild(1);
+    }
+    return wrapper_arguments.children[0];
+}
+
+/// Rewrites the children of `node`, which is a node of a tree that the caller owns exclusively, in place.
+void moveWrappersIntoSimpleAggregateFunctionInChildren(IAST & node)
+{
+    if (isVariantAST(node))
         return;
 
-    for (auto & child : ast->children)
+    for (size_t i = 0; i < node.children.size(); ++i)
     {
-        const ASTPtr old_child = child;
-        moveWrappersIntoSimpleAggregateFunction(child);
-        if (child == old_child)
+        if (!hasWrappedSimpleAggregateFunction(*node.children[i]))
             continue;
+
+        IAST & child = node.mutableChild(i);
+        moveWrappersIntoSimpleAggregateFunctionInChildren(child);
+        if (!getWrappedSimpleAggregateFunction(child))
+            continue;
+
+        const ASTPtr old_child = node.children[i];
+        ASTPtr new_child = moveWrapperIntoSimpleAggregateFunction(child);
+        node.children[i] = new_child;
 
         /// These nodes also keep the type in a named member, which is what the type creators read
         /// (a typed path of `JSON`, an element of `Nested` or of a named `Tuple`).
-        if (auto * typed_path = ast->as<ASTObjectTypedPathArgument>(); typed_path && typed_path->type == old_child)
-            typed_path->type = child;
-        else if (auto * name_type_pair = ast->as<ASTNameTypePair>(); name_type_pair && name_type_pair->type == old_child)
-            name_type_pair->type = child;
-    }
-
-    if (auto * simple = getWrappedSimpleAggregateFunction(*ast))
-    {
-        ASTPtr * argument = &simple->getArguments()->children[1];
-        while (isSimpleAggregateFunctionAST(**argument))
-            argument = &(*argument)->as<ASTDataType &>().getArguments()->children[1];
-        *argument = makeASTDataType(ast->as<ASTDataType &>().name, *argument);
-        ASTPtr inner = ast->as<ASTDataType &>().getArguments()->children[0];
-        ast = std::move(inner);
+        if (auto * typed_path = node.as<ASTObjectTypedPathArgument>(); typed_path && typed_path->type == old_child)
+            typed_path->type = std::move(new_child);
+        else if (auto * name_type_pair = node.as<ASTNameTypePair>(); name_type_pair && name_type_pair->type == old_child)
+            name_type_pair->type = std::move(new_child);
     }
 }
 
@@ -324,8 +343,10 @@ ASTPtr getStoredDataTypeAST(const ASTPtr & ast)
     if (!hasWrappedSimpleAggregateFunction(*ast))
         return ast;
 
-    ASTPtr rewritten = ast->clone();
-    moveWrappersIntoSimpleAggregateFunction(rewritten);
+    MutableASTPtr rewritten = ast->clone();
+    moveWrappersIntoSimpleAggregateFunctionInChildren(*rewritten);
+    if (getWrappedSimpleAggregateFunction(*rewritten))
+        return moveWrapperIntoSimpleAggregateFunction(*rewritten);
     return rewritten;
 }
 

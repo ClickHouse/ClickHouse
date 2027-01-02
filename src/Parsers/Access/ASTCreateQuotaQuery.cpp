@@ -151,7 +151,7 @@ String ASTCreateQuotaQuery::getID(char) const
 }
 
 
-ASTPtr ASTCreateQuotaQuery::clone() const
+MutableASTPtr ASTCreateQuotaQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateQuotaQuery>(*this);
 
@@ -211,10 +211,10 @@ void ASTCreateQuotaQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & 
 }
 
 
-void ASTCreateQuotaQuery::replaceCurrentUserTag(const String & current_user_name) const
+void ASTCreateQuotaQuery::replaceCurrentUserTag(const String & current_user_name)
 {
     if (roles)
-        roles->replaceCurrentUserTag(current_user_name);
+        mutableChild(roles).replaceCurrentUserTag(current_user_name);
 }
 
 }

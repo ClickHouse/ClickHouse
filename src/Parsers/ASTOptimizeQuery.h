@@ -38,7 +38,7 @@ public:
         return "OptimizeQuery" + (delim + getDatabase()) + delim + getTable() + (final ? "_final" : "") + (deduplicate ? "_deduplicate" : "") + (cleanup ? "_cleanup" : "") + (dry_run ? "_dry_run" : "") + (manifest ? "_manifest" : "");
     }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTOptimizeQuery>(*this);
         res->children.clear();
@@ -98,11 +98,12 @@ public:
 
     /// These members are separate pointers to nodes that `children` holds too, so a visitor that
     /// replaces a child has to be able to repair them.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(nullptr, &partition);
         f(nullptr, &parts_list);
         f(nullptr, &deduplicate_by_columns);
+        ASTQueryWithTableAndOutput::forEachPointerToChild(f);
     }
 };
 

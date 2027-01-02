@@ -55,7 +55,7 @@ protected:
     [[nodiscard]] bool isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const override;
     void updateTreeHashImpl(HashState & hash_state, CompareOptions compare_options) const override;
     [[nodiscard]] QueryTreeNodePtr cloneImpl() const override;
-    [[nodiscard]] ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
+    [[nodiscard]] MutableASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
 
     Names names;
     DataTypes types;
@@ -114,7 +114,7 @@ protected:
 
     [[nodiscard]] QueryTreeNodePtr cloneImpl() const override;
 
-    [[nodiscard]] ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
+    [[nodiscard]] MutableASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
 
 private:
     DataTypePtr result_type;

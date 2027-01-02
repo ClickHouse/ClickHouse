@@ -10,9 +10,15 @@ class ASTJSONPath : public IAST
 public:
     String getID(char) const override { return "ASTJSONPath"; }
 
-    ASTPtr clone() const override { return make_intrusive<ASTJSONPath>(*this); }
+    MutableASTPtr clone() const override { return make_intrusive<ASTJSONPath>(*this); }
 
-    ASTJSONPathQuery * jsonpath_query{};
+    const ASTJSONPathQuery * jsonpath_query{};
+
+protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(reinterpret_cast<const IAST **>(&jsonpath_query), nullptr);
+    }
 };
 
 }

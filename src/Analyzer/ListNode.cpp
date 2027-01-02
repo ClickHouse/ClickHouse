@@ -57,7 +57,7 @@ QueryTreeNodePtr ListNode::cloneImpl() const
     return std::make_shared<ListNode>();
 }
 
-ASTPtr ListNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr ListNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto expression_list_ast = make_intrusive<ASTExpressionList>();
 

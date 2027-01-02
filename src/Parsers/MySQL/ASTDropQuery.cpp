@@ -12,7 +12,7 @@ namespace DB
 namespace MySQLParser
 {
 
-ASTPtr ASTDropQuery::clone() const
+MutableASTPtr ASTDropQuery::clone() const
 {
     auto res = make_intrusive<ASTDropQuery>(*this);
     res->children.clear();

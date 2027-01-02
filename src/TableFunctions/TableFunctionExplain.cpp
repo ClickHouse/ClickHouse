@@ -64,7 +64,7 @@ private:
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
@@ -92,9 +92,9 @@ VectorWithMemoryTracking<size_t> TableFunctionExplain::skipAnalysisForArguments(
     return result;
 }
 
-void TableFunctionExplain::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionExplain::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (!function || !function->arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' cannot be called directly, use `SELECT * FROM (EXPLAIN ...)` syntax", getName());

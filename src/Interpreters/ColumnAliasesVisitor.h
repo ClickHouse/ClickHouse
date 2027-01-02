@@ -51,7 +51,7 @@ public:
         NameSet array_join_source_columns;
         ContextPtr context;
 
-        const std::unordered_set<IAST *> & excluded_nodes;
+        const std::unordered_set<const IAST *> & excluded_nodes;
 
         /// private_aliases are from lambda, so these are local names.
         NameSet private_aliases;
@@ -59,7 +59,7 @@ public:
         /// Check if query is changed by this visitor.
         bool changed = false;
 
-        Data(const ColumnsDescription & columns_, const NameToNameMap & array_join_result_columns_, ContextPtr context_, const std::unordered_set<IAST *> & excluded_nodes_)
+        Data(const ColumnsDescription & columns_, const NameToNameMap & array_join_result_columns_, ContextPtr context_, const std::unordered_set<const IAST *> & excluded_nodes_)
             : columns(columns_), context(context_), excluded_nodes(excluded_nodes_)
         {
             for (const auto & [result, source] : array_join_result_columns_)
@@ -74,7 +74,7 @@ public:
     static bool needChildVisit(const ASTPtr & node, const ASTPtr & child, const Data & data);
 
 private:
-    static void visit(ASTIdentifier & node, ASTPtr & ast, Data & data);
+    static void visit(const ASTIdentifier & node, ASTPtr & ast, Data & data);
     static void visit(ASTFunction & node, ASTPtr & ast, Data & data);
 };
 

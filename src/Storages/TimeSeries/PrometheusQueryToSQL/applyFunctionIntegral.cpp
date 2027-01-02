@@ -57,8 +57,7 @@ SQLQueryPiece applyFunctionIntegral(
 
     if (from_scalar)
     {
-        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(setAlias(timeSeriesNoTagsGroupToAST(), ColumnNames::Group));
     }
     else
     {
@@ -85,8 +84,7 @@ SQLQueryPiece applyFunctionIntegral(
         timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
         timeSeriesDurationToAST(node_range.window, context.result_timestamp_type));
 
-    builder.select_list.push_back(std::move(result_values));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
+    builder.select_list.push_back(setAlias(std::move(result_values), ColumnNames::Values));
 
     if (!from_scalar)
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));

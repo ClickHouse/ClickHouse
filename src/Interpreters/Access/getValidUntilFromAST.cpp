@@ -163,7 +163,7 @@ namespace DB
             if (WhichDataType(*interval_type).isTuple())
             {
                 auto tuple = makeASTFunction("tuple");
-                tuple->arguments->children = std::move(terms);
+                tuple->mutableChild(tuple->arguments).children = std::move(terms);
                 checked_interval = std::move(tuple);
             }
             else

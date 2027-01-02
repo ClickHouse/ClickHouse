@@ -66,7 +66,7 @@ void StorageSystemHypotheticalIndexes::fillData(
         res_columns[col]->insert(entry.index.type);
         ++col;
 
-        auto * declaration = entry.index.definition_ast ? entry.index.definition_ast->as<ASTIndexDeclaration>() : nullptr;
+        const auto * declaration = entry.index.definition_ast ? entry.index.definition_ast->as<ASTIndexDeclaration>() : nullptr;
         auto index_type_ast = declaration ? declaration->getType() : nullptr;
         if (index_type_ast)
         {

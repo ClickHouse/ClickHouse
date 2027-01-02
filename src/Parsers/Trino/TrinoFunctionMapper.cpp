@@ -32,13 +32,31 @@ namespace
 
 using Rewriter = std::function<void(ASTPtr & node, ASTFunction & function, ASTs & arguments)>;
 
-ASTPtr makeFunctionWithArguments(const String & name, ASTs arguments)
+/// A pointer to a node of the tree that is being rewritten: the pointer to the root of the tree,
+/// or an element of `children` of a node that can be modified.
+struct NodeSlot
+{
+    ASTPtr * root = nullptr;
+    IAST * parent = nullptr;
+    size_t index = 0;
+
+    explicit NodeSlot(ASTPtr & root_) : root(&root_) {}
+    NodeSlot(IAST & parent_, size_t index_) : parent(&parent_), index(index_) {}
+
+    [[nodiscard]] ASTPtr & pointer() const { return parent ? parent->children[index] : *root; }
+
+    /// The node for modification. If it is referenced from somewhere else, it is replaced with its copy first.
+    [[nodiscard]] IAST & mutableNode() const { return parent ? parent->mutableChild(index) : IAST::mutateInPlace(*root); }
+};
+
+boost::intrusive_ptr<ASTFunction> makeFunctionWithArguments(const String & name, ASTs arguments)
 {
     auto function = make_intrusive<ASTFunction>();
     function->name = name;
-    function->arguments = make_intrusive<ASTExpressionList>();
-    function->arguments->children = std::move(arguments);
-    function->children.push_back(function->arguments);
+    auto list = make_intrusive<ASTExpressionList>();
+    list->children = std::move(arguments);
+    function->arguments = list;
+    function->children.push_back(std::move(list));
     return function;
 }
 
@@ -202,8 +220,9 @@ bool tryParseSimpleJSONPath(const ASTPtr & ast, ASTs & parts)
 
 void attachParameters(ASTFunction & function, ASTs parameters)
 {
-    function.parameters = make_intrusive<ASTExpressionList>();
-    function.parameters->children = std::move(parameters);
+    auto list = make_intrusive<ASTExpressionList>();
+    list->children = std::move(parameters);
+    function.parameters = std::move(list);
     /// `parameters` must precede `arguments` in children for correct formatting.
     function.children.clear();
     function.children.push_back(function.parameters);
@@ -214,17 +233,16 @@ void attachParameters(ASTFunction & function, ASTs parameters)
 
 /// Rewriters that replace an aggregate call with an expression over another
 /// aggregate must carry the window of the original call over to it.
-void transferWindow(const ASTFunction & from, const ASTPtr & to)
+void transferWindow(const ASTFunction & from, ASTFunction & to)
 {
     if (!from.isWindowFunction())
         return;
-    auto * target = to->as<ASTFunction>();
-    target->setIsWindowFunction(true);
-    target->window_name = from.window_name;
+    to.setIsWindowFunction(true);
+    to.window_name = from.window_name;
     if (from.window_definition)
     {
-        target->window_definition = from.window_definition;
-        target->children.push_back(target->window_definition);
+        to.window_definition = from.window_definition;
+        to.children.push_back(to.window_definition);
     }
 }
 
@@ -236,8 +254,9 @@ void requireNotWindow(const ASTFunction & function)
 
 /// Substitutes an identifier with an expression (used to apply the output
 /// lambda of `reduce` at translation time).
-void replaceIdentifier(ASTPtr & ast, const String & name, const ASTPtr & replacement)
+void replaceIdentifier(NodeSlot slot, const String & name, const ASTPtr & replacement)
 {
+    ASTPtr & ast = slot.pointer();
     if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->name() == name)
     {
         ast = replacement->clone();
@@ -245,7 +264,7 @@ void replaceIdentifier(ASTPtr & ast, const String & name, const ASTPtr & replace
     }
     /// A nested lambda binds its own parameters: the substitution must never descend into its
     /// parameter tuple, and must stop entirely when the nested lambda shadows the name.
-    if (auto * lambda = ast->as<ASTFunction>(); lambda && lambda->name == "lambda")
+    if (const auto * lambda = ast->as<ASTFunction>(); lambda && lambda->name == "lambda")
     {
         VectorWithMemoryTracking<String> parameters;
         ASTPtr body;
@@ -253,12 +272,16 @@ void replaceIdentifier(ASTPtr & ast, const String & name, const ASTPtr & replace
         {
             if (std::find(parameters.begin(), parameters.end(), name) != parameters.end())
                 return;
-            replaceIdentifier(lambda->arguments->children[1], name, replacement);
+            /// The body is going to be modified in place, so it must not be referenced from here.
+            body.reset();
+            auto & mutable_lambda = slot.mutableNode().as<ASTFunction &>();
+            replaceIdentifier(NodeSlot(mutable_lambda.mutableChild(mutable_lambda.arguments), 1), name, replacement);
             return;
         }
     }
-    for (auto & child : ast->children)
-        replaceIdentifier(child, name, replacement);
+    IAST & node = slot.mutableNode();
+    for (size_t i = 0; i < node.children.size(); ++i)
+        replaceIdentifier(NodeSlot(node, i), name, replacement);
 }
 
 /// Builds the three-valued rewrite of `all_match` / `any_match` / `none_match`. The predicate is
@@ -474,7 +497,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             const String element = "__trino_zip_element";
             ASTPtr result = body->clone();
             for (size_t i = 0; i < parameters.size(); ++i)
-                replaceIdentifier(result, parameters[i],
+                replaceIdentifier(NodeSlot(result), parameters[i],
                     makeFunctionWithArguments("tupleElement",
                         {make_intrusive<ASTIdentifier>(element), make_intrusive<ASTLiteral>(UInt64(i + 1))}));
 
@@ -525,7 +548,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                 return;
             }
             ASTPtr result = body->clone();
-            replaceIdentifier(result, parameters[0], fold);
+            replaceIdentifier(NodeSlot(result), parameters[0], fold);
             node = result;
         }},
         {"transform_keys", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
@@ -1035,7 +1058,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                 return;
             }
             /// Trino replacement references groups as $1; ClickHouse as \1.
-            if (auto * replacement = arguments[2]->as<ASTLiteral>();
+            if (const auto * replacement = arguments[2]->as<ASTLiteral>();
                 replacement && replacement->value.getType() == Field::Types::String)
             {
                 String value = replacement->value.safeGet<String>();
@@ -1044,7 +1067,11 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                     if (value[i] == '$' && isNumericASCII(value[i + 1]))
                         value[i] = '\\';
                 }
-                replacement->value = value;
+                /// `arguments` are the children of a list that can be modified: a copy of the literal is put there instead of
+                /// taking the list for modification once more, which could copy the whole list.
+                auto new_replacement = replacement->clone();
+                new_replacement->as<ASTLiteral &>().value = std::move(value);
+                arguments[2] = std::move(new_replacement);
             }
         }},
         {"regexp_split", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
@@ -1291,18 +1318,18 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// wrapping the value into a tuple makes the argument non-Nullable,
             /// so nothing is skipped.
             requireArguments(function, arguments, 1, 1, "(x)");
-            ASTPtr group_array
+            auto group_array
                 = makeFunctionWithArguments("groupArray", {makeFunctionWithArguments("tuple", {arguments[0]})});
-            transferWindow(function, group_array);
+            transferWindow(function, *group_array);
             node = makeFunctionWithArguments("tupleElement", {group_array, make_intrusive<ASTLiteral>(UInt64(1))});
         }},
         {"array_aggdistinct", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             /// `array_agg(DISTINCT x)`: the same, over distinct values.
             requireArguments(function, arguments, 1, 1, "(x)");
-            ASTPtr group_array
+            auto group_array
                 = makeFunctionWithArguments("groupArrayDistinct", {makeFunctionWithArguments("tuple", {arguments[0]})});
-            transferWindow(function, group_array);
+            transferWindow(function, *group_array);
             node = makeFunctionWithArguments("tupleElement", {group_array, make_intrusive<ASTLiteral>(UInt64(1))});
         }},
         {"map_agg", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
@@ -1328,8 +1355,8 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// Trino max(x, n) returns the n largest values as an array.
             if (arguments.size() != 2)
                 return;
-            ASTPtr group_array = makeFunctionWithArguments("groupArray", {arguments[0]});
-            transferWindow(function, group_array);
+            auto group_array = makeFunctionWithArguments("groupArray", {arguments[0]});
+            transferWindow(function, *group_array);
             ASTPtr sorted = makeFunctionWithArguments("arrayReverseSort", {group_array});
             node = makeFunctionWithArguments("arraySlice", {sorted, make_intrusive<ASTLiteral>(UInt64(1)), arguments[1]});
         }},
@@ -1344,7 +1371,9 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
     return rewriters;
 }
 
-void applyToFunction(ASTPtr & node, ASTFunction & function)
+/// `in_place`: see `FunctionMapper`. The list of arguments is modified without copy-on-write then: it is a part of the
+/// tree that is modified in place, and it is referenced from the table of the rewritten nodes as well.
+void applyToFunction(NodeSlot slot, ASTFunction & function, bool in_place)
 {
     const String name = Poco::toLower(function.name);
     const auto & renames = getRenames();
@@ -1389,6 +1418,7 @@ void applyToFunction(ASTPtr & node, ASTFunction & function)
     }
 
     /// If the rewriter replaces the whole node, the alias must be carried over.
+    ASTPtr & node = slot.pointer();
     const IAST * original_node = node.get();
     String alias = function.tryGetAlias();
 
@@ -1398,63 +1428,143 @@ void applyToFunction(ASTPtr & node, ASTFunction & function)
         it->second(node, function, no_arguments);
     }
     else
-        it->second(node, function, function.arguments->children);
+    {
+        IAST & arguments = in_place ? function.arguments->assumeMutableRef() : function.mutableChild(function.arguments);
+        it->second(node, function, arguments.children);
+    }
 
     if (node.get() != original_node && !alias.empty())
-        node->setAlias(alias);
+        slot.mutableNode().setAlias(alias);
 }
 
-void visit(ASTPtr & node)
+/** Applies the rewrites to every node of a tree, from the leaves up.
+  *
+  * The parser shares some nodes between several parents, such as the subject of `BETWEEN` (`x BETWEEN a AND b`
+  * is `x >= a AND x <= b` with the same `x`), so the tree is a DAG, and nested `BETWEEN` makes the number of paths
+  * to a node exponential in the depth. Every node is rewritten once, and all the references to it get the result:
+  * a node is never copied once per path to it, and a rewrite is never applied to its own result.
+  */
+class FunctionMapper
 {
-    checkStackSize();
+public:
+    /// `in_place`: nothing refers to the nodes of the tree but the tree itself, as it is right after parsing, so a node
+    /// is modified in place even if it has several parents: they all are in the tree and get the same result.
+    /// Otherwise a node that is referenced from somewhere else is copied before it is modified (copy-on-write).
+    explicit FunctionMapper(bool in_place_) : in_place(in_place_) {}
 
-    if (!node)
-        return;
-
-    for (auto & child : node->children)
-        visit(child);
-
-    if (auto * function = node->as<ASTFunction>())
+    void visit(NodeSlot slot)
     {
-        applyToFunction(node, *function);
+        checkStackSize();
 
-        /// ANSI/Trino: sum/avg/min/max over an empty set (or an empty window
-        /// frame) return NULL, while ClickHouse returns the type default.
-        if (auto * final_function = node->as<ASTFunction>())
+        ASTPtr & node = slot.pointer();
+        if (!node)
+            return;
+
+        /// The nodes are remembered only when they are modified in place: a node that is copied before the modification
+        /// is not shared with the rest of the tree after that, and remembering it would be one more reference to it.
+        ASTPtr original;
+        if (in_place)
         {
-            String lower = Poco::toLower(final_function->name);
-            /// `sum(DISTINCT x)` and friends are parsed into a name carrying the
-            /// `Distinct` combinator; the base name decides, and `OrNull` is
-            /// appended after it (combinators are applied from left to right).
-            std::string_view base = lower;
-            if (base.ends_with("distinct"))
-                base.remove_suffix(std::string_view("distinct").size());
-            bool value_aggregate = base == "sum" || base == "avg"
-                || ((base == "min" || base == "max") && final_function->arguments
-                    && final_function->arguments->children.size() == 1);
-            if (value_aggregate && !final_function->parameters)
-                final_function->name += "OrNull";
-
-            /// Trino count returns bigint; the ClickHouse UInt64 has no common
-            /// supertype with signed integers in set operations.
-            if (lower == "count" || lower == "countif" || lower == "countdistinct")
+            if (auto it = rewritten.find(node.get()); it != rewritten.end())
             {
-                String alias = final_function->tryGetAlias();
-                if (!alias.empty())
-                    final_function->setAlias("");
-                node = makeFunctionWithArguments("toInt64", {node});
-                if (!alias.empty())
-                    node->setAlias(alias);
+                replace(slot, it->second.result);
+                return;
             }
+
+            /// The original node is kept alive, so its address identifies it until the end.
+            original = node;
+        }
+
+        IAST & ast = in_place ? node->assumeMutableRef() : slot.mutableNode();
+        for (size_t i = 0; i < ast.children.size(); ++i)
+            visit(NodeSlot(ast, i));
+
+        if (auto * function = ast.as<ASTFunction>())
+        {
+            applyToFunction(slot, *function, in_place);
+            if (node.get() != &ast && slot.parent)
+                slot.parent->updatePointerToChild(&ast, node);
+
+            /// ANSI/Trino: sum/avg/min/max over an empty set (or an empty window
+            /// frame) return NULL, while ClickHouse returns the type default.
+            IAST & final_node = (in_place && node.get() == &ast) ? ast : slot.mutableNode();
+            if (auto * final_function = final_node.as<ASTFunction>())
+                applyNullSemantics(slot, *final_function);
+        }
+
+        if (in_place)
+        {
+            const IAST * key = original.get();
+            rewritten.emplace(key, Rewritten{std::move(original), node});
         }
     }
-}
+
+private:
+    struct Rewritten
+    {
+        ASTPtr original;
+        ASTPtr result;
+    };
+
+    const bool in_place;
+    UnorderedMapWithMemoryTracking<const IAST *, Rewritten> rewritten;
+
+    /// Makes the slot point to `result` instead of the node it points to.
+    static void replace(NodeSlot slot, const ASTPtr & result)
+    {
+        ASTPtr & node = slot.pointer();
+        if (node == result)
+            return;
+
+        ASTPtr previous = std::exchange(node, result);
+        if (slot.parent)
+            slot.parent->updatePointerToChild(previous.get(), result);
+    }
+
+    static void applyNullSemantics(NodeSlot slot, ASTFunction & final_function)
+    {
+        ASTPtr & node = slot.pointer();
+        String lower = Poco::toLower(final_function.name);
+        /// `sum(DISTINCT x)` and friends are parsed into a name carrying the
+        /// `Distinct` combinator; the base name decides, and `OrNull` is
+        /// appended after it (combinators are applied from left to right).
+        std::string_view base = lower;
+        if (base.ends_with("distinct"))
+            base.remove_suffix(std::string_view("distinct").size());
+        bool value_aggregate = base == "sum" || base == "avg"
+            || ((base == "min" || base == "max") && final_function.arguments
+                && final_function.arguments->children.size() == 1);
+        if (value_aggregate && !final_function.parameters)
+            final_function.name += "OrNull";
+
+        /// Trino count returns bigint; the ClickHouse UInt64 has no common
+        /// supertype with signed integers in set operations.
+        if (lower == "count" || lower == "countif" || lower == "countdistinct")
+        {
+            String alias = final_function.tryGetAlias();
+            if (!alias.empty())
+                final_function.setAlias("");
+            const IAST * previous = node.get();
+            auto converted = makeFunctionWithArguments("toInt64", {node});
+            if (!alias.empty())
+                converted->setAlias(alias);
+            node = std::move(converted);
+            if (slot.parent)
+                slot.parent->updatePointerToChild(previous, node);
+        }
+    }
+};
 
 }
 
 void mapTrinoFunctions(ASTPtr & ast)
 {
-    visit(ast);
+    if (!ast)
+        return;
+
+    /// The parsed tree refers only to its own nodes. A tree that is shared with something else is modified copy-on-write.
+    bool in_place = ast->use_count() == 1 && ast->validatePointersToChildren().empty();
+    FunctionMapper(in_place).visit(NodeSlot(ast));
 }
 
 }

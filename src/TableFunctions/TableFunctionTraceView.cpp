@@ -142,9 +142,9 @@ String parseDate(const ASTPtr & value, const String & arg_name)
 
 }
 
-void TableFunctionTraceView::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionTraceView::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (!function || !function->arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function '{}' must have arguments", getName());
 

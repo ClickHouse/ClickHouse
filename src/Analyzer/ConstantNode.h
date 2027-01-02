@@ -152,7 +152,7 @@ protected:
 
     template <typename F>
     boost::intrusive_ptr<ASTLiteral> getCachedAST(const F &ast_generator) const;
-    ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
+    MutableASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
 
 private:
     /// The values and the type of a deferred constant, and its `ConstantValue` once built. Clones share it.

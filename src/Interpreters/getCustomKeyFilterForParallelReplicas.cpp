@@ -213,11 +213,12 @@ void expandAliasColumns(
         if (rhs_identifier && rhs_identifier->name_parts.size() == 2
             && isVisibleTable(rhs_identifier->name_parts[0], rhs_identifier->name_parts[1], context))
         {
-            auto & lhs = func->arguments->children[0];
-            auto * old_ptr = lhs.get();
+            auto & arguments = func->arguments->assumeMutableRef();
+            auto & lhs = arguments.children[0];
+            const auto * old_ptr = lhs.get();
             expandAliasColumns(lhs, columns, context, lambda_arguments, depth);
             if (lhs.get() != old_ptr)
-                func->arguments->updatePointerToChild(old_ptr, lhs.get());
+                arguments.updatePointerToChild(old_ptr, lhs.get());
             return;
         }
     }
@@ -230,23 +231,25 @@ void expandAliasColumns(
             if (lambda_arguments.insert(name).second)
                 local_arguments.push_back(name);
 
-        auto & body = func->arguments->children[1];
-        auto * old_ptr = body.get();
+        auto & arguments = func->arguments->assumeMutableRef();
+        auto & body = arguments.children[1];
+        const auto * old_ptr = body.get();
         expandAliasColumns(body, columns, context, lambda_arguments, depth);
         if (body.get() != old_ptr)
-            func->arguments->updatePointerToChild(old_ptr, body.get());
+            arguments.updatePointerToChild(old_ptr, body.get());
 
         for (const auto & name : local_arguments)
             lambda_arguments.erase(name);
         return;
     }
 
-    for (auto & child : ast->children)
+    auto & node = ast->assumeMutableRef();
+    for (auto & child : node.children)
     {
-        auto * old_ptr = child.get();
+        const auto * old_ptr = child.get();
         expandAliasColumns(child, columns, context, lambda_arguments, depth);
         if (child.get() != old_ptr)
-            ast->updatePointerToChild(old_ptr, child.get());
+            node.updatePointerToChild(old_ptr, child.get());
     }
 }
 

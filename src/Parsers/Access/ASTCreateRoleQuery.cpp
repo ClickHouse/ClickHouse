@@ -54,7 +54,7 @@ String ASTCreateRoleQuery::getID(char) const
 }
 
 
-ASTPtr ASTCreateRoleQuery::clone() const
+MutableASTPtr ASTCreateRoleQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateRoleQuery>(*this);
     res->children.clear();
@@ -128,6 +128,14 @@ void ASTCreateRoleQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & f
         formatAlterSettings(*alter_settings, ostr, format);
     else if (settings)
         formatSettings(*settings, ostr, format);
+}
+
+void ASTCreateRoleQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
+{
+    forTypedPointerToChild(f, names);
+    forTypedPointerToChild(f, new_name);
+    forTypedPointerToChild(f, settings);
+    forTypedPointerToChild(f, alter_settings);
 }
 
 }

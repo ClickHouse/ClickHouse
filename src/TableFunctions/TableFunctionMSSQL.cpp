@@ -55,7 +55,7 @@ private:
     String getUsedNamedCollectionName() const override { return configuration ? configuration->named_collection_name : String{}; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     MSSQL::ConnectionPoolPtr pool;
     std::optional<StorageMSSQL::Configuration> configuration;
@@ -93,14 +93,14 @@ ColumnsDescription TableFunctionMSSQL::getActualTableStructure(ContextPtr contex
     return StorageMSSQL::getTableStructureFromData(pool, configuration->table_or_query, configuration->schema, context);
 }
 
-void TableFunctionMSSQL::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionMSSQL::parseArguments(IAST & ast_function, ContextPtr context)
 {
     /// A table that was created from the table function is loaded back without the setting, like a table of the engine.
     if (!arguments_from_stored_definition && !context->getSettingsRef()[Setting::enable_mssql])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The `mssql` table function is experimental. Set the setting `enable_mssql` to enable it");
 
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    const auto & func_args = ast_function.as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function `mssql` must have arguments");
 

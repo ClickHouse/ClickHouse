@@ -18,7 +18,7 @@ namespace ErrorCodes
 
 BlockIO InterpreterDropWorkloadQuery::execute()
 {
-    ASTDropWorkloadQuery & drop_workload_query = query_ptr->as<ASTDropWorkloadQuery &>();
+    const ASTDropWorkloadQuery & drop_workload_query = query_ptr->as<ASTDropWorkloadQuery &>();
 
     AccessRightsElements access_rights_elements;
     access_rights_elements.emplace_back(AccessType::DROP_WORKLOAD);

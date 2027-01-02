@@ -19,21 +19,21 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTPreparedStatement::clone() const
+MutableASTPtr ASTPreparedStatement::clone() const
 {
     auto res = make_intrusive<ASTPreparedStatement>(*this);
     res->children.clear();
     return res;
 }
 
-ASTPtr ASTExecute::clone() const
+MutableASTPtr ASTExecute::clone() const
 {
     auto res = make_intrusive<ASTExecute>(*this);
     res->children.clear();
     return res;
 }
 
-ASTPtr ASTDeallocate::clone() const
+MutableASTPtr ASTDeallocate::clone() const
 {
     auto res = make_intrusive<ASTDeallocate>(*this);
     res->children.clear();

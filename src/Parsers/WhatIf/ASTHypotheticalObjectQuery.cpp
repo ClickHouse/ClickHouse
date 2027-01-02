@@ -15,7 +15,7 @@ String ASTHypotheticalObjectQuery::getID(char delim) const
     return prefix + (is_projection ? "ProjectionQuery" : "IndexQuery") + (delim + getDatabase()) + delim + getTable();
 }
 
-ASTPtr ASTHypotheticalObjectQuery::clone() const
+MutableASTPtr ASTHypotheticalObjectQuery::clone() const
 {
     auto res = make_intrusive<ASTHypotheticalObjectQuery>(*this);
     res->children.clear();

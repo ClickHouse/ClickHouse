@@ -238,10 +238,10 @@ QueryTreeNodePtr MatcherNode::cloneImpl() const
     return matcher_node;
 }
 
-ASTPtr MatcherNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr MatcherNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    ASTPtr result;
-    ASTPtr transformers;
+    MutableASTPtr result;
+    MutableASTPtr transformers;
 
     const auto & column_transformers = getColumnTransformers().getNodes();
 

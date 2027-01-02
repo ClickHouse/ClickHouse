@@ -66,7 +66,9 @@ struct AzureStorageParsedArguments : private StorageParsedArguments
 
     void fillBlobsFromURLCommon(String & connection_url, const String & suffix, const String & full_suffix);
 
-    static bool collectCredentials(ASTPtr maybe_credentials, std::optional<String> & client_id, std::optional<String> & tenant_id, ContextPtr local_context);
+    /// Reads the credentials from `extra_credentials(...)`. The names and the values inside `maybe_credentials` are replaced with
+    /// the literals they evaluate to (in a copy of the node if it is shared).
+    static bool collectCredentials(ASTPtr & maybe_credentials, std::optional<String> & client_id, std::optional<String> & tenant_id, ContextPtr local_context);
 
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context);
     void fromDisk(DiskPtr disk, ASTs & args, ContextPtr context, bool with_structure);

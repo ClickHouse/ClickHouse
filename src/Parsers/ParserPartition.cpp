@@ -29,9 +29,9 @@ bool ParserPartition::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         if (!parser_string_literal.parse(pos, partition_id, expected) && !parser_substitution.parse(pos, partition_id, expected))
             return false;
 
-        if (auto * partition_id_literal = partition_id->as<ASTLiteral>(); partition_id_literal != nullptr)
+        if (const auto * partition_id_literal = partition_id->as<ASTLiteral>(); partition_id_literal != nullptr)
             partition->setPartitionID(partition_id);
-        else if (auto * partition_id_query_parameter = partition_id->as<ASTQueryParameter>(); partition_id_query_parameter != nullptr)
+        else if (const auto * partition_id_query_parameter = partition_id->as<ASTQueryParameter>(); partition_id_query_parameter != nullptr)
             partition->setPartitionID(partition_id);
         else
             return false;

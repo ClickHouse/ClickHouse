@@ -11,7 +11,7 @@ String ASTParallelWithQuery::getID(char delim) const
     return fmt::format("ParallelWithQuery{}{}{}", delim, children.size(), children.empty() ? "" : (delim + children[0]->getID()));
 }
 
-ASTPtr ASTParallelWithQuery::clone() const
+MutableASTPtr ASTParallelWithQuery::clone() const
 {
     auto res = make_intrusive<ASTParallelWithQuery>(*this);
     for (auto & child : res->children)

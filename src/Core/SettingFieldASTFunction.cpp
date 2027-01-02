@@ -25,7 +25,7 @@ boost::intrusive_ptr<ASTFunction> parseASTFunction(const String & str)
     if (str.empty())
         return nullptr;
     ParserFunction parser;
-    ASTPtr ast = parseQuery(parser, str, /*max_query_size=*/0, /*max_parser_depth=*/DBMS_DEFAULT_MAX_PARSER_DEPTH, /*max_parser_backtracks=*/DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    auto ast = parseQuery(parser, str, /*max_query_size=*/0, /*max_parser_depth=*/DBMS_DEFAULT_MAX_PARSER_DEPTH, /*max_parser_backtracks=*/DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     auto * func = typeid_cast<ASTFunction *>(ast.get());
     if (!func)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a function, got: {}", str);
@@ -34,7 +34,7 @@ boost::intrusive_ptr<ASTFunction> parseASTFunction(const String & str)
 
 }
 
-SettingFieldASTFunction::SettingFieldASTFunction(const boost::intrusive_ptr<ASTFunction> & func)
+SettingFieldASTFunction::SettingFieldASTFunction(const boost::intrusive_ptr<const ASTFunction> & func)
     : value{func}
 {
 }

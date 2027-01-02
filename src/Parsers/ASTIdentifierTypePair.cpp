@@ -15,7 +15,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTIdentifierTypePair::clone() const
+MutableASTPtr ASTIdentifierTypePair::clone() const
 {
     auto res = make_intrusive<ASTIdentifierTypePair>();
     res->children.clear();

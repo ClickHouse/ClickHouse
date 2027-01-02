@@ -102,7 +102,7 @@ bool OptimizeShardingKeyRewriteInMatcher::needChildVisit(ASTPtr & /*node*/, cons
 
 void OptimizeShardingKeyRewriteInMatcher::visit(ASTPtr & node, Data & data)
 {
-    if (auto * function = node->as<ASTFunction>())
+    if (auto * function = node->assumeMutableRef().as<ASTFunction>())
         visit(*function, data);
 }
 
@@ -111,9 +111,9 @@ void OptimizeShardingKeyRewriteInMatcher::visit(ASTFunction & function, Data & d
     if (function.name != "in")
         return;
 
-    auto * left = function.arguments->children.front().get();
-    auto * right = function.arguments->children.back().get();
-    auto * identifier = left->as<ASTIdentifier>();
+    const auto * left = function.arguments->children.front().get();
+    const auto * right = function.arguments->children.back().get();
+    const auto * identifier = left->as<ASTIdentifier>();
     if (!identifier)
         return;
 
@@ -121,16 +121,16 @@ void OptimizeShardingKeyRewriteInMatcher::visit(ASTFunction & function, Data & d
     if (!data.sharding_key_expr->getRequiredColumnsWithTypes().contains(name))
         return;
 
-    if (auto * tuple_func = right->as<ASTFunction>(); tuple_func && tuple_func->name == "tuple")
+    if (const auto * tuple_func = right->as<ASTFunction>(); tuple_func && tuple_func->name == "tuple")
     {
-        auto * tuple_elements = tuple_func->children.front()->as<ASTExpressionList>();
+        auto * tuple_elements = tuple_func->children.front()->assumeMutableRef().as<ASTExpressionList>();
         std::erase_if(tuple_elements->children, [&](auto & child)
         {
-            auto * literal = child->template as<ASTLiteral>();
+            const auto * literal = child->template as<ASTLiteral>();
             return tuple_elements->children.size() > 1 && literal && !shardContains(literal->value, name, data);
         });
     }
-    else if (auto * tuple_literal = right->as<ASTLiteral>();
+    else if (auto * tuple_literal = right->assumeMutableRef().as<ASTLiteral>();
         tuple_literal && tuple_literal->value.getType() == Field::Types::Tuple)
     {
         auto & tuple = tuple_literal->value.safeGet<Tuple>();

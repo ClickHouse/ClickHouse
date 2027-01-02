@@ -98,7 +98,7 @@ void formatWindow(WriteBuffer & wb, const WindowSettings & node)
 
 }
 
-ASTPtr ASTStreamSettings::clone() const
+MutableASTPtr ASTStreamSettings::clone() const
 {
     auto cloned_stream_settings = make_intrusive<ASTStreamSettings>();
 
@@ -232,7 +232,7 @@ void ASTStreamSettings::formatImpl(WriteBuffer & ostr, const FormatSettings & fo
     }
 }
 
-void ASTStreamSettings::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTStreamSettings::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     if (time && time->watermark_expression)
         f(nullptr, &time->watermark_expression);

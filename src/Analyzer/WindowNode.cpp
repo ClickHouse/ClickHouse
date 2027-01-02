@@ -114,7 +114,7 @@ QueryTreeNodePtr WindowNode::cloneImpl() const
     return window_node;
 }
 
-ASTPtr WindowNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr WindowNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto window_definition = make_intrusive<ASTWindowDefinition>();
 

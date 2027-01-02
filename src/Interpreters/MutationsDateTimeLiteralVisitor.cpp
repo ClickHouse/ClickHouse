@@ -63,8 +63,9 @@ bool tryWrapComparisonLiteral(ASTFunction & function, const ColumnsDescription &
         return false;
 
     bool wrapped = false;
-    auto & left = function.arguments->children[0];
-    auto & right = function.arguments->children[1];
+    auto & arguments = function.arguments->assumeMutableRef().children;
+    auto & left = arguments[0];
+    auto & right = arguments[1];
 
     /// Check left=identifier, right=string-literal
     if (const auto * id = left->as<ASTIdentifier>())
@@ -103,7 +104,7 @@ bool tryWrapInLiterals(ASTFunction & function, const ColumnsDescription & column
         return false;
 
     const auto & left = function.arguments->children[0];
-    auto & right = function.arguments->children[1];
+    const auto & right = function.arguments->children[1];
 
     const auto * id = left->as<ASTIdentifier>();
     if (!id)
@@ -129,10 +130,10 @@ bool tryWrapInLiterals(ASTFunction & function, const ColumnsDescription & column
         }
     };
 
-    if (auto * tuple_func = right->as<ASTFunction>(); tuple_func && tuple_func->name == "tuple" && tuple_func->arguments)
-        wrap_children(tuple_func->arguments->children);
-    else if (auto * expr_list = right->as<ASTExpressionList>())
-        wrap_children(expr_list->children);
+    if (const auto * tuple_func = right->as<ASTFunction>(); tuple_func && tuple_func->name == "tuple" && tuple_func->arguments)
+        wrap_children(tuple_func->arguments->assumeMutableRef().children);
+    else if (const auto * expr_list = right->as<ASTExpressionList>())
+        wrap_children(expr_list->assumeMutableRef().children);
 
     return wrapped;
 }
@@ -162,9 +163,9 @@ public:
 
     static void visit(ASTPtr & ast, Data & data)
     {
-        if (auto * function = ast->as<ASTFunction>())
+        if (auto * function = ast->assumeMutableRef().as<ASTFunction>())
             visit(*function, data);
-        else if (auto * assignment = ast->as<ASTAssignment>())
+        else if (auto * assignment = ast->assumeMutableRef().as<ASTAssignment>())
             visit(*assignment, data);
     }
 
@@ -213,7 +214,7 @@ ASTPtr rewriteDateTimeLiteralsWithTimezone(
     auto query = alter_command.clone();
     auto & new_command = *query->as<ASTAlterCommand>();
 
-    auto remove_child = [](auto & children, IAST *& erase_ptr)
+    auto remove_child = [](auto & children, const IAST *& erase_ptr)
     {
         auto it = std::find_if(children.begin(), children.end(), [&](const auto & ptr) { return ptr.get() == erase_ptr; });
         erase_ptr = nullptr;

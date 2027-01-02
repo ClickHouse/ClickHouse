@@ -25,7 +25,7 @@ ASTCodecDeclaration::ASTCodecDeclaration(const String & name_, ASTPtr codec_)
     children.push_back(std::move(codec_));
 }
 
-ASTPtr ASTCodecDeclaration::clone() const
+MutableASTPtr ASTCodecDeclaration::clone() const
 {
     return make_intrusive<ASTCodecDeclaration>(name, getCodec()->clone());
 }

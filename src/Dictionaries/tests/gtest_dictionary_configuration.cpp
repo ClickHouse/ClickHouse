@@ -45,7 +45,7 @@ TEST(ConvertDictionaryAST, SimpleDictConfiguration)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     DictionaryConfigurationPtr config = getDictionaryConfigurationFromAST(*create, getContext().context);
 
     /// name
@@ -116,7 +116,7 @@ TEST(ConvertDictionaryAST, TrickyAttributes)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     DictionaryConfigurationPtr config = getDictionaryConfigurationFromAST(*create, getContext().context);
 
     Poco::Util::AbstractConfiguration::Keys keys;
@@ -161,7 +161,7 @@ TEST(ConvertDictionaryAST, ComplexKeyAndLayoutWithParams)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     DictionaryConfigurationPtr config = getDictionaryConfigurationFromAST(*create, getContext().context);
 
     Poco::Util::AbstractConfiguration::Keys keys;
@@ -212,7 +212,7 @@ TEST(ConvertDictionaryAST, ComplexSource)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     DictionaryConfigurationPtr config = getDictionaryConfigurationFromAST(*create, getContext().context);
     /// source
     EXPECT_EQ(config->getString("dictionary.source.mysql.host"), "localhost");
@@ -247,7 +247,7 @@ TEST(ConvertDictionaryAST, LayoutKeyValueCollectionParameter)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     DictionaryConfigurationPtr config = getDictionaryConfigurationFromAST(*create, getContext().context);
 
     Poco::Util::AbstractConfiguration::Keys prior_keys;
@@ -284,7 +284,7 @@ TEST(ConvertDictionaryAST, LayoutCollectionParameterWithoutDeclaredNames)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     EXPECT_THROW(getDictionaryConfigurationFromAST(*create, getContext().context), DB::Exception);
 }
 
@@ -311,7 +311,7 @@ TEST(ConvertDictionaryAST, SourceCollectionParameterRejected)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     EXPECT_THROW(getDictionaryConfigurationFromAST(*create, getContext().context), DB::Exception);
 }
 
@@ -338,7 +338,7 @@ TEST(ConvertDictionaryAST, EmptyNestedKeyValueList)
 
     ParserCreateDictionaryQuery parser;
     ASTPtr ast = parseQuery(parser, input.data(), input.data() + input.size(), "", 0, 0, 0);
-    ASTCreateQuery * create = ast->as<ASTCreateQuery>();
+    const ASTCreateQuery * create = ast->as<ASTCreateQuery>();
     DictionaryConfigurationPtr config = getDictionaryConfigurationFromAST(*create, getContext().context);
 
     EXPECT_TRUE(config->has("dictionary.source.http.headers"));

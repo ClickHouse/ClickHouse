@@ -17,7 +17,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTProjectionDeclaration::clone() const
+MutableASTPtr ASTProjectionDeclaration::clone() const
 {
     auto res = make_intrusive<ASTProjectionDeclaration>();
     res->name = name;

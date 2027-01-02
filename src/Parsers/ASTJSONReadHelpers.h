@@ -104,7 +104,7 @@ public:
     bool has(const char * key) const { return obj.has(key); }
 
     /// Read a child AST node. Returns nullptr if key doesn't exist.
-    ASTPtr readChild(const char * key) const
+    MutableASTPtr readChild(const char * key) const
     {
         if (!obj.has(key))
             return nullptr;
@@ -132,9 +132,9 @@ public:
     /// that the SQL parser could never produce (and that a downstream `as<T>()` cast
     /// would later hit as an internal error instead of a user-facing parse error).
     template <typename T>
-    ASTPtr readChildOfType(const char * key) const
+    MutableASTPtr readChildOfType(const char * key) const
     {
-        ASTPtr child = readChild(key);
+        MutableASTPtr child = readChild(key);
         if (child && !child->as<T>())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Unexpected node type for key '{}' during AST JSON deserialization", key);
@@ -149,7 +149,7 @@ public:
     /// malformed `clickhouse_json` would otherwise format as one target while execution resolves a
     /// different/empty one. Uses `dynamic_cast` rather than the exact-typeid `readChildOfType` so the
     /// `ASTIdentifier` subclasses are accepted. Returns nullptr when the key is absent.
-    ASTPtr readIdentifierChild(const char * key) const;
+    MutableASTPtr readIdentifierChild(const char * key) const;
 
     /// Read a child AST node and require it to be a parser-owned special function slot: the column
     /// `CODEC(...)`/`STATISTICS(...)` modifiers and the TTL `RECOMPRESS CODEC(...)` slot. `ParserCodec`
@@ -162,29 +162,29 @@ public:
     /// malformed `clickhouse_json` format parser-impossible DDL and reach a later `UNKNOWN_CODEC` /
     /// `UNEXPECTED_AST_STRUCTURE` / null-dereference path instead of failing here with `BAD_ARGUMENTS`.
     /// `function_name` is either `CODEC` or `STATISTICS`. Returns nullptr when the key is absent.
-    ASTPtr readSpecialFunctionChild(const char * key, const char * function_name) const;
+    MutableASTPtr readSpecialFunctionChild(const char * key, const char * function_name) const;
 
     /// Read a child AST node filling a parser-produced *expression* slot, and reject an `ASTFunction`
     /// without an `arguments` list anywhere under its `children`: a consumer of an unanalyzed expression
     /// dereferences that list unconditionally, while `ASTFunction::readJSON` cannot require the member,
     /// because a function without arguments is legitimate outside an expression (a table engine, a
     /// `CODEC`/`STATISTICS` element, an index `TYPE`). Returns nullptr when the key is absent.
-    ASTPtr readExpressionChild(const char * key) const;
+    MutableASTPtr readExpressionChild(const char * key) const;
 
     /// `readExpressionChild`'s screen applied to every element of the "children" array.
     [[nodiscard]] ASTs readExpressionChildren() const;
 
     /// `readChildOfType<ASTFunction>` with that screen applied to the restored function's ARGUMENTS and not to the function
     /// node itself, for a slot whose function is legitimately argument-less while its arguments are expressions.
-    ASTPtr readFunctionChildWithExpressionArguments(const char * key) const;
+    MutableASTPtr readFunctionChildWithExpressionArguments(const char * key) const;
 
     /// `readChildOfType<T>` with that screen applied to the whole restored subtree, for a slot holding a
     /// query or a table function: both carry expressions and query-shape nodes only, and the parser gives
     /// even a zero-argument table function an empty `arguments` list. Returns nullptr when the key is absent.
     template <typename T>
-    ASTPtr readScreenedChildOfType(const char * key) const
+    MutableASTPtr readScreenedChildOfType(const char * key) const
     {
-        ASTPtr child = readChildOfType<T>(key);
+        MutableASTPtr child = readChildOfType<T>(key);
         if (child)
             screenArgumentlessFunctions(*child, key);
         return child;
@@ -195,7 +195,7 @@ public:
     /// `ParserStringLiteral`; downstream code reads them as `child->as<ASTLiteral &>().value.safeGet<String>()`,
     /// and formatting a non-string literal would emit parser-impossible SQL (e.g. `COMMENT 123`). Reject
     /// any other node type or value category here. Returns nullptr when the key is absent.
-    ASTPtr readStringLiteralChild(const char * key) const;
+    MutableASTPtr readStringLiteralChild(const char * key) const;
 
     /// Read the multi-partition `IN PARTITION p1, p2, ...` slot of a mutation (`ALTER ... DELETE/UPDATE`,
     /// `DELETE FROM`, `UPDATE`). The parser builds it with `ParserList` over `ParserPartition` and collapses
@@ -204,7 +204,7 @@ public:
     /// `MergeTreeData::getPartitionIDsFromQuery` passes every element to `getPartitionIDFromQuery`, which
     /// downcasts it with `->as<ASTPartition &>()`.
     /// Returns nullptr when the key is absent.
-    ASTPtr readPartitionListChild(const char * key) const;
+    MutableASTPtr readPartitionListChild(const char * key) const;
 
     /// Read the "children" array.
     [[nodiscard]] ASTs readChildren() const

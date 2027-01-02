@@ -50,20 +50,19 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             /// SELECT CAST(0, 'UInt64') AS group, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+            builder.select_list.push_back(setAlias(timeSeriesNoTagsGroupToAST(), ColumnNames::Group));
 
             ASTPtr value = (query_piece.store_method == StoreMethod::CONST_SCALAR)
                 ? timeSeriesScalarToAST(query_piece.scalar_value)
                 : make_intrusive<ASTIdentifier>(ColumnNames::Value);
 
-            builder.select_list.push_back(makeASTFunction(
-                "arrayResize",
-                make_intrusive<ASTLiteral>(Array{}),
-                make_intrusive<ASTLiteral>(stepsInTimeSeriesRange(query_piece.start_time, query_piece.end_time, query_piece.step)),
-                std::move(value)));
-
-            builder.select_list.back()->setAlias(ColumnNames::Values);
+            builder.select_list.push_back(setAlias(
+                makeASTFunction(
+                    "arrayResize",
+                    make_intrusive<ASTLiteral>(Array{}),
+                    make_intrusive<ASTLiteral>(stepsInTimeSeriesRange(query_piece.start_time, query_piece.end_time, query_piece.step)),
+                    std::move(value)),
+                ColumnNames::Values));
 
             if (query_piece.select_query)
             {
@@ -84,8 +83,7 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             /// FROM <scalar_grid>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+            builder.select_list.push_back(setAlias(timeSeriesNoTagsGroupToAST(), ColumnNames::Group));
 
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

@@ -509,15 +509,15 @@ void BackupEntriesCollector::gatherDatabaseMetadata(
             return;
         }
 
-        auto * create = create_database_query->as<ASTCreateQuery>();
+        const auto * create = create_database_query->as<ASTCreateQuery>();
         if (create->getDatabase() != database_name)
         {
             /// Probably the database has been just renamed. Use the older name for backup to keep the backup consistent.
             LOG_WARNING(log, "Got a create query with unexpected name {} for database {}",
                         backQuoteIfNeed(create->getDatabase()), backQuoteIfNeed(database_name));
-            create_database_query = create_database_query->clone();
-            create = create_database_query->as<ASTCreateQuery>();
-            create->setDatabase(database_name);
+            auto new_create_database_query = create_database_query->clone();
+            new_create_database_query->as<ASTCreateQuery &>().setDatabase(database_name);
+            create_database_query = std::move(new_create_database_query);
         }
 
         database_info.create_database_query = create_database_query;
@@ -724,8 +724,7 @@ std::vector<std::pair<ASTPtr, StoragePtr>> BackupEntriesCollector::findTablesInD
     std::unordered_set<String> found_table_names;
     for (auto & db_table : db_tables)
     {
-        auto create_table_query = db_table.first;
-        auto * create = create_table_query->as<ASTCreateQuery>();
+        const auto * create = db_table.first->as<ASTCreateQuery>();
         found_table_names.emplace(create->getTable());
 
         if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
@@ -745,10 +744,9 @@ std::vector<std::pair<ASTPtr, StoragePtr>> BackupEntriesCollector::findTablesInD
                 LOG_WARNING(log, "Got a create query with unexpected database name {} for {}",
                             backQuoteIfNeed(create->getDatabase()),
                             tableNameWithTypeToString(database_name, create->getTable(), false));
-                create_table_query = create_table_query->clone();
-                create = create_table_query->as<ASTCreateQuery>();
-                create->setDatabase(database_name);
-                db_table.first = create_table_query;
+                auto new_create_table_query = db_table.first->clone();
+                new_create_table_query->as<ASTCreateQuery &>().setDatabase(database_name);
+                db_table.first = std::move(new_create_table_query);
             }
         }
     }
@@ -874,7 +872,7 @@ bool BackupEntriesCollector::compareWithPrevious(String & mismatch_description)
 /// Make backup entries for all the definitions of all the databases found.
 void BackupEntriesCollector::makeBackupEntriesForDatabasesDefs()
 {
-    for (const auto & [database_name, database_info] : database_infos)
+    for (auto & [database_name, database_info] : database_infos)
     {
         if (!database_info.create_database_query)
             continue; /// We store CREATE DATABASE queries only if there was BACKUP DATABASE specified.
@@ -882,12 +880,13 @@ void BackupEntriesCollector::makeBackupEntriesForDatabasesDefs()
         LOG_TRACE(log, "Adding the definition of database {} to backup", backQuoteIfNeed(database_name));
         checkIsQueryCancelled();
 
-        ASTPtr new_create_query = database_info.create_database_query;
+        /// The definition is adjusted in place. If the database has given us a definition that it keeps itself, it is copied first.
+        auto & new_create_query = IAST::mutateInPlace(database_info.create_database_query);
         adjustCreateQueryForBackup(new_create_query, context->getGlobalContext());
         renameDatabaseAndTableNameInCreateQuery(new_create_query, renaming_map, context->getGlobalContext());
 
         const String & metadata_path_in_backup = database_info.metadata_path_in_backup;
-        backup_entries.emplace_back(metadata_path_in_backup, std::make_shared<BackupEntryFromMemory>(new_create_query->formatWithSecretsOneLine()));
+        backup_entries.emplace_back(metadata_path_in_backup, std::make_shared<BackupEntryFromMemory>(new_create_query.formatWithSecretsOneLine()));
     }
 }
 
@@ -899,13 +898,14 @@ void BackupEntriesCollector::makeBackupEntriesForTablesDefs()
         LOG_TRACE(log, "Adding the definition of {} to backup", tableNameWithTypeToString(table_name.database, table_name.table, false));
         checkIsQueryCancelled();
 
-        ASTPtr new_create_query = table_info.create_table_query;
-        table_info.replicated_table_zk_path = extractZooKeeperPathFromReplicatedTableDef(new_create_query->as<const ASTCreateQuery &>(), context);
+        /// The definition is adjusted in place. If the database has given us a definition that it keeps itself, it is copied first.
+        auto & new_create_query = IAST::mutateInPlace(table_info.create_table_query);
+        table_info.replicated_table_zk_path = extractZooKeeperPathFromReplicatedTableDef(new_create_query.as<const ASTCreateQuery &>(), context);
         adjustCreateQueryForBackup(new_create_query, context->getGlobalContext());
         renameDatabaseAndTableNameInCreateQuery(new_create_query, renaming_map, context->getGlobalContext());
 
         const String & metadata_path_in_backup = table_info.metadata_path_in_backup;
-        backup_entries.emplace_back(metadata_path_in_backup, std::make_shared<BackupEntryFromMemory>(new_create_query->formatWithSecretsOneLine()));
+        backup_entries.emplace_back(metadata_path_in_backup, std::make_shared<BackupEntryFromMemory>(new_create_query.formatWithSecretsOneLine()));
     }
 }
 

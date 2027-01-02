@@ -32,9 +32,9 @@ bool ColumnAliasesMatcher::needChildVisit(const ASTPtr & node, const ASTPtr &, c
 
 void ColumnAliasesMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * func = ast->as<ASTFunction>())
+    if (auto * func = ast->assumeMutableRef().as<ASTFunction>())
         visit(*func, ast, data);
-    else if (auto * ident = ast->as<ASTIdentifier>())
+    else if (const auto * ident = ast->as<ASTIdentifier>())
         visit(*ident, ast, data);
 }
 
@@ -53,13 +53,13 @@ void ColumnAliasesMatcher::visit(ASTFunction & node, ASTPtr & /*ast*/, Data & da
             }
         }
         /// visit child with masked local aliases
-        Visitor(data).visit(node.arguments->children[1]);
+        Visitor(data).visit(node.arguments->assumeMutableRef().children[1]);
         for (const auto & name : local_aliases)
             data.private_aliases.erase(name);
     }
 }
 
-void ColumnAliasesMatcher::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
+void ColumnAliasesMatcher::visit(const ASTIdentifier & node, ASTPtr & ast, Data & data)
 {
     if (auto column_name = IdentifierSemantic::getColumnName(node))
     {
@@ -84,9 +84,9 @@ void ColumnAliasesMatcher::visit(ASTIdentifier & node, ASTPtr & ast, Data & data
             ast = addTypeConversionToAST(std::move(alias_expr), col.type->getName(), data.columns.getAll(), data.context);
             // We need to set back the original column name, or else the process of naming resolution will complain.
             if (!alias.empty())
-                ast->setAlias(alias);
+                ast->assumeMutableRef().setAlias(alias);
             else
-                ast->setAlias(*column_name);
+                ast->assumeMutableRef().setAlias(*column_name);
 
             data.changed = true;
             // revisit ast to track recursive alias columns

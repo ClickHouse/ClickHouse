@@ -12,7 +12,7 @@ class ASTColumnsTransformerList : public IAST
 {
 public:
     String getID(char) const override { return "ColumnsTransformerList"; }
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTColumnsTransformerList>(*this);
         clone->cloneChildren();
@@ -35,7 +35,7 @@ class ASTColumnsApplyTransformer : public IASTColumnsTransformer
 {
 public:
     String getID(char) const override { return "ColumnsApplyTransformer"; }
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTColumnsApplyTransformer>(*this);
         res->children.clear();
@@ -57,7 +57,7 @@ public:
 
     /// `parameters` and `lambda` are separate pointers to nodes that `children` holds too
     /// (set them with `IAST::set`), so a visitor that replaces a child has to be able to repair them.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(nullptr, &parameters);
         f(nullptr, &lambda);
@@ -91,7 +91,7 @@ class ASTColumnsExceptTransformer : public IASTColumnsTransformer
 public:
     bool is_strict = false;
     String getID(char) const override { return "ColumnsExceptTransformer"; }
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTColumnsExceptTransformer>(*this);
         clone->cloneChildren();
@@ -116,7 +116,7 @@ public:
     {
     public:
         String getID(char) const override { return "ColumnsReplaceTransformer::Replacement"; }
-        ASTPtr clone() const override
+        MutableASTPtr clone() const override
         {
             auto replacement = make_intrusive<Replacement>(*this);
             replacement->cloneChildren();
@@ -136,7 +136,7 @@ public:
 
     bool is_strict = false;
     String getID(char) const override { return "ColumnsReplaceTransformer"; }
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTColumnsReplaceTransformer>(*this);
         clone->cloneChildren();

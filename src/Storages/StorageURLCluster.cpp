@@ -159,7 +159,7 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
     if (!table_function)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected SELECT query from table function urlCluster, got '{}'", query->formatForErrorMessage());
 
-    auto * expression_list = table_function->arguments->as<ASTExpressionList>();
+    const auto * expression_list = table_function->arguments->as<ASTExpressionList>();
     if (!expression_list || expression_list->children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected SELECT query from table function urlCluster, got '{}'", query->formatForErrorMessage());
 
@@ -175,7 +175,8 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
     /// by the `parallel_replicas_for_cluster_engines` setting, rename it to the Cluster variant
     /// (`urlCluster`) and prepend the cluster name argument. This ensures that on the shard,
     /// `TableFunctionURLCluster` is used, which correctly handles `distributed_processing`.
-    ASTs & args = expression_list->children;
+    IAST & arguments = table_function->mutableChild(table_function->arguments);
+    ASTs & args = arguments.children;
     if (!endsWith(table_function->name, "Cluster"))
     {
         args.insert(args.begin(), make_intrusive<ASTLiteral>(target_cluster_name));
@@ -195,15 +196,15 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
     /// `hostName()` would be evaluated by every worker on its own, so the workers would send different bodies.
     if (body_literal)
     {
-        for (auto & arg : args)
+        for (size_t i = 0; i < args.size(); ++i)
         {
-            auto * function = arg->as<ASTFunction>();
+            const auto * function = args[i]->as<ASTFunction>();
             if (function && function->name == "body")
             {
-                auto * body_args = function->arguments->as<ASTExpressionList>();
-                if (!body_args)
+                if (!function->arguments || !function->arguments->as<ASTExpressionList>())
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected the arguments of `body` to be an expression list");
-                body_args->children = {make_intrusive<ASTLiteral>(*body_literal)};
+                auto & mutable_function = arguments.mutableChild(i).as<ASTFunction &>();
+                mutable_function.mutableChild(mutable_function.arguments).children = {make_intrusive<ASTLiteral>(*body_literal)};
             }
         }
     }

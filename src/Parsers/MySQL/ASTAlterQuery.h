@@ -23,7 +23,7 @@ public:
     String table;
     ASTPtr command_list;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char delim) const override { return "AlterQuery" + (delim + database) + delim + table; }
 
@@ -31,6 +31,11 @@ protected:
     void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTAlterQuery.");
+    }
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &command_list);
     }
 };
 

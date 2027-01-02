@@ -22,7 +22,7 @@ String ASTCreateIndexQuery::getID(char delim) const
     return "CreateIndexQuery" + (delim + getDatabase()) + delim + getTable();
 }
 
-ASTPtr ASTCreateIndexQuery::clone() const
+MutableASTPtr ASTCreateIndexQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateIndexQuery>(*this);
     res->children.clear();
@@ -156,15 +156,16 @@ void ASTCreateIndexQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettin
     index_decl->format(ostr, settings, state, frame);
 }
 
-ASTPtr ASTCreateIndexQuery::convertToASTAlterCommand() const
+MutableASTPtr ASTCreateIndexQuery::convertToASTAlterCommand() const
 {
     auto command = make_intrusive<ASTAlterCommand>();
 
     command->type = ASTAlterCommand::ADD_INDEX;
     command->if_not_exists = if_not_exists;
 
-    command->index_decl = command->children.emplace_back(index_decl->clone()).get();
-    command->index_decl->as<ASTIndexDeclaration &>().part_of_create_index_query = false;
+    auto index_decl_clone = index_decl->clone();
+    index_decl_clone->as<ASTIndexDeclaration &>().part_of_create_index_query = false;
+    command->index_decl = command->children.emplace_back(std::move(index_decl_clone)).get();
 
     return command;
 }

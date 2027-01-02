@@ -85,6 +85,14 @@ public:
     virtual void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const = 0;
 
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const final;
+
+protected:
+    /// The classes that override it have to call this one as well.
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        for (auto member : output_option_members)
+            f(nullptr, &(this->*member));
+    }
 };
 
 
@@ -98,7 +106,7 @@ public:
 
     QueryKind getQueryKind() const override { return ASTIDAndQueryNames::Kind; }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTQueryWithOutputImpl<ASTIDAndQueryNames>>(*this);
         res->children.clear();

@@ -65,7 +65,7 @@ namespace DB
             checkExpressionDoesntContainMatchers(*child);
     }
 
-    ASTPtr extractKeyExpressionList(const ASTPtr & node)
+    MutableASTPtr extractKeyExpressionList(const ASTPtr & node)
     {
         if (!node)
             return make_intrusive<ASTExpressionList>();

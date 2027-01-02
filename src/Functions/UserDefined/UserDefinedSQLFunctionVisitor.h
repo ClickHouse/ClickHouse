@@ -39,6 +39,7 @@ private:
     static bool visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, bool keep_root = false);
 
     /// `outer_scope` is the scope of the place of the call, if the call is in the body of another SQL function.
+    /// Such a call is a node of a copy that `replaceInChildren` rewrites, and its arguments are visited in place.
     static ASTPtr tryToReplaceFunction(
         const ASTFunction & function,
         UnorderedSetWithMemoryTracking<std::string> & udf_in_replace_process,
@@ -47,6 +48,7 @@ private:
         const Scope * outer_scope = nullptr);
 
     /// Replaces the parameters with the arguments and the calls of SQL functions with their bodies in the children of `node`.
+    /// `node` is rewritten in place: it is a copy of a body or of an argument, and never a part of a stored function.
     static void replaceInChildren(
         const ASTPtr & node,
         const Scope & scope,

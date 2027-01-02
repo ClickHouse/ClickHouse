@@ -15,7 +15,7 @@ void GroupingSetsRewriterData::visit(ASTSelectQuery & select_query, ASTPtr &)
     if (group_by->children.size() != 1)
         return;
 
-    select_query.setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by->children.front()));
+    select_query.setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by->assumeMutableRef().children.front()));
     select_query.group_by_with_grouping_sets = false;
 }
 

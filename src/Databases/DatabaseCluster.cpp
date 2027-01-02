@@ -159,11 +159,12 @@ ASTPtr DatabaseCluster::getCreateTableQueryImpl(const String & table_name, Conte
     auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
     {
         ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
-        ast_storage->engine->name = "Distributed";
-        ast_storage->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
+        auto & engine = ast_storage->mutableChild(ast_storage->engine);
+        engine.name = "Distributed";
+        engine.setKind(ASTFunction::Kind::TABLE_ENGINE);
         ast_storage->reset(ast_storage->settings);
 
-        auto & engine_arguments = ast_storage->engine->arguments->children;
+        auto & engine_arguments = engine.mutableChild(engine.arguments).children;
         engine_arguments = {
             make_intrusive<ASTLiteral>(cluster_name),
             make_intrusive<ASTLiteral>(remote_database),
@@ -196,7 +197,7 @@ void registerDatabaseCluster(DatabaseFactory & factory)
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "The `Cluster` database engine is disabled. Enable the setting `enable_database_cluster` to use it");
 
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
         const String & engine_name = engine->name;
 
@@ -211,7 +212,7 @@ void registerDatabaseCluster(DatabaseFactory & factory)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "Engine `{}` requires 2 arguments: 'cluster_name', 'database'", engine_name);
 
-        ASTs & engine_args = engine->arguments->children;
+        ASTs & engine_args = args.engine_args;
 
         /// The cluster name is usually written as an identifier, like in the `Distributed` table
         /// engine; the helper also supports quoted literals and names with hyphens.

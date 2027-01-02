@@ -12,7 +12,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTInterpolateElement::clone() const
+MutableASTPtr ASTInterpolateElement::clone() const
 {
     auto clone = make_intrusive<ASTInterpolateElement>(*this);
     clone->expr = clone->expr->clone();

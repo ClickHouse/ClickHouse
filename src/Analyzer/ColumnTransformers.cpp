@@ -95,7 +95,7 @@ QueryTreeNodePtr ApplyColumnTransformerNode::cloneImpl() const
     return std::make_shared<ApplyColumnTransformerNode>(getExpressionNode(), column_name_prefix);
 }
 
-ASTPtr ApplyColumnTransformerNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr ApplyColumnTransformerNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto ast_apply_transformer = make_intrusive<ASTColumnsApplyTransformer>();
     const auto & expression_node = getExpressionNode();
@@ -229,7 +229,7 @@ QueryTreeNodePtr ExceptColumnTransformerNode::cloneImpl() const
     return std::make_shared<ExceptColumnTransformerNode>(except_column_names, is_strict);
 }
 
-ASTPtr ExceptColumnTransformerNode::toASTImpl(const ConvertToASTOptions & /* options */) const
+MutableASTPtr ExceptColumnTransformerNode::toASTImpl(const ConvertToASTOptions & /* options */) const
 {
     auto ast_except_transformer = make_intrusive<ASTColumnsExceptTransformer>();
 
@@ -336,7 +336,7 @@ QueryTreeNodePtr ReplaceColumnTransformerNode::cloneImpl() const
     return result_replace_transformer;
 }
 
-ASTPtr ReplaceColumnTransformerNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr ReplaceColumnTransformerNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto ast_replace_transformer = make_intrusive<ASTColumnsReplaceTransformer>();
 

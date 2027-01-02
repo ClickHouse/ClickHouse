@@ -40,7 +40,7 @@ namespace
     boost::intrusive_ptr<ASTCreateQuery> parseCreateQuery(const String & query)
     {
         ParserCreateQuery parser;
-        ASTPtr ast = parseQuery(parser, query, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        auto ast = parseQuery(parser, query, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
         return boost::intrusive_ptr<ASTCreateQuery>(&ast->as<ASTCreateQuery &>());
     }
 

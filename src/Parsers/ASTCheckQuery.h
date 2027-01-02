@@ -17,7 +17,7 @@ struct ASTCheckTableQuery : public ASTQueryWithTableAndOutput
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return "CheckQuery" + (delim + getDatabase()) + delim + getTable(); }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTCheckTableQuery>(*this);
         res->children.clear();
@@ -50,9 +50,10 @@ struct ASTCheckTableQuery : public ASTQueryWithTableAndOutput
 
     /// `partition` is a separate pointer to a node that `children` holds too, so a visitor that
     /// replaces a child has to be able to repair it.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(nullptr, &partition);
+        ASTQueryWithTableAndOutput::forEachPointerToChild(f);
     }
 
     std::variant<std::monostate, ASTPtr, String> getPartitionOrPartitionID() const
@@ -101,7 +102,7 @@ struct ASTCheckAllTablesQuery : public ASTQueryWithOutput
 {
     String getID(char /* delim */) const override { return "CheckAllQuery"; }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTCheckAllTablesQuery>(*this);
         res->children.clear();

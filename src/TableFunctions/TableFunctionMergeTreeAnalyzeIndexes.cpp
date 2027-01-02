@@ -241,7 +241,7 @@ public:
     /// The returned storage holds its source table's storage object, so a persisted table would keep the source undroppable.
     bool canBeUsedToCreateTable() const override { return false; }
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
@@ -267,8 +267,8 @@ private:
         return "";
     }
 
-    void parseArgumentsUUID(const ASTs & args_func, ContextPtr context);
-    void parseArgumentsDatabaseTable(const ASTs & args_func, ContextPtr context);
+    void parseArgumentsUUID(ASTs & args, ContextPtr context);
+    void parseArgumentsDatabaseTable(ASTs & args, ContextPtr context);
 
     /// 2 features will benefit from distributed index load + analysis:
     /// a) vector search with large vector indexes
@@ -292,21 +292,21 @@ VectorWithMemoryTracking<size_t> TableFunctionMergeTreeAnalyzeIndexes::skipAnaly
         return {2};
 }
 
-void TableFunctionMergeTreeAnalyzeIndexes::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionMergeTreeAnalyzeIndexes::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const ASTs & args_func = ast_function->children;
+    const ASTs & args_func = ast_function.children;
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function ({}) must have arguments.", quoteString(getName()));
 
+    ASTs & args = ast_function.mutableChild(0).children;
     if (resolve_by_uuid)
-        parseArgumentsUUID(args_func, context);
+        parseArgumentsUUID(args, context);
     else
-        parseArgumentsDatabaseTable(args_func, context);
+        parseArgumentsDatabaseTable(args, context);
 }
 
-void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsUUID(const ASTs & args_func, ContextPtr context)
+void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsUUID(ASTs & args, ContextPtr context)
 {
-    ASTs & args = args_func.at(0)->children;
     /// clang-tidy suggest to use args.empty() over args.size() < 1, which looks wrong here, but OK, let's use empty()
     if (args.empty() || args.size() > 5)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -331,9 +331,8 @@ void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsUUID(const ASTs & args_
     source_table_id = StorageID{/*database=*/ "", /*table=*/ "", uuid};
 }
 
-void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsDatabaseTable(const ASTs & args_func, ContextPtr context)
+void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsDatabaseTable(ASTs & args, ContextPtr context)
 {
-    ASTs & args = args_func.at(0)->children;
     if (args.size() < 2 || args.size() > 6)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Table function '{}' must have from 2 to 4 or 6 arguments (database, table, condition[, parts_array], [, optimization, args_array]), got: {}", getName(), args.size());

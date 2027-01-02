@@ -69,20 +69,22 @@ ASTPtr makeStringLiteral(const String & value)
 }
 
 /// An aggregate function with an optional -If combinator and optional parameters.
-ASTPtr makeAggregate(const String & name, ASTs arguments, ASTPtr condition, ASTs parameters = {})
+boost::intrusive_ptr<ASTFunction> makeAggregate(const String & name, ASTs arguments, ASTPtr condition, ASTs parameters = {})
 {
     auto function = make_intrusive<ASTFunction>();
     function->name = condition ? name + "If" : name;
     if (condition)
         arguments.push_back(condition);
-    function->arguments = make_intrusive<ASTExpressionList>();
-    function->arguments->children = std::move(arguments);
-    function->children.push_back(function->arguments);
+    auto argument_list = make_intrusive<ASTExpressionList>();
+    argument_list->children = std::move(arguments);
+    function->arguments = argument_list;
+    function->children.push_back(std::move(argument_list));
     if (!parameters.empty())
     {
-        function->parameters = make_intrusive<ASTExpressionList>();
-        function->parameters->children = std::move(parameters);
-        function->children.push_back(function->parameters);
+        auto parameter_list = make_intrusive<ASTExpressionList>();
+        parameter_list->children = std::move(parameters);
+        function->parameters = parameter_list;
+        function->children.push_back(std::move(parameter_list));
     }
     return function;
 }
@@ -344,7 +346,7 @@ void LogsQLParser::parsePipe(Layer & layer)
             if (columnName(target) == columnName(source))
                 applyColumnReplacement(layer, columnName(target), expression);
             else
-                appendComputedColumn(layer, expression, columnName(target));
+                appendComputedColumn(layer, std::move(expression), columnName(target));
             return;
         }
         if (name == "drop_empty_fields")
@@ -677,7 +679,7 @@ ASTPtr LogsQLParser::sortKeyExpr(const Layer & layer, const String & field_name)
     {
         if (entry->tryGetAlias() == name)
         {
-            ASTPtr expression = entry->clone();
+            auto expression = entry->clone();
             expression->setAlias("");
             return expression;
         }
@@ -840,7 +842,7 @@ void LogsQLParser::applySortWithExtras(
         else if (conditions.size() > 1)
         {
             auto conjunction = makeASTFunction("and");
-            conjunction->arguments->children = std::move(conditions);
+            conjunction->mutableChild(conjunction->arguments).children = std::move(conditions);
             layer.where = conjunction;
         }
 
@@ -1263,7 +1265,7 @@ void LogsQLParser::appendComputedColumn(Layer & layer, ASTPtr expression, const 
     asterisk->children.push_back(transformers);
     layer.select.push_back(asterisk);
 
-    expression->setAlias(alias);
+    IAST::mutateInPlace(expression).setAlias(alias);
     layer.select.push_back(expression);
     layer.has_projection = true;
 }
@@ -1346,7 +1348,7 @@ void LogsQLParser::parsePipeCoalesce(Layer & layer)
             expression);
     }
 
-    appendComputedColumn(layer, expression, columnName(result_name));
+    appendComputedColumn(layer, std::move(expression), columnName(result_name));
 }
 
 void LogsQLParser::parsePipeDecolorize(Layer & layer)
@@ -1401,7 +1403,7 @@ void LogsQLParser::parsePipeSplit(Layer & layer)
     if (columnName(target) == columnName(source))
         applyColumnReplacement(layer, columnName(target), expression);
     else
-        appendComputedColumn(layer, expression, columnName(target));
+        appendComputedColumn(layer, std::move(expression), columnName(target));
 }
 
 void LogsQLParser::parsePipeUnpackWords(Layer & layer)
@@ -1443,7 +1445,7 @@ void LogsQLParser::parsePipeUnpackWords(Layer & layer)
     if (columnName(target) == columnName(source))
         applyColumnReplacement(layer, columnName(target), expression);
     else
-        appendComputedColumn(layer, expression, columnName(target));
+        appendComputedColumn(layer, std::move(expression), columnName(target));
 }
 
 void LogsQLParser::parsePipeTimeAdd(Layer & layer)
@@ -1497,7 +1499,7 @@ void LogsQLParser::parsePipeGenerateSequence(Layer & layer)
     /// Replaces the input with `count` rows whose message field is 0 .. count-1.
     auto select = make_intrusive<ASTSelectQuery>();
     auto select_list = make_intrusive<ASTExpressionList>();
-    ASTPtr value = makeASTFunction("toString", make_intrusive<ASTIdentifier>("number"));
+    auto value = makeASTFunction("toString", make_intrusive<ASTIdentifier>("number"));
     value->setAlias(context.msg_column);
     select_list->children.push_back(value);
     select->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
@@ -1657,8 +1659,8 @@ void LogsQLParser::parsePipeUnion(Layer & layer)
     wrapLayer(layer);
 
     /// layer.source_subquery is a fresh ASTSelectWithUnionQuery with a single select - append the other one.
-    auto * select_with_union = layer.source_subquery->as<ASTSelectWithUnionQuery>();
-    select_with_union->list_of_selects->children.push_back(buildSelect(other));
+    auto * select_with_union = IAST::mutateInPlace(layer.source_subquery).as<ASTSelectWithUnionQuery>();
+    select_with_union->mutableChild(select_with_union->list_of_selects).children.push_back(buildSelect(other));
     select_with_union->union_mode = SelectUnionMode::UNION_ALL;
     select_with_union->list_of_modes = {SelectUnionMode::UNION_ALL};
 }
@@ -1690,7 +1692,7 @@ void LogsQLParser::parsePipeHash(Layer & layer)
     ASTPtr expression = makeASTFunction("bitAnd",
         makeASTFunction("xxHash64", stringValueExpr(field)),
         makeUInt64Literal((1ULL << 53) - 1));
-    appendComputedColumn(layer, expression, columnName(result_name));
+    appendComputedColumn(layer, std::move(expression), columnName(result_name));
 }
 
 void LogsQLParser::parsePipeUnroll(Layer & layer)
@@ -1746,7 +1748,7 @@ void LogsQLParser::parsePipeUnroll(Layer & layer)
     /// A pending `limit` / `offset` must also stay in an inner layer: it counts the
     /// source rows, while `arrayJoin` in the same SELECT would count the unrolled rows.
     wrapLayerIf(layer, !layer.select.empty() || layer.limit.has_value() || layer.offset.has_value());
-    ASTPtr index = makeASTFunction("arrayJoin",
+    auto index = makeASTFunction("arrayJoin",
         makeASTFunction("range", makeASTFunction("greatest", makeUInt64Literal(1), rows_count)));
     layer.select.push_back(make_intrusive<ASTAsterisk>());
     index->setAlias("__logsql_unroll_index");
@@ -1831,13 +1833,14 @@ void LogsQLParser::parsePipePack(Layer & layer, bool is_logfmt)
         /// logfmt, so it is quoted and escaped as a JSON string - the same quoting
         /// the unpack_logfmt pipe decodes, so such values round-trip.
         auto concat = makeASTFunction("concat");
+        auto & parts = concat->mutableChild(concat->arguments).children;
         for (size_t i = 0; i < fields.size(); ++i)
         {
             ASTPtr value = stringValueExpr(fields[i]);
             ASTPtr needs_quoting = makeASTFunction("match", value->clone(), makeStringLiteral(R"re([ ="\\[:cntrl:]])re"));
             value = makeASTFunction("if", needs_quoting, makeASTFunction("toJSONString", value->clone()), value);
-            concat->arguments->children.push_back(makeStringLiteral((i == 0 ? "" : " ") + fields[i] + "="));
-            concat->arguments->children.push_back(value);
+            parts.push_back(makeStringLiteral((i == 0 ? "" : " ") + fields[i] + "="));
+            parts.push_back(value);
         }
         expression = concat;
     }
@@ -1845,10 +1848,11 @@ void LogsQLParser::parsePipePack(Layer & layer, bool is_logfmt)
     {
         /// A JSON object; fields with empty values are omitted, as in VictoriaLogs.
         auto entries = makeASTFunction("map");
+        auto & keys_and_values = entries->mutableChild(entries->arguments).children;
         for (const auto & field : fields)
         {
-            entries->arguments->children.push_back(makeStringLiteral(field));
-            entries->arguments->children.push_back(stringValueExpr(field));
+            keys_and_values.push_back(makeStringLiteral(field));
+            keys_and_values.push_back(stringValueExpr(field));
         }
         auto key_argument = make_intrusive<ASTIdentifier>("__logsql_key");
         auto value_argument = make_intrusive<ASTIdentifier>("__logsql_value");
@@ -1858,7 +1862,7 @@ void LogsQLParser::parsePipePack(Layer & layer, bool is_logfmt)
         expression = makeASTFunction("toJSONString", makeASTFunction("mapFilter", lambda, entries));
     }
 
-    appendComputedColumn(layer, expression, columnName(result_name));
+    appendComputedColumn(layer, std::move(expression), columnName(result_name));
 }
 
 /// ---- The stats pipe ----
@@ -2088,7 +2092,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
                 key = columnExpr(name);
             }
 
-            ASTPtr select_expr = key->clone();
+            auto select_expr = key->clone();
             if (!select_expr->as<ASTIdentifier>())
                 select_expr->setAlias(columnName(name));
             by_select.push_back(select_expr);
@@ -2177,7 +2181,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
                 if (conditions.size() == 1)
                     return conditions[0];
                 auto disjunction = makeASTFunction("or");
-                disjunction->arguments->children = std::move(conditions);
+                disjunction->mutableChild(disjunction->arguments).children = std::move(conditions);
                 return disjunction;
             };
 
@@ -2209,7 +2213,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
                     preceding_conditions.push_back(case_condition(entry));
                 }
                 ASTPtr case_aggregate = stats_func.build(combined ? combined->clone() : nullptr);
-                case_aggregate->setAlias(entry.result_name);
+                IAST::mutateInPlace(case_aggregate).setAlias(entry.result_name);
                 aggregates.push_back(case_aggregate);
             }
 
@@ -2260,7 +2264,7 @@ void LogsQLParser::parsePipeStats(Layer & layer, bool need_keyword)
         }
 
         ASTPtr aggregate = stats_func.build(condition);
-        aggregate->setAlias(result_name);
+        IAST::mutateInPlace(aggregate).setAlias(result_name);
         aggregates.push_back(aggregate);
 
         if (lex.isQueryPartTrailer())
@@ -2341,8 +2345,9 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
 
         /// count(f1, ..., fN): rows where at least one of the fields has a value.
         auto any_present = makeASTFunction("or");
+        auto & checks = any_present->mutableChild(any_present->arguments).children;
         for (const auto & arg : args)
-            any_present->arguments->children.push_back(makeASTFunction("isNotNull", columnExpr(arg)));
+            checks.push_back(makeASTFunction("isNotNull", columnExpr(arg)));
         ASTPtr present = any_present;
         return {canonical, [present](ASTPtr condition)
         {
@@ -2434,10 +2439,11 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
             throwNotImplemented(fmt::format("The stats function {}() without an explicit list of returned fields", name));
 
         auto entries = makeASTFunction("map");
+        auto & keys_and_values = entries->mutableChild(entries->arguments).children;
         for (const auto & field : row_fields)
         {
-            entries->arguments->children.push_back(makeStringLiteral(field));
-            entries->arguments->children.push_back(stringValueExpr(field));
+            keys_and_values.push_back(makeStringLiteral(field));
+            keys_and_values.push_back(stringValueExpr(field));
         }
         auto key_argument = make_intrusive<ASTIdentifier>("__logsql_key");
         auto value_argument = make_intrusive<ASTIdentifier>("__logsql_value");
@@ -2493,7 +2499,7 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
         ASTPtr all_empty = empty_checks.size() == 1 ? empty_checks[0] : [&]
         {
             auto function = makeASTFunction("and");
-            function->arguments->children = std::move(empty_checks);
+            function->mutableChild(function->arguments).children = std::move(empty_checks);
             return ASTPtr(function);
         }();
         return {canonical, [all_empty](ASTPtr condition)
@@ -2577,8 +2583,9 @@ LogsQLParser::StatsFunc LogsQLParser::parseStatsFunc()
         if (args.size() > 1)
         {
             auto pooled = makeASTFunction(name == "min" ? "least" : "greatest");
+            auto & columns = pooled->mutableChild(pooled->arguments).children;
             for (const auto & arg : args)
-                pooled->arguments->children.push_back(columnExpr(arg));
+                columns.push_back(columnExpr(arg));
             value = pooled;
         }
         return {canonical, [aggregate_name = name, value](ASTPtr condition) { return makeAggregate(aggregate_name, {value->clone()}, condition); }};
@@ -2684,7 +2691,7 @@ void LogsQLParser::parsePipeMath(Layer & layer)
             result_name = parseFieldName();
         }
 
-        expression->setAlias(result_name);
+        IAST::mutateInPlace(expression).setAlias(result_name);
         computed.push_back(expression);
 
         if (!lex.isKeyword(","))
@@ -2839,7 +2846,7 @@ ASTPtr LogsQLParser::parseMathExprOperand()
                     throwSyntaxError("round() requires one or two arguments");
                 }
                 auto function = makeASTFunction(math_functions.at(name));
-                function->arguments->children = std::move(arguments);
+                function->mutableChild(function->arguments).children = std::move(arguments);
                 return function;
             }
             lex.restoreState(state);

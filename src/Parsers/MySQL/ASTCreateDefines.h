@@ -18,11 +18,11 @@ namespace MySQLParser
 class ASTCreateDefines : public IAST
 {
 public:
-    ASTExpressionList * columns = nullptr;
-    ASTExpressionList * indices = nullptr;
-    ASTExpressionList * constraints = nullptr;
+    const ASTExpressionList * columns = nullptr;
+    const ASTExpressionList * indices = nullptr;
+    const ASTExpressionList * constraints = nullptr;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char) const override { return "Create definitions"; }
 
@@ -32,11 +32,11 @@ protected:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTCreateDefines.");
     }
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&columns), nullptr);
-        f(reinterpret_cast<IAST **>(&indices), nullptr);
-        f(reinterpret_cast<IAST **>(&constraints), nullptr);
+        f(reinterpret_cast<const IAST **>(&columns), nullptr);
+        f(reinterpret_cast<const IAST **>(&indices), nullptr);
+        f(reinterpret_cast<const IAST **>(&constraints), nullptr);
     }
 };
 

@@ -127,7 +127,7 @@ String ASTCreateRowPolicyQuery::getID(char) const
 }
 
 
-ASTPtr ASTCreateRowPolicyQuery::clone() const
+MutableASTPtr ASTCreateRowPolicyQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateRowPolicyQuery>(*this);
     res->children.clear();
@@ -202,15 +202,15 @@ void ASTCreateRowPolicyQuery::formatImpl(WriteBuffer & ostr, const FormatSetting
 }
 
 
-void ASTCreateRowPolicyQuery::replaceCurrentUserTag(const String & current_user_name) const
+void ASTCreateRowPolicyQuery::replaceCurrentUserTag(const String & current_user_name)
 {
     if (roles)
-        roles->replaceCurrentUserTag(current_user_name);
+        mutableChild(roles).replaceCurrentUserTag(current_user_name);
 }
 
-void ASTCreateRowPolicyQuery::replaceEmptyDatabase(const String & current_database) const
+void ASTCreateRowPolicyQuery::replaceEmptyDatabase(const String & current_database)
 {
     if (names)
-        names->replaceEmptyDatabase(current_database);
+        mutableChild(names).replaceEmptyDatabase(current_database);
 }
 }

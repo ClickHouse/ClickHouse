@@ -61,13 +61,24 @@ struct ASTTableExpression : public IAST
 
     using IAST::IAST;
     String getID(char) const override { return "TableExpression"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &database_and_table_name);
+        f(nullptr, &table_function);
+        f(nullptr, &subquery);
+        f(nullptr, &sample_size);
+        f(nullptr, &sample_offset);
+        f(nullptr, &stream_settings);
+        f(nullptr, &column_aliases);
+    }
 };
 
 
@@ -88,7 +99,7 @@ struct ASTTableJoin : public IAST
 
     using IAST::IAST;
     String getID(char) const override { return "TableJoin"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -98,7 +109,7 @@ struct ASTTableJoin : public IAST
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 };
 
 /// Specification of ARRAY JOIN.
@@ -117,13 +128,18 @@ struct ASTArrayJoin : public IAST
 
     using IAST::IAST;
     String getID(char) const override { return "ArrayJoin"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &expression_list);
+    }
 };
 
 
@@ -139,12 +155,19 @@ struct ASTTablesInSelectQueryElement : public IAST
 
     using IAST::IAST;
     String getID(char) const override { return "TablesInSelectQueryElement"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &table_join);
+        f(nullptr, &table_expression);
+        f(nullptr, &array_join);
+    }
 };
 
 
@@ -153,7 +176,7 @@ struct ASTTablesInSelectQuery : public IAST
 {
     using IAST::IAST;
     String getID(char) const override { return "TablesInSelectQuery"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 

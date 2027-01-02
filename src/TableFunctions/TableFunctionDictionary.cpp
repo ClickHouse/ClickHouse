@@ -27,15 +27,15 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-void TableFunctionDictionary::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionDictionary::parseArguments(IAST & ast_function, ContextPtr context)
 {
     // Parse args
-    ASTs & args_func = ast_function->children;
+    ASTs & args_func = ast_function.children;
 
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function ({}) must have arguments.", quoteString(getName()));
 
-    ASTs & args = args_func.at(0)->children;
+    ASTs & args = ast_function.mutableChild(0).children;
 
     if (args.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function ({}) requires 1 arguments", quoteString(getName()));

@@ -49,7 +49,7 @@ ASTPtr makeAnd(ASTs conditions)
     if (filtered.size() == 1)
         return filtered[0];
     auto function = makeASTFunction("and");
-    function->arguments->children = std::move(filtered);
+    function->mutableChild(function->arguments).children = std::move(filtered);
     return function;
 }
 
@@ -63,7 +63,7 @@ ASTPtr makeOr(ASTs conditions)
     if (conditions.size() == 1)
         return conditions[0];
     auto function = makeASTFunction("or");
-    function->arguments->children = std::move(conditions);
+    function->mutableChild(function->arguments).children = std::move(conditions);
     return function;
 }
 
@@ -877,7 +877,7 @@ ASTPtr LogsQLParser::parseFilterIn(const String & field_name, bool string_values
         for (const auto & [value, quoted] : values)
             elements.push_back(string_values ? make_intrusive<ASTLiteral>(Field(value)) : makeValueLiteral(value, quoted));
         auto tuple = makeASTFunction("tuple");
-        tuple->arguments->children = std::move(elements);
+        tuple->mutableChild(tuple->arguments).children = std::move(elements);
         return makeASTFunction("in", columnExpr(field_name), tuple);
     }
 
@@ -1383,7 +1383,7 @@ ASTPtr LogsQLParser::parseFilterCommonCase(const String & field_name, bool equal
         for (const auto & variant : variants)
             elements.push_back(make_intrusive<ASTLiteral>(Field(variant)));
         auto tuple = makeASTFunction("tuple");
-        tuple->arguments->children = std::move(elements);
+        tuple->mutableChild(tuple->arguments).children = std::move(elements);
         return makeASTFunction("in", columnExpr(field_name), tuple);
     }
 
@@ -1412,7 +1412,7 @@ ASTPtr LogsQLParser::parseFilterJSONArrayContainsAny(const String & field_name)
     for (const auto & arg : args)
         elements.push_back(make_intrusive<ASTLiteral>(Field(arg)));
     auto values = makeASTFunction("tuple");
-    values->arguments->children = std::move(elements);
+    values->mutableChild(values->arguments).children = std::move(elements);
 
     auto element_argument = make_intrusive<ASTIdentifier>("__logsql_element");
     ASTPtr decoded = makeASTFunction("if",
@@ -1519,7 +1519,7 @@ ASTPtr LogsQLParser::parseFilterStream()
                 for (const auto & value : values)
                     elements.push_back(make_intrusive<ASTLiteral>(Field(value)));
                 auto tuple = makeASTFunction("tuple");
-                tuple->arguments->children = std::move(elements);
+                tuple->mutableChild(tuple->arguments).children = std::move(elements);
                 condition = makeASTFunction(negative ? "notIn" : "in", columnExpr(label), tuple);
             }
         }

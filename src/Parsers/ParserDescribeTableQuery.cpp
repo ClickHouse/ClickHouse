@@ -140,7 +140,7 @@ bool ParserDescribeTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     else if (temporary)
     {
         /// TEMPORARY is only valid with a table name, not with a table function or subquery
-        auto * table_expr = query->table_expression->as<ASTTableExpression>();
+        const auto * table_expr = query->table_expression->as<ASTTableExpression>();
         if (!table_expr || !table_expr->database_and_table_name)
             return false;
         query->temporary = true;

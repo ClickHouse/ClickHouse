@@ -468,25 +468,20 @@ namespace
             if (side.use_original_group)
             {
                 /// group AS original_group
-                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                builder.select_list.back()->setAlias(ColumnNames::OriginalGroup);
+                builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::Group), ColumnNames::OriginalGroup));
             }
 
             if (side.use_extra_labels_group)
             {
-                builder.select_list.push_back(getExtraLabelsGroup(tags_to_copy));
-                builder.select_list.back()->setAlias(ColumnNames::ExtraLabelsGroup);
+                builder.select_list.push_back(setAlias(getExtraLabelsGroup(tags_to_copy), ColumnNames::ExtraLabelsGroup));
             }
 
-            builder.select_list.push_back(side.join_group);
-            builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
+            builder.select_list.push_back(setAlias(std::move(side.join_group), ColumnNames::JoinGroup));
 
             if (side.merge_by_join_group)
             {
                 /// anyForEach(values) AS values
-                ASTPtr values = makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values));
-                values->setAlias(ColumnNames::Values);
-                builder.select_list.push_back(std::move(values));
+                builder.select_list.push_back(setAlias(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)), ColumnNames::Values));
             }
             else
             {
@@ -495,8 +490,7 @@ namespace
 
             if (side.use_value_counts)
             {
-                builder.select_list.push_back(makeValueCounts(side.table_name, side.use_extra_labels_group, side.merge_by_join_group));
-                builder.select_list.back()->setAlias(ColumnNames::ValueCounts);
+                builder.select_list.push_back(setAlias(makeValueCounts(side.table_name, side.use_extra_labels_group, side.merge_by_join_group), ColumnNames::ValueCounts));
             }
 
             builder.from_table = side.table_name;
@@ -594,8 +588,7 @@ namespace
                     check_no_duplicate_groups);
             }
 
-            builder.select_list.push_back(std::move(new_group));
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+            builder.select_list.push_back(setAlias(std::move(new_group), ColumnNames::Group));
 
             ASTPtr values = makeResultValues(apply_function_to_ast, left, right);
 
@@ -606,8 +599,7 @@ namespace
                 values = makeNoDuplicateSeriesPerStepValues(std::move(values));
             }
 
-            builder.select_list.push_back(std::move(values));
-            builder.select_list.back()->setAlias(ColumnNames::Values);
+            builder.select_list.push_back(setAlias(std::move(values), ColumnNames::Values));
 
             builder.from_table = left;
             builder.join_table = right;

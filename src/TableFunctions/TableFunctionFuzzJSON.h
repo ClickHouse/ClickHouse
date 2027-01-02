@@ -18,7 +18,7 @@ public:
     std::string getName() const override { return name; }
     bool isDeterministicInScopeOfQuery() const override { return false; }
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 

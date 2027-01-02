@@ -3518,7 +3518,7 @@ void MergeTreeSettingsImpl::loadFromQuery(
         storage_def.set(storage_def.settings, settings_ast);
     }
 
-    addImmutableSettingsIfAbsent(storage_def.settings->changes);
+    addImmutableSettingsIfAbsent(storage_def.mutableChild(storage_def.settings).changes);
 }
 
 void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & changes) const

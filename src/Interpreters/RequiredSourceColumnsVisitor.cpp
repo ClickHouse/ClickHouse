@@ -31,7 +31,7 @@ std::vector<String> RequiredSourceColumnsMatcher::extractNamesFromLambda(const A
         throw Exception(ErrorCodes::TYPE_MISMATCH, "First argument of lambda must be a tuple");
 
     std::vector<String> names;
-    for (auto & child : lambda_args_tuple->arguments->children)
+    for (const auto & child : lambda_args_tuple->arguments->children)
     {
         const auto * identifier = child->as<ASTIdentifier>();
         if (!identifier)
@@ -66,12 +66,12 @@ void RequiredSourceColumnsMatcher::visit(const ASTPtr & ast, Data & data)
 {
     /// results are columns
 
-    if (auto * t = ast->as<ASTIdentifier>())
+    if (const auto * t = ast->as<ASTIdentifier>())
     {
         visit(*t, ast, data);
         return;
     }
-    if (auto * t = ast->as<ASTFunction>())
+    if (const auto * t = ast->as<ASTFunction>())
     {
         data.addColumnAliasIfAny(*ast);
         visit(*t, ast, data);
@@ -80,19 +80,19 @@ void RequiredSourceColumnsMatcher::visit(const ASTPtr & ast, Data & data)
 
     /// results are tables
 
-    if (auto * t = ast->as<ASTTablesInSelectQueryElement>())
+    if (const auto * t = ast->as<ASTTablesInSelectQueryElement>())
     {
         visit(*t, ast, data);
         return;
     }
 
-    if (auto * t = ast->as<ASTTableExpression>())
+    if (const auto * t = ast->as<ASTTableExpression>())
     {
         visit(*t, ast, data);
         return;
     }
 
-    if (auto * t = ast->as<ASTSelectQuery>())
+    if (const auto * t = ast->as<ASTSelectQuery>())
     {
         visit(*t, ast, data);
         return;
@@ -105,7 +105,7 @@ void RequiredSourceColumnsMatcher::visit(const ASTPtr & ast, Data & data)
 
     /// other
 
-    if (auto * t = ast->as<ASTArrayJoin>())
+    if (const auto * t = ast->as<ASTArrayJoin>())
     {
         data.has_array_join = true;
         visit(*t, ast, data);
@@ -117,7 +117,7 @@ void RequiredSourceColumnsMatcher::visit(const ASTSelectQuery & select, const AS
 {
     NameSet select_columns;
     /// special case for top-level SELECT items: they are publics
-    for (auto & node : select.select()->children)
+    for (const auto & node : select.select()->children)
     {
         select_columns.insert(node->getAliasOrColumnName());
 
@@ -129,11 +129,11 @@ void RequiredSourceColumnsMatcher::visit(const ASTSelectQuery & select, const AS
 
     if (auto interpolate_list = select.interpolate())
     {
-        auto find_columns = [&data, &select_columns](IAST * function)
+        auto find_columns = [&data, &select_columns](const IAST * function)
         {
-            auto f_impl = [&data, &select_columns](IAST * fn, auto fi)
+            auto f_impl = [&data, &select_columns](const IAST * fn, auto fi)
             {
-                if (auto * ident = fn->as<ASTIdentifier>())
+                if (const auto * ident = fn->as<ASTIdentifier>())
                 {
                     if (!select_columns.contains(ident->getColumnName()))
                         data.addColumnIdentifier(*ident);
@@ -214,10 +214,10 @@ void RequiredSourceColumnsMatcher::visit(const ASTArrayJoin & node, const ASTPtr
     if (!expression_list || expression_list->children.empty())
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Expected not empty expression_list");
 
-    std::vector<ASTPtr *> out;
+    std::vector<const ASTPtr *> out;
 
     /// Tech debt. Ignore ARRAY JOIN top-level identifiers and aliases. There's its own logic for them.
-    for (auto & expr : expression_list->children)
+    for (const auto & expr : expression_list->children)
     {
         data.addArrayJoinAliasIfAny(*expr);
 
@@ -230,7 +230,7 @@ void RequiredSourceColumnsMatcher::visit(const ASTArrayJoin & node, const ASTPtr
         out.push_back(&expr);
     }
 
-    for (ASTPtr * add_node : out)
+    for (const ASTPtr * add_node : out)
         Visitor(data).visit(*add_node);
 }
 

@@ -3815,7 +3815,10 @@ static bool findIdentifier(const ASTFunction * function)
 
 StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const ASTSelectQuery * select_query_hint)
 {
-    ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
+    /// This overload is called by the old analyzer with a table expression of the query that its interpreter owns.
+    /// The table function is rewritten in that query in place (its arguments are evaluated, the formatting of
+    /// a parameterized view is chosen), and the interpreter formats and sends on the rewritten query.
+    ASTFunction * function = assert_cast<ASTFunction *>(&table_expression->assumeMutableRef());
     /// Same split as the analyzer: a stored `` `db.view`(...) `` has no compound-name flag.
     auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
@@ -3830,7 +3833,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             /// Substituting the parameters and analyzing the body report parts of the definition in their errors.
             getAccess()->checkAnyAccessToTable(database_name, table_name);
             auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
-            auto query = view_metadata->getSelectQuery().inner_query->clone();
+            ASTPtr query = view_metadata->getSelectQuery().inner_query->clone();
             NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
             StorageView::replaceQueryParametersIfParameterizedView(query, parameterized_view_values);
 
@@ -3877,7 +3880,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
         TableFunctionPtr table_function_ptr;
         try
         {
-            table_function_ptr = TableFunctionFactory::instance().get(table_expression, shared_from_this());
+            /// The table function evaluates its arguments in the query of the interpreter, see above.
+            table_function_ptr = TableFunctionFactory::instance().get(*function, shared_from_this());
         }
         catch (Exception & e)
         {
@@ -3915,7 +3919,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             /// which type will be used as a hint for the file structure inference.
             for (; expression != expression_list.end() && insert_column_name_it != insert_column_names_end; ++expression)
             {
-                if (auto * identifier = (*expression)->as<ASTIdentifier>())
+                if (const auto * identifier = (*expression)->as<ASTIdentifier>())
                 {
                     if (!virtual_column_names.contains(identifier->name()))
                     {
@@ -3985,7 +3989,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
 
                     asterisk = true;
                 }
-                else if (auto * func = (*expression)->as<ASTFunction>())
+                else if (const auto * func = (*expression)->as<ASTFunction>())
                 {
                     if (use_structure_from_insertion_table_in_table_functions == 2 && findIdentifier(func))
                     {
@@ -4131,7 +4135,7 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     getAccess()->checkAnyAccessToTable(database_name, table_name);
 
     auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
-    auto query = original_view_metadata->getSelectQuery().inner_query->clone();
+    ASTPtr query = original_view_metadata->getSelectQuery().inner_query->clone();
     StorageView::replaceQueryParametersIfParameterizedView(query, param_values);
 
     ASTCreateQuery create;

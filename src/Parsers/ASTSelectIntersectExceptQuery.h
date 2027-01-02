@@ -13,7 +13,7 @@ class ASTSelectIntersectExceptQuery : public ASTSelectQuery
 public:
     String getID(char) const override { return "SelectIntersectExceptQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 

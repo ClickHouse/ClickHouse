@@ -35,7 +35,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTStorage::clone() const
+MutableASTPtr ASTStorage::clone() const
 {
     auto res = make_intrusive<ASTStorage>(*this);
     res->children.clear();
@@ -87,7 +87,7 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
     /// children are concrete declaration nodes. Both layers are downcast later (a wrong outer type makes
     /// `set` raise `LOGICAL_ERROR`; a wrong child reaches code such as `getColumnsDescription`, which does
     /// `ast->as<ASTColumnDeclaration &>()`). Validate both so malformed `clickhouse_json` fails closed.
-    auto readDeclarationList = [&]<typename T>(const char * key, ASTExpressionList *& member)
+    auto readDeclarationList = [&]<typename T>(const char * key, const ASTExpressionList *& member)
     {
         auto child = r.readChildOfType<ASTExpressionList>(key);
         if (!child)
@@ -220,7 +220,7 @@ void ASTStorage::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
     {
         ostr << s.nl_or_ws << "PARTITION BY ";
         auto nested_frame = modified_frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(partition_by); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(partition_by); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
         partition_by->format(ostr, s, state, nested_frame);
     }
@@ -228,7 +228,7 @@ void ASTStorage::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
     {
         ostr << s.nl_or_ws << "PRIMARY KEY ";
         auto nested_frame = modified_frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(primary_key); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(primary_key); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
         primary_key->format(ostr, s, state, nested_frame);
     }
@@ -236,7 +236,7 @@ void ASTStorage::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
     {
         ostr << s.nl_or_ws << "ORDER BY ";
         auto nested_frame = modified_frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(order_by); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(order_by); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
         order_by->format(ostr, s, state, nested_frame);
     }
@@ -244,7 +244,7 @@ void ASTStorage::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
     {
         ostr << s.nl_or_ws << "UNIQUE KEY ";
         auto nested_frame = modified_frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(unique_key); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(unique_key); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
         unique_key->format(ostr, s, state, nested_frame);
     }
@@ -252,7 +252,7 @@ void ASTStorage::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
     {
         ostr << s.nl_or_ws << "SAMPLE BY ";
         auto nested_frame = modified_frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(sample_by); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(sample_by); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
         sample_by->format(ostr, s, state, nested_frame);
     }
@@ -303,13 +303,13 @@ class ASTColumnsElement : public IAST
 {
 public:
     String prefix;
-    IAST * elem{};
+    const IAST * elem{};
 
     String getID(char c) const override { return "ASTColumnsElement for " + elem->getID(c); }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(&elem, nullptr);
     }
@@ -318,7 +318,7 @@ protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
 };
 
-ASTPtr ASTColumnsElement::clone() const
+MutableASTPtr ASTColumnsElement::clone() const
 {
     auto res = make_intrusive<ASTColumnsElement>();
     res->prefix = prefix;
@@ -343,7 +343,7 @@ void ASTColumnsElement::formatImpl(WriteBuffer & ostr, const FormatSettings & s,
 }
 
 
-ASTPtr ASTColumns::clone() const
+MutableASTPtr ASTColumns::clone() const
 {
     auto res = make_intrusive<ASTColumns>();
 
@@ -439,7 +439,7 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
 }
 
 
-ASTPtr ASTCreateQuery::clone() const
+MutableASTPtr ASTCreateQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateQuery>(*this);
     res->children.clear();
@@ -1237,13 +1237,13 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
     if (storage)
         storage->format(ostr, settings, state, frame);
 
-    if (auto * inner_storage = getTargetInnerEngine(ViewTarget::Inner))
+    if (const auto * inner_storage = getTargetInnerEngine(ViewTarget::Inner))
     {
         ostr << " " << toStringView(Keyword::INNER);
         inner_storage->format(ostr, settings, state, frame);
     }
 
-    if (auto * to_storage = getTargetInnerEngine(ViewTarget::To))
+    if (const auto * to_storage = getTargetInnerEngine(ViewTarget::To))
         to_storage->format(ostr, settings, state, frame);
 
     if (targets)
@@ -1355,7 +1355,7 @@ bool ASTCreateQuery::hasInnerUUIDs() const
     return false;
 }
 
-ASTStorage * ASTCreateQuery::getTargetInnerEngine(ViewTarget::Kind target_kind) const
+const ASTStorage * ASTCreateQuery::getTargetInnerEngine(ViewTarget::Kind target_kind) const
 {
     if (targets)
         return targets->getInnerEngine(target_kind);
@@ -1366,10 +1366,10 @@ void ASTCreateQuery::setTargetInnerEngine(ViewTarget::Kind target_kind, ASTPtr s
 {
     if (!targets)
         set(targets, make_intrusive<ASTViewTargets>());
-    targets->setInnerEngine(target_kind, storage_def);
+    mutableChild(targets).setInnerEngine(target_kind, storage_def);
 }
 
-ASTColumns * ASTCreateQuery::getTargetInnerColumns(ViewTarget::Kind target_kind) const
+const ASTColumns * ASTCreateQuery::getTargetInnerColumns(ViewTarget::Kind target_kind) const
 {
     if (targets)
         return targets->getInnerColumns(target_kind);
@@ -1380,7 +1380,7 @@ void ASTCreateQuery::setTargetInnerColumns(ViewTarget::Kind target_kind, ASTPtr 
 {
     if (!targets)
         set(targets, make_intrusive<ASTViewTargets>());
-    targets->setInnerColumns(target_kind, columns_ast);
+    mutableChild(targets).setInnerColumns(target_kind, columns_ast);
 }
 
 bool ASTCreateQuery::isCreateQueryWithImmediateInsertSelect() const

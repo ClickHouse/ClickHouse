@@ -41,13 +41,13 @@ public:
     {
         if (child->as<ASTSubquery>() || child->as<ASTSelectQuery>())
             return false;
-        if (auto * select = node->as<ASTSelectQuery>())
+        if (const auto * select = node->as<ASTSelectQuery>())
         {
             // We don't analysis WITH statement because it might contain useless aggregates
             if (child == select->with())
                 return false;
         }
-        if (auto * func = node->as<ASTFunction>())
+        if (const auto * func = node->as<ASTFunction>())
         {
             if (isAggregateFunction(*func))
                 return false;
@@ -57,7 +57,7 @@ public:
 
     static void visit(const ASTPtr & ast, Data & data)
     {
-        if (auto * func = ast->as<ASTFunction>())
+        if (const auto * func = ast->as<ASTFunction>())
             visit(*func, ast, data);
     }
 

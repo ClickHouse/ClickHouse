@@ -13,7 +13,7 @@ String ASTExecuteAsQuery::getID(char) const
 }
 
 
-ASTPtr ASTExecuteAsQuery::clone() const
+MutableASTPtr ASTExecuteAsQuery::clone() const
 {
     auto res = make_intrusive<ASTExecuteAsQuery>(*this);
     res->children.clear();

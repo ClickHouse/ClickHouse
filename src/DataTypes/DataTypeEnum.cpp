@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Common/typeid_cast.h>
@@ -280,7 +281,9 @@ static EnumElementLiterals getEnumElementLiterals(const ASTPtr & child)
     return {name_literal, value_literal};
 }
 
-static std::vector<UInt8> autoAssignNumberForEnum(const ASTPtr & arguments, bool allow_relative)
+/// Assigns numbers to the elements that are written without them. The list that was passed is not modified:
+/// `arguments` is replaced with a new list, where every element has the form 'name' = number.
+static std::vector<UInt8> autoAssignNumberForEnum(ASTPtr & arguments, bool allow_relative)
 {
     Int64 literal_child_assign_num = 1;
     ASTs assign_number_child;
@@ -337,12 +340,14 @@ static std::vector<UInt8> autoAssignNumberForEnum(const ASTPtr & arguments, bool
                         "All elements of Enum data type after the first one must be of the same form: "
                         "either all 'name' = number, or all 'name'");
 
-    arguments->children = assign_number_child;
+    auto arguments_with_numbers = make_intrusive<ASTExpressionList>();
+    arguments_with_numbers->children = std::move(assign_number_child);
+    arguments = std::move(arguments_with_numbers);
     return relative_flags;
 }
 
 template <typename DataTypeEnum>
-static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bool auto_assign = true, std::vector<UInt8> relative_flags = {})
+static DataTypePtr createExact(ASTPtr arguments, bool is_add = false, bool auto_assign = true, std::vector<UInt8> relative_flags = {})
 {
     if (!arguments || arguments->children.empty())
         throw Exception(ErrorCodes::EMPTY_DATA_PASSED, "Enum data type cannot be empty");
@@ -384,7 +389,7 @@ static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bo
     return make_intrusive<DataTypeEnum>(values, is_add, std::move(relative_flags));
 }
 
-static DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
+static DataTypePtr create(ASTPtr arguments, bool is_add = false)
 {
     if (!arguments || arguments->children.empty())
         throw Exception(ErrorCodes::EMPTY_DATA_PASSED, "Enum data type cannot be empty");

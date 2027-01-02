@@ -76,7 +76,7 @@ public:
     }
 };
 
-using FirstNonDeterministicFunctionFinder = InDepthNodeVisitor<FirstNonDeterministicFunctionMatcher, true>;
+using FirstNonDeterministicFunctionFinder = ConstInDepthNodeVisitor<FirstNonDeterministicFunctionMatcher, true>;
 using FirstNonDeterministicFunctionData = FirstNonDeterministicFunctionMatcher::Data;
 
 /// Executes and replaces with literals
@@ -100,11 +100,11 @@ public:
 
     static void visit(ASTPtr & ast, const Data & data)
     {
-        if (auto * function = ast->as<ASTFunction>())
+        if (const auto * function = ast->as<ASTFunction>())
             visit(*function, ast, data);
     }
 
-    static void visit(ASTFunction & function, ASTPtr & ast, const Data & data)
+    static void visit(const ASTFunction & function, ASTPtr & ast, const Data & data)
     {
         if (!FunctionFactory::instance().has(function.name))
             return;
@@ -151,7 +151,7 @@ FirstNonDeterministicFunctionResult findFirstNonDeterministicFunction(const Muta
         case MutationCommand::UPDATE:
         {
             auto alter = command.ast();
-            auto update_assignments_ast = alter->update_assignments->clone();
+            ASTPtr update_assignments_ast = alter->update_assignments->clone();
             FirstNonDeterministicFunctionFinder(finder_data).visit(update_assignments_ast);
 
             if (finder_data.result.nondeterministic_function_name)
@@ -177,7 +177,7 @@ FirstNonDeterministicFunctionResult findFirstNonDeterministicFunction(const Muta
     return {};
 }
 
-ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, ContextPtr context)
+MutableASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, ContextPtr context)
 {
     const auto & settings = context->getSettingsRef();
     if (!settings[Setting::mutations_execute_subqueries_on_initiator] && !settings[Setting::mutations_execute_nondeterministic_on_initiator])
@@ -186,7 +186,7 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
     auto query = alter_command.clone();
     auto & new_alter_command = *query->as<ASTAlterCommand>();
 
-    auto remove_child = [](auto & children, IAST *& erase_ptr)
+    auto remove_child = [](auto & children, const IAST *& erase_ptr)
     {
         auto it = std::find_if(children.begin(), children.end(), [&](const auto & ptr) { return ptr.get() == erase_ptr; });
         erase_ptr = nullptr;

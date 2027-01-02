@@ -139,14 +139,14 @@ StorageTimeSeriesSelector::ReturnColumns parseReturnColumns(std::string_view str
 
 }
 
-void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionTimeSeriesSelector::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & args_func = ast_function->as<ASTFunction &>();
+    auto & args_func = ast_function.as<ASTFunction &>();
 
     if (!args_func.arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function '{}' must have arguments.", name);
 
-    auto & args = args_func.arguments->children;
+    auto & args = args_func.mutableChild(args_func.arguments).children;
 
     using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
 

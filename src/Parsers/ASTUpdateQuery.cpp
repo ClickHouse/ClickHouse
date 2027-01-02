@@ -19,7 +19,7 @@ String ASTUpdateQuery::getID(char delim) const
     return "UpdateQuery" + (delim + getDatabase()) + delim + getTable();
 }
 
-ASTPtr ASTUpdateQuery::clone() const
+MutableASTPtr ASTUpdateQuery::clone() const
 {
     auto res = make_intrusive<ASTUpdateQuery>(*this);
     res->children.clear();

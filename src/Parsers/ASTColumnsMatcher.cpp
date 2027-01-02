@@ -20,7 +20,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTColumnsRegexpMatcher::clone() const
+MutableASTPtr ASTColumnsRegexpMatcher::clone() const
 {
     auto clone = make_intrusive<ASTColumnsRegexpMatcher>(*this);
     clone->children.clear();
@@ -82,7 +82,7 @@ const String & ASTColumnsRegexpMatcher::getPattern() const
     return pattern;
 }
 
-ASTPtr ASTColumnsListMatcher::clone() const
+MutableASTPtr ASTColumnsListMatcher::clone() const
 {
     auto clone = make_intrusive<ASTColumnsListMatcher>(*this);
     clone->children.clear();
@@ -137,7 +137,7 @@ void ASTColumnsListMatcher::formatImpl(WriteBuffer & ostr, const FormatSettings 
     }
 }
 
-ASTPtr ASTQualifiedColumnsRegexpMatcher::clone() const
+MutableASTPtr ASTQualifiedColumnsRegexpMatcher::clone() const
 {
     auto clone = make_intrusive<ASTQualifiedColumnsRegexpMatcher>(*this);
     clone->children.clear();
@@ -196,7 +196,7 @@ void ASTQualifiedColumnsRegexpMatcher::formatImpl(WriteBuffer & ostr, const Form
     }
 }
 
-ASTPtr ASTQualifiedColumnsListMatcher::clone() const
+MutableASTPtr ASTQualifiedColumnsListMatcher::clone() const
 {
     auto clone = make_intrusive<ASTQualifiedColumnsListMatcher>(*this);
     clone->children.clear();

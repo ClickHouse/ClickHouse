@@ -55,7 +55,7 @@ Block InterpreterShowCreateQuery::getSampleBlock()
 QueryPipeline InterpreterShowCreateQuery::executeImpl()
 {
     ASTPtr create_query;
-    ASTQueryWithTableAndOutput * show_query = query_ptr->as<ASTShowCreateTableQuery>();
+    const ASTQueryWithTableAndOutput * show_query = query_ptr->as<ASTShowCreateTableQuery>();
     if (!show_query)
         show_query = query_ptr->as<ASTShowCreateViewQuery>();
     if (!show_query)
@@ -162,14 +162,17 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
         if (!create_query)
             create_query = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, getContext());
 
-        auto & ast_create_query = create_query->as<ASTCreateQuery &>();
+        auto & ast_create_query = IAST::mutateInPlace(create_query).as<ASTCreateQuery &>();
 
         /// An `Alias` has no schema of its own; older servers inlined the resolved target columns into the
         /// stored definition.
         if (!is_dictionary && ast_create_query.storage && ast_create_query.storage->engine
             && ast_create_query.storage->engine->name == "Alias"
             && ast_create_query.columns_list && ast_create_query.columns_list->columns)
-            ast_create_query.columns_list->columns->children.clear();
+        {
+            auto & columns_list = ast_create_query.mutableChild(ast_create_query.columns_list);
+            columns_list.mutableChild(columns_list.columns).children.clear();
+        }
 
         if (query_ptr->as<ASTShowCreateViewQuery>())
         {
@@ -188,7 +191,8 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
     {
         if (show_query->isTemporary())
             throw Exception(ErrorCodes::SYNTAX_ERROR, "Temporary databases are not possible.");
-        show_query->setDatabase(getContext()->resolveDatabase(show_query->getDatabase()));
+        /// The query is modified in place: the caller logs it with the resolved database.
+        query_ptr->assumeMutableRef().as<ASTShowCreateDatabaseQuery &>().setDatabase(getContext()->resolveDatabase(show_query->getDatabase()));
         getContext()->checkAccess(AccessType::SHOW_DATABASES, show_query->getDatabase());
         create_query = DatabaseCatalog::instance().getDatabase(show_query->getDatabase())->getCreateDatabaseQuery();
     }
@@ -200,10 +204,10 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
 
     if (!getContext()->getSettingsRef()[Setting::show_table_uuid_in_table_create_query_if_not_nil])
     {
-        auto & create = create_query->as<ASTCreateQuery &>();
+        auto & create = IAST::mutateInPlace(create_query).as<ASTCreateQuery &>();
         create.uuid = UUIDHelpers::Nil;
         if (create.targets)
-            create.targets->resetInnerUUIDs();
+            create.mutableChild(create.targets).resetInnerUUIDs();
     }
 
     MutableColumnPtr column = ColumnString::create();

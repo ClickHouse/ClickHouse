@@ -11,7 +11,8 @@ class Context;
 using ContextPtr = std::shared_ptr<const Context>;
 
 /// Changes a create query to a form which is appropriate or suitable for saving in a backup.
-void adjustCreateQueryForBackup(ASTPtr ast, const ContextPtr & global_context);
+/// The query is modified in place, so the caller has to own it (see `IAST::mutate`).
+void adjustCreateQueryForBackup(IAST & ast, const ContextPtr & global_context);
 
 /// Visits ASTCreateQuery and changes it to a form which is appropriate or suitable for saving in a backup.
 class DDLAdjustingForBackupVisitor

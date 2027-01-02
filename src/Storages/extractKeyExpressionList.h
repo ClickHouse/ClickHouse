@@ -6,7 +6,8 @@
 
 namespace DB
 {
-    ASTPtr extractKeyExpressionList(const ASTPtr & node);
+    /// Returns a new list: the elements are copies of the expressions of the key.
+    MutableASTPtr extractKeyExpressionList(const ASTPtr & node);
 
     class ASTIdentifier;
 

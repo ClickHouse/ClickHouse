@@ -51,7 +51,7 @@ String ASTShowCreateAccessEntityQuery::getID(char) const
 }
 
 
-ASTPtr ASTShowCreateAccessEntityQuery::clone() const
+MutableASTPtr ASTShowCreateAccessEntityQuery::clone() const
 {
     auto res = make_intrusive<ASTShowCreateAccessEntityQuery>(*this);
     res->children.clear();
@@ -94,7 +94,7 @@ void ASTShowCreateAccessEntityQuery::formatQueryImpl(WriteBuffer & ostr, const F
 void ASTShowCreateAccessEntityQuery::replaceEmptyDatabase(const String & current_database)
 {
     if (row_policy_names)
-        row_policy_names->replaceEmptyDatabase(current_database);
+        mutableChild(row_policy_names).replaceEmptyDatabase(current_database);
 
     if (database_and_table_name)
     {

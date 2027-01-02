@@ -73,7 +73,7 @@ public:
     String getTableDataPath(const ASTCreateQuery & query) const override { return getTableDataPath(query.getTable()); }
     String getMetadataPath() const override { return metadata_path; }
 
-    static ASTPtr parseQueryFromMetadata(
+    static MutableASTPtr parseQueryFromMetadata(
         LoggerPtr logger,
         ContextPtr context,
         DiskPtr disk,
@@ -81,7 +81,7 @@ public:
         bool throw_on_error = true,
         bool remove_empty = false);
 
-    static ASTPtr parseQueryFromMetadata(
+    static MutableASTPtr parseQueryFromMetadata(
         LoggerPtr logger, ContextPtr context, const String & metadata_file_path, const String & query, bool throw_on_error = true);
 
     /// will throw when the table we want to attach already exists (in active / detached / detached permanently form)
@@ -120,8 +120,8 @@ protected:
         ContextPtr context,
         bool throw_on_error) const override;
 
-    virtual ASTPtr getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const;
-    ASTPtr getCreateQueryFromStorage(const String & table_name, const StoragePtr & storage, bool throw_on_error) const;
+    virtual MutableASTPtr getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const;
+    MutableASTPtr getCreateQueryFromStorage(const String & table_name, const StoragePtr & storage, bool throw_on_error) const;
 
     /// `table_metadata_tmp_path` is empty when nothing has been written yet: then `statement` is written to `table_metadata_path` at the commit.
     virtual void commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,

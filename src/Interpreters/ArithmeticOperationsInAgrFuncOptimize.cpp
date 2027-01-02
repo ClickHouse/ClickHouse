@@ -60,7 +60,7 @@ const ASTFunction * getInternalFunction(const ASTFunction & func)
     return nullptr;
 }
 
-ASTPtr exchangeExtractFirstArgument(const String & func_name, const ASTFunction & child_func)
+boost::intrusive_ptr<ASTFunction> exchangeExtractFirstArgument(const String & func_name, const ASTFunction & child_func)
 {
     ASTs new_child_args;
     new_child_args.push_back(child_func.arguments->children[1]);
@@ -76,7 +76,7 @@ ASTPtr exchangeExtractFirstArgument(const String & func_name, const ASTFunction 
     return res;
 }
 
-ASTPtr exchangeExtractSecondArgument(const String & func_name, const ASTFunction & child_func)
+boost::intrusive_ptr<ASTFunction> exchangeExtractSecondArgument(const String & func_name, const ASTFunction & child_func)
 {
     ASTs new_child_args;
     new_child_args.push_back(child_func.arguments->children[0]);
@@ -112,7 +112,7 @@ Field zeroField(const Field & value)
     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "Unexpected literal type in function");
 }
 
-ASTPtr tryExchangeFunctions(const ASTFunction & func, const TablesWithColumns & tables)
+boost::intrusive_ptr<ASTFunction> tryExchangeFunctions(const ASTFunction & func, const TablesWithColumns & tables)
 {
     static const std::unordered_map<String, std::unordered_set<String>> supported
         = {{"sum", {"multiply", "divide", "divideExact"}},
@@ -133,7 +133,7 @@ ASTPtr tryExchangeFunctions(const ASTFunction & func, const TablesWithColumns & 
     const auto * first_literal = child_func_args[0]->as<ASTLiteral>();
     const auto * second_literal = child_func_args[1]->as<ASTLiteral>();
 
-    ASTPtr optimized_ast;
+    boost::intrusive_ptr<ASTFunction> optimized_ast;
 
     /** Need reverse max <-> min for:
       *
@@ -206,8 +206,8 @@ void ArithmeticOperationsInAgrFuncMatcher::visit(const ASTFunction & func, ASTPt
         /// Main visitor is bottom-up. This is top-down part.
         /// We've found an aggregate function an now move it down through others: sum(mul(mul)) -> mul(mul(sum)).
         /// It's not dangerous cause main visitor already has visited this part of tree.
-        auto & expression_list = ast->children[0];
-        visit(expression_list->children[0], data);
+        auto & expression_list = exchanged_funcs->mutableChild(0);
+        visit(expression_list.children[0], data);
     }
 }
 

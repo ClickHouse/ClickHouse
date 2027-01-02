@@ -80,11 +80,13 @@ namespace
 
         if (user.grantees != RolesOrUsersSet::AllTag{})
         {
+            boost::intrusive_ptr<ASTRolesOrUsersSet> grantees;
             if (attach_mode)
-                query->grantees = user.grantees.toAST();
+                grantees = user.grantees.toAST();
             else
-                query->grantees = user.grantees.toASTWithNames(*access_control);
-            query->grantees->use_keyword_any = true;
+                grantees = user.grantees.toASTWithNames(*access_control);
+            grantees->use_keyword_any = true;
+            query->grantees = std::move(grantees);
         }
 
         if (!user.default_database.empty())
@@ -203,8 +205,9 @@ namespace
         bool attach_mode)
     {
         auto query = make_intrusive<ASTCreateRowPolicyQuery>();
-        query->names = make_intrusive<ASTRowPolicyNames>();
-        query->names->full_names.emplace_back(policy.getFullName());
+        auto names = make_intrusive<ASTRowPolicyNames>();
+        names->full_names.emplace_back(policy.getFullName());
+        query->names = std::move(names);
         query->attach = attach_mode;
 
         if (policy.isRestrictive())
@@ -288,7 +291,8 @@ QueryPipeline InterpreterShowCreateAccessEntityQuery::executeImpl()
 
 std::vector<AccessEntityPtr> InterpreterShowCreateAccessEntityQuery::getEntities() const
 {
-    auto & show_query = query_ptr->as<ASTShowCreateAccessEntityQuery &>();
+    /// The query is modified in place: the name of the result column is made of it, and the caller logs it as it was executed.
+    auto & show_query = query_ptr->assumeMutableRef().as<ASTShowCreateAccessEntityQuery &>();
     const auto & access_control = getContext()->getAccessControl();
     getContext()->checkAccess(getRequiredAccess());
     show_query.replaceEmptyDatabase(getContext()->getCurrentDatabase());

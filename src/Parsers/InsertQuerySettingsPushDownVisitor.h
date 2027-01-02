@@ -18,18 +18,18 @@ class SettingsChanges;
 class InsertQuerySettingsPushDownMatcher
 {
 public:
-    using Visitor = InDepthNodeVisitor<InsertQuerySettingsPushDownMatcher, true>;
+    using Visitor = ConstInDepthNodeVisitor<InsertQuerySettingsPushDownMatcher, true>;
 
     struct Data
     {
         ASTPtr & insert_settings_ast;
     };
 
-    static bool needChildVisit(ASTPtr & node, const ASTPtr & child);
-    static void visit(ASTPtr & ast, Data & data);
+    static bool needChildVisit(const ASTPtr & node, const ASTPtr & child);
+    static void visit(const ASTPtr & ast, Data & data);
 
 private:
-    static void visit(ASTSelectQuery &, ASTPtr &, Data &);
+    static void visit(const ASTSelectQuery &, const ASTPtr &, Data &);
 };
 
 using InsertQuerySettingsPushDownVisitor = InsertQuerySettingsPushDownMatcher::Visitor;

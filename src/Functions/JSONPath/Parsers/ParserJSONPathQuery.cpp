@@ -18,7 +18,8 @@ namespace DB
  */
 bool ParserJSONPathQuery::parseImpl(Pos & pos, ASTPtr & query, Expected & expected)
 {
-    query = make_intrusive<ASTJSONPathQuery>();
+    auto jsonpath_query = make_intrusive<ASTJSONPathQuery>();
+    query = jsonpath_query;
     ParserJSONPathMemberAccess parser_jsonpath_member_access;
     ParserJSONPathMemberSquareBracketAccess parser_jsonpath_member_square_bracket_access;
     ParserJSONPathRange parser_jsonpath_range;
@@ -30,7 +31,7 @@ bool ParserJSONPathQuery::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
     {
         return false;
     }
-    query->children.push_back(path_root);
+    jsonpath_query->children.push_back(path_root);
 
     ASTPtr accessor;
     while (parser_jsonpath_member_access.parse(pos, accessor, expected)
@@ -40,7 +41,7 @@ bool ParserJSONPathQuery::parseImpl(Pos & pos, ASTPtr & query, Expected & expect
     {
         if (accessor)
         {
-            query->children.push_back(accessor);
+            jsonpath_query->children.push_back(accessor);
             accessor = nullptr;
         }
     }

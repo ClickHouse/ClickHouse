@@ -56,11 +56,11 @@ public:
     };
     VectorWithMemoryTracking<Limits> all_limits;
 
-    boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> roles;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
-    void replaceCurrentUserTag(const String & current_user_name) const;
+    MutableASTPtr clone() const override;
+    void replaceCurrentUserTag(const String & current_user_name);
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateQuotaQuery>(clone()); }
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }

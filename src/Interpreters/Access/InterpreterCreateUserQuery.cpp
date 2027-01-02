@@ -44,7 +44,7 @@ namespace
         User & user,
         const ASTCreateUserQuery & query,
         const std::vector<AuthenticationData> & authentication_methods,
-        const boost::intrusive_ptr<ASTUserNameWithHost> & override_name,
+        const boost::intrusive_ptr<const ASTUserNameWithHost> & override_name,
         const std::optional<RolesOrUsersSet> & override_roles,
         const std::optional<RolesOrUsersSet> & override_default_roles,
         const std::optional<AlterSettingsProfileElements> & override_settings,
@@ -434,7 +434,7 @@ BlockIO InterpreterCreateUserQuery::execute()
         /// the AST children), and the current database of a DDL worker is not the initiator's, so otherwise each
         /// node would rebind bare-table grants to a different database.
         for (auto & authentication_method_ast : cluster_query.authentication_methods)
-            authentication_method_ast->grants.replaceEmptyDatabase(getContext()->getCurrentDatabase());
+            cluster_query.mutableChild(authentication_method_ast).grants.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
         auto rewrite_deadline = [](IAST & owner, ASTPtr & valid_until, bool & is_interval, time_t deadline)
         {
@@ -456,12 +456,12 @@ BlockIO InterpreterCreateUserQuery::execute()
 
         for (size_t i = 0; i < cluster_query.authentication_methods.size(); ++i)
         {
-            auto & method = *cluster_query.authentication_methods[i];
+            auto & method = cluster_query.mutableChild(cluster_query.authentication_methods[i]);
             rewrite_deadline(method, method.valid_until, method.valid_until_is_interval, authentication_methods[i].getValidUntil());
         }
 
         if (cluster_query.grantees)
-            cluster_query.grantees->replaceCurrentUserTag(getContext()->getUserName());
+            cluster_query.mutableChild(cluster_query.grantees).replaceCurrentUserTag(getContext()->getUserName());
 
         return executeDDLQueryOnCluster(cluster_query_ptr, getContext());
     }
@@ -511,7 +511,7 @@ BlockIO InterpreterCreateUserQuery::execute()
         for (const auto & name : *query.names)
         {
             auto new_user = std::make_shared<User>();
-            const auto & name_with_host = boost::static_pointer_cast<ASTUserNameWithHost>(name);
+            const auto & name_with_host = boost::static_pointer_cast<const ASTUserNameWithHost>(name);
             updateUserFromQueryImpl(
                 *new_user, query, authentication_methods, name_with_host, roles_from_query, default_roles_from_query, settings_from_query, RolesOrUsersSet::AllTag{},
                 global_valid_until, query.reset_authentication_methods_to_new, query.replace_authentication_methods,
