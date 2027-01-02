@@ -124,6 +124,8 @@ public:
     /// Use the columns cache, see `Parquet::ColumnsCacheOptions`. Must be called before the first read.
     void setColumnsCacheOptions(std::shared_ptr<const Parquet::ColumnsCacheOptions> options) { read_options.columns_cache = std::move(options); }
 
+    void setStringSizesColumns(const NameSet & columns) override { read_options.string_sizes_columns = columns; }
+
     void setMapColumnsReadByOneSide(const NameSet & by_keys, const NameSet & by_values) override
     {
         read_options.map_columns_read_by_keys = by_keys;
@@ -201,7 +203,10 @@ struct ParquetCachedStatisticsFilter
 {
     /// nullptr if no file can be skipped with this filter and header.
     static std::shared_ptr<const ParquetCachedStatisticsFilter> create(
-        const FormatFilterInfoPtr & format_filter_info, const Block & header, const FormatSettings & format_settings);
+        const FormatFilterInfoPtr & format_filter_info,
+        const Block & header,
+        const NameSet & string_sizes_columns,
+        const FormatSettings & format_settings);
 
     /// If the kept ranges exclude every row group of the file version, the number of row groups of the file.
     std::optional<size_t> canSkipFile(ParquetMetadataCache & metadata_cache, const String & path, const String & version) const;
@@ -213,7 +218,9 @@ struct ParquetCachedStatisticsFilter
 
     /// Identifies the statistics ranges of a column in a cache cell: the column and the settings that change how
     /// the reader finds it in the file and converts its statistics.
-    static String makeColumnKey(const String & column_name, const IDataType & type, const FormatSettings & format_settings);
+    /// `x.size` in `string_sizes_columns` and a column of the file named `x.size` have different keys.
+    static String makeColumnKey(
+        const String & column_name, const IDataType & type, const NameSet & string_sizes_columns, const FormatSettings & format_settings);
 
 private:
     std::shared_ptr<const KeyCondition> key_condition;
@@ -236,6 +243,7 @@ public:
         FormatFilterInfoPtr format_filter_info,
         const std::optional<RelativePathWithMetadata> & object_with_metadata,
         const FileBucketInfoPtr & buckets_to_read,
+        const NameSet & string_sizes_columns,
         const NameSet & map_columns_read_by_keys,
         const NameSet & map_columns_read_by_values,
         const ContextPtr & context);

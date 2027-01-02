@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -149,6 +150,7 @@ void SchemaConverter::checkHasColumns()
 void SchemaConverter::prepareForReading()
 {
     chassert(sample_block);
+    chassert(!column_mapper || options.string_sizes_columns.empty());
     checkHasColumns();
     assignFieldIdsFromNameMapping();
 
@@ -536,13 +538,15 @@ static void validateFileLogicalTypeGroup(const parq::FileMetaData & file_metadat
 void SchemaConverter::processSubtree(TraversalNode & node)
 {
     /// A non-empty path of this size gets longer than every requested name, so it matches no column.
-    if (!requested_case_variants || (!node.name.empty() && node.name.size() >= max_requested_name_size))
+    if ((!requested_case_variants && options.string_sizes_columns.empty())
+        || (!node.name.empty() && node.name.size() >= max_requested_name_size))
     {
         processSubtreeImpl(node);
         return;
     }
 
-    /// Columns whose names differ only by case can match one element: it is read for each, with its own type.
+    /// Columns whose names differ only by case, and a String column `x` and its sizes `x.size`, can match one element:
+    /// it is read for each, with its own type.
     const TraversalNode unbound = node;
     const size_t schema_idx_before = schema_idx;
     const size_t primitive_column_idx_before = primitive_column_idx;
@@ -610,17 +614,37 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
             ///   insert into function file('t.parquet') select [(10,20,30)] as x;
             ///   select * from file('t.parquet', Parquet, '`x.2` Array(UInt8)'); -- outputs [20]
             std::optional<size_t> pos;
+            auto add_match = [&](size_t match_pos, bool string_sizes)
+            {
+                if (node.matches == node.match)
+                {
+                    pos = match_pos;
+                    node.string_sizes = string_sizes;
+                }
+                ++node.matches;
+            };
+            auto is_string_sizes = [&](size_t requested_pos)
+            {
+                return !options.string_sizes_columns.empty()
+                    && options.string_sizes_columns.contains(sample_block->getByPosition(requested_pos).name);
+            };
             if (!requested_case_variants)
-                pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
+            {
+                const bool case_insensitive = matchesCaseInsensitively(*node.element);
+                /// The sizes of a String column `x` are never read from an element named `x.size`.
+                if (auto found = sample_block->findPositionByName(node.name, case_insensitive); found && !is_string_sizes(*found))
+                    add_match(*found, /*string_sizes=*/ false);
+                if (!options.string_sizes_columns.empty())
+                    if (auto found = sample_block->findPositionByName(node.name + ".size", case_insensitive); found && is_string_sizes(*found))
+                        add_match(*found, /*string_sizes=*/ true);
+            }
             else
             {
                 for (size_t i = 0; i < sample_block->columns(); ++i)
                 {
-                    if (!boost::iequals(sample_block->getByPosition(i).name, node.name))
-                        continue;
-                    if (node.matches == node.match)
-                        pos = i;
-                    ++node.matches;
+                    const bool string_sizes = is_string_sizes(i);
+                    if (boost::iequals(sample_block->getByPosition(i).name, string_sizes ? node.name + ".size" : node.name))
+                        add_match(i, string_sizes);
                 }
             }
             if (pos.has_value())
@@ -637,8 +661,9 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
                     node.parquet_name = node.name;
                 node.name = requested_name;
                 chassert(!node.type_hint);
-                node.type_hint = sample_block->getByPosition(pos.value()).type;
-                outer_type_hint = node.type_hint; // before unwrapping arrays
+                node.type_hint = node.string_sizes ? make_intrusive<DataTypeString>() : sample_block->getByPosition(pos.value()).type;
+                /// Before unwrapping arrays.
+                outer_type_hint = node.string_sizes ? nullptr : node.type_hint;
 
                 if (options.map_columns_read_by_keys.contains(node.name))
                     node.map_element_to_skip = 1;
@@ -806,6 +831,37 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
         OutputColumnInfo & output = output_columns.at(node.output_idx.value());
         output.output_type = outer_type_hint;
         output.needs_cast = !output.output_type->equals(*output.input_type);
+    }
+
+    if (node.string_sizes)
+        makeStringSizesOutput(node.output_idx.value());
+}
+
+void SchemaConverter::makeStringSizesOutput(size_t output_idx)
+{
+    OutputColumnInfo & output = output_columns.at(output_idx);
+    /// Bloom filters and dictionaries hold the strings, not their sizes.
+    for (size_t i = output.primitive_start; i < output.primitive_end; ++i)
+        primitive_columns[i].decoder.allow_hash_filters = false;
+
+    PrimitiveColumnInfo * primitive = output.is_primitive ? &primitive_columns.at(output.primitive_start) : nullptr;
+    if (primitive && primitive->decoder.string_converter && primitive->decoder.string_converter->isTrivial()
+        && !primitive->output_nullable && !output.needs_cast)
+    {
+        primitive->decoder.string_converter = std::make_shared<StringSizesConverter>();
+        primitive->decoded_type = make_intrusive<DataTypeUInt64>();
+        primitive->output_type = primitive->decoded_type;
+        output.input_type = primitive->output_type;
+        output.output_type = primitive->output_type;
+    }
+    else
+    {
+        /// The statistics describe the values before the conversion to the strings.
+        for (size_t i = output.primitive_start; i < output.primitive_end; ++i)
+            primitive_columns[i].decoder.allow_stats = false;
+        output.output_type = make_intrusive<DataTypeString>();
+        output.needs_cast = !output.output_type->equals(*output.input_type);
+        output.string_sizes_from_strings = true;
     }
 }
 

@@ -2094,8 +2094,14 @@ std::optional<NameSet> StorageFile::supportedPrewhereColumns() const
 {
     /// Currently don't support prewhere for virtual columns, columns with default expressions,
     /// and columns taken from file path (hive partitioning).
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    return metadata_snapshot->getColumnsWithoutDefaultExpressions(/*exclude=*/ hive_partition_columns_to_read_from_file_path);
+    auto query_context = CurrentThread::tryGetQueryContext();
+    auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
+    auto names = metadata_snapshot->getColumnsWithoutDefaultExpressions(/*exclude=*/ hive_partition_columns_to_read_from_file_path);
+    if (supports_prewhere && formatReadsStringSizes(format_name))
+        for (const auto & name : getStringColumnsWithNativeSizes(
+                 *metadata_snapshot, hive_partition_columns_to_read_from_file_path.getNameSet(), query_context))
+            names.insert(name + ".size");
+    return names;
 }
 
 IStorage::ColumnSizeByName StorageFile::getColumnSizes() const
@@ -2444,6 +2450,7 @@ StorageFileSource::StorageFileSource(
     , requested_virtual_columns(info.requested_virtual_columns)
     , block_for_format(info.format_header)
     , serialization_hints(info.serialization_hints)
+    , string_sizes_columns(info.string_sizes_columns)
     , map_columns_read_by_keys(info.map_columns_read_by_keys)
     , map_columns_read_by_values(info.map_columns_read_by_values)
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
@@ -2542,7 +2549,8 @@ bool StorageFileSource::canSkipFileByCachedStatistics()
     {
         cached_statistics_filter_prepared = true;
         cached_statistics_filter = ParquetCachedStatisticsFilter::create(
-            format_filter_info, block_for_format, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext()));
+            format_filter_info, block_for_format, string_sizes_columns,
+            storage->format_settings ? *storage->format_settings : getFormatSettings(getContext()));
     }
     if (!cached_statistics_filter)
         return false;
@@ -3121,6 +3129,7 @@ Chunk StorageFileSource::generate()
 
             input_format->setBucketsToRead(split_file ? split_file->buckets.at(split_file_bucket) : buckets_to_read);
             input_format->setSerializationHints(serialization_hints);
+            input_format->setStringSizesColumns(string_sizes_columns);
             input_format->setMapColumnsReadByOneSide(map_columns_read_by_keys, map_columns_read_by_values);
 
             if (need_only_count)
@@ -3731,7 +3740,8 @@ void StorageFile::read(
         context,
         supportsSubsetOfColumns(context),
         /*supports_tuple_elements=*/ supports_prewhere,
-        PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+        PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()},
+        /*read_string_sizes=*/ formatReadsStringSizes(format_name));
 
     if (query_info.prewhere_info)
         read_from_format_info = updateFormatPrewhereInfo(read_from_format_info, query_info.prewhere_info);
@@ -4288,6 +4298,7 @@ public:
                         /*need_only_count=*/ false);
                 }
                 input_format->setSerializationHints(info.serialization_hints);
+                input_format->setStringSizesColumns(info.string_sizes_columns);
                 input_format->setMapColumnsReadByOneSide(info.map_columns_read_by_keys, info.map_columns_read_by_values);
 
                 QueryPipelineBuilder builder;

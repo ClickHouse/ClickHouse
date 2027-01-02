@@ -842,6 +842,27 @@ struct PlainStringDecoder : public PageDecoder
 
     void decode(size_t num_values, IColumn & col, const UInt8 * filter, size_t filter_offset) override
     {
+        if (converter->isSizesOnly())
+        {
+            auto & sizes = assert_cast<ColumnUInt64 &>(col).getData();
+            size_t prev_size = sizes.size();
+            sizes.resize(prev_size + num_values);
+            UInt64 * out = sizes.data() + prev_size;
+            size_t num_out = 0;
+            for (size_t i = 0; i < num_values; ++i)
+            {
+                requireRemainingBytes(4);
+                const UInt32 x = unalignedLoadLittleEndian<UInt32>(data);
+                size_t len = 4 + size_t(x);
+                requireRemainingBytes(len);
+                out[num_out] = x;
+                num_out += !filter || filter[filter_offset + i];
+                data += len;
+            }
+            sizes.resize(prev_size + num_out);
+            return;
+        }
+
         if (converter->isTrivial())
         {
             /// Fast path for directly appending to ColumnString.
@@ -1347,7 +1368,19 @@ struct DeltaLengthByteArrayDecoder : public PageDecoder
             idx += num_values;
             return;
         }
-        if (trivial_converter)
+        if (converter->isSizesOnly())
+        {
+            auto & sizes = assert_cast<ColumnUInt64 &>(col).getData();
+            const UInt64 * off = offsets.data() + idx;
+            size_t prev = idx ? off[-1] : 0;
+            for (size_t i = 0; i < num_values; ++i)
+            {
+                if (filter[filter_offset + i])
+                    sizes.push_back(off[i] - prev);
+                prev = off[i];
+            }
+        }
+        else if (trivial_converter)
         {
             auto & col_str = assert_cast<ColumnString &>(col);
             const UInt64 * off = offsets.data() + idx;
@@ -1786,7 +1819,12 @@ bool PageDecoderInfo::decodeField(std::span<const char> data, bool is_max, const
 
 bool PageDecoderInfo::statsInverted(std::span<const char> min, std::span<const char> max) const
 {
-    return allow_stats && fixed_size_converter && fixed_size_converter->statsInverted(min, max);
+    if (!allow_stats)
+        return false;
+    /// The bounds of the sizes do not show the order of the strings.
+    if (statsAreLoose())
+        return std::string_view(max.data(), max.size()) < std::string_view(min.data(), min.size());
+    return fixed_size_converter && fixed_size_converter->statsInverted(min, max);
 }
 
 std::unique_ptr<PageDecoder> PageDecoderInfo::makeDecoder(
@@ -2644,6 +2682,23 @@ void TrivialStringConverter::convertColumn(std::span<const char> chars, const UI
 std::optional<Field> TrivialStringConverter::convertField(std::span<const char> data, bool /*is_max*/) const
 {
     return Field(String(data.data(), data.size()));
+}
+
+void StringSizesConverter::convertColumn(std::span<const char> /*chars*/, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const
+{
+    auto & sizes = assert_cast<ColumnUInt64 &>(col).getData();
+    size_t prev_size = sizes.size();
+    sizes.resize(prev_size + num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        sizes[prev_size + i] = offsets[i] - offsets[ssize_t(i) - 1] - separator_bytes;
+}
+
+std::optional<Field> StringSizesConverter::convertField(std::span<const char> data, bool is_max) const
+{
+    if (data.empty())
+        return Field(UInt64(0));
+    /// Parquet stores the length of a BYTE_ARRAY in 4 bytes.
+    return Field(UInt64(is_max ? std::numeric_limits<UInt32>::max() : 1));
 }
 
 /// Reverse bytes. Like std::byteswap, but works for Int128 and Int256 too.

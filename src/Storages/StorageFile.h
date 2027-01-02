@@ -518,6 +518,7 @@ private:
     /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
     std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
+    NameSet string_sizes_columns;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;

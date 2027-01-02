@@ -263,6 +263,8 @@ struct Reader
         /// Not in the file but sized like an array of the file; set in block missing values so that its DEFAULT applies.
         bool report_as_missing = false;
         bool needs_cast = false; // if output_type is different from input_type
+        /// The requested column is the sizes of the strings of this column, taken after `needs_cast`.
+        bool string_sizes_from_strings = false;
 
         /// If set, the assembled column (a ColumnTuple) is wrapped in ColumnNullable using the group
         /// null map reconstructed from the leaves' definition levels. Used to read a physically

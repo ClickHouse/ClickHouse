@@ -47,6 +47,7 @@ public:
         underlying->setMapColumnsReadByOneSide(by_keys, by_values);
     }
     void setBytesPerRowAddedAfterReading(size_t bytes) override { underlying->setBytesPerRowAddedAfterReading(bytes); }
+    void setStringSizesColumns(const NameSet & columns) override { underlying->setStringSizesColumns(columns); }
     size_t getApproxBytesReadForChunk() const override { return underlying->getApproxBytesReadForChunk(); }
     size_t getNumSkippedRowsWithErrors() const override { return underlying->getNumSkippedRowsWithErrors(); }
     size_t getApproxRowsReadForChunk() const override { return underlying->getApproxRowsReadForChunk(); }

@@ -86,6 +86,8 @@ struct SubcolumnSupportAnswers
     std::optional<bool> tuple_element_only;
     std::optional<bool> map_keys_and_values;
     std::optional<bool> bucketed_map_serialization;
+    /// PREWHERE columns of the storage, empty if it has no PREWHERE or admits all columns.
+    std::optional<NameSet> prewhere_columns;
 };
 
 using SubcolumnSupportCache = std::unordered_map<const IStorage *, SubcolumnSupportAnswers>;
@@ -94,7 +96,7 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
 {
     auto it = cache.find(&storage);
     if (it == cache.end())
-        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt}).first;
+        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt, std::nullopt}).first;
     return it->second;
 }
 
@@ -1350,7 +1352,7 @@ const std::unordered_set<std::string_view> map_keys_or_values_transformers =
 /// keys/values rewrites (see IStorage::supportsOptimizationToMapKeysAndValuesSubcolumns) while still refusing every other
 /// transformer. Applied by both passes through getTypedNodesForOptimization, so their decisions cannot diverge.
 bool storageAllowsTransformer(
-    const IStorage & storage, const IDataType & type, const String & function_name, SubcolumnSupportCache & cache)
+    const IStorage & storage, const IDataType & type, const String & column_name, const String & function_name, SubcolumnSupportCache & cache)
 {
     auto & answers = getSubcolumnSupportAnswers(storage, cache);
 
@@ -1373,8 +1375,18 @@ bool storageAllowsTransformer(
     }
     if (!answers.tuple_element_only)
         answers.tuple_element_only = storage.supportsOptimizationToTupleElementSubcolumns();
+    if (!*answers.tuple_element_only)
+        return false;
     /// A `Nullable(Tuple(...))` element is a tuple element as well; `QBit` is not.
-    return *answers.tuple_element_only && function_name == "tupleElement" && isTuple(removeNullable(type.getPtr()));
+    if (function_name == "tupleElement")
+        return isTuple(removeNullable(type.getPtr()));
+
+    /// A storage lists `s.size` among its PREWHERE columns only if its format reads it without the strings.
+    if (type.getTypeId() != TypeIndex::String || (function_name != "length" && function_name != "empty" && function_name != "notEmpty"))
+        return false;
+    if (!answers.prewhere_columns)
+        answers.prewhere_columns = storage.supportsPrewhere() ? storage.supportedPrewhereColumns().value_or(NameSet{}) : NameSet{};
+    return answers.prewhere_columns->contains(column_name + ".size");
 }
 
 bool storageRejectsMapSubcolumnsInPrewhere(const QueryTreeNodePtr & column_source, SubcolumnSupportCache & cache)
@@ -1422,7 +1434,7 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage->getStorageID().getFullNameNotQuoted())
         return {};
 
-    if (!storageAllowsTransformer(*storage, *column.type, function_node->getFunctionName(), subcolumn_support_cache)
+    if (!storageAllowsTransformer(*storage, *column.type, column.name, function_node->getFunctionName(), subcolumn_support_cache)
         || storage_snapshot->metadata->isVirtualColumn(column.name))
         return {};
 
@@ -1490,7 +1502,7 @@ getTypedNodesForChainedOptimization(
     if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage->getStorageID().getFullNameNotQuoted())
         return {};
 
-    if (!storageAllowsTransformer(*storage, *column.type, function_node->getFunctionName(), subcolumn_support_cache)
+    if (!storageAllowsTransformer(*storage, *column.type, column.name, function_node->getFunctionName(), subcolumn_support_cache)
         || storage_snapshot->metadata->isVirtualColumn(column.name))
         return {};
 

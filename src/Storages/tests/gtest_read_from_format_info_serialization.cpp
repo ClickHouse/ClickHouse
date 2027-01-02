@@ -10,7 +10,13 @@
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Storages/prepareReadingFromFormat.h>
+#include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
+
+namespace DB::ErrorCodes
+{
+    extern const int SUPPORT_IS_DISABLED;
+}
 
 using namespace DB;
 
@@ -19,6 +25,7 @@ namespace
 
 constexpr UInt64 legacy_step_version = ReadFromFormatInfo::SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT - 1;
 constexpr UInt64 current_step_version = ReadFromFormatInfo::SERIALIZATION_VERSION_WITH_COLUMNS_ADDED_AFTER_FORMAT;
+constexpr UInt64 string_sizes_step_version = ReadFromFormatInfo::STEP_VERSION_WITH_STRING_SIZES_COLUMNS;
 
 ReadFromFormatInfo makeInfo(NameSet columns_added_after_format)
 {
@@ -35,11 +42,11 @@ ReadFromFormatInfo makeInfo(NameSet columns_added_after_format)
     return info;
 }
 
-String serialize(const ReadFromFormatInfo & info, UInt64 step_version)
+String serialize(const ReadFromFormatInfo & info, UInt64 step_version, bool for_cache_key = false)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    QueryPlanStepSerialization ctx(out, registry, QueryPlanSerializationVersion(), step_version);
+    QueryPlanStepSerialization ctx(out, registry, QueryPlanSerializationVersion(), step_version, for_cache_key);
     info.serialize(ctx);
     return out.str();
 }
@@ -86,4 +93,33 @@ TEST(ReadFromFormatInfoSerialization, CurrentStepVersionRoundTrips)
     }
 
     EXPECT_NE(serialize(makeInfo({}), legacy_step_version), serialize(makeInfo({}), current_step_version));
+}
+
+TEST(ReadFromFormatInfoSerialization, StringSizesColumnsRoundTrip)
+{
+    auto info = makeInfo({"_change_type"});
+    info.string_sizes_columns = {"b.size", "a.size"};
+    auto restored = deserialize(serialize(info, string_sizes_step_version), string_sizes_step_version);
+    EXPECT_EQ(restored.string_sizes_columns, info.string_sizes_columns);
+    EXPECT_EQ(restored.columns_added_after_format, info.columns_added_after_format);
+}
+
+TEST(ReadFromFormatInfoSerialization, OlderStepVersionRefusesStringSizesColumns)
+{
+    auto info = makeInfo({});
+    const UInt64 older_version = string_sizes_step_version - 1;
+    EXPECT_EQ(serialize(info, older_version).size() + 1, serialize(info, string_sizes_step_version).size());
+    EXPECT_TRUE(deserialize(serialize(info, older_version), older_version).string_sizes_columns.empty());
+
+    info.string_sizes_columns = {"s.size"};
+    try
+    {
+        serialize(info, older_version);
+        FAIL() << "Serializing string_sizes_columns at step version " << older_version << " must throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
+    EXPECT_NO_THROW(serialize(info, older_version, /*for_cache_key=*/ true));
 }

@@ -204,6 +204,8 @@ struct StringConverter
 {
     /// If true, the output is ColumnString, and no special conversion is needed.
     [[nodiscard]] virtual bool isTrivial() const { return false; }
+    /// If true, the output is ColumnUInt64 with the sizes of the strings.
+    [[nodiscard]] virtual bool isSizesOnly() const { return false; }
 
     /// i-th string is range [offsets[static_cast<ssize_t>(i) - 1], offsets[i]-separator_bytes) in `chars`.
     /// `offsets[-1]` must be valid and is not necessarily 0.
@@ -276,6 +278,9 @@ struct PageDecoderInfo
     /// `final_output_type` (see cast_stats_to_output_type), leaves `out` unchanged.
     /// Returns false if none of the chunk's statistics may be used (see FixedSizeConverter::convertField).
     bool decodeField(std::span<const char> data, bool is_max, const IDataType & decoded_type, const IDataType & final_output_type, Field & out) const;
+
+    /// True if a bound from decodeField is not a value of the column even if the statistic is exact.
+    [[nodiscard]] bool statsAreLoose() const { return string_converter && string_converter->isSizesOnly(); }
 
     /// Checked before decodeField, which can leave an out-of-range bound at infinity and so hide the inversion.
     [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const;
@@ -397,6 +402,17 @@ struct TrivialStringConverter : public StringConverter
 
     void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
+};
+
+/// Input physical type: BYTE_ARRAY.
+/// Output column type: UInt64, the sizes of the strings (the `.size` subcolumn of a String column).
+struct StringSizesConverter : public StringConverter
+{
+    [[nodiscard]] bool isSizesOnly() const override { return true; }
+
+    void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const override;
+    /// The empty string is the smallest one, so min/max of the strings tell only whether the sizes can be zero or nonzero.
+    [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool is_max) const override;
 };
 
 /// A thing that byteswaps and sign-extends integers up to 64 bytes long.

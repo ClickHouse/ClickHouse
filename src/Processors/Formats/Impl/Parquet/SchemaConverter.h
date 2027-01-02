@@ -132,6 +132,8 @@ private:
         /// The element is in the place of a map key, a map value or a list element that is absent from the file (see AbsentField),
         /// or inside it: it is a part of another field, so it is not a column of the table whatever name and field id it has.
         bool inside_absent_field = false;
+        /// A String column requested as its `.size` subcolumn: output only the sizes of the strings.
+        bool string_sizes = false;
 
         /// These are assigned by the callee.
         const parq::SchemaElement * element = nullptr;
@@ -208,6 +210,7 @@ private:
             res.type_hint = std::move(type_hint_);
             res.map_element_to_skip.reset();
             res.match = 0;
+            res.string_sizes = false;
             res.element = nullptr;
             res.output_idx.reset();
             res.matches = 0;
@@ -310,6 +313,7 @@ private:
     bool processSubtreeArrayOuter(TraversalNode & node);
     bool processSubtreeArrayInner(TraversalNode & node);
     void processSubtreeTuple(TraversalNode & node);
+    void makeStringSizesOutput(size_t output_idx);
     bool processSubtreeDynamic(TraversalNode & node);
 
     /// The sizes of an array are stored only in the leaves under it. Adds a primitive column with

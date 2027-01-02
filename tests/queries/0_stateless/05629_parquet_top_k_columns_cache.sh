@@ -49,7 +49,8 @@ echo "with the cache, three times"
 $CLICKHOUSE_LOCAL -q "
     CREATE TABLE hits (i UInt8, total UInt64) ENGINE = Memory;
     SELECT sum(v), sum(length(s)) FROM file('${FILE_PATH}')
-    SETTINGS ${SETTINGS}, use_columns_cache = 1, enable_reads_from_columns_cache = 0, enable_writes_to_columns_cache = 1
+    SETTINGS ${SETTINGS}, use_columns_cache = 1, enable_reads_from_columns_cache = 0, enable_writes_to_columns_cache = 1,
+        optimize_functions_to_subcolumns = 0
     FORMAT Null;
     ${WARM_READS}
     SELECT 'each warm read hits the columns cache, and no lookup misses it';

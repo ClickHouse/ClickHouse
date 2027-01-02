@@ -183,6 +183,9 @@ public:
     /// in custom serializations (e.g. Sparse) for parsing and avoid extra conversion.
     virtual void setSerializationHints(const SerializationInfoByName & /*hints*/) {}
 
+    /// Requested `x.size` columns that are the sizes of the String column `x`, not columns named `x.size`.
+    virtual void setStringSizesColumns(const NameSet & /*columns*/) {}
+
     /// See ReadFromFormatInfo::map_columns_read_by_keys. A format may ignore it and read the whole maps.
     virtual void setMapColumnsReadByOneSide(const NameSet & /*by_keys*/, const NameSet & /*by_values*/) {}
 

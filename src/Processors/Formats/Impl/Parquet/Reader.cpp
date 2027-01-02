@@ -1091,7 +1091,7 @@ std::optional<Chunk> Reader::readMinMaxFromStatistics(const std::optional<Unorde
         if (output_info.is_missing_column || !output_info.is_primitive)
             return std::nullopt;
         const PrimitiveColumnInfo & column_info = primitive_columns.at(output_info.primitive_start);
-        if (!column_info.decoder.allow_stats || column_info.levels.back().rep > 0)
+        if (!column_info.decoder.allow_stats || column_info.decoder.statsAreLoose() || column_info.levels.back().rep > 0)
             return std::nullopt;
         /// Without the `TYPE_ORDER` column order, `min_value` / `max_value` have no defined meaning (parquet.thrift).
         if (!file_metadata().__isset.column_orders || column_info.column_idx >= file_metadata().column_orders.size()
@@ -2832,7 +2832,7 @@ void Reader::chooseColumnDecodedAsReplicated(FileSteps & file_steps)
         return;
     const OutputColumnInfo & output_info = output_columns.at(*output_idx);
     if (!output_info.is_primitive || output_info.is_missing_column || output_info.needs_cast || output_info.nullable_group
-        || output_info.primitive_start + 1 != output_info.primitive_end)
+        || output_info.string_sizes_from_strings || output_info.primitive_start + 1 != output_info.primitive_end)
         return;
     PrimitiveColumnInfo & pc = primitive_columns.at(output_info.primitive_start);
     /// A column that can be written to the columns cache is decoded as a full column,
@@ -5677,6 +5677,9 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         chassert(column.column->use_count() == 1);
         res = IColumn::mutate(std::move(column.column));
     }
+
+    if (output_info.string_sizes_from_strings)
+        res = IColumn::mutate(assert_cast<const ColumnString &>(*res).createSizeSubcolumn());
 
     return res;
 }

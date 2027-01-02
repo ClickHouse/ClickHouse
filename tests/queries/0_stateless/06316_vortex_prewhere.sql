@@ -78,6 +78,11 @@ SELECT log_comment, ProfileEvents['VortexPrewhereConjunctsPushed'], ProfileEvent
 WHERE current_database = currentDatabase() AND log_comment IN ('06316_exact', '06316_residual') AND type = 'QueryFinish'
 ORDER BY log_comment;
 
+-- Vortex reads the strings to get their sizes, so `notEmpty(s)` is not rewritten to `s.size` and stays in PREWHERE.
+SELECT countIf(explain ILIKE '%Prewhere filter column:%notEmpty(s)%'), countIf(explain ILIKE '%s.size%')
+FROM (EXPLAIN actions = 1 SELECT sum(id) FROM t_06316 WHERE notEmpty(s)
+    SETTINGS optimize_functions_to_subcolumns = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1);
+
 DROP ROW POLICY IF EXISTS p_06316 ON t_06316;
 CREATE ROW POLICY p_06316 ON t_06316 USING id % 3 != 0 AND lower(s) != 'a5' TO ALL;
 SELECT count(), sum(id) FROM t_06316 WHERE n = 2;

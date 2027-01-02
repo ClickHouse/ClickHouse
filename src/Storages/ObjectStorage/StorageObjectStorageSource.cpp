@@ -3226,6 +3226,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     filter_info,
                     make_object_with_metadata(),
                     object_info->file_bucket_info,
+                    read_from_format_info.string_sizes_columns,
                     read_from_format_info.map_columns_read_by_keys,
                     read_from_format_info.map_columns_read_by_values,
                     context_))
@@ -3283,8 +3284,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         input_format->setSerializationHints(read_from_format_info.serialization_hints);
         /// The header of a file with another schema has the names of that schema.
         if (!schema_changed)
+        {
+            input_format->setStringSizesColumns(read_from_format_info.string_sizes_columns);
             input_format->setMapColumnsReadByOneSide(
                 read_from_format_info.map_columns_read_by_keys, read_from_format_info.map_columns_read_by_values);
+        }
 
         if (need_only_count)
             input_format->needOnlyCount();
