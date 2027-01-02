@@ -1701,7 +1701,7 @@ public:
         }
 
         auto & tuple = assert_cast<ColumnTuple &>(column);
-        size_t old_size = column.size();
+        size_t old_size = tuple.size();
         bool were_valid_elements = false;
         /// When every element got exactly one value, all the nested columns already have the right
         /// size and the `set_size` walk below (a virtual `size` per element) can be skipped. A JSON
