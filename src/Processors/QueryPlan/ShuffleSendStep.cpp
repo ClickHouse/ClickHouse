@@ -136,6 +136,10 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
 
     size_t hash_cast_count = 0;
     readVarUInt(hash_cast_count, ctx.in);
+    if (hash_cast_count != 0 && hash_cast_count != key_names.size())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "ShuffleSendStep has {} hash cast types for {} keys", hash_cast_count, key_names.size());
+
     DataTypes hash_cast_types;
     for (size_t i = 0; i < hash_cast_count; ++i)
     {

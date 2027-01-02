@@ -19,4 +19,11 @@ make_distributed_plan with fallback GatherReceive INCORRECT_DATA
 ReadFromMergeTree executed 3
 make_distributed_plan bucketed ReadFromMergeTree INCORRECT_DATA
 ShuffleSend without buckets INCORRECT_DATA
+BroadcastSend without buckets INCORRECT_DATA
+ShuffleSend with a type and no key INCORRECT_DATA
+ShuffleSend with two keys and one type INCORRECT_DATA
+BroadcastReceive without a source shard INCORRECT_DATA
+BroadcastReceive with two source shards INCORRECT_DATA
+GatherReceive without buckets INCORRECT_DATA
+ShuffleReceive without a source shard INCORRECT_DATA
 5

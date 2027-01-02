@@ -19,6 +19,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
 void GatherReceiveStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     VectorWithMemoryTracking<ExchangeStreamId> stream_ids;
@@ -65,6 +70,8 @@ std::unique_ptr<IQueryPlanStep> GatherReceiveStep::deserialize(Deserialization &
 
     size_t num_buckets = 0;
     readVarUInt(num_buckets, ctx.in);
+    if (num_buckets == 0)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "GatherReceiveStep must have at least one bucket");
 
     std::optional<SortDescription> maintain_sort_description;
     bool has_maintain_sort_description = false;

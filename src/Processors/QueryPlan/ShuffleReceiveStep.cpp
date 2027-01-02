@@ -13,6 +13,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
 void ShuffleReceiveStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     const String bucket_id = settings.parameter_lookup->getParameter("bucket_id").safeGet<String>();
@@ -41,6 +46,9 @@ std::unique_ptr<IQueryPlanStep> ShuffleReceiveStep::deserialize(Deserialization 
     readStringBinary(exchange_id, ctx.in);
     size_t shard_id_count = 0;
     readVarUInt(shard_id_count, ctx.in);
+    if (shard_id_count == 0)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "ShuffleReceiveStep must have at least one source shard");
+
     Strings list_of_shard_ids;
     for (size_t i = 0; i < shard_id_count; ++i)
     {
