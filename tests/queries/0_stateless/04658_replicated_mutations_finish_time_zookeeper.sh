@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the identifiers of mutations, and the identifier of a mutation of this engine is its block number
 # no-replicated-database: creates two local ReplicatedMergeTree replicas with explicit arguments.
 # no-shared-merge-tree: checks per-replica mutation finalization of ReplicatedMergeTree.
 

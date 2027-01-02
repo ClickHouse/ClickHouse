@@ -1,3 +1,5 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- Clone of 03100_lwu_deletes_3 with the legacy patch part format (`patch_parts_version = 'v1'`).
 DROP TABLE IF EXISTS t_lwu_deletes_3 SYNC;
 

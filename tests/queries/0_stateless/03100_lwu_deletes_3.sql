@@ -1,3 +1,5 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- Disable force_primary_key_reverse_order: the hardcoded patch partition ID is a hash that includes the sorting key expression, which changes with `DESC`
 SET force_primary_key_reverse_order = 0;
 

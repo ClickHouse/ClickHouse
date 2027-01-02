@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper
+# Tags: zookeeper, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test is about the cache of the deduplication hashes of asynchronous inserts of `ReplicatedMergeTree`
 
 # With `async_insert_use_deduplication_cache = 0` an async insert must not be dropped as a duplicate
 # when the deduplication cache of a replica still holds a hash that was removed from Keeper

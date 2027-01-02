@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: zookeeper, no-parallel, no-replicated-database, no-shared-merge-tree, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test waits for a fail point of `ReplicatedMergeTree`
 # no-parallel: waits on a global pauseable failpoint, which a predicate mutation of a concurrent test could hit.
 # no-replicated-database: `ON CLUSTER` is not allowed there.
 # no-shared-merge-tree: the failpoint is in the `ReplicatedMergeTree` block allocation path.

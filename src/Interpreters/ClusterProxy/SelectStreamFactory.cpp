@@ -17,6 +17,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
@@ -226,8 +227,11 @@ void SelectStreamFactory::createForShard(
         }
 
         const auto * replicated_storage = castStorage<StorageReplicatedMergeTree>(main_table_storage, DeferredTable::Load).get();
+        const auto * simple_replicated_storage = replicated_storage
+            ? nullptr
+            : castStorage<StorageSimpleReplicatedMergeTree>(main_table_storage, DeferredTable::Load).get();
 
-        if (!replicated_storage)
+        if (!replicated_storage && !simple_replicated_storage)
         {
             /// Table is not replicated, use local server.
             emplace_local_stream(main_table_storage);
@@ -242,7 +246,7 @@ void SelectStreamFactory::createForShard(
             return;
         }
 
-        UInt64 local_delay = replicated_storage->getAbsoluteDelay();
+        UInt64 local_delay = replicated_storage ? replicated_storage->getAbsoluteDelay() : simple_replicated_storage->getAbsoluteDelay();
 
         if (local_delay < max_allowed_delay)
         {

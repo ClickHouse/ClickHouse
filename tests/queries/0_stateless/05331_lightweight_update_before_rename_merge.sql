@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- no-replicated-database: relies on alter_sync = 0 and SYSTEM SYNC REPLICA ordering of a single replica
 -- no-shared-merge-tree: relies on max_replicated_mutations_in_queue
 -- A lightweight UPDATE made before RENAME COLUMN must survive a merge that writes the part at the new metadata version.

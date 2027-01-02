@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks `block_numbers.partition_id` in `system.mutations`, and the mutations of this engine are not bound to partitions
 -- A query-time non-deterministic constant (e.g. `now`) in a mutation predicate is folded to
 -- its submission-time value by the pruning analysis, but the stored mutation re-evaluates it
 -- during the asynchronous execution - possibly much later, or on another replica. When such a

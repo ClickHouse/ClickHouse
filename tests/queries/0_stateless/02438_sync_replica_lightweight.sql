@@ -1,4 +1,5 @@
--- Tags: no-replicated-database, no-shared-merge-tree
+-- Tags: no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the replication queue (`system.replication_queue`)
 -- Tag no-replicated-database: different number of replicas
 -- Tag no-shared-merge-tree: sync replica lightweight by default
 

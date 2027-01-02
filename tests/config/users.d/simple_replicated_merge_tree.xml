@@ -1,0 +1,10 @@
+<clickhouse>
+    <!-- The tables of the `Replicated*MergeTree` family are created with the `SimpleReplicated*MergeTree` table engines,
+         so the tests of `ReplicatedMergeTree` test them. The tests that cannot work this way have the `no-simple-replicated-merge-tree` tag. -->
+    <profiles>
+        <default>
+            <enable_simple_replicated_merge_tree>1</enable_simple_replicated_merge_tree>
+            <replace_replicated_merge_tree_with_simple_replicated_merge_tree>1</replace_replicated_merge_tree_with_simple_replicated_merge_tree>
+        </default>
+    </profiles>
+</clickhouse>

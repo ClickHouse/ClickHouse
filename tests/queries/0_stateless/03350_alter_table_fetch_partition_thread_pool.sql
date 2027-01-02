@@ -1,4 +1,5 @@
--- Tags: no-parallel, no-replicated-database, no-shared-merge-tree
+-- Tags: no-parallel, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `FETCH PARTITION` is not supported
 -- Tag: no-parallel - to avoid polluting FETCH PARTITION thread pool with other fetches
 -- Tag: no-replicated-database - replica_path is different
 

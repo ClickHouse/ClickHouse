@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test waits for a fail point of `ReplicatedMergeTree`
 # Tag no-parallel: blocks on a PAUSEABLE_ONCE failpoint that fires once globally, so a concurrent copy
 #                  can consume the pause this one waits for
 # Tag no-shared-merge-tree: the drop-replace intent lives in ReplicatedMergeTreeQueue; SharedMergeTree

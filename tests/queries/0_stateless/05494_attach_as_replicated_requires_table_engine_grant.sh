@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `ATTACH TABLE ... AS REPLICATED` and `ATTACH TABLE ... AS NOT REPLICATED` are not supported
 # no-replicated-database: `ATTACH TABLE ... AS [NOT] REPLICATED` is supported only for `Atomic` and `Ordinary` databases.
 # no-shared-merge-tree: the tables must keep the engines they are created with.
 

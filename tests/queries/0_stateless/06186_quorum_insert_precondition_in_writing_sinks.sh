@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test counts the requests of `ReplicatedMergeTree` to Keeper
 # Tag no-replicated-database: the replicas are created with explicit replica names
 # Tag no-shared-merge-tree: no quorum
 

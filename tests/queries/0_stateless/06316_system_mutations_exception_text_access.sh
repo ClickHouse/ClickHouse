@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree
+# Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+# no-simple-replicated-merge-tree: the engine has no replication queue.
 # no-shared-merge-tree: the test reads the MUTATE_PART entry of the replication queue.
 
 # The exception message of a failed mutation can quote the table's values, so `latest_fail_reason` of system.mutations

@@ -1,4 +1,5 @@
--- Tags: replica
+-- Tags: replica, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test reads the nodes of `ReplicatedMergeTree` in Keeper
 
 DROP TABLE IF EXISTS replicated_mutations_empty_partitions SYNC;
 

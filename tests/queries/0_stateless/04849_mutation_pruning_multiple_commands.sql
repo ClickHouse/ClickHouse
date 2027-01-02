@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks `block_numbers.partition_id` in `system.mutations`, and the mutations of this engine are not bound to partitions
 -- A single ALTER TABLE may carry several mutation commands. The partition scopes of the
 -- commands are combined: explicit IN PARTITION targets and pruned predicate scopes are
 -- unioned, and one command that cannot be scoped widens the mutation to all partitions.

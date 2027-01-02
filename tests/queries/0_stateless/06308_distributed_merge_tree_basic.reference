@@ -1,0 +1,24 @@
+The rows that every replica sees
+r1	8000	31996000	23120
+r2	8000	31996000	23120
+r3	8000	31996000	23120
+r4	8000	31996000	23120
+A query with a condition on the primary key
+r1	3000	2500	5499
+r4	3000	2500	5499
+The parts of the table and the number of replicas that have each of them
+all_0_0_0	2	2
+all_1_1_0	2	2
+all_2_2_0	2	2
+all_3_3_0	2	2
+all_4_4_0	2	2
+all_5_5_0	2	2
+all_6_6_0	2	2
+all_7_7_0	2	2
+The number of local parts of all replicas, and whether no replica has all parts
+16	1
+The replicas that are working
+r1
+r2
+r3
+r4

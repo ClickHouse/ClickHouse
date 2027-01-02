@@ -1,0 +1,15 @@
+The server is stopped between the transaction of an INSERT and the move of its part
+parts in Keeper	all_0_0_0 all_1_1_0
+parts of r1	all_0_0_0
+parts of r1 after it has started	all_0_0_0 all_1_1_0
+r1	2	3
+r2	2	3
+A merge is assigned to the part in between
+parts in Keeper	all_0_2_1
+the entry of the result identifies the data of the source parts	3
+parts of r1	all_0_0_0 all_1_1_0
+r1	3	6
+r1	3	6
+r2	3	6
+the entry of the result after it is produced	
+lost parts	0

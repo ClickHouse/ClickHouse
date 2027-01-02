@@ -11,6 +11,7 @@
 #include <Common/SettingsChanges.h>
 #include <Common/AggregatedMetrics.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/IThrottler.h>
 #include <Common/SimpleIncrement.h>
 #include <Common/SharedMutex.h>
 #include <Common/MultiVersion.h>
@@ -992,6 +993,11 @@ public:
     DataPartPtr getPartIfExists(const String & part_name, const DataPartStates & valid_states) const;
     DataPartPtr getPartIfExists(const MergeTreePartInfo & part_info, const DataPartStates & valid_states) const;
 
+    /// It is called on behalf of another replica that asks for a part that is not in the working set.
+    /// A storage that tells the other replicas about a part before the part is at its place waits here for that part:
+    /// until it is at its place on the disk (it can be sent then), or, if `until_in_working_set`, until it can be read by a query.
+    virtual void waitForPartBeingAdded(const String & /*part_name*/, bool /*until_in_working_set*/) {}
+
     bool checkPartCanBeRemoved(const MergeTreePartInfo & part_info);
     bool checkPartCanBeRemoved(const String & part_name);
     bool hasPartInAnyState(const String & part_name) const;
@@ -1940,6 +1946,21 @@ public:
     virtual bool removeDetachedPart(DiskPtr disk, const String & path, const String & part_name);
 
     virtual String getTableSharedID() const { return ""; }
+
+    /// The hooks below are used by `DataPartsExchange`, which sends data parts to the other replicas
+    /// of a table and fetches data parts from them. They are overridden in the replicated storages.
+
+    /// Throttler for the parts sent to other replicas.
+    virtual ThrottlerPtr getSendsThrottler() const { return nullptr; }
+
+    /// Whether a part can be fetched by copying only its metadata on a shared remote disk.
+    virtual bool canUseZeroCopyReplication() const { return false; }
+
+    /// Called after a part was sent to another replica.
+    virtual void addLastSentPart(const MergeTreePartInfo & /*info*/) {}
+
+    /// Lock the shared data of a part that is being fetched with zero-copy replication.
+    virtual zkutil::EphemeralNodeHolderPtr lockSharedDataTemporary(const String & /*part_name*/, const String & /*part_id*/, const DiskPtr & /*disk*/) const { return nullptr; }
 
     /// Store metadata for replicated tables
     /// Do nothing for non-replicated tables

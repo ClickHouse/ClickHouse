@@ -1,0 +1,6 @@
+parts in Keeper	2
+r1 during the INSERT	1
+r2 during the INSERT	2
+r1	2
+r2	2
+active parts	4

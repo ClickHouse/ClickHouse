@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-parallel, no-fasttest
+-- Tags: zookeeper, no-parallel, no-fasttest, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses the fail points of `ReplicatedMergeTree`
 
 DROP TABLE IF EXISTS t_hardware_error NO DELAY;
 

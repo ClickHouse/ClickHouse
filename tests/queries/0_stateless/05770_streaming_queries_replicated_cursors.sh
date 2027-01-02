@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree
+# Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: streaming queries are not supported
 
 # The cursor of a `ReplicatedMergeTree` table refers to the block numbers allocated in Keeper,
 # so a stream can be resumed on another replica with the cursor obtained on one replica.

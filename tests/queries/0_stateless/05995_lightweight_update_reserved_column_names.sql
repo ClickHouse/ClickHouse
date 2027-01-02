@@ -1,3 +1,5 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- The full-definition ATTACH below repeats the ascending key the table was created with.
 -- Lightweight updates are not supported for a table with a column named like a virtual column that patch parts use.

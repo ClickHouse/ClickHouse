@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database
+-- Tags: zookeeper, no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 -- zookeeper: the replicated arms need Keeper.
 -- no-replicated-database: those arms name their Keeper path explicitly, which a `Replicated`
 --   database rejects (`database_replicated_allow_replicated_engine_arguments` defaults to 0).

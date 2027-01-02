@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-fasttest
+-- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-fasttest, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test uses a fail point of `ReplicatedMergeTree`
 -- Regression test for CHECK TABLE on a ReplicatedMergeTree replica that starts while Keeper
 -- is unavailable. Before the fix, CHECK TABLE on such a replica returned 0 (indicating data
 -- corruption) instead of failing the query. Now it fails with ABORTED so the caller can retry

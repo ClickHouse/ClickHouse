@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks the cache of the deduplication hashes of `ReplicatedMergeTree` and reads its nodes in Keeper
 # no-shared-merge-tree: StorageSharedMergeTree has its own sink.
 # no-replicated-database: the table is created with an explicit replica name.
 # no-fasttest: waits for the background cleanup thread to prune the deduplication window.

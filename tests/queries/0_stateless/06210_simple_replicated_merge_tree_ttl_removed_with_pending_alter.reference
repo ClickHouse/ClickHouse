@@ -1,0 +1,4 @@
+table TTL	2
+table TTL	2
+column TTL	300
+column TTL	300

@@ -1,0 +1,9 @@
+The parts and the replicas that have each of them	4	2	2
+The parts that are on both of the other replicas
+0
+The parts that are on both of the other replicas after the first replica has stopped
+4
+r2	4000	7998000
+r3	4000	7998000
+r1	4000	7998000
+The local parts of the first replica	4

@@ -1,4 +1,5 @@
--- Tags: no-replicated-database, memory-engine
+-- Tags: no-replicated-database, memory-engine, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 -- Tag no-replicated-database: Unsupported type of CREATE TABLE ... CLONE AS ... query
 
 DROP TABLE IF EXISTS foo_memory;

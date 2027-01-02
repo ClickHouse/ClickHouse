@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-parallel, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-fasttest, no-parallel, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
 # Tag no-fasttest: failpoints and Keeper (as 05227_load_outdated_parts_retryable_error)
 # Tag no-parallel: SYSTEM ENABLE FAILPOINT is process-wide and makes the outdated-parts loading of every table fail
 # Tag no-replicated-database: an explicit ReplicatedMergeTree path and replica name
 # Tag no-shared-merge-tree: SharedMergeTree supports no zero-copy replication
+# Tag no-simple-replicated-merge-tree: SimpleReplicatedMergeTree supports no zero-copy replication
 
 # DROP of a zero-copy table loads its remaining outdated parts synchronously. A retryable error there must fail
 # the drop, which is retried later, and must not terminate the server.

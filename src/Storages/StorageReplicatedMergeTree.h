@@ -298,7 +298,7 @@ public:
         std::optional<HardlinkedFiles> hardlinked_files,
         Coordination::Requests & requests) const;
 
-    zkutil::EphemeralNodeHolderPtr lockSharedDataTemporary(const String & part_name, const String & part_id, const DiskPtr & disk) const;
+    zkutil::EphemeralNodeHolderPtr lockSharedDataTemporary(const String & part_name, const String & part_id, const DiskPtr & disk) const override;
 
     /// Unlock shared data part in zookeeper
     /// Return true if data unlocked
@@ -344,7 +344,7 @@ public:
     }
 
     /// Get throttler for replicated sends
-    ThrottlerPtr getSendsThrottler() const
+    ThrottlerPtr getSendsThrottler() const override
     {
         return replicated_sends_throttler;
     }
@@ -367,7 +367,7 @@ public:
     static bool removeSharedDetachedPart(DiskPtr disk, const String & path, const String & part_name, const String & table_uuid,
         const String & replica_name, const String & zookeeper_path, const ContextPtr & local_context, const zkutil::ZooKeeperPtr & zookeeper);
 
-    bool canUseZeroCopyReplication() const;
+    bool canUseZeroCopyReplication() const override;
 
     bool isTableReadOnly () { return is_readonly || isStaticStorage(); }
 
@@ -380,7 +380,7 @@ public:
     /// the block numbers of a lightweight update (`Context::getPartitionIdToMaxBlock`) clamped to those numbers.
     PartitionIdToMaxBlock getMaxBlocksToReadWithSequentialConsistency(ContextPtr local_context) const;
 
-    void addLastSentPart(const MergeTreePartInfo & info);
+    void addLastSentPart(const MergeTreePartInfo & info) override;
 
     /// Wait required amount of milliseconds to give other replicas a chance to
     /// download unique parts from our replica

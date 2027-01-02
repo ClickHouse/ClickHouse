@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-parallel, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-parallel, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `SYSTEM RESTORE REPLICA` is not supported
 
 # Test that ATTACH PARTITION ALL handles intersecting parts in the detached directory
 # gracefully instead of throwing a LOGICAL_ERROR.

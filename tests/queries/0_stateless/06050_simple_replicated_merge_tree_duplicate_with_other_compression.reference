@@ -1,0 +1,15 @@
+The data is inserted into one replica, another replica does not fetch it
+r1	2
+r2	0
+The same data is inserted into the replica that does not have it: it is stored as the same part
+r1	2
+r2	2
+r1	all_0_0_0	2
+r2	all_0_0_0	2
+The files of the part are different on the replicas, and the uncompressed data is the same
+2	1	1
+The same data is inserted into the replicas that have it: it is skipped
+r1	2
+r2	2
+A new replica fetches the part from any of them
+r3	2	3

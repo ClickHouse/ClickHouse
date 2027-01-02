@@ -1,4 +1,5 @@
--- Tags: no-replicated-database, no-shared-merge-tree
+-- Tags: no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- no-replicated-database: two replicas of one table in one database
 -- no-shared-merge-tree: tests the Keeper deduplication blocks of ReplicatedMergeTree
 

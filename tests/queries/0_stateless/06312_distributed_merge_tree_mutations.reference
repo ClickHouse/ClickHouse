@@ -1,0 +1,14 @@
+The rows	12000	71994000
+After UPDATE, on the replica of the query	6000	12000
+After UPDATE, on another replica	6000	12000
+After UPDATE, the parts are read by the replica itself	6000	12000
+A new column	84000	12000
+After DROP PARTITION	8000	47996000
+After DROP PARTITION	8000	47996000
+After DELETE	7933	47992667
+After OPTIMIZE	7933	47992667	55531
+After OPTIMIZE	7933	47992667	55531
+The partitions and the number of their parts
+0	1
+2	1
+The mutations that are not done	0

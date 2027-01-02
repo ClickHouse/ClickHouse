@@ -1,4 +1,5 @@
--- Tags: replica, no-shared-merge-tree, no-replicated-database
+-- Tags: replica, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test expects that a quorum of an insert is marked as failed, and reads the quorum nodes of `ReplicatedMergeTree` in Keeper
 -- Tag no-shared-merge-tree: SharedMergeTree has no insert quorum.
 -- Tag no-replicated-database: three explicit replicas share one ZooKeeper path.
 

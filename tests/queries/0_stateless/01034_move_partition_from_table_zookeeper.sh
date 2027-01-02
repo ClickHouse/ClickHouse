@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-msan
+# Tags: zookeeper, no-fasttest, no-msan, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `MOVE PARTITION TO TABLE` is not supported
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 

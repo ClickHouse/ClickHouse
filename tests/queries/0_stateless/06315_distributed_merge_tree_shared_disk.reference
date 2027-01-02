@@ -1,0 +1,12 @@
+The parts: the number of replicas, whether it is on the shared disk
+all_0_0_0	1	1
+all_1_1_0	1	1
+all_2_2_0	2	0
+r2	3000	4498500
+r3	3000	4498500
+The local parts of the other replicas	r2	1
+The local parts of the other replicas	r3	1
+r2 without the first replica	3000	4498500
+r3 without the first replica	3000	4498500
+The parts on the shared disk after the first replica is dropped
+0

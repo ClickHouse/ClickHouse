@@ -213,6 +213,11 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
 
     static constexpr std::string_view shared_engine_prefix = "Shared";
 
+    static constexpr std::string_view simple_replicated_engine_prefix = "SimpleReplicated";
+
+    /// The engines of the `DistributedMergeTree` family (the `Distributed` engine itself is not a `MergeTree` engine).
+    static constexpr std::string_view distributed_merge_tree_engine_prefix = "Distributed";
+
     if (storage->engine->name.starts_with(replicated_engine_prefix))
     {
         is_replicated_or_shared_engine = true;
@@ -222,6 +227,16 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     {
         is_replicated_or_shared_engine = true;
         engine->name = storage->engine->name.substr(shared_engine_prefix.size());
+    }
+    else if (storage->engine->name.starts_with(simple_replicated_engine_prefix))
+    {
+        is_replicated_or_shared_engine = true;
+        engine->name = storage->engine->name.substr(simple_replicated_engine_prefix.size());
+    }
+    else if (storage->engine->name.starts_with(distributed_merge_tree_engine_prefix) && storage->engine->name.ends_with("MergeTree"))
+    {
+        is_replicated_or_shared_engine = true;
+        engine->name = storage->engine->name.substr(distributed_merge_tree_engine_prefix.size());
     }
     else
     {

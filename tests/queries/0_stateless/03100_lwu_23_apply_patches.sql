@@ -1,4 +1,5 @@
--- Tags: no-replicated-database, long
+-- Tags: no-replicated-database, long, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- Tag no-replicated-database: profile events for mutations may differ because of additional replicas.
 
 DROP TABLE IF EXISTS t_apply_patches SYNC;
