@@ -161,26 +161,18 @@ public:
         else
         {
             // Merge the two buffers.
-            // The GK algorithm is a bit unclear about it, but we need to adjust the statistics during the
-            // merging. The main idea is that samples that come from one side will suffer from the lack of
-            // precision of the other.
             // As a concrete example, take two QuantileSummaries whose samples (value, g, delta) are:
             // `a = [(0, 1, 0), (20, 99, 0)]` and `b = [(10, 1, 0), (30, 49, 0)]`
             // This means `a` has 100 values, whose minimum is 0 and maximum is 20,
             // while `b` has 50 values, between 10 and 30.
-            // The resulting samples of the merge will be:
-            // a+b = [(0, 1, 0), (10, 1, ??), (20, 99, ??), (30, 49, 0)]
             // The values of `g` do not change, as they represent the minimum number of values between two
             // consecutive samples. The values of `delta` should be adjusted, however.
             // Take the case of the sample `10` from `b`. In the original stream, it could have appeared
-            // right after `0` (as expressed by `g=1`) or right before `20`, so `delta=99+0-1=98`.
-            // In the GK algorithm's style of working in terms of maximum bounds, one can observe that the
-            // maximum additional uncertainty over samples coming from `b` is `max(g_a + delta_a) =
-            // floor(2 * eps_a * n_a)`. Likewise, additional uncertainty over samples from `a` is
-            // `floor(2 * eps_b * n_b)`.
-            // Only samples that interleave the other side are affected. That means that samples from
-            // one side that are lesser (or greater) than all samples from the other side are just copied
-            // unmodified.
+            // right after `0` (as expressed by `g=1`) or right before `20`, so `delta=99+0-1=98`:
+            // `g + delta - 1` of the next sample of the other side, at most the bound of that side.
+            // Samples from one side that are lesser (or greater) than all samples from the other side are
+            // just copied unmodified.
+            // Two samples with the same value, one from each side, are joined when both are within their bound.
             // If the merging instances have different `relativeError`, the resulting instance will carry
             // the largest one: `eps_ab = max(eps_a, eps_b)`.
             // The main invariant of the GK algorithm is kept:
@@ -193,8 +185,10 @@ public:
             backup_sampled.reserve_exact(sampled.size() + other.sampled.size());
             double merged_relative_error = std::max(relative_error, other.relative_error);
             size_t merged_count = count + other.count;
-            Int64 additional_self_delta = static_cast<Int64>(std::floor(2 * other.relative_error * static_cast<double>(other.count)));
-            Int64 additional_other_delta = static_cast<Int64>(std::floor(2 * relative_error * static_cast<double>(count)));
+            /// The bound of `g + delta` for the samples of each side.
+            const Int64 max_self_gap = static_cast<Int64>(std::floor(2 * relative_error * static_cast<double>(count)));
+            const Int64 max_other_gap = static_cast<Int64>(std::floor(2 * other.relative_error * static_cast<double>(other.count)));
+            auto added_delta = [](const Stats & next, Int64 max_gap) { return std::clamp<Int64>(next.g + next.delta - 1, 0, max_gap); };
 
             // Do a merge of two sorted lists until one of the lists is fully consumed
             size_t self_idx = 0;
@@ -204,25 +198,31 @@ public:
                 const Stats & self_sample = sampled[self_idx];
                 const Stats & other_sample = other.sampled[other_idx];
 
-                // Detect next sample
-                Stats next_sample{};
-                Int64 additional_delta = 0;
+                Stats next_sample;
                 if (self_sample.value < other_sample.value)
                 {
-                    ++self_idx;
                     next_sample = self_sample;
-                    additional_delta = other_idx > 0 ? additional_self_delta : 0;
+                    if (other_idx > 0)
+                        next_sample.delta += added_delta(other_sample, max_other_gap);
+                    ++self_idx;
+                }
+                else if (other_sample.value < self_sample.value
+                    || self_sample.g + self_sample.delta > max_self_gap
+                    || other_sample.g + other_sample.delta > max_other_gap)
+                {
+                    next_sample = other_sample;
+                    if (self_idx > 0)
+                        next_sample.delta += added_delta(self_sample, max_self_gap);
+                    ++other_idx;
                 }
                 else
                 {
+                    next_sample = Stats(self_sample.value, self_sample.g + other_sample.g, self_sample.delta + other_sample.delta);
+                    ++self_idx;
                     ++other_idx;
-                    next_sample = other_sample;
-                    additional_delta = self_idx > 0 ? additional_other_delta : 0;
                 }
 
-                // Insert it
-                next_sample.delta += additional_delta;
-                backup_sampled.emplace_back(std::move(next_sample));
+                backup_sampled.emplace_back(next_sample);
             }
 
             // Copy the remaining samples from the other list

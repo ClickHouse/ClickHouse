@@ -1,0 +1,5 @@
+<test>
+    <settings><max_threads>1</max_threads></settings>
+
+    <query>SELECT quantileGKMerge(100, 0.5)(s) FROM (SELECT quantileGKState(100, 0.5)(number) AS s FROM numbers(1000000) GROUP BY number % 1000)</query>
+</test>
