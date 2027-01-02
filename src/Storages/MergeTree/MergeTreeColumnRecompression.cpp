@@ -350,6 +350,14 @@ MergeTreeDataPartChecksum rewriteMarksFile(
                 "Mark #{} in {} points at compressed offset {} which is not a block boundary",
                 i, mrk_name, source_offset_in_compressed_file);
 
+        /// A block starts at or before the end of the decompressed data, so the subtraction does not underflow.
+        /// Check before the addition, so that a corrupted offset cannot wrap around into a valid-looking position.
+        if (source_offset_in_decompressed_block > positions.decompressed_size - it->second)
+            throw Exception(
+                ErrorCodes::CORRUPTED_DATA,
+                "Mark #{} in {} points at offset {} in the decompressed block at {}, past the end of the decompressed data of size {}",
+                i, mrk_name, source_offset_in_decompressed_block, it->second, positions.decompressed_size);
+
         const UInt64 position = it->second + source_offset_in_decompressed_block;
         UInt64 offset_in_compressed_file = positions.new_file_size;
         UInt64 offset_in_decompressed_block = 0;
@@ -363,11 +371,6 @@ MergeTreeDataPartChecksum rewriteMarksFile(
             offset_in_compressed_file = block->second;
             offset_in_decompressed_block = position - block->first;
         }
-        else if (position > positions.decompressed_size)
-            throw Exception(
-                ErrorCodes::CORRUPTED_DATA,
-                "Mark #{} in {} points at position {} past the end of the decompressed data of size {}",
-                i, mrk_name, position, positions.decompressed_size);
 
         writeBinaryLittleEndian(offset_in_compressed_file, marks_out);
         writeBinaryLittleEndian(offset_in_decompressed_block, marks_out);
