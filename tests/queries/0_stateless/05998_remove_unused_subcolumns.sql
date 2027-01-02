@@ -2,6 +2,8 @@
 
 -- the checks print the sorted columns of the read step, their order depends on settings
 SET optimize_move_to_prewhere = 0, optimize_read_in_order = 0, query_plan_optimize_lazy_materialization = 0, enable_parallel_replicas = 0;
+-- the subqueries are kept as they are, so the checks test this query plan optimization only
+SET optimize_push_subcolumns_into_subqueries = 0;
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_replacing;

@@ -1,0 +1,10 @@
+<test iceberg="0">
+    <!-- `GROUP BY ALL` over a wide projection read through a subquery: `SubcolumnPushdownPass` must not compare every expression with every grouping key, and must not scan the query at all when there are no subcolumn accesses. -->
+    <!-- Not run with Iceberg tables (`iceberg="0"`): `generateRandom` gives `UInt64` columns, which `CREATE ... AS SELECT` cannot store in Iceberg, and the test measures the analyzer, not the storage. -->
+    <create_query>CREATE TABLE subcolumn_pushdown_wide_group ENGINE = Memory AS SELECT * FROM generateRandom(arrayStringConcat(arrayMap(i -> concat('x', toString(i), ' UInt64'), range(2048)), ','), 1, 1, 1) LIMIT 1</create_query>
+
+    <query>SELECT *, count() FROM (SELECT * FROM subcolumn_pushdown_wide_group) GROUP BY ALL SETTINGS optimize_push_subcolumns_into_subqueries = 0 FORMAT Null</query>
+    <query>SELECT *, count() FROM (SELECT * FROM subcolumn_pushdown_wide_group) GROUP BY ALL SETTINGS optimize_push_subcolumns_into_subqueries = 1 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS subcolumn_pushdown_wide_group</drop_query>
+</test>
