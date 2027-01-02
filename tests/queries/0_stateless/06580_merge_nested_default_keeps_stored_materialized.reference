@@ -1,0 +1,27 @@
+-- a stored array of the same Nested: horizontal merge
+1	[10,20]	['x']	['x','z']
+2	[30,40]	['x']	['x','z']
+1	[10,20]	['','']	['x','z']
+2	[30,40]	['','']	['x','z']
+1
+-- an expression replaced by MODIFY COLUMN: horizontal merge
+1	100	[10,20]	['','']
+2	100	[30]	['x']
+-- a stored array of the same Nested: vertical merge
+1	[10,20]	['x']	['x','z']
+2	[30,40]	['x']	['x','z']
+1	[10,20]	['','']	['x','z']
+2	[30,40]	['','']	['x','z']
+1
+-- an expression replaced by MODIFY COLUMN: vertical merge
+1	100	[10,20]	['','']
+2	100	[30]	['x']
+-- a stored array of the same Nested: mutation that rewrites the whole part
+1	[10,20]	['x']	['x','z']
+2	[30,40]	['x']	['x','z']
+1	[10,20]	['','']	['x','z']
+2	[30,40]	['','']	['x','z']
+1
+-- an expression replaced by MODIFY COLUMN: mutation that rewrites the whole part
+1	100	[10,20]	['x']
+2	100	[30]	['x']

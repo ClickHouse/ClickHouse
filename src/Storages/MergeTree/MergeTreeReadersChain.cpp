@@ -363,6 +363,9 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     if (range_readers.empty())
         return read_result;
 
+    /// Provenance of the columns carried between the steps of this read, see the declaration.
+    columns_evaluated_from_defaults.clear();
+
     auto & first_reader = range_readers.front();
 
     try
@@ -667,6 +670,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Final filter is missing or has mistaching size, read_result: {}", result.dumpInfo());
 
         MergeTreeRangeReader::filterColumns(read_columns, result.final_filter);
+        merge_tree_reader->filterSharedOffsetsOfMissingDefaults(result.final_filter.getColumn(), result.num_rows);
     }
 
     if (result.part_offsets_for_patches)
@@ -810,7 +814,7 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows, &columns_evaluated_from_defaults);
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
