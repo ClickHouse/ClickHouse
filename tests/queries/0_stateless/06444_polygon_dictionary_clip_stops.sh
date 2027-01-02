@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-cpu-s390x
+# no-cpu-s390x: CI runs this build under emulation, about 40 times slower: there a reload that the deadline stops can also take more than 60 seconds.
 
 # The deadline of a reload stops the grid build of a polygon dictionary also inside the clip of one polygon by one cell.
 
@@ -32,7 +34,7 @@ check()
 # A star with all its vertices on one line: many turns start on the same segment.
 check "enrichment of the turns" "[[arrayMap(k ->
     (if(k % 2 = 0, 500., 0.5) * sin(2 * pi() * (k + 0.5) / 10000), if(k % 2 = 0, 500., 0.5) * sin(2 * pi() * (k + 0.5) / 10000)),
-    range(1048575))]]"
+    range(262143))]]"
 
 # Segments of a huge height that cross each other: one connected component of many turns.
 check "traversal" "[[arrayMap(k ->

@@ -12,7 +12,7 @@ namespace DB::PrometheusQueryToSQL
 ///
 /// The query `http_requests_total[1h:10m]` is evaluated as
 /// last_over_time(http_requests_total[5m])[1h:10m]
-/// (because `instant_selector_window` is `5m` by default)
+/// (because `lookback_delta` is `5m` by default)
 ///
 /// So
 /// start_time = now - 1h

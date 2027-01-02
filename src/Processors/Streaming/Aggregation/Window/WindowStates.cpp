@@ -69,7 +69,7 @@ Chunks mergePanesBefore(const StreamingAggregationParams & params, const ClosedP
             window_table.addStates(chunk.getColumns(), chunk.getNumRows());
     }
 
-    return window_table.convertToChunks();
+    return window_table.convertToStatesChunks();
 }
 
 void erasePanesBefore(const StreamingAggregationParams & params, Int64 window_start, ClosedPanes & closed_panes, KeysCounter & keys_counter)
