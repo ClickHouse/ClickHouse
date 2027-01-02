@@ -104,7 +104,6 @@ private:
     AggregationState empty_state;
 };
 
-/// Whether the value at the endpoint of the frame is the result.
 /// A copy of an aggregate state can merge it, so types that contain a state are aggregated.
 bool isFrameEndpointResult(const DataTypePtr & type)
 {
