@@ -30,6 +30,7 @@
 #include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <Analyzer/Passes/FuseFunctionsPass.h>
+#include <Analyzer/Passes/FuseSiblingAggregateSubqueriesPass.h>
 #include <Analyzer/Passes/GroupingFunctionsResolvePass.h>
 #include <Analyzer/Passes/IfChainToMultiIfPass.h>
 #include <Analyzer/Passes/IfConstantConditionPass.h>
@@ -470,6 +471,9 @@ void addQueryTreeOptimizationPasses(QueryTreePassManager & manager, const QueryT
 
     if (!simple)
     {
+        /// Before CrossToInnerJoinPass turns the join equalities the branches share into join conditions.
+        manager.addPass(std::make_unique<FuseSiblingAggregateSubqueriesPass>());
+
         /// After the passes that match the plain aggregate functions by name: they keep seeing the `-OrNull` forms,
         /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
         manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
