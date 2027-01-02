@@ -37,8 +37,8 @@ SELECT sum(if(number % 3 = 0, intDiv(10, number) > 1 AND number > 0, 0)), sum(nu
 FROM numbers(10)
 SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0; -- { serverError ILLEGAL_DIVISION }
 
--- An unsigned divisor of a signed dividend is cast to a signed type, so `intDiv(Int8(-128), UInt8(255))` divides by
--- minus one and throws. Such a condition is not moved in front of the condition that guards it in the AND chain of `WHERE`.
+-- A nonzero unsigned divisor of a signed dividend cannot throw (`intDiv(Int8(-128), UInt8(255))` is 0), so the order of
+-- the conditions in the AND chain of `WHERE` does not change the result.
 SELECT count()
 FROM values('x Int8', (-128), (1))
 WHERE repeat(toString(x), 3) != '-128-128-128' AND intDiv(x, toUInt8(255)) != 0
@@ -49,7 +49,7 @@ FROM values('x Int8', (-128), (1))
 WHERE repeat(toString(x), 3) != '-128-128-128' AND modulo(x, toUInt8(255)) != 0
 SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1, compile_expressions = 0,
     query_plan_merge_filters = 1;
--- A divisor that stays positive after the cast is safe.
+-- A divisor below the signed maximum.
 SELECT count()
 FROM values('x Int8', (-128), (1))
 WHERE repeat(toString(x), 3) != '-128-128-128' AND intDiv(x, toUInt8(127)) = 0
