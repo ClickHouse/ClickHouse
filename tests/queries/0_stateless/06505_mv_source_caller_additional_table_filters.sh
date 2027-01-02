@@ -113,8 +113,10 @@ $CLICKHOUSE_CLIENT -q "
 
     DROP TABLE rmv_read;
     DROP TABLE rmv_append;
+    -- The stress test skips some DROPs, and the server cannot load a view whose settings profile was dropped.
+    DROP TABLE mv_profile, mv_profile_other SETTINGS ignore_drop_queries_probability = 0;
     DROP TABLE mv_plain, mv_own, mv_own_same, mv_own_subquery, mv_own_reset, mv_own_scalar_first, mv_own_scalar_last, mv_own_scalar_array, mv_other,
-        mv_view, mv_none, mv_definer, mv_chain, mv_chain_plain, mv_chain_source, mv_select, mv_full_name, mv_session, mv_const, mv_const_other, mv_profile, mv_profile_other, mv_refresh, v;
+        mv_view, mv_none, mv_definer, mv_chain, mv_chain_plain, mv_chain_source, mv_select, mv_full_name, mv_session, mv_const, mv_const_other, mv_refresh, v;
     DROP TABLE a, b, o, a_select, a_full_name, a_session, a_const, a_profile, a_refresh, dst;
     DROP USER $user;
     DROP SETTINGS PROFILE ${profile}, ${profile}_other;

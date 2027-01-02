@@ -267,7 +267,12 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
     updateDiagnosticInfo();
 
     if (likely(getRowNum() != 0 || with_names || with_types || is_header_detected))
-        format_reader->skipRowBetweenDelimiter();
+    {
+        if (row_between_delimiter_already_skipped)
+            row_between_delimiter_already_skipped = false;
+        else
+            format_reader->skipRowBetweenDelimiter();
+    }
 
     format_reader->skipRowStartDelimiter();
 
@@ -488,7 +493,8 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDeserializeField(cons
 }
 
 template <typename FormatReaderImpl>
-bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number, bool is_errors_record)
+bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number,
+                                                                                       bool is_row_between_delimiter_already_skipped)
 {
     if (in->eof())
     {
@@ -500,7 +506,8 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnost
         return false;
 
     /// Same as `readRow`: row 1 is preceded by the delimiter only after a header.
-    if (likely(row_number != 1 || with_names || with_types || is_header_detected || is_errors_record)
+    if (likely(row_number != 1 || with_names || with_types || is_header_detected)
+        && !is_row_between_delimiter_already_skipped
         && !format_reader->parseRowBetweenDelimiterWithDiagnosticInfo(out))
         return false;
 
@@ -554,6 +561,13 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBufferWithoutBOMW
 {
     IInputFormat::setReadBufferWithoutBOMWrapping(in_);
     format_reader->setReadBuffer(*in);
+}
+
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::switchReadBuffer(ReadBuffer & in_)
+{
+    in = &in_;
+    format_reader->setReadBuffer(in_);
 }
 
 std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)
