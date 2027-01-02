@@ -1,7 +1,9 @@
 -- Join planning loads the column statistics only of the columns it uses: the join keys, the columns of the
 -- conditions of a read, the keys of an aggregation, and the `String` columns of the right side of a hash join.
 -- A read whose used columns have no statistics loads none: its estimated rows are the rows of its parts.
--- Each query runs twice, and the second run counts one statistics cache lookup per part and column.
+-- Each query runs twice, and the second run counts the statistics cache lookups. The cache holds all statistics of a part in
+-- one entry, so each estimate of a read counts one lookup per part, whichever of its columns it uses; the comments below
+-- list the columns that each read uses.
 
 SET use_statistics = 1, materialize_statistics_on_insert = 1;
 SET query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'auto';
@@ -97,7 +99,8 @@ FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join
 SELECT * FROM (SELECT wide.n1 AS wn, wide.n2 AS wn2 FROM wide JOIN dim ON wide.k = dim.k) AS sub JOIN big ON sub.wn = big.k
 FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_renamed_key';
 
--- The key has no statistics, so `payload_stats` loads none: 1 part of `dim` x `k`.
+-- The key has no statistics, so `payload_stats` uses none of its statistics: 1 part of `dim` x `k`, and the 4 parts of
+-- `payload_stats` are still looked up, because the entry of a part holds the statistics of all its columns.
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_warmup';
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_keys_without_statistics';
 
@@ -105,7 +108,7 @@ SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETT
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k WHERE wide_small.n1 > 5 FORMAT Null SETTINGS optimize_move_to_prewhere = 0, log_comment = 'used_columns_warmup';
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k WHERE wide_small.n1 > 5 FORMAT Null SETTINGS optimize_move_to_prewhere = 0, log_comment = 'used_columns_build_side_filter';
 
--- Under a throwing read limit, the same as without it: 10 with the row store, 2 without.
+-- Under a throwing read limit, the same as without it: 3 with the row store (the right side is estimated again for its widths), 2 without.
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', log_comment = 'used_columns_warmup';
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', log_comment = 'used_columns_read_limit';
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', enable_hash_join_row_store = 0, log_comment = 'used_columns_warmup';

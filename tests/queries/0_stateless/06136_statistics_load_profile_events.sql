@@ -68,14 +68,21 @@ SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics
 SELECT 'min max warm', min(b), max(b) FROM tab
 SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 1, log_comment = '06136_min_max_warm';
 
+-- The statistics of all columns of a part may be loaded at once, so the parts are attached again
+-- to make the statistics cold for the next query.
+ALTER TABLE tab DETACH PARTITION ID 'all';
+ALTER TABLE tab ATTACH PARTITION ID 'all';
+
 -- Test PREWHERE reordering by statistics
---     The ordering of `PREWHERE` conditions does not use the estimates kept in the parts, and the
---     statistics of column `c` are not in the statistics cache yet.
+--     The ordering of `PREWHERE` conditions does not use the estimates kept in the parts.
 SELECT 'statistics disabled', count() FROM tab WHERE b > 150 AND c = 3
 SETTINGS use_statistics = 0, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_prewhere_disabled';
 
 SELECT 'prewhere', count() FROM tab WHERE b > 150 AND c = 3
 SETTINGS use_statistics = 1, use_statistics_for_part_pruning = 0, use_statistics_for_min_max_aggregation = 0, log_comment = '06136_prewhere';
+
+ALTER TABLE tab DETACH PARTITION ID 'all';
+ALTER TABLE tab ATTACH PARTITION ID 'all';
 
 --     Neither does the ordering of joins, which loads the statistics of the join keys of the parts of both tables.
 SELECT 'statistics disabled', count() FROM tab AS l JOIN tab_dim AS r ON l.a = r.id

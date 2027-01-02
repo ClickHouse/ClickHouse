@@ -69,6 +69,12 @@ public:
         return max_size_in_bytes;
     }
 
+    /// A new cell starts in the probationary queue, which keeps only what the protected queue leaves free.
+    [[nodiscard]] size_t maxSizeInBytesOfNewEntry() const override
+    {
+        return max_size_in_bytes > current_protected_size ? max_size_in_bytes - current_protected_size : 0;
+    }
+
     [[nodiscard]] size_t maxCount() const override
     {
         return max_count;

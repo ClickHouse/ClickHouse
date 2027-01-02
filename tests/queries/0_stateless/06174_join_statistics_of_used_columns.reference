@@ -10,16 +10,16 @@ payload_stats[1000] ⋈ dim[100]
 wide[1000] × dim[100]
 wide_probe	5
 group_by	5
-filter	9
-build_side	10
+filter	5
+build_side	3
 build_side_no_row_store	2
-not_reordered	8
-renamed_key	10
-keys_without_statistics	1
-build_side_filter	11
-read_limit	10
+not_reordered	1
+renamed_key	6
+keys_without_statistics	5
+build_side_filter	3
+read_limit	3
 read_limit_no_row_store	2
 cross_join	0
 global_aggregation	1
-materialized_key	4
+materialized_key	3
 1	1

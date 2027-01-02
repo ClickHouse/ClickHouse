@@ -1285,7 +1285,7 @@ bool partCanMatchStatistics(
     StatisticsPartPruner & statistics_pruner,
     const ColumnsDescription & metadata_columns,
     const VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & required_column_types,
-    Estimates estimates,
+    const EstimatesPtr & estimates,
     LoggerPtr log)
 {
     /// The statistics describe the values as they are stored in the part. When the part stores a
@@ -1295,20 +1295,26 @@ bool partCanMatchStatistics(
     /// extended `Enum`). This happens independently of the mutations snapshot: e.g. with
     /// `apply_mutations_on_fly = 0` the pending `MODIFY COLUMN` is not in the snapshot, and after
     /// `KILL MUTATION` it is gone, while the conversion on read still happens.
-    /// Only the required columns are checked: the estimates may hold every column of the part.
+    /// Only the required columns are checked: the estimates hold every column of the part.
+    /// The estimates are shared with other callers, so they are copied only when a column has to be removed.
+    std::optional<Estimates> filtered_estimates;
     for (const auto & [column_name, metadata_type] : required_column_types)
     {
-        auto it = estimates.find(column_name);
-        if (it == estimates.end())
+        if (!estimates->contains(column_name))
             continue;
 
         /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
         auto part_column = part.tryGetColumnForTable(column_name, metadata_columns);
         if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
-            estimates.erase(it);
+        {
+            if (!filtered_estimates)
+                filtered_estimates.emplace(*estimates);
+            filtered_estimates->erase(column_name);
+        }
     }
+    const Estimates & part_estimates = filtered_estimates ? *filtered_estimates : *estimates;
 
-    if (!statistics_pruner.checkPartCanMatch(estimates).can_be_true)
+    if (!statistics_pruner.checkPartCanMatch(part_estimates).can_be_true)
     {
         LOG_TRACE(log, "Part {} pruned by statistics", part.name);
         return false;
@@ -1348,16 +1354,16 @@ bool MergeTreeDataSelectExecutor::canPartMatchFilterByStatistics(
         return true;
 
     const NameSet required_columns = statistics_pruner.getRequiredColumns();
-    std::optional<Estimates> estimates = part->tryGetEstimatesFromMemory(required_columns);
+    EstimatesPtr estimates = part->tryGetEstimatesFromMemory();
     if (!estimates && num_marks >= context->getSettingsRef()[Setting::min_marks_per_part_to_load_statistics])
-        estimates = part->getEstimates(required_columns);
+        estimates = part->getEstimates();
 
     if (!estimates)
         return true;
 
     return partCanMatchStatistics(
         *part, statistics_pruner, metadata_snapshot->getColumns(),
-        getRequiredColumnTypesForStatistics(metadata_snapshot, required_columns), std::move(*estimates), log);
+        getRequiredColumnTypesForStatistics(metadata_snapshot, required_columns), estimates, log);
 }
 
 RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
@@ -1430,11 +1436,11 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             decided_without_loading[i] = true;
             can_match_without_loading[i] = true;
         }
-        else if (auto estimates = parts[i].data_part->tryGetEstimatesFromMemory(required_columns))
+        else if (auto estimates = parts[i].data_part->tryGetEstimatesFromMemory())
         {
             decided_without_loading[i] = true;
             can_match_without_loading[i] = partCanMatchStatistics(
-                *parts[i].data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, std::move(*estimates), log);
+                *parts[i].data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, estimates, log);
         }
         else
             parts_to_load_statistics.push_back(parts[i]);
@@ -1461,7 +1467,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     RangesInDataParts res_parts;
     size_t total_parts_before = parts.size();
 
-    std::vector<Estimates> parts_estimates(parts.size());
+    std::vector<EstimatesPtr> parts_estimates(parts.size());
     MergeTreeData::loadStatisticsOfPartsInParallel(
         parts.size(),
         settings[Setting::max_threads],
@@ -1469,7 +1475,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         [&](size_t part_index)
         {
             if (needs_loading(part_index))
-                parts_estimates[part_index] = parts[part_index].data_part->getEstimates(required_columns);
+                parts_estimates[part_index] = parts[part_index].data_part->getEstimates();
         },
         [&](size_t part_index)
         {
@@ -1481,8 +1487,10 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             }
             else if (load_statistics)
             {
+                /// Release the estimates of the part once it is decided, unless the part keeps them memoized.
+                auto estimates = std::move(parts_estimates[part_index]);
                 can_match = partCanMatchStatistics(
-                    *part.data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, std::move(parts_estimates[part_index]), log);
+                    *part.data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, estimates, log);
             }
 
             if (can_match)
