@@ -18,6 +18,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <cmath>
+#include <limits>
 #include <string_view>
 
 namespace DB
@@ -77,6 +78,38 @@ ASTPtr makeEqualityCondition(const std::string & field, ASTPtr constant)
 ASTPtr makeNegatedCondition(ASTPtr condition)
 {
     return makeASTFunction("not", makeASTFunction("ifNull", std::move(condition), make_intrusive<ASTLiteral>(Field(UInt64(0)))));
+}
+
+/// An operand of the `$mod` query operator, truncated toward zero to a 64-bit integer as Mongo does.
+Int64 modOperand(const rapidjson::Value & value, std::string_view what)
+{
+    if (value.IsInt64())
+        return value.GetInt64();
+
+    double number = 0;
+    if (value.IsNumber())
+        number = value.GetDouble();
+    else if (value.IsObject())
+    {
+        /// A driver spells a number BSON has and JSON lacks as an Extended JSON wrapper, `$numberLong` and so on.
+        auto constant = tryParseMongoConstant(value);
+        const auto * literal = constant ? constant->as<ASTLiteral>() : nullptr;
+        if (literal && literal->value.getType() == Field::Types::Int64)
+            return literal->value.safeGet<Int64>();
+        if (literal && literal->value.getType() == Field::Types::UInt64 && literal->value.safeGet<UInt64>() <= std::numeric_limits<Int64>::max())
+            return static_cast<Int64>(literal->value.safeGet<UInt64>());
+        if (!literal || literal->value.getType() != Field::Types::Float64)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The {} of '$mod' must be a number", what);
+        number = literal->value.safeGet<Float64>();
+    }
+    else
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The {} of '$mod' must be a number", what);
+
+    number = std::trunc(number);
+    /// 2^63 is exactly representable, and it is the first value out of the range of `Int64`.
+    if (!std::isfinite(number) || number < -9223372036854775808.0 || number >= 9223372036854775808.0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The {} of '$mod' must fit into a 64-bit integer", what);
+    return static_cast<Int64>(number);
 }
 
 /** One `<field>: {<operator>: <argument>}` condition of a filter.
@@ -153,6 +186,13 @@ ASTPtr parseFieldOperator(
 
     if (name == "$not")
     {
+        /** `$not` negates an operator document or a regular expression. A scalar, or a document
+          * that is a constant in Extended JSON, is refused as Mongo refuses it: delegating it
+          * would build an equality, and negating that would turn a malformed filter into an
+          * inequality that a delete or an update then applies.
+          */
+        if (!argument.IsObject() || (!isOnlyRegularExpression(argument) && tryParseMongoConstant(argument)))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '$not' must be an operator document or a regular expression");
         ASTPtr negated;
         if (!MongoIdentityFunction(copyValue(argument, metadata->getAllocator()), metadata, field).parseImpl(negated))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot translate the argument of '$not'");
@@ -175,13 +215,15 @@ ASTPtr parseFieldOperator(
     {
         if (!argument.IsArray() || argument.Size() != 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument of '$mod' must be an array of a divisor and a remainder");
-        auto divisor = tryParseMongoConstant(argument[0]);
-        auto remainder = tryParseMongoConstant(argument[1]);
-        if (!divisor || !remainder)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The divisor and the remainder of '$mod' must be constants");
-        if (argument[0].IsNumber() && argument[0].GetDouble() == 0)
+        /// Mongo truncates both operands toward zero to 64-bit integers: a divisor of 4.5 is 4.
+        Int64 divisor = modOperand(argument[0], "divisor");
+        Int64 remainder = modOperand(argument[1], "remainder");
+        if (divisor == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The divisor of '$mod' must not be zero");
-        return makeASTFunction("equals", makeASTFunction("modulo", identifier(), divisor), remainder);
+        return makeASTFunction(
+            "equals",
+            makeASTFunction("modulo", identifier(), make_intrusive<ASTLiteral>(Field(divisor))),
+            make_intrusive<ASTLiteral>(Field(remainder)));
     }
 
     if (name == "$size")
