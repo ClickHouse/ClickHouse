@@ -1349,7 +1349,8 @@ void QueryResultCache::InsertToken::finish(bool success) noexcept
     {
         auto it = cache->subquery_inserts_by_query.find(state->subquery_owner);
         chassert(it != cache->subquery_inserts_by_query.end() && it->second > 0);
-        if (--it->second == 0)
+        --it->second;
+        if (it->second == 0)
             cache->subquery_inserts_by_query.erase(it);
     }
     state->result.set_value(success);

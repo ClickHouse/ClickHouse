@@ -26,8 +26,11 @@ struct AnalysisTableExpressionData;
 class QueryExpressionsAliasVisitor ;
 
 class QueryNode;
+class FunctionNode;
+class ITableFunction;
 class JoinNode;
 class ColumnNode;
+class IdentifierNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
@@ -198,6 +201,10 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
+    /// Returns the `cte_name_to_query_node` definition of `cte_name` that `tryResolveIdentifierFromCTE` picks from
+    /// `scope` and its parents: the nearest one not being resolved. Only this node works as a self-reference guard.
+    QueryTreeNodePtr findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const;
+
     /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
     /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
     struct MaxOrdinaryExpressionsResult
@@ -260,6 +267,10 @@ private:
     IdentifierResolveResult tryResolveIdentifier(const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context = {});
+
+    /// Resolve a function written without parentheses (`NOW`, `CURRENT_DATABASE`) as `resolveFunction` resolves its call.
+    QueryTreeNodePtr resolveNiladicFunction(
+        const std::string & function_name, const FunctionOverloadResolverPtr & function_resolver, const IdentifierResolveScope & scope);
 
     /// Resolve query tree nodes functions
 
@@ -349,6 +360,8 @@ private:
     void restoreReplacedTableStoragesIfNeeded(const QueryTreeNodePtr & node);
 
     void initializeTableExpressionData(const TableExpressionNodePtr & table_expression_node, IdentifierResolveScope & scope);
+
+    void resolveFirstArgumentOfTableFunctionWrapper(FunctionNode & wrapper_function, ITableFunction & table_function, IdentifierResolveScope & scope);
 
     void resolveTableFunction(QueryTreeNodePtr & table_function_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor, bool nested_table_function);
 

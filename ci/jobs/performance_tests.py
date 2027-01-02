@@ -3409,6 +3409,20 @@ def rebuild_table(port, source, destination):
         Shell.check(f'{client} --query "DROP TABLE {source} SYNC"', strict=True, verbose=True)
 
 
+def rewrite_table(port, table):
+    # Same purpose as rebuild_table, in one pass over the data. Only for a table attached as a single part
+    # with stored counts of default values: REWRITE PARTS chooses the serialization of each column from
+    # these counts, and keeps the number of parts, the part type and the mark format.
+    client = _perf_client(port)
+    if Shell.get_output(f'{client} --query "EXISTS TABLE {table}"').strip() != "1":
+        raise RuntimeError(f"rewrite_table: {table} is not attached")
+    # See rebuild_table for both settings.
+    Shell.check(f'{client} --query "ALTER TABLE {table} MODIFY SETTING use_const_adaptive_granularity = 1, old_parts_lifetime = 0"', strict=True, verbose=True)
+    Shell.check(f'{client} --query "ALTER TABLE {table} REWRITE PARTS SETTINGS mutations_sync = 1"', strict=True, verbose=True)
+    remove_outdated_parts(client, table)
+    Shell.check(f'{client} --query "ALTER TABLE {table} RESET SETTING use_const_adaptive_granularity, old_parts_lifetime"', strict=True, verbose=True)
+
+
 def rebuild_database(port, database):
     # Rebuild every table of the database in place. Each table ends as one part.
     client = _perf_client(port)
@@ -3514,9 +3528,8 @@ def attach_datasets(port, server_db):
 
 
 def populate_data(port):
-    # Rebuild the datasets on one server, sequentially. The three hits inserts
-    # share the per-user memory limit (~28GiB) and hits_100m_single alone uses
-    # ~21GiB, so running them in parallel is killed by the OvercommitTracker.
+    # Rebuild the datasets on one server, sequentially: the inserts share the
+    # per-user memory limit (~28GiB).
     # A dedicated marker table is created only after all tables are
     # rebuilt: it is the "done" signal for the re-entrant restart() skip. Table
     # existence cannot serve as the marker, because the in-place *_single tables
@@ -3528,8 +3541,9 @@ def populate_data(port):
     Shell.check(f'{client} --query "CREATE DATABASE IF NOT EXISTS test"', strict=True, verbose=True)
     # The hits, tpch and tpcds datasets are rebuilt.
     # The values dataset keeps its tarball parts.
-    rebuild_table(port, "default.hits_10m_single", "default.hits_10m_single")
-    rebuild_table(port, "default.hits_100m_single", "default.hits_100m_single")
+    rewrite_table(port, "default.hits_10m_single")
+    rewrite_table(port, "default.hits_100m_single")
+    # The parts of hits_v1 have no stored counts of default values.
     rebuild_table(port, "datasets.hits_v1", "test.hits")
     rebuild_database(port, "tpch10")
     rebuild_database(port, "tpcds")
@@ -4064,7 +4078,7 @@ def main():
             f"cp -rv {perf_right_config} {perf_left}/",
             # Make copies of the original db for both servers. Use hardlinks instead
             # of copying to save space. The datasets are attached as-is; each
-            # server re-inserts them into its final tables on startup (see
+            # server rewrites or re-inserts them on startup (see
             # populate_data), so the parts are written by that server's own
             # binary and settings instead of the frozen tarball format.
             f"rm -rf {perf_left}/db {perf_right}/db",

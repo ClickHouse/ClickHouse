@@ -351,6 +351,7 @@ namespace Setting
     extern const SettingsMilliseconds async_insert_poll_timeout_ms;
     extern const SettingsBool azure_allow_parallel_part_upload;
     extern const SettingsString cluster_for_parallel_replicas;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool cloud_mode;
     extern const SettingsString default_format;
@@ -437,6 +438,7 @@ namespace Setting
     extern const SettingsBool use_page_cache_for_local_disks;
     extern const SettingsBool use_page_cache_for_object_storage;
     extern const SettingsBool use_page_cache_with_distributed_cache;
+    extern const SettingsBool use_query_condition_cache;
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsString workload;
     extern const SettingsBool use_concurrency_control;
@@ -2140,17 +2142,6 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
     return common_warnings;
 }
 
-/// TODO: remove, use `getTempDataOnDisk`
-VolumePtr Context::getGlobalTemporaryVolume() const
-{
-    SharedLockGuard lock(shared->mutex);
-    /// Calling this method we just bypass the `temp_data_on_disk` and write to the file on the volume directly.
-    /// Volume is the same for `root_temp_data_on_disk` (always set) and `temp_data_on_disk` (if it's set).
-    if (shared->temporary_volume_legacy)
-        return shared->temporary_volume_legacy;
-    return nullptr;
-}
-
 TemporaryDataOnDiskScopePtr Context::getTempDataOnDisk() const
 {
     if (temp_data_on_disk)
@@ -2912,9 +2903,11 @@ std::shared_ptr<const ContextAccessWrapper> Context::getAccess() const
         /// a secondary query also forwards the current roles of the initial user (after `SET ROLE`); if the initial user
         /// is the current user, the query still runs with the default roles of the user on a connection without
         /// an interserver secret, so the row policies of the forwarded roles are needed then too.
+        /// In the query of a `SQL SECURITY DEFINER` view only the first condition applies: it runs as its definer, as on the initiator.
         std::optional<UUID> initial_user_id;
         if (client_info.initial_user != client_info.current_user
-            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()))
+            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()
+                && !is_sql_security_overridden_body))
             initial_user_id = getAccessControl().find<User>(client_info.initial_user);
 
         return ContextAccessParams{
@@ -3855,6 +3848,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             if (hasQueryContext())
                 getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
             auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4151,6 +4146,8 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4182,6 +4179,11 @@ StoragePtr Context::getViewSource() const
 void Context::clearViewSource()
 {
     view_source.reset();
+}
+
+bool Context::ignoresAdditionalTableFilters(const IStorage & storage) const
+{
+    return view_source_ignores_additional_table_filters && &storage == view_source.get();
 }
 
 bool Context::displaySecretsInShowAndSelect() const
@@ -4276,6 +4278,9 @@ void Context::applySettingChangeWithLock(const SettingChange & change, const std
         /// the check has to happen here, where the change is still whole.
         settings->checkShorthandChange(change);
         setSettingWithLock(change.name, change.value, lock);
+        /// Filters that a clause of the view's query sets, even to the value the caller has, are the view's own.
+        if (change.name == "additional_table_filters")
+            view_source_ignores_additional_table_filters = false;
         contextSanityClampSettingsWithLock(*this, *settings, lock);
         reportObsoleteSettingChange(change);
     }
@@ -4594,6 +4599,9 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
     /// from the last-wins reading the clause has everywhere else. `clampToSettingsConstraintsRejectingInvalidChanges`
     /// keeps a change that does not change the value, so clamping one change at a time does not lose the batch's
     /// `compatibility` marker: `SETTINGS use_variant_as_common_type = 1, compatibility = '25.12'` keeps the `1`.
+    const UInt64 outer_query_condition_cache_salt = queryConditionCacheSettingsSalt(getSettingsRef());
+    const bool outer_uses_query_condition_cache = getSettingsRef()[Setting::use_query_condition_cache];
+
     NestedQuerySettings effective;
     for (const auto & change : changes)
     {
@@ -4621,6 +4629,7 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
         effective.changes.insert(effective.changes.end(), clamped_resets.begin(), clamped_resets.end());
     }
 
+    disableQueryConditionCacheIfSaltChanged(*this, outer_query_condition_cache_salt, outer_uses_query_condition_cache);
     return effective;
 }
 
@@ -9283,20 +9292,30 @@ void Context::setDashboardsConfig(const Poco::Util::AbstractConfiguration & conf
     }
 }
 
-CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+static const CompressionCodecSelector & getCompressionCodecSelector(const ContextSharedPart & shared)
 {
-    callOnce(shared->compression_codec_selector_initialized, [&]
+    callOnce(shared.compression_codec_selector_initialized, [&]
     {
         constexpr auto config_name = "compression";
-        auto config = shared->getConfig();
+        auto config = shared.getConfig();
 
         if (config->has(config_name))
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
         else
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>();
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>();
     });
 
-    return shared->compression_codec_selector->choose(part_size, part_size_ratio);
+    return *shared.compression_codec_selector;
+}
+
+CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+{
+    return getCompressionCodecSelector(*shared).choose(part_size, part_size_ratio);
+}
+
+std::vector<CompressionCodecPtr> Context::getAllCompressionCodecs() const
+{
+    return getCompressionCodecSelector(*shared).getAllCodecs();
 }
 
 
@@ -10392,7 +10411,7 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
     return StorageID::createEmpty();
 }
 
-void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, [[maybe_unused]] bool attach_existing)
+void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing)
 {
     chassert(!metadata_transaction);
     chassert(attach_existing || query_context.lock().get() == this);

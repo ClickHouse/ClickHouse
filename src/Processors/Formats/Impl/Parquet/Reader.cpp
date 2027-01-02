@@ -55,6 +55,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
+#include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
@@ -428,13 +429,14 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (file_size <= 8)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet file too short: {} bytes", file_size);
 
-    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
+    /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read (less where requests are
+    /// cheap) usually covers the footer.
     if (footer_read_size == 0)
     {
         const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, max_kept_bytes_before_footer));
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
-        footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
+        footer_read_size = second_read_is_cheap ? 64ul << 10 : prefetcher.remoteFooterReadSize(adaptive_read_size);
     }
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.
@@ -445,8 +447,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (memcmp(buf.data() + initial_read_size - 4, "PAR1", 4) != 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not a Parquet file (wrong magic bytes at the end of file)");
 
-    int32_t metadata_size_i32 = 0;
-    memcpy(&metadata_size_i32, buf.data() + initial_read_size - 8, 4);
+    const int32_t metadata_size_i32 = unalignedLoadLittleEndian<int32_t>(buf.data() + initial_read_size - 8);
     if (metadata_size_i32 <= 0 || size_t(metadata_size_i32) + 8 > file_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Bad metadata size in parquet file: {} bytes", metadata_size_i32);
 
@@ -2258,6 +2259,18 @@ std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::collectSortedMet
 
 void Reader::initializePrefetches()
 {
+    /// Let the reads fetch ahead over the data ranges when the scan reads each of them in full. Not when something can still
+    /// skip a registered range, because the read ahead would fetch it anyway:
+    ///  * row groups ruled out by a bloom filter, a dictionary filter or the TopN threshold;
+    ///  * pages pruned by the column index, by the JOIN runtime filter, or by `rows_to_read`;
+    ///  * with PREWHERE or a row-level filter, the column chunks read after the filter, which a selective filter skips.
+    ///    A filter over the only column that is read has nothing to skip.
+    /// Row groups that `key_condition` rules out by statistics are not registered at all, so a plain WHERE keeps it.
+    const bool read_ahead = !format_filter_info->rows_to_read && !format_filter_info->top_k_filter
+        && !format_filter_info->join_runtime_filter_predicate
+        && ((!format_filter_info->prewhere_info && !format_filter_info->row_level_filter) || primitive_columns.size() == 1)
+        && std::ranges::none_of(primitive_columns, &PrimitiveColumnInfo::use_bloom_filter)
+        && !columnIndexCanPruneRows();
     bool use_offset_index = options.format.parquet.use_offset_index || format_filter_info->prewhere_info || format_filter_info->row_level_filter
         || format_filter_info->rows_to_read
         || (format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows && top_k_column_is_read)
@@ -2308,7 +2321,7 @@ void Reader::initializePrefetches()
                 /// `min_bytes_for_seek` can still be read incidentally, which costs less than a seek.
                 if (!data_not_read || column.use_dictionary_filter)
                     column.dictionary_page_prefetch = prefetcher.registerRange(
-                        start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter);
+                        start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter, read_ahead);
                 if (column.top_k_bound_from_dictionary)
                     column.top_k_dictionary_page_prefetch = prefetcher.registerRange(start, dict_page_length, /*likely_to_be_used=*/ false);
             }
@@ -2457,10 +2470,14 @@ void Reader::initializePrefetches()
                     data_pages_extra_bytes = std::min(100uz, file_size - data_page_offset - column.data_pages_bytes);
             }
 
+            /// Lazy materialization reads only the pages containing the requested rows. Don't
+            /// attach the entire chunk to a nearby read before we split it at page boundaries.
+            const bool read_selected_pages = format_filter_info->rows_to_read
+                && (column.offset_index_prefetch || !column.offset_index.page_locations.empty() || column.locate_pages_from_headers);
             column.data_pages_prefetch = prefetcher.registerRange(
                 size_t(column.meta->meta_data.data_page_offset),
                 column.data_pages_bytes + data_pages_extra_bytes,
-                /*likely_to_be_used=*/ true);
+                /*likely_to_be_used=*/ !read_selected_pages, read_ahead && data_pages_extra_bytes == 0);
         }
     }
 
@@ -3119,7 +3136,7 @@ bool Reader::BloomFilterLookup::probe(const VectorWithMemoryTracking<uint64_t> &
         for (size_t i = 0; i < 8; ++i)
         {
             size_t bit_idx = common::mulIgnoreOverflow(UInt32(h), salt[i]) >> 27;
-            UInt32 word = unalignedLoad<UInt32>(data.data() + i * 4);
+            UInt32 word = unalignedLoadLittleEndian<UInt32>(data.data() + i * 4);
             if (!(word & (1u << bit_idx)))
             {
                 miss = true;
@@ -3627,8 +3644,20 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
             range = Range::createWholeUniverse();
             bounds_may_hide_nan[column_info.idx_in_output_block] = 0;
 
+            const auto start_row = column.offset_index.page_locations[page_idx].first_row_index;
+            const auto end_row = page_idx + 1 < num_pages
+                ? column.offset_index.page_locations[page_idx + 1].first_row_index
+                : row_group.meta->num_rows;
+            chassert(end_row > start_row); // validated in decodeOffsetIndex
+
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
+
+            /// Polars before 2.1 can mark a page containing NaN as all NULL despite fewer NULLs than rows.
+            /// Neither the flag nor the bounds are reliable for this page.
+            if (always_null && column_index.__isset.null_counts
+                && column_index.null_counts[page_idx] < end_row - start_row)
+                continue;
 
             bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable_column && always_null)
                 && typeMayHoldNaN(output_block_type)
@@ -3680,10 +3709,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
             if (first_failed != column_info.column_index_conditions.end() || pruned_by_top_k)
             {
-                size_t start_row = column.offset_index.page_locations[page_idx].first_row_index;
-                size_t end_row = page_idx + 1 < num_pages ? column.offset_index.page_locations[page_idx + 1].first_row_index : row_group.meta->num_rows;
-                chassert(end_row > start_row); // validated in decodeOffsetIndex
-                if (start_row > prev_row_idx)
+                if (static_cast<size_t>(start_row) > prev_row_idx)
                     column.row_ranges_after_column_index.emplace_back(prev_row_idx, start_row);
                 prev_row_idx = end_row;
                 ++pruned_pages;
@@ -3822,8 +3848,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         if (rows_to_read)
         {
             /// Lazy materialization: one coarse range covering the requested rows of this row group.
-            /// The exact row set is applied through the subgroup filters below; page-level reads
-            /// stay exact because `determinePagesToPrefetch` checks the filter per page.
+            /// The subgroup filters below and `determinePagesToPrefetch` use the exact row set.
             const auto [slice_begin, slice_end] = row_group.requested_rows_slice;
             chassert(slice_begin < slice_end); // row groups with no requested rows are skipped in prefilterAndInitRowGroups
             num_range_sets += 1;
@@ -4223,6 +4248,8 @@ void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & 
             }
         }
 
+        const auto & rows_to_read = format_filter_info->rows_to_read;
+        auto [requested_idx, requested_end] = row_group.requested_rows_slice;
         size_t ranges_idx = 0;
         for (size_t page_idx = 0; page_idx < locations.size(); ++page_idx)
         {
@@ -4232,6 +4259,15 @@ void Reader::determinePagesToPrefetch(ColumnChunk & column, const RowSubgroup & 
             size_t page_end = size_t(page_idx + 1 < locations.size() ? locations[page_idx + 1].first_row_index : row_group.meta->num_rows);
             if (ranges_idx < row_ranges.size() && row_ranges[ranges_idx].first < page_end)
             {
+                /// The range for lazy materialization spans the first to last requested row. Leave
+                /// out pages in between that contain none of them before `splitRange` coalesces reads.
+                if (rows_to_read)
+                {
+                    while (requested_idx < requested_end && (*rows_to_read)[requested_idx] - row_group.start_global_row_idx < size_t(loc.first_row_index))
+                        ++requested_idx;
+                    if (requested_idx == requested_end || (*rows_to_read)[requested_idx] - row_group.start_global_row_idx >= page_end)
+                        continue;
+                }
                 column.data_pages.push_back(DataPage {.meta = &loc, .end_row_idx = page_end});
                 page_byte_ranges.emplace_back(size_t(loc.offset), size_t(loc.compressed_page_size));
             }
@@ -4878,7 +4914,7 @@ bool Reader::initializeDataPage(const char * & data_ptr, const char * data_end, 
             {
                 if (page.data.size() < 4)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (rep size)");
-                memcpy(&n, page.data.data(), 4);
+                n = unalignedLoadLittleEndian<UInt32>(page.data.data());
                 if (n > page.data.size() - 4)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (rep)");
                 encoded_rep = page.data.data() + 4;
@@ -4888,7 +4924,7 @@ bool Reader::initializeDataPage(const char * & data_ptr, const char * data_end, 
 
             if (page.data.size() < 4)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (def size)");
-            memcpy(&n, page.data.data(), 4);
+            n = unalignedLoadLittleEndian<UInt32>(page.data.data());
             if (n > page.data.size() - 4)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (def)");
             encoded_def = page.data.data() + 4;
