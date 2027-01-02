@@ -1024,7 +1024,6 @@ ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const For
     /// We don't have enough data in buffer to check if it's a null.
     /// Use PeekableReadBuffer to make a checkpoint before checking null
     /// representation and rollback if the check was failed.
-    PeekableReadBuffer peekable_buf(istr);
     auto check_for_null = [&null_representation, &settings](ReadBuffer & buf_)
     {
         auto & buf = assert_cast<PeekableReadBuffer &>(buf_);
@@ -1050,6 +1049,14 @@ ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const For
         return false;
     };
 
+    if (!settings.csv.custom_delimiter.empty())
+    {
+        /// Rolling back a custom delimiter can leave it in the own memory of the buffer, and a temporary buffer would lose it.
+        if (auto * peekable_istr = dynamic_cast<PeekableReadBuffer *>(&istr))
+            return deserializeImpl<ReturnType>(column, *peekable_istr, check_for_null, deserialize_nested, is_null, nested_type);
+    }
+
+    PeekableReadBuffer peekable_buf(istr);
     auto deserialize_nested_with_check = [&deserialize_nested, &nested_serialization, &settings, &null_representation, &istr] (IColumn & nested_column, ReadBuffer & buf_)
     {
         auto & buf = assert_cast<PeekableReadBuffer &>(buf_);
