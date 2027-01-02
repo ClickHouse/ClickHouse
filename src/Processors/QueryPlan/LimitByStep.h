@@ -65,6 +65,7 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
+    [[nodiscard]] const Settings & getSettings() const { return settings; }
     [[nodiscard]] size_t getGroupLength() const { return group_length; }
     [[nodiscard]] size_t getGroupOffset() const { return group_offset; }
     /// Positions of the `LIMIT BY` columns in the input header, and their names there.
