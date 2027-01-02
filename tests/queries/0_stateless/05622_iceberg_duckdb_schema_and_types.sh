@@ -15,7 +15,7 @@ set -e
 cd "$CUR_DIR/data_iceberg/duckdb" || exit 1
 
 # Written by PyIceberg: 'col1' is the original column, all other columns were added later with an `initial-default`
-# (two rows written before, one row after). Iceberg 'time' is read as Int64 microseconds since midnight.
+# (two rows written before, one row after). Iceberg 'time' is read as `Time64(6)`.
 DEFAULTS="icebergLocal('data/persistent/add_columns_with_defaults/default.db/add_columns_with_defaults')"
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'add_columns_with_defaults';

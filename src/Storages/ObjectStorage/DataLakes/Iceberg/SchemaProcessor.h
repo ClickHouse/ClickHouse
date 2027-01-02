@@ -130,8 +130,9 @@ public:
         ManifestFile,
     };
 
-    explicit IcebergSchemaProcessor(bool allow_geo_parser_ = false, String timezone_for_timestamptz_ = "UTC")
+    explicit IcebergSchemaProcessor(bool allow_geo_parser_ = false, bool time_as_int64_ = false, String timezone_for_timestamptz_ = "UTC")
         : allow_geo_parser(allow_geo_parser_)
+        , time_as_int64(time_as_int64_)
         , timezone_for_timestamptz(std::move(timezone_for_timestamptz_))
     {
     }
@@ -165,7 +166,9 @@ public:
     bool hasClickHouseTableSchemaById(Int32 id) const;
     bool isSchemaRegisteredFromMetadata(Int32 id) const;
 
-    static DataTypePtr getSimpleType(const String & type_name, bool allow_geo_parser = true, const String & timezone_for_timestamptz = "UTC");
+    /// `time_as_int64` maps `time` to `Int64` microseconds instead of `Time64(6)` (setting `iceberg_time_as_int64`).
+    static DataTypePtr getSimpleType(
+        const String & type_name, bool allow_geo_parser = true, bool time_as_int64 = false, const String & timezone_for_timestamptz = "UTC");
 
     /// Reconstructs one schema field's ClickHouse type exactly as the read path does, so the
     /// write-side schema check can compare Iceberg-equivalent types instead of raw ones.
@@ -329,6 +332,7 @@ private:
 
     mutable SharedMutex mutex;
     bool allow_geo_parser = true;
+    bool time_as_int64 = false;
     String timezone_for_timestamptz = "UTC";
 };
 

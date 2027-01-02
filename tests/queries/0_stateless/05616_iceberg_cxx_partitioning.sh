@@ -18,7 +18,7 @@ EXTRACTED=$(realpath -m "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_iceber
 # clickhouse-local allows `icebergLocal` only for paths inside the current directory.
 cd "$CUR_DIR/data_iceberg/iceberg_cxx" || exit 1
 
-# Iceberg `time` is read as the number of microseconds since midnight: 61200000000 is 17:00:00.
+# Iceberg `time` is read as `Time64(6)`.
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'no_partitioning';
 SELECT * FROM icebergLocal('no_partitioning') ORDER BY ALL;
@@ -75,7 +75,7 @@ do
     SELECT 'bucket_long', count() FROM icebergLocal('bucket_partitioning') WHERE col_long = 2;
     SELECT 'bucket_decimal', count() FROM icebergLocal('bucket_partitioning') WHERE col_decimal = 3;
     SELECT 'bucket_date', count() FROM icebergLocal('bucket_partitioning') WHERE col_date = '2025-03-03';
-    SELECT 'bucket_time', count() FROM icebergLocal('bucket_partitioning') WHERE col_time = 61200000000;
+    SELECT 'bucket_time', count() FROM icebergLocal('bucket_partitioning') WHERE col_time = '17:00:00';
     SELECT 'bucket_timestamp', count() FROM icebergLocal('bucket_partitioning') WHERE col_timestamp = '2025-03-03 00:00:00';
     SELECT 'bucket_timestamptz', count() FROM icebergLocal('bucket_partitioning') WHERE col_timestamptz = '2025-03-03 00:00:00';
     SELECT 'bucket_string', count() FROM icebergLocal('bucket_partitioning') WHERE col_string = 'some-string';
@@ -95,7 +95,7 @@ cd "$EXTRACTED" || exit 1
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'identity_partitioning';
 SELECT * EXCEPT col_varbinary, hex(col_varbinary) FROM icebergLocal('identity_partitioning') ORDER BY ALL;
-SELECT count() FROM icebergLocal('identity_partitioning') WHERE col_uuid = '12151fd2-7586-11e9-8f9e-2a86e4085a59' AND col_string = 'some-string' AND col_time = 61200000000;
+SELECT count() FROM icebergLocal('identity_partitioning') WHERE col_uuid = '12151fd2-7586-11e9-8f9e-2a86e4085a59' AND col_string = 'some-string' AND col_time = '17:00:00';
 SELECT count() FROM icebergLocal('identity_partitioning') WHERE col_float = 2.25 AND col_double = 2.375 AND col_decimal = 3 AND col_timestamptz = '2025-03-03 00:00:00';
 "
 

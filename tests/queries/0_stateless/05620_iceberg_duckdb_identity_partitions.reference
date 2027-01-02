@@ -104,8 +104,8 @@ partition_values_missing_edge_cases/mixed
 9
 11	unpartitioned-default
 partition_time
-30069000000	67890	purchase
-45296000000	12345	click
+08:21:09.000000	67890	purchase
+12:34:56.000000	12345	click
 12345
 partition_timestamp
 2023-05-15 14:30:45.000000	12345	click

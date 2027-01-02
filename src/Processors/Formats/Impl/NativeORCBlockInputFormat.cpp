@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
@@ -308,6 +309,14 @@ static bool isDictionaryEncoded(const ORC::Proto::StripeFooter * stripe_footer, 
     return encoding == ORC::Proto::ColumnEncodingKind::DICTIONARY || encoding == ORC::Proto::ColumnEncodingKind::DICTIONARY_V2;
 }
 
+/// Iceberg has no ORC counterpart for its `time` type and writes it as an ORC `long` of microseconds
+/// since midnight, marked with this attribute (see `ORCSchemaUtil` in Iceberg).
+static bool isIcebergTimeLong(const ORC::Type & orc_type)
+{
+    return orc_type.getKind() == ORC::LONG && orc_type.hasAttributeKey("iceberg.long-type")
+        && orc_type.getAttributeValue("iceberg.long-type") == "TIME";
+}
+
 /// Iceberg writes a `uuid` field to ORC as `binary` with this attribute, 16 big-endian bytes per value.
 static bool isIcebergUUIDBinary(const ORC::Type & orc_type)
 {
@@ -430,6 +439,8 @@ static DataTypePtr parseORCType(
         case ORC::TypeKind::INT:
             return make_intrusive<DataTypeInt32>();
         case ORC::TypeKind::LONG:
+            if (isIcebergTimeLong(*orc_type))
+                return make_intrusive<DataTypeTime64>(6);
             return make_intrusive<DataTypeInt64>();
         case ORC::TypeKind::FLOAT:
             return make_intrusive<DataTypeFloat32>();
@@ -598,6 +609,14 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::INT:
             case ORC::LONG: {
                 /// May throw exception.
+                /// An Iceberg `time` read as `Time64(6)` stores the same microseconds as the ORC `long`.
+                if (isIcebergTimeLong(orc_type) && field.getType() == Field::Types::Decimal64)
+                {
+                    const auto & time = field.safeGet<DecimalField<Decimal64>>();
+                    if (time.getScale() != 6)
+                        return std::nullopt;
+                    return ORC::Literal(time.getValue().value);
+                }
                 /// `safeGet<Int64>` would turn a `UInt64` above `INT64_MAX` into a negative value.
                 if (field.getType() == Field::Types::UInt64
                     && field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
@@ -1151,6 +1170,9 @@ struct ORCRowGroupFilterColumn
     size_t key_column;
     UInt64 orc_column_id;
     ORC::TypeKind kind;
+    /// An Iceberg `time` (`isIcebergTimeLong`): the `long` microseconds are read as `Time64(6)`,
+    /// so its bounds must be `Time64(6)` values rather than integers.
+    bool is_iceberg_time;
     /// What the reader returns for NULL when it is not NULL (`input_format_null_as_default`).
     std::optional<Field> null_value;
     VectorWithMemoryTracking<UInt64> ancestors;
@@ -1239,6 +1261,11 @@ static Range getRangeFromORCStatistics(
     auto bounds = getORCStatisticsBounds(stats, column.kind, timestamps_comparable);
     if (!bounds)
         return Range::createWholeUniverse();
+    if (column.is_iceberg_time)
+    {
+        bounds->first = DecimalField<Time64>(Time64(bounds->first.safeGet<Int64>()), 6);
+        bounds->second = DecimalField<Time64>(Time64(bounds->second.safeGet<Int64>()), 6);
+    }
     Range range(std::move(bounds->first), true, std::move(bounds->second), true);
     if (*stats.has_null)
     {
@@ -1304,7 +1331,13 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
             default_column->insertDefault();
             null_value = (*default_column)[0];
         }
-        columns.push_back({key_column, orc_type->getColumnId(), kind, std::move(null_value), getORCAncestorColumnIds(schema, *orc_type)});
+        columns.push_back(
+            {key_column,
+             orc_type->getColumnId(),
+             kind,
+             isIcebergTimeLong(*orc_type),
+             std::move(null_value),
+             getORCAncestorColumnIds(schema, *orc_type)});
     }
     if (columns.empty())
         return {};
@@ -3021,6 +3054,11 @@ static bool orcUnionBranchMatchesType(
         case ORC::TypeKind::INT:
             return which.isInt32() || which.isUInt32() || which.isIPv4() || orcIntegerBranchWidensTo(type, 4);
         case ORC::TypeKind::LONG:
+            /// An Iceberg `time` is read as `Time64(6)`, which casts to any `Time` or `Time64`, and still as is to
+            /// an integer (see `readColumnFromORCColumn`); a plain `long` never matches a time of day, so in a union
+            /// of both kinds the plain `long` takes the integer alternative and the `time` one the `Time64`.
+            if (isIcebergTimeLong(*orc_branch_type) && (which.isTime64() || which.isTime()))
+                return true;
             return which.isInt64() || which.isUInt64() || orcIntegerBranchWidensTo(type, 8);
         case ORC::TypeKind::FLOAT:
             return which.isFloat32() || which.isFloat64();
@@ -3135,7 +3173,7 @@ static bool orcUnionBranchPrefersType(const ORC::Type * orc_branch_type, const D
         case ORC::TypeKind::INT:
             return which.isInt32();
         case ORC::TypeKind::LONG:
-            return which.isInt64();
+            return isIcebergTimeLong(*orc_branch_type) ? which.isTime64() || which.isTime() : which.isInt64();
         case ORC::TypeKind::FLOAT:
             return which.isFloat32();
         case ORC::TypeKind::DOUBLE:
@@ -3644,7 +3682,27 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             return readColumnWithNumericData<Int32>(orc_column, column_name);
         }
         case ORC::LONG:
+        {
+            /// The microseconds of an Iceberg `time` are the ticks of `Time64(6)`, while the cast of an
+            /// integer to `Time64` would take them as seconds. Any integer type, including the wide ones
+            /// and the ones inside `Nullable` or `LowCardinality`, is still read as is, so that the final
+            /// cast keeps the stored microseconds.
+            const bool is_integer_requested
+                = type_hint && WhichDataType(removeNullable(recursiveRemoveLowCardinality(type_hint))).isInteger();
+            if (isIcebergTimeLong(*orc_type) && !is_integer_requested)
+            {
+                auto column = readColumnWithNumericData<Int64>(orc_column, column_name);
+                auto time_type = make_intrusive<DataTypeTime64>(6);
+                auto time_column = ColumnDecimal<Time64>::create(0, 6);
+                const auto & values = assert_cast<const ColumnInt64 &>(*column.column).getData();
+                auto & time_values = time_column->getData();
+                time_values.reserve(values.size());
+                for (Int64 value : values)
+                    time_values.push_back(Time64(value));
+                return {std::move(time_column), time_type, column_name};
+            }
             return readColumnWithNumericData<Int64>(orc_column, column_name);
+        }
         case ORC::FLOAT:
             return readColumnWithNumericData<Float32>(orc_column, column_name);
         case ORC::DOUBLE:
@@ -4220,6 +4278,7 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Decimal`                             | [Decimal](/reference/data-types/decimal)                                                           | `Decimal`                |
 | `Date`                                | [Date32](/reference/data-types/date32)                                                             | `Date`                   |
 | `Timestamp`                           | [DateTime64](/reference/data-types/datetime64)                                                     | `Timestamp`              |
+| `Bigint` (time of day) \*             | [Time/Time64](/reference/data-types/time64)                                                        | `Bigint` (time of day) \* |
 | `String`, `Varchar`, `Binary`         | [String](/reference/data-types/string)                                                             | `String`                 |
 | `Char`                                | [String](/reference/data-types/string)                                                             | `String`                 |
 | `List`                                | [Array](/reference/data-types/array)                                                               | `List`                   |
@@ -4232,6 +4291,7 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Union`                               | [Variant](/reference/data-types/variant)                                                           | `Union`                  |
 
 - Other types are not supported.
+- \* ORC has no time-of-day type. Like Iceberg, ClickHouse writes [Time](/reference/data-types/time) and [Time64](/reference/data-types/time64) (with scale up to 6) as microseconds since midnight in a `Bigint` with the attribute `iceberg.long-type` = `TIME`, and reads such a column as `Time64(6)`. The values must be in the range `[00:00:00, 24:00:00)`.
 - ORC `Char(n)` counts characters, while ClickHouse [FixedString](/reference/data-types/fixedstring) counts bytes. For compatibility, schema inference keeps `FixedString(n)` anywhere inside a union branch, including nested fields, to distinguish `Char(n)` from `String`. Values longer than `n` bytes cannot be read into that type.
 - An ORC `Union` column is read as a [Variant](/reference/data-types/variant) over the union's branch types, and a `Variant` column is written as an ORC `Union` over its branch types. Note that `Variant` sorts its branch types, so the branch order may differ from the ORC file. Unions with duplicate branch types (e.g. `uniontype<int,int>`) are not supported.
 - An ORC `Struct` of two `Binary` fields named `metadata` and `value`, which is how Iceberg v3 stores a `variant`, is read into a [Dynamic](/reference/data-types/dynamic) or [JSON](/reference/data-types/newjson) column with the [variant binary encoding](https://github.com/apache/parquet-format/blob/master/VariantEncoding.md), the same way as a variant column of the `Parquet` format.
