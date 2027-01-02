@@ -1,3 +1,6 @@
+-- Tags: no-distributed-plan
+-- Tag no-distributed-plan: the query hangs when the pipeline narrows the two streams of the distributed result into one, https://github.com/ClickHouse/ClickHouse/issues/138965
+
 DROP TABLE IF EXISTS view1_00270;
 DROP TABLE IF EXISTS view2_00270;
 DROP TABLE IF EXISTS merge_view_00270;

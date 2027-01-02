@@ -7,7 +7,8 @@ from helpers.uclient import client, prompt
 
 
 cluster = ClickHouseCluster(__file__)
-node = cluster.add_instance("node")
+# `EXPLAIN` of a distributed plan does not show the plan of the subquery of `IN`.
+node = cluster.add_instance("node", use_make_distributed_plan=False)
 TMP_DIR = Path(__file__).resolve().parents[3] / "tmp"
 
 

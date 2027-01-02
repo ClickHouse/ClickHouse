@@ -46,6 +46,8 @@ def started_cluster():
             with_minio=True,
             mem_limit="20g",
             cpu_limit=7,
+            # The tasks of a distributed plan read the data, so the initial query has no page cache events.
+            use_make_distributed_plan=False,
         )
         # Don't create node_smol in sanitizer builds: the ASan leak checker at
         # exit is very slow with high max_server_memory_usage, causing Docker

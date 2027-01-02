@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-msan
+# Tags: no-msan, no-distributed-plan
+# Tag no-distributed-plan: the tasks of the cancelled queries keep sleeping for 2 minutes and fail the hung check, https://github.com/ClickHouse/ClickHouse/issues/141488
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

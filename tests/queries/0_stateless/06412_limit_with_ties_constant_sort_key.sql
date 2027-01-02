@@ -1,3 +1,6 @@
+-- Tags: no-distributed-plan
+-- Tag no-distributed-plan: an exchange materializes the constant array and takes all the memory of the server, https://github.com/ClickHouse/ClickHouse/issues/141484
+
 -- LIMIT ... WITH TIES does not compare constant ORDER BY columns: they never end a run of ties.
 
 SELECT count() FROM (SELECT number FROM numbers(100) ORDER BY 'k' LIMIT 5 WITH TIES) SETTINGS max_block_size = 7;

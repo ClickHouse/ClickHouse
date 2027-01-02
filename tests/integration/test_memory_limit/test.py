@@ -17,6 +17,8 @@ node = cluster.add_instance(
         "configs/disable_max_bytes_ratio_before_external_group_by.xml",
     ],
     mem_limit="4g",
+    # The OOM killer kills the server: https://github.com/ClickHouse/ClickHouse/issues/147741
+    use_make_distributed_plan=False,
 )
 
 

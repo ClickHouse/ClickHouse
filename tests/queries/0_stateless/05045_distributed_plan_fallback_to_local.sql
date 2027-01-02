@@ -11,6 +11,8 @@
 -- and ships its values with the worker tasks, so it distributes and is not a fallback case.
 
 SET enable_parallel_replicas = 0;
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 
 DROP TABLE IF EXISTS t_fallback;
 CREATE TABLE t_fallback (k UInt32, v UInt64) ENGINE = MergeTree ORDER BY k;
@@ -43,7 +45,9 @@ SELECT '-- fallback ran locally:',
     max(ProfileEvents['DistributedPlanLocalExecution']) = 0
 FROM system.query_log
 WHERE event_date >= yesterday() AND type = 'QueryFinish'
-  AND current_database = currentDatabase() AND log_comment = '05045_fallback_totals';
+  AND current_database = currentDatabase() AND log_comment = '05045_fallback_totals'
+-- A distributed read of `system.query_log` throws `NO_SUCH_DATA_PART` when a merge replaces the parts it selected.
+SETTINGS make_distributed_plan = 0;
 
 SELECT '-- strict mode throws';
 SELECT k, sum(v) FROM t_fallback GROUP BY k WITH TOTALS ORDER BY k

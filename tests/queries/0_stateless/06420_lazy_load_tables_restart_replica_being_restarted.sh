@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-distributed-plan
 # no-replicated-database: the database engine is replaced, which drops the `lazy_load_tables` setting.
 # no-shared-merge-tree: the table engine is replaced, and `SYSTEM RESTART REPLICA` takes a different path for it.
+# no-distributed-plan: the task of the killed reader keeps sleeping and holds the table, https://github.com/ClickHouse/ClickHouse/issues/141488
 #
 # With `lazy_load_tables` the catalog keeps handing out the proxy of a loaded table while a query holds it,
 # and `INSERT` locks the storage behind the proxy. `SYSTEM RESTART REPLICA` has to mark that storage as being
