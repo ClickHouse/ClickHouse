@@ -6,9 +6,11 @@
 #include <Storages/StorageTableProxy.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
@@ -27,6 +29,7 @@
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
 #include <Common/logger_useful.h>
@@ -41,6 +44,11 @@ namespace Setting
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsBool optimize_throw_if_noop;
     extern const SettingsUInt64 parallel_distributed_insert_select;
+}
+
+namespace FailPoints
+{
+    extern const char alias_write_pause_before_sink_is_created[];
 }
 
 namespace ErrorCodes
@@ -332,6 +340,19 @@ public:
         }
 
         executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
+
+        /// The target can be altered after the pipeline above this sink was built, so its columns can have other types now.
+        const Block & nested_header = executor->getHeader();
+        if (!blocksHaveEqualStructure(insert_header, nested_header))
+        {
+            auto converting_dag = ActionsDAG::makeConvertingActions(
+                insert_header.getColumnsWithTypeAndName(),
+                nested_header.getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Name,
+                insert_context);
+            converting_actions = std::make_shared<ExpressionActions>(std::move(converting_dag), ExpressionActionsSettings(insert_context));
+        }
+
         executor->start();
     }
 
@@ -342,11 +363,14 @@ public:
 
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
 
-        Block insert_block;
-        for (const auto & col : insert_header)
-            insert_block.insert(block.getByName(col.name));
+        if (converting_actions)
+            converting_actions->execute(block);
 
-        Chunk insert_chunk(insert_block.getColumns(), insert_block.rows());
+        Columns columns;
+        for (const auto & column : executor->getHeader())
+            columns.push_back(block.getByName(column.name).column);
+
+        Chunk insert_chunk(std::move(columns), chunk.getNumRows());
         insert_chunk.setChunkInfos(chunk.getChunkInfos().clone());
 
         /// The nested INSERT re-anchors the deduplication info to its own chunks (its squashing and
@@ -393,6 +417,7 @@ private:
     bool check_preconditions_on_start = false;
     BlockIO block_io;
     std::unique_ptr<PushingPipelineExecutor> executor;
+    ExpressionActionsPtr converting_actions;
     /// Memoizes the deduplication data hashes across the sibling chunks of one source block, so a
     /// row-count-changing view fanned out into many chunks does not re-hash the source per chunk.
     DeduplicationInfo::DataHashCache data_hash_cache;
@@ -448,16 +473,18 @@ void StorageAlias::read(
 
 SinkToStoragePtr StorageAlias::write(
     const ASTPtr & /*query*/,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     ContextPtr local_context,
     bool async_insert)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::INSERT});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    FailPointInjection::pauseFailPoint(FailPoints::alias_write_pause_before_sink_is_created);
+
+    /// Checks the grant on the target.
+    getTargetTable(TargetAccess{local_context, AccessType::INSERT});
 
     /// Use AliasSink which executes full INSERT pipeline on target
     /// Therefore it will trigger the MV on the target
-    return std::make_shared<AliasSink>(*this, local_context, target_metadata, async_insert);
+    return std::make_shared<AliasSink>(*this, local_context, metadata_snapshot, async_insert);
 }
 
 void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const

@@ -1,0 +1,8 @@
+UNKNOWN_ELEMENT_OF_ENUM
+Decimal to another scale	1.5
+The same, in a view of the target	1.5
+UInt64 to String	42	String
+UInt8 to an Enum without this value, rows	0
+Before the sink is created, Decimal to another scale	1.5
+Before the sink is created, a new column	1	7
+Before the sink is created, flush of a Buffer	1.5
