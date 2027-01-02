@@ -111,6 +111,22 @@ public:
         return nested_function->getName();
     }
 
+    [[nodiscard]] DataTypePtr getReturnTypeToPredict() const override
+    {
+        return nested_function->getReturnTypeToPredict();
+    }
+
+    void predictValues(
+        ConstAggregateDataPtr __restrict place,
+        IColumn & to,
+        const ColumnsWithTypeAndName & arguments,
+        size_t offset,
+        size_t limit,
+        ContextPtr context) const override
+    {
+        nested_function->predictValues(nestedPlace(place), to, arguments, offset, limit, std::move(context));
+    }
+
     static DataTypePtr createResultType(const AggregateFunctionPtr & nested_function_)
     {
         if constexpr (result_is_nullable)
