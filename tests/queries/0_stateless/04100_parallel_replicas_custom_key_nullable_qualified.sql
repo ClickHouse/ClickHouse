@@ -64,6 +64,36 @@ SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote) SETTINGS parallel_repli
 SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0,
     parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key_range_upper = 10; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 
+
+-- `Dynamic` and `Variant` can contain `NULL` without being `Nullable`, and converting them to the non-nullable key type
+-- directly would turn `NULL` into the default value, so the filter sent to the shard still throws on a `NULL` key.
+DROP TABLE IF EXISTS tck_shard_dynamic;
+DROP TABLE IF EXISTS tck_shard_variant;
+DROP TABLE IF EXISTS tck_remote_dynamic;
+DROP TABLE IF EXISTS tck_remote_variant;
+CREATE TABLE tck_shard_dynamic (x Dynamic, v UInt32) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE tck_shard_variant (x Variant(UInt32, String), v UInt32) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE tck_remote_dynamic (x UInt32, v UInt32) ENGINE = Remote('127.0.0.{1|2}', currentDatabase(), tck_shard_dynamic);
+CREATE TABLE tck_remote_variant (x UInt32, v UInt32) ENGINE = Remote('127.0.0.{1|2}', currentDatabase(), tck_shard_variant);
+INSERT INTO tck_shard_dynamic VALUES (1, 10), (2, 20), (4, 40);
+INSERT INTO tck_shard_variant VALUES (1, 10), (2, 20), (4, 40);
+-- Without a `NULL` key, both modes read every row once.
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote_dynamic) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0;
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote_variant) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0,
+    parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key_range_upper = 10;
+INSERT INTO tck_shard_dynamic VALUES (NULL, 30);
+INSERT INTO tck_shard_variant VALUES (NULL, 30);
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote_dynamic) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote_dynamic) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0,
+    parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key_range_upper = 10; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote_variant) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote_variant) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0,
+    parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key_range_upper = 10; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+DROP TABLE tck_remote_variant;
+DROP TABLE tck_remote_dynamic;
+DROP TABLE tck_shard_variant;
+DROP TABLE tck_shard_dynamic;
+
 DROP TABLE tck_remote;
 DROP TABLE tck_shard;
 DROP TABLE tck_dynamic_dist;

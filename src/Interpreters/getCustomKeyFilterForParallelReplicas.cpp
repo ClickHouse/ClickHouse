@@ -397,9 +397,14 @@ ASTPtr getCustomKeyFilterForParallelReplica(
     RelativeSize size_of_universum = range_upper - range_lower;
 
     /// Converting `NULL` to the non-nullable key type throws, and the conversion is monotonic, so the primary key
-    /// can still be used to select the range.
+    /// can still be used to select the range. A `Dynamic` or `Variant` key is converted to `Nullable` first: converting
+    /// it directly to the non-nullable type would turn `NULL` into the default value instead of throwing.
     if (reject_null_key_at_runtime)
-        custom_key_ast = makeASTFunction("_CAST", custom_key_ast, make_intrusive<ASTLiteral>(custom_key_column_type->getName()));
+    {
+        auto nullable_key_ast = makeASTFunction(
+            "_CAST", custom_key_ast, make_intrusive<ASTLiteral>(makeNullable(custom_key_column_type)->getName()));
+        custom_key_ast = makeASTFunction("_CAST", std::move(nullable_key_ast), make_intrusive<ASTLiteral>(custom_key_column_type->getName()));
+    }
 
     if (size_of_universum <= RelativeSize(replicas_count))
         throw Exception(
