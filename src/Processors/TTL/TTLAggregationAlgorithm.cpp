@@ -709,7 +709,18 @@ void TTLAggregationAlgorithm::finalize(const MutableDataPartPtr & data_part) con
     /// The recomputed info covers exactly the rows this merge writes, zero bounds included; when the
     /// rule saw none, the merge writes none. Keeping the pre-merge info instead would leave a part
     /// emptied by an earlier rows TTL looking due for this rollup rule forever.
-    data_part->ttl_infos.group_by_ttl[description.result_column] = has_final_ttl_info ? final_ttl_info : new_ttl_info;
+    TTLInfo output_ttl_info;
+    if (has_final_ttl_info)
+        output_ttl_info = final_ttl_info;
+    else
+        output_ttl_info.ttl_finished = true;
+
+    /// The rule's own output moved rows past the expiry, but a later rule's rewrite brought them
+    /// back: the final expired rows are due for the rollup again, so the rule must not retire.
+    if (!new_ttl_info.ttl_finished.value_or(true))
+        output_ttl_info.ttl_finished = false;
+
+    data_part->ttl_infos.group_by_ttl[description.result_column] = output_ttl_info;
     data_part->ttl_infos.recalculatePartMinMaxTTL();
 }
 
