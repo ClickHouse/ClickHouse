@@ -76,7 +76,8 @@ std::unique_ptr<MergeTreeReaderStream> openStream(
         load_marks_threadpool,
         /*num_columns_in_mark=*/ 1,
         settings.use_streaming_marks_compression);
-    marks_loader->startAsyncLoad();
+    /// With the ranges: marks that are loaded on demand are read by the job too, not by the stream when it starts.
+    marks_loader->startAsyncLoad(ranges);
 
     return std::make_unique<MergeTreeReaderStreamSingleColumn>(
         part.getDataPartStoragePtr(),
@@ -124,7 +125,7 @@ std::shared_ptr<MergeTreeReaderStream> openCompactStream(
     /// of them: one stream reads the file through, as `MergeTreeReaderCompactSingleBuffer` does, rather than one of each
     /// column, which on a remote disk would each read the blocks of the other columns too.
     auto marks_loader = compactMarksLoader(part, settings, true);
-    marks_loader->startAsyncLoad();
+    marks_loader->startAsyncLoad(ranges);
 
     return std::make_shared<MergeTreeReaderStreamAllOfMultipleColumns>(
         part.getDataPartStoragePtr(),

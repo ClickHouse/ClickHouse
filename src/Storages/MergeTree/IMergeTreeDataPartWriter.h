@@ -3,6 +3,7 @@
 #include <Columns/IColumn_fwd.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/MergeTreeMarksBlocksFile.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -76,6 +77,9 @@ public:
     PlainMarksByName releaseCachedMarks();
     PlainMarksByName releaseCachedIndexMarks();
 
+    /// The sizes of the compressed blocks of the marks files that are written, for `marks_blocks.dat`.
+    MergeTreeMarksBlocksFile::MarksFiles releaseMarksBlocks();
+
     [[nodiscard]] MergeTreeIndexGranularityPtr getIndexGranularity() const { return index_granularity; }
     [[nodiscard]] MergeTreeWriterSettings getWriterSettings() const { return settings; }
 
@@ -105,6 +109,8 @@ protected:
     PlainMarksByName cached_marks;
     /// Index marks (for secondary indices) that will be saved to cache on finish.
     PlainMarksByName cached_index_marks;
+    /// The marks files with their compressed blocks, if they are to be written to `marks_blocks.dat`.
+    MergeTreeMarksBlocksFile::MarksFiles marks_blocks;
 };
 
 using MergeTreeDataPartWriterPtr = std::unique_ptr<IMergeTreeDataPartWriter>;

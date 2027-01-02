@@ -1089,6 +1089,7 @@ void MergeTreeDataPartWriterWide::fillDataChecksums(MergeTreeDataPartChecksums &
 
         stream->preFinalize();
         stream->addToChecksums(checksums, true);
+        addMarksBlocks(*stream);
     }
 }
 

@@ -182,6 +182,10 @@ public:
     /// Announces the new map if the buffer exists.
     void updateReadRequestMap(MarkRangesPtr request_map_);
 
+    /// Tells the stream which ranges of rows it reads next. Marks that are loaded on demand are read for them
+    /// by a job of the pool that loads marks, so that the reads of the streams of a reader overlap.
+    void prefetchMarks(const MarkRanges & ranges);
+
 private:
     /// Returns offset in file up to which it's needed to read file to read all rows up to @right_mark mark.
     virtual size_t getRightOffset(size_t right_mark) = 0;

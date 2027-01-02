@@ -80,7 +80,7 @@ MergeTreeReaderCompact::MergeTreeReaderCompact(
     , deserialization_prefixes_cache(deserialization_prefixes_cache_)
     , log(getLogger("MergeTreeReaderCompact"))
 {
-    marks_loader->startAsyncLoad();
+    marks_loader->startAsyncLoad(all_mark_ranges);
 }
 
 void MergeTreeReaderCompact::fillColumnPositions()

@@ -129,6 +129,14 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     }
 }
 
+void MergeTreeReaderWide::updateAllMarkRanges(const MarkRanges & ranges)
+{
+    IMergeTreeReader::updateAllMarkRanges(ranges);
+
+    /// The streams keep the marks they have loaded. Marks that are loaded on demand are read for the new ranges.
+    streams.forEach([&](const String &, MergeTreeReaderStream & stream) { stream.prefetchMarks(ranges); });
+}
+
 void MergeTreeReaderWide::updateReadRequestMap(MarkRangesPtr request_map)
 {
     IMergeTreeReader::updateReadRequestMap(request_map);
@@ -1621,7 +1629,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
         /// in this part), and all its marks point to the beginning of the file, so its marks file is not needed.
         /// Neither are the marks of a metadata stream, which the prefixes read whole from its start.
         if (data_file_size != 0 && !stream_settings.is_metadata_file)
-            marks_loader->startAsyncLoad();
+            marks_loader->startAsyncLoad(all_mark_ranges);
 
         return create_stream.operator()<MergeTreeReaderStreamSingleColumn>();
     });

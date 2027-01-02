@@ -1,6 +1,8 @@
 #pragma once
 
+#include <limits>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 
@@ -8,6 +10,8 @@
 #include <Common/PODArray.h>
 #include <Common/JemallocCacheAllocator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Compression/CompressedBlockSizes.h>
 
 
 namespace DB
@@ -52,6 +56,12 @@ struct MarkInCompressedFile
  * with the bit-packed representation (see `getPacked`).
  * So no compressed block is decoded twice, and while the object is decoded on demand, it takes no more memory
  * than the bit-packed representation would, up to the marks of one compressed block.
+ *
+ * A compressed file whose blocks are known without reading it can also be loaded on demand (see
+ * `createForCompressedFile`): the object does not hold the whole file, and a read reads from the file only the ranges
+ * with the marks it needs (see `isLoadedOnDemand`). The ranges are held and decoded on demand the same way as the
+ * whole file is, and the object is to be replaced with the bit-packed representation by the same rule, once the
+ * whole file is loaded.
  */
 class MarksInCompressedFile
 {
@@ -115,9 +125,55 @@ public:
         PODArray<char, 4096, JemallocCacheAllocator> && content, size_t num_rows,
         size_t num_columns, bool adaptive, const String & file_name);
 
+    /// Create for a compressed marks file whose blocks are known without reading it: `block_sizes` are the sizes
+    /// of every block, in the file and of its data. The file has `num_rows` rows of `num_columns` marks each
+    /// (and the granularity after them, if `adaptive`). Nothing is read here: the result is loaded on demand.
+    static std::shared_ptr<MarksInCompressedFile> createForCompressedFile(
+        const VectorWithMemoryTracking<CompressedBlockSizes> & block_sizes, size_t num_rows,
+        size_t num_columns, bool adaptive, const String & file_name);
+
     /// Thread safe. For a compressed file that is decoded on demand, decodes the compressed blocks
     /// with the mark, unless they are already decoded.
     [[nodiscard]] MarkInCompressedFile get(size_t idx) const;
+
+    /// Whether the marks are loaded on demand: the object does not hold the whole file, and the caller reads the
+    /// blocks with the marks it needs from the file. Before `get`, the caller asks for the range of the file that
+    /// is missing for the marks (`getMissingFileRange`), claims it (`claimFileRange`), reads it, gives it to
+    /// `addFileRange`, and releases it (`releaseFileRange`).
+    /// Such marks are decoded on demand as well, so the methods for the owner of a mark cache entry apply to them.
+    [[nodiscard]] bool isLoadedOnDemand() const;
+
+    struct FileRange
+    {
+        size_t begin = 0;
+        size_t end = 0;
+    };
+
+    /// The range of the file with all the blocks that the marks [begin, end) need and that are not loaded yet,
+    /// or `nullopt` if nothing is missing, as it is for marks that are not loaded on demand. Thread safe.
+    /// A range smaller than `min_size` is extended with the blocks after it that are not loaded either,
+    /// so that the marks which are likely to be read next do not take a read of their own.
+    /// Blocks in the middle that are loaded already are inside the range only while a run of them takes less than
+    /// `max_loaded_gap` bytes, which is what another read costs. The range ends before a longer run, so the caller
+    /// loads the range and asks again, until nothing is missing.
+    [[nodiscard]] std::optional<FileRange> getMissingFileRange(
+        size_t begin, size_t end, size_t min_size = 0, size_t max_loaded_gap = std::numeric_limits<size_t>::max()) const;
+
+    /// Claims a range that `getMissingFileRange` has returned, so that the caller alone reads it from the file.
+    /// While a range is claimed, another caller that asks for a range with a block of it waits, and then gets only
+    /// what is still missing of its range. So a block is read once, also when many threads need it at the same time.
+    /// Returns what the caller has to read: the claimed range without the blocks at its ends that are loaded now,
+    /// or `nullopt` if nothing is left to read. A claimed range must be released, whatever happens to the read.
+    [[nodiscard]] std::optional<FileRange> claimFileRange(FileRange range) const;
+    void releaseFileRange(FileRange range) const;
+
+    /// Takes the content of a range of the file, which `getMissingFileRange` or `claimFileRange` has returned.
+    /// The blocks of the range are kept as they are in the file and are decoded on demand, as the blocks of a file
+    /// that is held as a whole are. Thread safe: a block that another thread has loaded in the meantime is skipped.
+    /// A block is kept once: if some blocks of the range are loaded already, only the content of the other ones
+    /// is kept, so the object never holds more than its loaded blocks take in the file.
+    /// Returns the number of marks in the blocks that it has loaded.
+    size_t addFileRange(FileRange range, PODArray<char, 4096, JemallocCacheAllocator> && data) const;
 
     /// The methods below are for the owner of a mark cache entry with a compressed file that is decoded on demand.
     /// Decoding a block makes the object larger, and at some point the object should be replaced with the bit-packed
@@ -139,7 +195,8 @@ public:
 
     /// Decodes the blocks of a compressed file that are not decoded yet, and returns the bit-packed marks of the whole file,
     /// the same ones as `getPacked` returns after that. It is for a caller that wants all the marks to be ready,
-    /// such as prewarming of the mark cache. Only for marks that are decoded on demand.
+    /// such as prewarming of the mark cache. Only for marks that are decoded on demand. If they are loaded on demand,
+    /// all the blocks must be loaded before.
     [[nodiscard]] std::shared_ptr<MarksInCompressedFile> decodeAll() const;
 
     [[nodiscard]] size_t approximateMemoryUsage() const;

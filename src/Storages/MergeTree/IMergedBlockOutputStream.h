@@ -31,6 +31,8 @@ public:
         MergeTreeData::DataPart::Checksums checksums;
         ColumnsSubstreams columns_substreams;
         ColumnsStatistics statistics;
+        /// The marks files of the gathered columns with their compressed blocks, for `marks_blocks.dat`.
+        MergeTreeMarksBlocksFile::MarksFiles marks_blocks;
     };
 
     virtual void write(const Block & block) = 0;
@@ -55,6 +57,11 @@ public:
     PlainMarksByName releaseCachedMarks()
     {
         return writer ? writer->releaseCachedMarks() : PlainMarksByName{};
+    }
+
+    MergeTreeMarksBlocksFile::MarksFiles releaseMarksBlocks()
+    {
+        return writer ? writer->releaseMarksBlocks() : MergeTreeMarksBlocksFile::MarksFiles{};
     }
 
     PlainMarksByName releaseCachedIndexMarks()
