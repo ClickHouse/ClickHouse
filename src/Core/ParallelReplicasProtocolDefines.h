@@ -14,6 +14,8 @@ static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANALYZED_RANGES_RE
 /// The initiator sends the dataflow statistics automatic parallel replicas decided on, `Protocol::Client::DataflowStatistics`.
 static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS = 10;
 static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_READ_OVERLAY = 11;
-static constexpr auto DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION = 11;
+static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_TOTAL_MARKS_IN_PART = 12;
+static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_PART_FINGERPRINT = 13;
+static constexpr auto DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION = 13;
 
 }
