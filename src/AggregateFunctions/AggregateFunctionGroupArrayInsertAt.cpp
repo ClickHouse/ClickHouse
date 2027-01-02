@@ -99,7 +99,8 @@ public:
             default_value = type->getDefault();
         else
         {
-            Field converted = convertFieldToType(default_value, *type);
+            Field converted = convertFieldToType(
+                default_value, *type, /*from_type_hint=*/nullptr, /*format_settings=*/{}, /*strict=*/false, /*convert_inexact_floats=*/true);
             if (converted.isNull())
                 throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Cannot convert parameter of aggregate function {} ({}) "
                                 "to type {} to be used as default value in array",
