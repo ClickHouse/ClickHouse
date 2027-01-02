@@ -666,7 +666,10 @@ void StorageFileLog::openFilesAndSetPos()
         auto & file_ctx = findInMap(file_infos.context_by_name, file);
         if (file_ctx.status != FileStatus::NO_CHANGE || file_ctx.open_failed)
         {
-            file_ctx.reader.emplace(getFullDataPath(file));
+            const auto file_path = getFullDataPath(file);
+            struct stat before_open{};
+            const bool check_single_file = !path_is_directory && stat(file_path.c_str(), &before_open) == 0;
+            file_ctx.reader.emplace(file_path);
             const int open_errno = errno;
             if (!file_ctx.reader->is_open() && open_errno == ENOENT && isTrackedByDirectoryEvents(file))
             {
@@ -708,10 +711,23 @@ void StorageFileLog::openFilesAndSetPos()
                 file_ctx.status = FileStatus::NO_CHANGE;
                 continue;
             }
-            if (file_ctx.open_failed)
+            if (file_ctx.open_failed || !path_is_directory)
             {
-                /// The path may lead to another file now: read it from the start.
-                if (const UInt64 inode = getInode(getFullDataPath(file)); inode != file_ctx.inode)
+                /// A single-file source has no directory events. If the path changed during open,
+                /// retry rather than assigning the offset of one file to a stream over another.
+                struct stat after_open{};
+                if (!path_is_directory && (!check_single_file || stat(path.c_str(), &after_open) != 0 || before_open.st_ino != after_open.st_ino))
+                {
+                    file_ctx.reader.reset();
+                    file_ctx.status = FileStatus::NO_CHANGE;
+                    file_ctx.open_failed = true;
+                    any_open_failed = true;
+                    has_files_to_reopen = true;
+                    continue;
+                }
+
+                /// A replacement can appear without an intervening failed open.
+                if (const UInt64 inode = path_is_directory ? getInode(file_path) : after_open.st_ino; inode != file_ctx.inode)
                 {
                     if (isTrackedByDirectoryEvents(file))
                     {
