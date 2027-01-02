@@ -1,0 +1,36 @@
+mutation on the fly
+like	101	181302
+phrase	6	8306
+several columns	6	9090
+returned	53	8620018579347598345
+result	101	181302
+result only	713	371
+user prewhere	101	745
+nullable filter	53	92279
+final	96	709
+use_skip_indexes_on_data_read = 0: OK
+use_skip_indexes_on_data_read = 1: OK
+patch parts
+like	129	232234
+phrase	6	8306
+several columns	13	20038
+returned	78	16831193263532710554
+result	129	232234
+result only	904	371
+user prewhere	129	973
+nullable filter	53	92279
+final	122	921
+use_skip_indexes_on_data_read = 0: OK
+use_skip_indexes_on_data_read = 1: OK
+lightweight delete and row policy
+like	27	50754
+phrase	3	3803
+several columns	0	0
+returned	25	3746780864973928762
+result	27	50754
+result only	211	192
+user prewhere	27	186
+nullable filter	25	48928
+final	26	179
+use_skip_indexes_on_data_read = 0: OK
+use_skip_indexes_on_data_read = 1: OK

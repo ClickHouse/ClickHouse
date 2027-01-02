@@ -244,7 +244,8 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     bool is_final,
     const NameSet & columns_read_before_filter,
     const String & top_k_filter_column,
-    const ActionsDAG * existing_prewhere_actions)
+    const ActionsDAG * existing_prewhere_actions,
+    const NameSet & columns_that_can_throw)
 {
     const auto & settings = context->getSettingsRef();
     WhereOptimizerContext where_optimizer_context;
@@ -277,6 +278,7 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
             storage_columns_read_before_filter.insert(column_name);
     }
     where_optimizer_context.columns_read_before_filter = &storage_columns_read_before_filter;
+    where_optimizer_context.columns_that_can_throw = &columns_that_can_throw;
     where_optimizer_context.top_k_filter_column = top_k_filter_column;
 
     const auto & filter_node = filter_dag.findInOutputs(filter_column_name);
@@ -509,8 +511,9 @@ static bool keepsFiniteSetOfValues(const RPNBuilderTreeNode & node)
 }
 
 /// Same test as `findLazyExecutedNodes` and `canBeExecutedOnMoreRows` in ExpressionActions.cpp.
-static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
+bool MergeTreeWhereOptimizer::mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context)
 {
+    const auto short_circuit_function_evaluation = where_optimizer_context.short_circuit_function_evaluation;
     if (short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::DISABLE)
         return false;
     const bool force_lazy_execution = short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE;
@@ -535,6 +538,11 @@ static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, Short
         if (dag_node->type == ActionsDAG::ActionType::ALIAS)
         {
             lazy = has_lazy_child;
+        }
+        else if (dag_node->type == ActionsDAG::ActionType::INPUT)
+        {
+            if (where_optimizer_context.columns_that_can_throw && where_optimizer_context.columns_that_can_throw->contains(dag_node->result_name))
+                result = true;
         }
         else if (dag_node->type == ActionsDAG::ActionType::FUNCTION)
         {
@@ -694,7 +702,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                 || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
 
         info.expensive = isExpensiveExpression(conjunct);
-        info.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
+        info.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context);
         info.must_be_first_in_prewhere
             = info.must_follow_preceding_conditions && computesSharedNode(conjunct, where_optimizer_context.shared_nodes);
 
@@ -914,7 +922,7 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
             cond.columns_size = getColumnsSize(columns);
             cond.bytes_per_rejected_row = static_cast<double>(cond.columns_size);
             cond.is_runtime_filter = isJoinRuntimeFilter(conjunct);
-            cond.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
+            cond.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context);
             cond.must_be_first_in_prewhere
                 = cond.must_follow_preceding_conditions && computesSharedNode(conjunct, where_optimizer_context.shared_nodes);
             cond.viable =

@@ -1,5 +1,6 @@
 #pragma once
 #include <Columns/ColumnString.h>
+#include <Functions/IFunction.h>
 #include <Common/TargetSpecific.h>
 
 namespace DB
@@ -8,6 +9,8 @@ namespace DB
 template <char not_case_lower_bound, char not_case_upper_bound>
 struct LowerUpperImpl
 {
+    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) { return false; }
+
     static void vector(
         ColumnString::CharsView data,
         ColumnString::OffsetsView offsets,

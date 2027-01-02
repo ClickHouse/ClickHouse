@@ -27,6 +27,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/MergeTree/RPNBuilder.h>
+#include <Storages/MergeTree/TextIndexFallback.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
@@ -286,7 +287,7 @@ bool hasRowDependentFunctions(const ActionsDAG & dag)
 /// Without `parts` any column may be missing.
 static bool hasStatefulDefaultOfMissingColumn(
     const String & column_name,
-    const ColumnsDescription & columns,
+    const StorageInMemoryMetadata & metadata,
     const RangesInDataParts * parts,
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ContextPtr & context,
@@ -295,12 +296,16 @@ static bool hasStatefulDefaultOfMissingColumn(
 {
     checkStackSize();
 
+    const auto & columns = metadata.getColumns();
     auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
     String name_in_storage = column ? column->getNameInStorage() : column_name;
     if (!visited_columns.insert(name_in_storage).second)
         return false;
 
     auto column_default = columns.getDefault(name_in_storage);
+    /// A virtual column can be computed from the columns of the table too.
+    if (!column_default)
+        column_default = metadata.virtuals.getDefault(name_in_storage);
     if (!column_default || !column_default->expression)
         return false;
 
@@ -361,7 +366,7 @@ static bool hasStatefulDefaultOfMissingColumn(
     IdentifierNameSet identifiers;
     column_default->expression->collectIdentifierNames(identifiers);
     for (const auto & identifier : identifiers)
-        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
+        if (hasStatefulDefaultOfMissingColumn(identifier, metadata, parts, mutations_snapshot, context, defaults_context, visited_columns))
             return true;
 
     return false;
@@ -369,13 +374,13 @@ static bool hasStatefulDefaultOfMissingColumn(
 
 bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
 {
-    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    const auto & metadata = *reading.getStorageSnapshot()->metadata;
     ContextMutablePtr defaults_context;
     NameSet visited_columns;
     return std::ranges::any_of(columns, [&](const String & column)
     {
         return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            column, metadata, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
             visited_columns);
     });
 }
@@ -383,13 +388,13 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
 /// A source other than `ReadFromMergeTree` does not tell which columns its files lack.
 static bool hasStatefulDefaultOfColumns(const SourceStepWithFilter & reading, const Names & columns)
 {
-    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    const auto & metadata = *reading.getStorageSnapshot()->metadata;
     ContextMutablePtr defaults_context;
     NameSet visited_columns;
     return std::ranges::any_of(columns, [&](const String & column)
     {
         return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
+            column, metadata, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
             visited_columns);
     });
 }
@@ -626,7 +631,8 @@ bool optimizePrewhere(
         is_final,
         columns_read_before_filter,
         top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr,
+        read_from_merge_tree_step ? getTextIndexColumnsWithThrowingPredicates(read_from_merge_tree_step->getIndexReadTasks()) : NameSet{});
 
     if (optimize_result.prewhere_nodes.empty())
         return false;

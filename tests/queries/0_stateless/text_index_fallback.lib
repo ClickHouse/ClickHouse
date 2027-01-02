@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+
+# Helpers for the tests of predicates that a text index does not answer, or answers only in some parts.
+
+# Abandon every dictionary scan of a pattern, and never use the index for phrases.
+TEXT_INDEX_FALLBACK_SETTINGS="
+    SET use_skip_indexes = 1;
+    SET max_rows_to_read = 0; -- the limit disables use_skip_indexes_on_data_read
+    SET use_query_condition_cache = 0;
+    SET use_text_index_like_evaluation_by_dictionary_scan = 1;
+    SET text_index_like_max_postings_to_read = 0;
+    SET text_index_like_min_pattern_length = 1;
+    SET use_text_index_pattern_bypass_cache = 0;
+    SET text_index_hint_max_selectivity = 0;
+    SET apply_mutations_on_fly = 1;
+"
+
+# Creates the table `tab` of two parts with some common keys. The indexes are built only in the second part.
+function create_text_index_fallback_table()
+{
+    local columns="
+        number AS id, number % 7 AS k, concat('ab', toString(number % 100), ' cd') AS s, if(number % 11 = 0, NULL, s) AS n,
+        s AS lc, [s, 'x'] AS arr, map('key', s) AS m"
+
+    $CLICKHOUSE_CLIENT -q "
+        DROP TABLE IF EXISTS tab;
+
+        CREATE TABLE tab
+        (
+            id UInt64,
+            k UInt8,
+            s String,
+            n Nullable(String),
+            lc LowCardinality(String),
+            arr Array(String),
+            m Map(String, String)
+        )
+        ENGINE = ReplacingMergeTree ORDER BY id
+        SETTINGS index_granularity = 128, enable_block_number_column = 1, enable_block_offset_column = 1,
+            allow_experimental_text_index_phrase_search = 1;
+
+        SYSTEM STOP MERGES tab;
+
+        INSERT INTO tab SELECT $columns FROM numbers(1000);
+
+        ALTER TABLE tab
+            ADD INDEX idx_s(s) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_codec = 'pfor'),
+            ADD INDEX idx_n(n) TYPE text(tokenizer = splitByNonAlpha),
+            ADD INDEX idx_lc(lc) TYPE text(tokenizer = splitByNonAlpha),
+            ADD INDEX idx_arr(arr) TYPE text(tokenizer = array),
+            ADD INDEX idx_m(mapValues(m)) TYPE text(tokenizer = array);
+
+        INSERT INTO tab SELECT $columns FROM numbers(800, 3000);
+    "
+}
+
+# Prints the results of the queries `$1` without the direct read from the index, and checks that they are the same with it.
+function check_text_index_fallback()
+{
+    local queries=$1
+    local expected
+    expected=$($CLICKHOUSE_CLIENT -q "$TEXT_INDEX_FALLBACK_SETTINGS SET query_plan_direct_read_from_text_index = 0; $queries" 2>&1)
+    echo "$expected"
+
+    for on_data_read in 0 1; do
+        local result
+        result=$($CLICKHOUSE_CLIENT -q "
+            $TEXT_INDEX_FALLBACK_SETTINGS
+            SET query_plan_direct_read_from_text_index = 1, use_skip_indexes_on_data_read = $on_data_read;
+            $queries" 2>&1)
+
+        if [ "$result" == "$expected" ]; then
+            echo "use_skip_indexes_on_data_read = $on_data_read: OK"
+        else
+            echo "use_skip_indexes_on_data_read = $on_data_read: FAIL"
+            diff <(echo "$expected") <(echo "$result")
+        fi
+    done
+}

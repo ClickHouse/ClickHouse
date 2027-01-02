@@ -1,0 +1,35 @@
+like	63	113715
+ilike	63	113715
+startsWith	63	113715
+endsWith	7	11907
+match	127	230170
+phrase	7	11907
+not	509	944056
+or	115	210415
+pattern and token	7	12005
+pattern or token	71	128460
+two patterns	7	12005
+nullable	59	107060
+not nullable	461	854186
+low cardinality	63	113715
+array	63	113715
+map	63	113715
+several columns	6	9090
+returned	59	14718121865132754992
+sorted	3713	ab13 cd	ab13 cd
+sorted	3615	ab15 cd	ab15 cd
+sorted	3601	ab1 cd	ab1 cd
+sorted by text	ab19 cd	619
+sorted by text	ab19 cd	1319
+sorted by text	ab19 cd	2019
+result	63	113715
+result only	440	401
+user prewhere	63	113715
+user prewhere returned	59	406
+filter	63	113715
+nullable filter	59	107060
+nullable count	401
+one step	63	434
+final	60	414
+use_skip_indexes_on_data_read = 0: OK
+use_skip_indexes_on_data_read = 1: OK

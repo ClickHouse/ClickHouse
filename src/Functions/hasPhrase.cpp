@@ -158,7 +158,9 @@ void executeMatchPhrase(
 {
     MatchPhraseMatcher matcher(phrase_tokens, failure_table);
 
-    col_result.resize(input_rows_count);
+    /// The result does not grow. `resize` would allocate twice the memory for a block of 65536 rows: with the padding
+    /// it is a bit more than a power of two. The columns cache makes such blocks.
+    col_result.resize_exact(input_rows_count);
 
     for (size_t i = 0; i < input_rows_count; ++i)
     {
@@ -186,7 +188,7 @@ void executeMatchPhraseOnArray(
     MatchPhraseMatcher matcher(phrase_tokens, failure_table);
     const auto & offsets = col_input.getOffsets();
 
-    col_result.resize(input_rows_count);
+    col_result.resize_exact(input_rows_count);
 
     ColumnArray::Offset current_offset = 0;
     for (size_t i = 0; i < input_rows_count; ++i)
