@@ -48,6 +48,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/IStorage.h>
+#include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -756,9 +757,10 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.name = MINMAX_COUNT_PROJECTION_NAME;
     result.query_ast = select_query->cloneToASTSelect();
 
-    /// The values of the partition key have the time zone of background merges, as in `KeyDescription`.
+    /// The aggregate states are filled from the key values of the parts, so resolve them like the keys, in the time zone
+    /// of background merges too.
     SessionTimezoneBlockerInThread session_timezone_blocker;
-    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, query_context);
+    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, createKeyExpressionContext(query_context));
     result.sample_block = planner.getHeaderOfAggregateProjection();
 
     for (const auto & key : planner.getAggregationKeys())

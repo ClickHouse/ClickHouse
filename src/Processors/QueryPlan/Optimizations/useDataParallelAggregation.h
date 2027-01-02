@@ -33,7 +33,11 @@ namespace QueryPlanOptimizations
 /// A table partition key that depends on a floating-point column is never accepted: `-0.` and `0.` are the same
 /// key of `GROUP BY`, `DISTINCT` and `LIMIT BY`, but the partition expression can distinguish them
 /// (e.g. `PARTITION BY f` or `PARTITION BY bitShiftRight(reinterpretAsUInt64(f), 63)`), so a group can span partitions.
-bool isPartitionKeyFunctionOfKeys(const KeyDescription & partition_key, const ActionsDAG & key_actions, const Names & key_names);
+///
+/// `context` is the context of the query: the keys do not determine a partition expression that the settings of the query
+/// change (see `getKeySubexpressionsWithSessionDependentValues`), only the columns that it is computed from do.
+bool isPartitionKeyFunctionOfKeys(
+    const KeyDescription & partition_key, const ActionsDAG & key_actions, const Names & key_names, const ContextPtr & context);
 
 /// Whether the partition expression `partition_actions` reads a column that can contain a floating-point value,
 /// and so can put `-0.` and `0.` into different partitions.
@@ -43,11 +47,13 @@ bool partitionKeyCanDistinguishSignedZeros(const ActionsDAG & partition_actions)
 /// Other outputs of `partition_actions` need not be part of the partition key.
 /// For example, window sorting scatters by the window `PARTITION BY` columns, so its partitioning
 /// expression is the identity over those columns.
+/// The nodes of `partition_actions` named in `session_dependent` are not matched with the keys.
 bool isPartitionKeyFunctionOfKeys(
     const ActionsDAG & partition_actions,
     const ActionsDAG::NodeRawConstPtrs & partition_key_outputs,
     const ActionsDAG & key_actions,
-    const Names & key_names);
+    const Names & key_names,
+    const NameSet & session_dependent = {});
 
 /// Returns the transformation applied by an `ArrayJoinStep` as an `ActionsDAG`: every column of the
 /// step's input passes through unchanged, and each array-joined column becomes an `ARRAY_JOIN` node

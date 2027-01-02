@@ -84,7 +84,8 @@ bool isPartitionKeyFunctionOfKeys(
     const ActionsDAG & partition_actions,
     const ActionsDAG::NodeRawConstPtrs & partition_key_outputs,
     const ActionsDAG & key_actions,
-    const Names & key_names)
+    const Names & key_names,
+    const NameSet & session_dependent)
 {
     if (key_actions.hasStatefulFunctions() || key_actions.hasNonDeterministic())
         return false;
@@ -110,7 +111,10 @@ bool isPartitionKeyFunctionOfKeys(
     /// where `x` is exploded, equal key tuples still imply equal `k` and hence one partition.
     std::erase_if(irreducible_nodes, [](const ActionsDAG::Node * node) { return node->isArrayJoin(); });
 
-    const auto matches = matchTrees(key_dag.getOutputs(), partition_actions);
+    auto matches = matchTrees(key_dag.getOutputs(), partition_actions);
+    for (auto & [node, match] : matches)
+        if (session_dependent.contains(node->result_name))
+            match.node = nullptr;
 
     return allOutputsDependsOnlyOnAllowedNodes(partition_key_outputs, irreducible_nodes, matches);
 }
@@ -123,7 +127,8 @@ bool partitionKeyCanDistinguishSignedZeros(const ActionsDAG & partition_actions)
     return false;
 }
 
-bool isPartitionKeyFunctionOfKeys(const KeyDescription & partition_key, const ActionsDAG & key_actions, const Names & key_names)
+bool isPartitionKeyFunctionOfKeys(
+    const KeyDescription & partition_key, const ActionsDAG & key_actions, const Names & key_names, const ContextPtr & context)
 {
     const auto & partition_actions = partition_key.expression->getActionsDAG();
     if (partitionKeyCanDistinguishSignedZeros(partition_actions))
@@ -132,7 +137,8 @@ bool isPartitionKeyFunctionOfKeys(const KeyDescription & partition_key, const Ac
     /// `PARTITION BY toYYYYMM(date)`, its outputs can be `[toYYYYMM(date), date]`. Only `toYYYYMM(date)`
     /// defines the partition key; checking the source column `date` separately would be too strict.
     return isPartitionKeyFunctionOfKeys(
-        partition_actions, partition_actions.findInOutputs(partition_key.column_names), key_actions, key_names);
+        partition_actions, partition_actions.findInOutputs(partition_key.column_names), key_actions, key_names,
+        getKeySubexpressionsWithSessionDependentValues(*partition_key.expression, context));
 }
 
 ActionsDAG buildArrayJoinDAG(const ArrayJoinStep & array_join)
@@ -191,7 +197,8 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
 
     if (!reading->willOutputEachPartitionThroughSeparatePort()
         && isPartitionKeyFunctionOfKeys(
-            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getKeyNames()))
+            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getKeyNames(),
+            reading->getContext()))
     {
         if (reading->requestOutputEachPartitionThroughSeparatePortForAggregation())
             aggregating_step->skipMerging();
@@ -217,7 +224,8 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
         return;
 
     if (!reading->willOutputEachPartitionThroughSeparatePort()
-        && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, limit_by_step->getColumns()))
+        && isPartitionKeyFunctionOfKeys(
+            reading->getStorageMetadata()->getPartitionKey(), *dag, limit_by_step->getColumns(), reading->getContext()))
     {
         if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy())
             limit_by_step->skipStreamMerging();
@@ -254,7 +262,7 @@ void optimizeDistinctPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, co
     const Names keys = distinct_step->getColumnNames().empty() ? distinct_step->getInputHeaders().front()->getNames()
                                                                : distinct_step->getColumnNames();
     if (!reading->willOutputEachPartitionThroughSeparatePort()
-        && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, keys))
+        && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, keys, reading->getContext()))
     {
         reading->requestOutputEachPartitionThroughSeparatePortForDistinct();
     }
@@ -301,7 +309,7 @@ static ReadFromMergeTree * findReadingForWindowPerPartition(QueryPlan::Node & no
         return nullptr;
 
     if (reading->willOutputEachPartitionThroughSeparatePort()
-        || !isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, key_names))
+        || !isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, key_names, reading->getContext()))
         return nullptr;
 
     return reading;
@@ -347,7 +355,7 @@ void optimizeCreatingSetPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
         return;
 
     if (!reading->willOutputEachPartitionThroughSeparatePort()
-        && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, key_names))
+        && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, key_names, reading->getContext()))
     {
         reading->requestOutputEachPartitionThroughSeparatePortForCreatingSet();
     }

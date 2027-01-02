@@ -167,6 +167,10 @@ static JoinStep::PrimaryKeySharding findCommonPrimaryKeyPrefixByJoinKey(
     const auto & rhs_pk_colum_names = rhs_pk.column_names;
     auto rhs_matches = matchTrees(rhs_pk_dag.getOutputs(), rhs_dag, false);
 
+    /// The shards are ranges of the stored key: if the query computes it differently, equal join keys can be in different shards.
+    const auto lhs_session_dependent = getKeySubexpressionsWithSessionDependentValues(*lhs_pk.expression, lhs_reading->getContext());
+    const auto rhs_session_dependent = getKeySubexpressionsWithSessionDependentValues(*rhs_pk.expression, rhs_reading->getContext());
+
     JoinStep::PrimaryKeySharding sharding;
 
     bool first = true;
@@ -180,6 +184,9 @@ static JoinStep::PrimaryKeySharding findCommonPrimaryKeyPrefixByJoinKey(
         /// `splitIntersectingPartsRangesIntoLayers` gates on this predicate. Only the prefix the split
         /// actually reads has to be safe, so an unsafe column just ends the prefix here.
         if (!isSafePrimaryDataKeyType(*lhs_pk.data_types[pos]) || !isSafePrimaryDataKeyType(*rhs_pk.data_types[pos]))
+            break;
+
+        if (lhs_session_dependent.contains(lhs_pk_colum_names[pos]) || rhs_session_dependent.contains(rhs_pk_colum_names[pos]))
             break;
 
         bool ldesc = (pos < lhs_pk.reverse_flags.size()) ? lhs_pk.reverse_flags[pos] : false;
