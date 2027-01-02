@@ -954,7 +954,9 @@ void FillingTransform::interpolate(const MutableColumns & result_columns, Block 
                 MutableColumnPtr column = name_type.type->createColumn();
                 const auto * res_column = result_columns[col_pos].get();
                 size_t size = res_column->size();
-                if (size == 0) /// this is the first row in current chunk
+                if (!group_has_rows)
+                    name_type.type->insertDefaultInto(*column);
+                else if (size == 0) /// this is the first row in current chunk
                 {
                     /// take value from last row of previous chunk if exists, else use default
                     if (last_row.size() > col_pos && !last_row[col_pos]->empty())
@@ -1022,6 +1024,7 @@ void FillingTransform::insertFromFillingRow(
     insertTypeDefaults(other_columns, other_column_positions, input.getHeader());
 
     filling_row_inserted = true;
+    group_has_rows = true;
 }
 
 static void copyRowFromColumns(const MutableColumnRawPtrs & dest, const Columns & source, size_t row_num)
@@ -1257,6 +1260,7 @@ void FillingTransform::transformRange(
     Block interpolate_block;
     if (new_sorting_prefix)
     {
+        group_has_rows = false;
         logDebug("--- new range ---", range_end);
         for (size_t i = 0, size = filling_row.size(); i < size; ++i)
         {
@@ -1383,6 +1387,7 @@ void FillingTransform::transformRange(
         copyRowFromColumns(res_interpolate_columns, input_interpolate_columns, row_ind);
         copyRowFromColumns(res_sort_prefix_columns, input_sort_prefix_columns, row_ind);
         copyRowFromColumns(res_other_columns, input_other_columns, row_ind);
+        group_has_rows = true;
     }
 
     /// save sort prefix of last row in the range, it's used to generate suffix
