@@ -31,6 +31,8 @@ struct UncorrelatedInSubquery
     ActionsDAG actions;
 };
 
+[[nodiscard]] bool needsFloat64Set(const DataTypePtr & probe_type, const QueryTreeNodePtr & subquery);
+
 [[nodiscard]] bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr & subquery);
 
 /// Whether the step of `LIMIT BY` may evaluate an `IN` with a join. It may not after `ORDER BY` or `SHUFFLE`, because a join

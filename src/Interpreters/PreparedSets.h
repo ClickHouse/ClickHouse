@@ -244,6 +244,7 @@ public:
 
     [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
     QueryTreeNodePtr detachQueryTree() { return std::move(query_tree); }
+    void castToFloat64OnBuild(ContextPtr context) { float_cast_context = std::move(context); }
     void setQueryPlan(std::unique_ptr<QueryPlan> source_);
 
     void buildExternalTableFromInplaceSet(StoragePtr external_table_);
@@ -285,6 +286,7 @@ private:
     /// See `markShippedAsValues`.
     bool shipped_as_values = false;
     QueryTreeNodePtr query_tree;
+    ContextPtr float_cast_context;
 
     /// Why the destructive in-place build in `buildOrderedSetInplace` failed after it consumed `source`.
     /// The set can never be built once that happened, so `build` rethrows this instead of returning a null

@@ -274,6 +274,17 @@ bool hasInWithSubquery(const QueryTreeNodePtr & node)
 
 }
 
+/// Like `equals`, compare a float and a decimal in `Float64`. Casting the probe to a decimal
+/// truncates fractional digits, and several distinct decimal keys can equal the same float.
+bool needsFloat64Set(const DataTypePtr & probe_type, const QueryTreeNodePtr & subquery)
+{
+    if (!isFloat(removeLowCardinalityAndNullable(probe_type)))
+        return false;
+
+    const auto columns = getSubqueryProjectionColumns(subquery);
+    return columns.size() == 1 && isColumnedAsDecimal(removeLowCardinalityAndNullable(columns.front().type));
+}
+
 bool limitByAllowsInToJoin(const QueryNode & query_node)
 {
     return !query_node.hasOrderBy() && !query_node.isShuffle();
@@ -308,7 +319,7 @@ bool canRewriteInToJoin(const ActionsDAG::Node & in_node, const QueryTreeNodePtr
         return false;
 
     const auto & left_key = *in_node.children[0];
-    if (left_key.type == ActionsDAG::ActionType::COLUMN)
+    if (left_key.type == ActionsDAG::ActionType::COLUMN || needsFloat64Set(left_key.result_type, subquery))
         return false;
 
     if (isNothingOrNullableNothing(in_node.result_type))

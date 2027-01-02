@@ -5,7 +5,10 @@
 #include <Common/SipHash.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Interpreters/ActionsDAG.h>
 #include <IO/Operators.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
@@ -17,6 +20,7 @@
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -329,6 +333,19 @@ SetPtr FutureSetFromSubquery::get() const
 
 void FutureSetFromSubquery::setQueryPlan(std::unique_ptr<QueryPlan> source_)
 {
+    /// Convert after all subquery operations, including `DISTINCT`, `LIMIT` and set operations.
+    if (float_cast_context)
+    {
+        const auto & header = source_->getCurrentHeader();
+        ActionsDAG actions(header->getNamesAndTypesList());
+        const auto & input = *actions.getInputs().at(0);
+        DataTypePtr type = make_intrusive<DataTypeFloat64>();
+        if (isNullableOrLowCardinalityNullable(input.result_type))
+            type = makeNullable(type);
+        actions.getOutputs() = {&actions.addCast(input, type, input.result_name, std::move(float_cast_context))};
+        source_->addStep(std::make_unique<ExpressionStep>(header, std::move(actions)));
+    }
+
     source = std::move(source_);
     set_and_key->set->setHeader(source->getCurrentHeader()->getColumnsWithTypeAndName());
 }

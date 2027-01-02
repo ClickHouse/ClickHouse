@@ -21,6 +21,14 @@ class QueryNode;
 class ITableExpressionNode;
 class UnionNode;
 
+struct SubquerySetKey
+{
+    PreparedSets::Hash hash;
+    bool cast_to_float64;
+};
+
+SubquerySetKey getSubquerySetKey(const DataTypePtr & probe_type, const QueryTreeNodePtr & subquery, bool compare_aliases = true);
+
 struct FiltersForTableExpression
 {
     std::shared_ptr<const ActionsDAG> filter_actions;

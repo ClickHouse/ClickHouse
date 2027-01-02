@@ -168,7 +168,8 @@ public:
             in_second_argument_node_type == QueryTreeNodeType::UNION ||
             in_second_argument_node_type == QueryTreeNodeType::TABLE)
         {
-            auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+            const auto & probe_type = in_first_argument->getResultType();
+            const auto [set_key, cast_to_float64] = getSubquerySetKey(probe_type, in_second_argument);
             const bool external_table_expected = isNameOfGlobalInFunction(function_node->getFunctionName());
 
             if (auto subquery_set = sets.findSubquery(set_key))
@@ -177,6 +178,14 @@ public:
                     subquery_set->markExternalTableExpected();
                 return;
             }
+
+            auto add_set = [&](const PreparedSets::Hash & hash, ASTPtr ast, QueryTreeNodePtr query)
+            {
+                auto set = sets.addFromSubquery(hash, std::move(ast), std::move(query), settings);
+                if (cast_to_float64)
+                    set->castToFloat64OnBuild(planner_context.getQueryContext());
+                return set;
+            };
 
             auto subquery_to_execute = in_second_argument;
             if (in_second_argument->as<TableNode>())
@@ -193,14 +202,14 @@ public:
                   */
                 if (subquery_to_execute != in_second_argument)
                 {
-                    auto executed_set_key = subquery_to_execute->getTreeHash({.ignore_cte = true});
+                    auto executed_set_key = getSubquerySetKey(probe_type, subquery_to_execute).hash;
                     if (executed_set_key != set_key)
                     {
                         auto subquery_set = sets.findSubquery(executed_set_key);
                         if (!subquery_set)
                         {
                             auto executed_ast = subquery_to_execute->toAST({ .set_subquery_cte_name = false });
-                            subquery_set = sets.addFromSubquery(executed_set_key, std::move(executed_ast), std::move(subquery_to_execute), settings);
+                            subquery_set = add_set(executed_set_key, std::move(executed_ast), std::move(subquery_to_execute));
                         }
 
                         sets.addSubqueryAlias(set_key, executed_set_key);
@@ -212,7 +221,7 @@ public:
             }
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
-            auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
+            auto subquery_set = add_set(set_key, std::move(ast), std::move(subquery_to_execute));
             if (external_table_expected)
                 subquery_set->markExternalTableExpected();
         }
