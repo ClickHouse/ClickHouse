@@ -719,6 +719,8 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 const StoragePtr & mutated_table = mutation_chain.back();
                 mutated_table->checkMutationIsPossible(*mutation_commands, settings);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
+                /// A data lake table may still hold the schema of an earlier time travel query.
+                mutated_table->updateExternalDynamicMetadataIfExists(context);
                 auto metadata_snapshot = mutated_table->getInMemoryMetadataPtr(context, true);
                 /// Checked ahead of the full validation below, which repeats it, so that a
                 /// nondeterministic mutation is reported as such even when the predicate also
