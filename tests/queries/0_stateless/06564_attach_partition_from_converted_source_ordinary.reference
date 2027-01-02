@@ -1,0 +1,5 @@
+replicated source	3
+retry after conversion to MergeTree	3
+non-replicated source	3
+retry after conversion to ReplicatedMergeTree	3
+different source	6
