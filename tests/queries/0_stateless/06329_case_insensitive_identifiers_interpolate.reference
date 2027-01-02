@@ -1,0 +1,49 @@
+-- a target from a matcher
+Id	K	V
+1	1	10
+0	2	11
+0	3	12
+3	4	30
+id	k	v
+1	1	10
+0	2	11
+0	3	12
+3	4	30
+-- unused columns of a subquery
+10	1
+11	2
+12	3
+30	4
+10	1
+11	2
+12	3
+30	4
+-- a column of ORDER BY is not a target
+-- result columns whose names differ only in case
+v	Id	K	V
+10	1	1	10
+11	0	2	11
+12	0	3	12
+30	3	4	30
+v	Id	K	V
+101	1	1	10
+77	0	2	0
+77	0	3	0
+103	3	4	30
+v	Id	K	V
+101	1	1	2
+77	0	2	0
+77	0	3	0
+103	3	4	6
+-- the setting of the subquery is used
+10	1
+11	2
+12	3
+30	4
+-- shards
+1	1	10
+1	1	10
+0	2	11
+0	3	12
+3	4	30
+3	4	30

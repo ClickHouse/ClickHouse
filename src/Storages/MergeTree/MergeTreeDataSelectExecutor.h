@@ -23,6 +23,7 @@ namespace DB
 {
 
 class KeyCondition;
+class QueryStatus;
 class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
@@ -129,7 +130,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -149,7 +151,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -161,7 +164,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
@@ -220,7 +224,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         const KeyCondition & key_condition,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        QueryStatus * query_status);
 
     struct PartFilterCounters
     {
@@ -326,6 +331,23 @@ public:
         LoggerPtr log,
         ReadFromMergeTree::IndexStats & index_stats,
         bool check_index_usage = true);
+
+    /// Whether part pruning by column statistics is allowed for this query and storage snapshot.
+    static bool canUseStatisticsForPartPruning(
+        const MergeTreeData & data,
+        const SelectQueryInfo & query_info,
+        const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+        const ContextPtr & context);
+
+    /// Check if a single part can match `filter_node` according to its column statistics.
+    /// Loads estimates from memory when present, or from disk if `num_marks` reaches `min_marks_per_part_to_load_statistics`.
+    static bool canPartMatchFilterByStatistics(
+        const MergeTreeData::DataPartPtr & part,
+        size_t num_marks,
+        const StorageMetadataPtr & metadata_snapshot,
+        const ActionsDAG::Node & filter_node,
+        const ContextPtr & context,
+        LoggerPtr log);
 
     /// Filter parts using column statistics.
     /// Returns filtered parts and updates index_stats with statistics pruning info.
