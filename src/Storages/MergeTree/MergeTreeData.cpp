@@ -14,6 +14,8 @@
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/PartitionCommands.h>
+#include <Common/DateLUTImpl.h>
+#include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -30,7 +32,11 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/LambdaNode.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -54,6 +60,7 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -200,6 +207,7 @@
 #include <Common/LocalDateTime.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
@@ -7413,6 +7421,260 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
     }
 }
 
+/// The time zones of all `DateTime` and `DateTime64` inside a type, in the order of the type tree.
+Strings getTimeZonesInType(const DataTypePtr & type)
+{
+    Strings result;
+    forEachInTypeTree(*type, [&](const IDataType & nested)
+    {
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&nested))
+            result.push_back(date_time->getTimeZone().getTimeZone());
+        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&nested))
+            result.push_back(date_time64->getTimeZone().getTimeZone());
+        else if (const auto * aggregate_function = typeid_cast<const DataTypeAggregateFunction *>(&nested))
+            for (const auto & argument : aggregate_function->getArgumentsDataTypes())
+                std::ranges::copy(getTimeZonesInType(argument), std::back_inserter(result));
+    });
+    return result;
+}
+
+/// Whether a type change moves a `DateTime` to another time zone, at any depth of the type. A `DateTime` added to or removed from
+/// the type counts too: it can come together with a change of the time zone of another one.
+bool changesTimeZone(const DataTypePtr & from, const DataTypePtr & to)
+{
+    return getTimeZonesInType(from) != getTimeZonesInType(to);
+}
+
+/// Whether the subcolumn `subcolumn_name` reads another key of a `Map` after a type change of its column: the text of the key in
+/// a name such as `m.key_2026-01-01 00:00:00` is parsed with the key type of the map, also inside an `Array` or a `Tuple`.
+bool readsAnotherMapKey(const DataTypePtr & from, const DataTypePtr & to, std::string_view subcolumn_name)
+{
+    auto get_map_key_type = [](DataTypePtr type) -> DataTypePtr
+    {
+        while (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+            type = array->getNestedType();
+        const auto * map = typeid_cast<const DataTypeMap *>(type.get());
+        return map ? map->getKeyType() : nullptr;
+    };
+
+    /// The text of a key can have dots, so every dot of the name can end the path to a map.
+    for (size_t begin = 0; begin != std::string_view::npos;)
+    {
+        if (subcolumn_name.substr(begin).starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+        {
+            const auto path = subcolumn_name.substr(0, begin ? begin - 1 : 0);
+            const auto from_parent = path.empty() ? from : from->tryGetSubcolumnType(path);
+            const auto to_parent = path.empty() ? to : to->tryGetSubcolumnType(path);
+            const auto from_key_type = from_parent ? get_map_key_type(from_parent) : nullptr;
+            const auto to_key_type = to_parent ? get_map_key_type(to_parent) : nullptr;
+            if (from_key_type && to_key_type && changesTimeZone(from_key_type, to_key_type))
+                return true;
+        }
+        const size_t dot = subcolumn_name.find('.', begin);
+        begin = dot == std::string_view::npos ? dot : dot + 1;
+    }
+    return false;
+}
+
+/// A stored expression resolved by the query analyzer over a fake table with the columns of the table.
+struct ResolvedExpression
+{
+    /// The columns of `expression` refer to it, but do not own it.
+    QueryTreeNodePtr table_node;
+    QueryTreeNodePtr expression;
+    ContextMutablePtr context;
+};
+
+ResolvedExpression resolveStoredExpression(
+    const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, const VirtualColumnsDescription * virtuals = nullptr)
+{
+    auto analysis_context = createContextForStoredDefinition(context);
+    /// Column and TTL expressions are stored SQL: read table names in them as written.
+    analysis_context->setAllowCompoundTableIdentifierQualification(false);
+    if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        analysis_context->setSetting("enable_case_insensitive_syntax", false);
+    auto expression = buildQueryTree(ast, analysis_context);
+
+    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
+    if (virtuals)
+    {
+        StorageInMemoryMetadata metadata;
+        metadata.setColumns(columns);
+        metadata.setVirtuals(*virtuals);
+        storage->setInMemoryMetadata(metadata);
+    }
+    auto table_node = std::make_shared<TableNode>(storage, analysis_context);
+
+    QueryAnalyzer analyzer(/*only_analyze=*/ true);
+    analyzer.resolve(expression, table_node, analysis_context);
+    return {std::move(table_node), std::move(expression), std::move(analysis_context)};
+}
+
+/// Whether the values of an expression over the same stored data can differ, given the expression resolved over the columns
+/// before (`from`) and after (`to`) a change of their time zones. The change keeps the stored values, so they can differ only where
+/// - a function gets an argument in another time zone, as `toHour(dt)`, unless it only passes the values on, as `tuple(dt)`;
+/// - a function of the types is folded to another constant, as `timezoneOf(dt)`;
+/// - a subcolumn reads another key of a `Map`.
+/// Everything not known to keep the values counts as a difference.
+bool changesValuesWithTimeZone(
+    const QueryTreeNodePtr & from, const QueryTreeNodePtr & to, const ColumnsDescription & from_columns, const ColumnsDescription & to_columns)
+{
+    checkStackSize();
+
+    if (from->getNodeType() != to->getNodeType())
+        return true;
+
+    if (const auto * from_constant = from->as<ConstantNode>())
+        return from_constant->getValue() != to->as<ConstantNode &>().getValue();
+
+    if (const auto * from_column = from->as<ColumnNode>())
+    {
+        /// A parameter of a lambda has the values of the array: the functions that take the parameter are compared.
+        if (from_column->getColumnSource()->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
+            return false;
+        const auto & name = from_column->getColumnName();
+        const auto from_description = from_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        const auto to_description = to_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        return from_description && to_description && from_description->isSubcolumn() && to_description->isSubcolumn()
+            && readsAnotherMapKey(
+                from_description->getTypeInStorage(), to_description->getTypeInStorage(), from_description->getSubcolumnName());
+    }
+
+    if (const auto * from_lambda = from->as<LambdaNode>())
+        return changesValuesWithTimeZone(from_lambda->getExpression(), to->as<LambdaNode &>().getExpression(), from_columns, to_columns);
+
+    const auto * from_function = from->as<FunctionNode>();
+    if (!from_function)
+        return true;
+
+    const auto & to_function = to->as<FunctionNode &>();
+    const auto & name = from_function->getFunctionName();
+    const auto & from_arguments = from_function->getArguments().getNodes();
+    const auto & to_arguments = to_function.getArguments().getNodes();
+    if (name != to_function.getFunctionName() || from_arguments.size() != to_arguments.size())
+        return true;
+
+    for (size_t i = 0; i < from_arguments.size(); ++i)
+        if (changesValuesWithTimeZone(from_arguments[i], to_arguments[i], from_columns, to_columns))
+            return true;
+
+    if (name == "getSubcolumn")
+    {
+        const auto * subcolumn_name = from_arguments.at(1)->as<ConstantNode>();
+        return !subcolumn_name
+            || readsAnotherMapKey(
+                from_arguments[0]->getResultType(), to_arguments[0]->getResultType(), subcolumn_name->getValue().safeGet<String>());
+    }
+
+    /// A higher-order function gives the elements to its lambda, which is compared above.
+    const bool passes_values_on = name == "tuple" || name == "nested" || name == "tupleElement"
+        || (name == "arrayElement" && isArray(from_arguments.at(0)->getResultType()))
+        || std::ranges::any_of(from_arguments, [](const auto & argument) { return argument->getNodeType() == QueryTreeNodeType::LAMBDA; });
+    if (passes_values_on)
+        return false;
+
+    return std::ranges::any_of(
+        std::views::iota(0uz, from_arguments.size()),
+        [&](size_t i) { return changesTimeZone(from_arguments[i]->getResultType(), to_arguments[i]->getResultType()); });
+}
+
+/// Finds the column at which the values of the partition, sorting or unique key change when the types of the columns `columns` are
+/// changed to `changes`, which differ only in time zones.
+std::optional<String> findChangeOfKeyValues(
+    const StorageInMemoryMetadata & metadata,
+    const ColumnsDescription & columns,
+    const VectorWithMemoryTracking<NameAndTypePair> & changes,
+    const ContextPtr & context)
+{
+    if (changes.empty())
+        return {};
+
+    auto apply_change = [](ColumnsDescription & description, const NameAndTypePair & change)
+    {
+        description.modify(change.name, [&](ColumnDescription & column) { column.type = change.type; });
+    };
+
+    /// All the changes are compared at once: a key such as `timezoneOf(a) = 'Asia/Tokyo' AND timezoneOf(b) = 'Asia/Tokyo'` can
+    /// have other values only after both of them, and `timezoneOf(a) = timezoneOf(b)` can keep its values only after both.
+    ColumnsDescription changed_columns = columns;
+    for (const auto & change : changes)
+        apply_change(changed_columns, change);
+
+    const auto virtuals = MergeTreeData::createVirtuals(&metadata.partition_key);
+    for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.unique_key})
+    {
+        if (!key->expression_list_ast)
+            continue;
+        for (const auto & element : key->expression_list_ast->children)
+        {
+            const auto from = resolveStoredExpression(element->clone(), columns, context, &virtuals);
+            auto changes_values = [&](const ColumnsDescription & to_columns)
+            {
+                const auto to = resolveStoredExpression(element->clone(), to_columns, context, &virtuals);
+                return changesValuesWithTimeZone(from.expression, to.expression, columns, to_columns);
+            };
+            if (!changes_values(changed_columns))
+                continue;
+
+            /// For the message, find the column at which the values change when the changes are applied one by one.
+            /// Applying the last one gives `changed_columns`, which changes the values.
+            ColumnsDescription partly_changed_columns = columns;
+            for (size_t i = 0; i + 1 < changes.size(); ++i)
+            {
+                apply_change(partly_changed_columns, changes[i]);
+                if (changes_values(partly_changed_columns))
+                    return changes[i].name;
+            }
+            return changes.back().name;
+        }
+    }
+    return {};
+}
+
+/// Finds a column whose time zone changes the values of the partition, sorting or unique key of `metadata` between
+/// `existing_columns`, with which the parts were written, and `new_columns`, which the table has afterwards. A key that uses the
+/// column as is, such as `ORDER BY dt`, keeps its values, its order and its partition IDs.
+std::optional<String> findColumnWhoseTimeZoneChangesKey(
+    const StorageInMemoryMetadata & metadata,
+    const ColumnsDescription & existing_columns,
+    const ColumnsDescription & new_columns,
+    const ContextPtr & context)
+{
+    /// INSERTs and merges compute the key in the time zone of background merges, whatever the `session_timezone` of this query is.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
+
+    /// A `DateTime` without a time zone has the one of the query that created the type, and the key uses it until the table is
+    /// loaded again: then it has the time zone of background merges. The existing parts were written with the current types. The
+    /// new types must keep the values of the key both now and after the table is loaded again.
+    VectorWithMemoryTracking<NameAndTypePair> changes;
+    VectorWithMemoryTracking<NameAndTypePair> changes_after_loading;
+    for (const auto & column : existing_columns.getAllPhysical())
+    {
+        const auto new_column = new_columns.tryGetPhysical(column.name);
+        if (!new_column)
+            continue;
+
+        /// A change to or from a type without a time zone, such as `DateTime` to `UInt32`, is judged by the checks of the type change.
+        if (getTimeZonesInType(column.type).empty() || getTimeZonesInType(new_column->type).empty())
+            continue;
+
+        if (changesTimeZone(column.type, new_column->type))
+            changes.emplace_back(column.name, new_column->type);
+
+        /// A type that stays the same is not a change of this query, whatever time zone it will have.
+        const auto new_type_name = new_column->type->getName();
+        if (column.type->getName() == new_type_name)
+            continue;
+        const auto type_after_loading = DataTypeFactory::instance().get(new_type_name);
+        if (changesTimeZone(column.type, type_after_loading))
+            changes_after_loading.emplace_back(column.name, type_after_loading);
+    }
+
+    if (auto column_name = findChangeOfKeyValues(metadata, existing_columns, changes, context))
+        return column_name;
+    return findChangeOfKeyValues(metadata, existing_columns, changes_after_loading, context);
+}
+
 /// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
 /// table. keep_alias_columns=false expands ALIAS chains to their base columns.
 Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
@@ -7420,19 +7682,9 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     if (!ast)
         return {};
 
-    auto analysis_context = Context::createCopy(context);
-    /// Column and TTL expressions are stored SQL: read table names in them as written.
-    analysis_context->setAllowCompoundTableIdentifierQualification(false);
-    if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
-        analysis_context->setSetting("enable_case_insensitive_syntax", false);
-    auto expression = buildQueryTree(ast, analysis_context);
-
     /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.
-    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns.withEphemeralColumnsAsOrdinary());
-    auto table_node = std::make_shared<TableNode>(storage, analysis_context);
-
-    QueryAnalyzer analyzer(/*only_analyze=*/ true);
-    analyzer.resolve(expression, table_node, analysis_context);
+    auto [table_node, expression, analysis_context]
+        = resolveStoredExpression(ast, columns.withEphemeralColumnsAsOrdinary(), context);
 
     auto global_planner_context
         = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
@@ -8659,6 +8911,25 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     const auto index_mode = (*settings_from_storage)[MergeTreeSetting::alter_column_secondary_index_mode];
     auto unfinished_mutations = getUnfinishedMutationCommands();
     std::optional<NameDependencies> name_deps{};
+
+    /// Changing only the time zone of a `DateTime` keeps the stored values and needs no mutation, so the checks of the type
+    /// change below do not see it, but an expression of the key over the column, such as `toHour(dt)`, gives other values
+    /// afterwards: the primary key and the partitions of the existing parts would no longer match the key, and pruning would
+    /// drop their rows. Checked for every column, the version column included. A `Replicated` database re-executes the ALTER
+    /// per replica, so only the initial execution judges it: a secondary refusing what the initiator committed would retry
+    /// its queue entry forever.
+    if (!isSecondaryDDLReplay(local_context))
+    {
+        if (const auto column_name = findColumnWhoseTimeZoneChangesKey(
+                old_metadata, old_metadata.getColumns(), new_metadata.getColumns(), local_context))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "ALTER of key column {} from type {} to type {} is forbidden, because the column is used in a key expression "
+                "whose values can depend on the time zone",
+                backQuoteIfNeed(*column_name),
+                old_metadata.getColumns().getPhysical(*column_name).type->getName(),
+                new_metadata.getColumns().getPhysical(*column_name).type->getName());
+    }
+
     for (const AlterCommand & command : commands)
     {
         checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, local_context);
@@ -16733,7 +17004,7 @@ std::shared_ptr<const MergeTreeData> MergeTreeData::tryGetSourceTableWithDiffere
 
 MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
-    bool allow_different_partition_key) const
+    bool allow_different_partition_key, const ContextPtr & local_context) const
 {
     /// NOLINT(storage-cast): a reference, and the `StoragePtr` overload below resolves the proxy.
     MergeTreeData * src_data = dynamic_cast<MergeTreeData *>(&source_table);
@@ -16846,14 +17117,33 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
                 src_projection.name, query_to_string(src_projection.where_clause_ast), query_to_string(my_projection.where_clause_ast));
     }
 
+    /// The structures are compared ignoring the time zone of a `DateTime`, but an expression of a key over such a column, such
+    /// as `toHour(dt)`, gives other values in another time zone: the primary key and the partition of a source part would not
+    /// match the key of this table, and pruning would drop its rows. A column used in the key as is, such as `ORDER BY dt`, is
+    /// not an argument of an expression and keeps its order in any time zone, so it may differ, as `MODIFY COLUMN` allows.
+    /// A replica that replays a committed `MOVE PARTITION TO TABLE` of a `Replicated` database applies it as the initiator did,
+    /// which may be an older version that did not check it, as for `MODIFY COLUMN`.
+    if (!local_context || !isSecondaryDDLReplay(local_context))
+    {
+        if (const auto column_name = findColumnWhoseTimeZoneChangesKey(
+                *my_snapshot, src_snapshot->getColumns(), my_snapshot->getColumns(), local_context ? local_context : getContext()))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Column {} is used in a key expression, and its time zone differs between the tables: {} in the source table, "
+                "{} in the destination table",
+                backQuoteIfNeed(*column_name),
+                src_snapshot->getColumns().getPhysical(*column_name).type->getName(),
+                my_snapshot->getColumns().getPhysical(*column_name).type->getName());
+    }
+
     return *src_data;
 }
 
 MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
-    bool allow_different_partition_key) const
+    bool allow_different_partition_key, const ContextPtr & local_context) const
 {
-    return checkStructureAndGetMergeTreeData(*resolveStorageProxyLoading(source_table), src_snapshot, my_snapshot, allow_different_partition_key);
+    return checkStructureAndGetMergeTreeData(
+        *resolveStorageProxyLoading(source_table), src_snapshot, my_snapshot, allow_different_partition_key, local_context);
 }
 
 /// must_on_same_disk=false is used only when attach partition; Both for same disk and different disk.

@@ -1,0 +1,12 @@
+both	id	UInt64
+both	a	DateTime(\'UTC\')
+both	b	DateTime(\'UTC\')
+one by one	id	UInt64
+one by one	a	DateTime(\'Asia/Tokyo\')
+one by one	b	DateTime(\'UTC\')
+1
+same zone	2	2
+partitions	['1']
+plain	1
+transfer	0
+same zone transfer	1
