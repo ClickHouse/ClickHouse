@@ -7621,6 +7621,8 @@ void StorageReplicatedMergeTree::alter(
 
                 if (command.isDropOrRename())
                     checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
+                else if (command.isModifyToAlias())
+                    checkModifyToAliasDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
             }
         }
 

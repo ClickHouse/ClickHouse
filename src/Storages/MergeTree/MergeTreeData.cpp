@@ -30,7 +30,9 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ColumnNode.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/LambdaNode.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -38,6 +40,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackup.h>
@@ -116,6 +119,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Interpreters/misc.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Planner/CollectSets.h>
@@ -7414,8 +7418,10 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
 }
 
 /// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
-/// table. keep_alias_columns=false expands ALIAS chains to their base columns.
-Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+/// table. keep_alias_columns=false expands ALIAS chains to their base columns, with_alias_columns also returns the
+/// ALIAS columns of the chains.
+Names expressionSourceColumns(
+    const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, bool with_alias_columns = false)
 {
     if (!ast)
         return {};
@@ -7434,6 +7440,17 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
     analyzer.resolve(expression, table_node, analysis_context);
 
+    Names result;
+    if (with_alias_columns)
+    {
+        traverseQueryTree(expression, Everything{}, [&](const QueryTreeNodePtr & node)
+        {
+            const auto * column_node = node->as<ColumnNode>();
+            if (column_node && column_node->hasExpression() && column_node->getColumnSourceOrNull() == table_node)
+                result.push_back(column_node->getColumnName());
+        });
+    }
+
     auto global_planner_context
         = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
     auto planner_context = std::make_shared<PlannerContext>(analysis_context, global_planner_context, SelectQueryOptions{});
@@ -7441,8 +7458,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 
     /// ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
     if (const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node))
-        return table_expression_data->getColumnNames();
-    return {};
+        result.append_range(table_expression_data->getColumnNames());
+    return result;
 }
 
 /// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
@@ -7497,6 +7514,25 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
     }
 
     checkAlterEligibility(commands, local_context, /*check_unfinished_mutation_reads=*/ true);
+}
+
+/// Whether an expression reads a table or a dictionary, which can read any column, for example through a view.
+static bool readsTable(const ASTPtr & ast)
+{
+    if (ast->as<ASTSubquery>())
+        return true;
+
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (functionIsDictGet(function->name) || functionIsJoinGet(function->name))
+            return true;
+        /// `x IN t` reads the table `t`.
+        if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2
+            && function->arguments->children[1]->as<ASTIdentifier>())
+            return true;
+    }
+
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return readsTable(child); });
 }
 
 static NameSet getUniqueKeyDependencies(const StorageInMemoryMetadata & metadata)
@@ -8657,11 +8693,18 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     NamesAndTypesList columns_to_check_conversion;
 
     const auto index_mode = (*settings_from_storage)[MergeTreeSetting::alter_column_secondary_index_mode];
+    /// Read first: a mutation is added to the unfinished ones before its version stops being allocated.
+    /// Their commands are not known here, so they are added without commands.
+    const auto mutations_being_registered = getMutationsBeingRegistered();
     auto unfinished_mutations = getUnfinishedMutationCommands();
+    for (const auto & mutation_name : mutations_being_registered)
+        unfinished_mutations.try_emplace(mutation_name);
     std::optional<NameDependencies> name_deps{};
     for (const AlterCommand & command : commands)
     {
         checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, local_context);
+        if (command.isModifyToAlias())
+            checkModifyToAliasDoesntAffectInProgressMutations(command, unfinished_mutations, local_context);
         /// Just validate partition expression
         if (command.partition)
         {
@@ -8925,6 +8968,67 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 {
                     columns_to_check_conversion.push_back(new_metadata.getColumns().getPhysical(command.column_name));
                 }
+            }
+        }
+        else if (mutation_stage.unconverted_type_change)
+        {
+            const auto * new_column = new_metadata.getColumns().tryGet(command.column_name);
+            if (!new_column || new_column->default_desc.kind != ColumnDefaultKind::Alias)
+                throw Exception(
+                    ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "ALTER of column {} that changes its type is forbidden, because the column is not ALIAS after the ALTER "
+                    "and its data in existing parts is not converted",
+                    backQuoteIfNeed(command.column_name));
+
+            /// Also the columns computed from it: a part that lacks a column fills it with its default.
+            NameSet dependent_columns{command.column_name};
+            auto reads_column = [&](const auto & names)
+            {
+                return std::ranges::any_of(names, [&](const String & name)
+                {
+                    auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                    return column && dependent_columns.contains(column->getNameInStorage());
+                });
+            };
+            for (bool added = true; added;)
+            {
+                added = false;
+                for (const auto & column : old_columns)
+                {
+                    if (!column.default_desc.expression || dependent_columns.contains(column.name))
+                        continue;
+
+                    if (readsTable(column.default_desc.expression)
+                        || reads_column(expressionSourceColumns(
+                            column.default_desc.expression->clone(), old_columns, local_context, /*with_alias_columns=*/ true)))
+                    {
+                        dependent_columns.insert(column.name);
+                        added = true;
+                    }
+                }
+            }
+
+            for (const auto & index : old_metadata.getSecondaryIndices())
+            {
+                if (new_metadata.getSecondaryIndices().has(index.name) && reads_column(index.expression->getRequiredColumns()))
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "ALTER of column {} that changes its type and makes it ALIAS is forbidden, because it does not rebuild "
+                        "the skip index '{}'{}",
+                        backQuoteIfNeed(command.column_name),
+                        index.name,
+                        index.isImplicitlyCreated() ? "" : ". Drop the index first");
+            }
+
+            for (const auto & projection : old_metadata.getProjections())
+            {
+                if (new_metadata.getProjections().has(projection.name) && reads_column(projection.getRequiredColumns()))
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "ALTER of column {} that changes its type and makes it ALIAS is forbidden, because it does not rebuild "
+                        "the projection '{}'. Drop the projection first",
+                        backQuoteIfNeed(command.column_name),
+                        projection.name);
             }
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type
@@ -17866,13 +17970,17 @@ namespace
 }
 
 /// A subquery may alias the table, so every suffix of a compound identifier in it is a possible column name.
-void collectReadNames(const QueryTreeNodePtr & node, bool in_subquery, const ColumnsDescription & columns, NameSet & names)
+void collectReadNames(
+    const QueryTreeNodePtr & node, bool in_subquery, const ColumnsDescription & columns, NameSet & names, NameSet lambda_arguments = {})
 {
     if (!node)
         return;
 
     auto add_identifier = [&](Identifier identifier)
     {
+        if (lambda_arguments.contains(identifier.front()))
+            return;
+
         names.insert(identifier.getFullName());
         while (in_subquery && identifier.getPartsSize() > 1)
         {
@@ -17904,9 +18012,17 @@ void collectReadNames(const QueryTreeNodePtr & node, bool in_subquery, const Col
         }
     }
 
-    in_subquery = in_subquery || node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION;
+    if (const auto * lambda_node = node->as<LambdaNode>())
+        lambda_arguments.insert_range(lambda_node->getArguments().getNames());
+
+    if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
+    {
+        in_subquery = true;
+        lambda_arguments.clear();
+    }
+
     for (const auto & child : node->getChildren())
-        collectReadNames(child, in_subquery, columns, names);
+        collectReadNames(child, in_subquery, columns, names, lambda_arguments);
 }
 
 }
@@ -17994,12 +18110,77 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     }
 }
 
+void MergeTreeData::checkModifyToAliasDoesntAffectInProgressMutations(
+    const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr local_context) const
+{
+    if (unfinished_mutations.empty())
+        return;
+
+    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+
+    /// A type change without a conversion waits for every unfinished mutation, not only for the ones that read the column.
+    if (command.getMutationStageDecision(*metadata_snapshot, local_context).unconverted_type_change)
+    {
+        const auto & mutation_name = unfinished_mutations.begin()->first;
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot modify column {} to ALIAS of another type, because mutation with ID '{}' is not finished yet. "
+            "Wait this mutation, or KILL it with command \"KILL MUTATION WHERE mutation_id = '{}'\"",
+            backQuoteIfNeed(command.column_name),
+            mutation_name,
+            mutation_name);
+    }
+
+    NameSet stored_columns;
+    const auto parts = getDataPartsVectorForInternalUsage();
+    for (const auto & column : metadata_snapshot->getColumns())
+    {
+        /// A merge resets a column with an expired TTL to its default.
+        if (column.default_desc.expression && column.default_desc.kind != ColumnDefaultKind::Alias && !column.ttl
+            && std::ranges::all_of(parts, [&](const auto & part) { return part->getColumnPosition(column.name).has_value(); }))
+            stored_columns.insert(column.name);
+    }
+
+    /// A pending CLEAR COLUMN removes the column, or the members of a Nested group, from the parts.
+    for (const auto & [_, commands] : unfinished_mutations)
+        for (const auto & mutation_command : commands)
+            if (mutation_command.type == MutationCommand::DROP_COLUMN)
+                std::erase_if(stored_columns, [&](const String & name)
+                {
+                    return name == mutation_command.column_name || name.starts_with(mutation_command.column_name + ".");
+                });
+
+    std::unordered_map<String, NameSet> default_sources;
+    for (const auto & [mutation_name, commands] : unfinished_mutations)
+    {
+        /// A mutation without commands is being registered and may read the column.
+        bool is_affected = commands.empty();
+        for (const auto & mutation_command : commands)
+        {
+            bool reads_table = false;
+            const auto read_columns = getColumnsReadByMutationCommand(
+                mutation_command, *metadata_snapshot, default_sources, /*recalculated_columns=*/ {}, local_context, stored_columns, &reads_table);
+
+            /// DROP INDEX and DROP PROJECTION keep the name of the index or projection in `column_name`.
+            const bool names_column = mutation_command.column_name == command.column_name
+                && mutation_command.type != MutationCommand::DROP_INDEX && mutation_command.type != MutationCommand::DROP_PROJECTION;
+
+            is_affected = is_affected || names_column || reads_table || read_columns.contains(command.column_name);
+        }
+
+        if (is_affected)
+            throwAffectedByUnfinishedMutation(mutation_name, "modify", "column", command.column_name);
+    }
+}
+
 NameSet MergeTreeData::getColumnsReadByMutationCommand(
     const MutationCommand & command, const StorageInMemoryMetadata & metadata,
-    std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr local_context) const
+    std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr local_context,
+    const NameSet & stored_columns, bool * reads_table) const
 {
     const auto & columns = metadata.getColumns();
     const auto table_id = getStorageID();
+    const bool with_alias_columns = reads_table != nullptr;
 
     auto to_storage_names = [&](const String & name) -> NameSet
     {
@@ -18009,8 +18190,15 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
                 candidates.push_back(name.substr(qualifier.size()));
 
         for (const auto & candidate : candidates)
+        {
             if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
                 return {column->getNameInStorage()};
+
+            /// A subcolumn of an `ALIAS` column is not in the description.
+            for (const auto & [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(candidate))
+                if (const auto * column = columns.tryGet(String(column_name)); column && column->type->hasSubcolumn(subcolumn_name))
+                    return {column->name};
+        }
 
         NameSet result{name};
         for (const auto & candidate : candidates)
@@ -18021,7 +18209,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
                 if (column.name.starts_with(nested_prefix))
                     result.insert(column.name);
 
-            /// A dynamic subcolumn, such as `json.a.b`, or a subcolumn of an `ALIAS` column is not in the description.
+            /// The type of the column can have lost the subcolumn since the mutation was created.
             for (auto dot = candidate.find('.'); dot != String::npos; dot = candidate.find('.', dot + 1))
                 if (columns.has(candidate.substr(0, dot)))
                     result.insert(candidate.substr(0, dot));
@@ -18035,7 +18223,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         if (it == default_sources.end())
         {
             NameSet sources;
-            for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context))
+            for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context, with_alias_columns))
                 sources.merge(to_storage_names(name));
             it = default_sources.emplace(column_name, std::move(sources)).first;
         }
@@ -18044,6 +18232,23 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
 
     NameSet read;
     NameSet updated;
+    /// The MATERIALIZED columns the mutation computes also when the part stores them.
+    NameSet recomputed;
+    bool executes_ttl = command.type == MutationCommand::MATERIALIZE_TTL;
+
+    auto is_read_as_stored = [&](const String & name)
+    {
+        if (!stored_columns.contains(name) || recomputed.contains(name))
+            return false;
+        /// A reset of a column with an expired TTL recalculates the MATERIALIZED columns that use it.
+        return !executes_ttl || !metadata.hasAnyColumnTTL() || columns.getDefault(name)->kind != ColumnDefaultKind::Materialized;
+    };
+
+    auto add_expression = [&](const ASTPtr & expression)
+    {
+        if (reads_table && expression && !*reads_table)
+            *reads_table = readsTable(expression);
+    };
 
     /// The names are compared with real column names: read them as written.
     ContextPtr build_context = local_context;
@@ -18056,6 +18261,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
 
     auto add_identifiers = [&](ASTPtr expression)
     {
+        add_expression(expression);
         normalizeSetOperations(expression, local_context);
         collectReadNames(buildQueryTree(expression, build_context), /*in_subquery=*/ false, columns, read);
     };
@@ -18065,7 +18271,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     {
         for (const auto & storage_name : to_storage_names(name))
         {
-            if (recalculated_columns.contains(storage_name))
+            if (recalculated_columns.contains(storage_name) || is_read_as_stored(storage_name))
                 continue;
             auto default_desc = columns.getDefault(storage_name);
             if (default_desc && default_desc->expression
@@ -18090,7 +18296,12 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     }
 
     if (command.type == MutationCommand::MATERIALIZE_COLUMN)
+    {
         read.insert(command.column_name);
+        /// It keeps the values of a DEFAULT column that the part stores.
+        if (auto default_desc = columns.getDefault(command.column_name); default_desc && default_desc->kind == ColumnDefaultKind::Materialized)
+            recomputed.insert(command.column_name);
+    }
     else if (command.type == MutationCommand::DROP_COLUMN && command.clear)
         updated.insert(command.column_name);
     else if (command.type == MutationCommand::APPLY_PATCHES)
@@ -18119,8 +18330,6 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         for (const auto & column : projection.required_columns)
             add_defaulted(column);
 
-    bool executes_ttl = command.type == MutationCommand::MATERIALIZE_TTL;
-
     /// The mutation recomputes the MATERIALIZED columns and TTLs that depend on the columns it changes.
     if (!updated.empty())
     {
@@ -18131,7 +18340,6 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
             if (column.default_desc.kind == ColumnDefaultKind::Materialized && column.default_desc.expression)
                 materialized_sources.emplace_back(column.name, default_sources_of(column.name, column.default_desc.expression));
 
-        NameSet recomputed;
         for (bool changed = true; changed;)
         {
             changed = false;
@@ -18156,8 +18364,13 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         }
 
         for (const auto & [name, sources] : materialized_sources)
+        {
             if (recomputed.contains(name))
+            {
                 read.insert(sources.begin(), sources.end());
+                add_expression(columns.get(name).default_desc.expression);
+            }
+        }
 
         for (const auto & dependency : metadata.getColumnDependencies(updated, /*include_ttl_target=*/ true, any_dependency))
             if (dependency.kind == ColumnDependency::TTL_EXPRESSION)
@@ -18169,6 +18382,8 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     {
         auto add_ttl = [&](const TTLDescription & ttl)
         {
+            add_expression(ttl.expression_ast);
+            add_expression(ttl.where_expression_ast);
             for (const auto & column : ttl.expression_source_columns)
                 read.insert(column.name);
             for (const auto & column : ttl.where_expression_source_columns)
@@ -18212,10 +18427,13 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
             continue;
 
         auto default_desc = columns.getDefault(name);
-        if (default_desc && default_desc->expression)
+        if (default_desc && default_desc->expression && !is_read_as_stored(name))
+        {
+            add_expression(default_desc->expression);
             for (const auto & source : default_sources_of(name, default_desc->expression))
                 if (!result.contains(source))
                     to_expand.push_back(source);
+        }
     }
 
     return result;

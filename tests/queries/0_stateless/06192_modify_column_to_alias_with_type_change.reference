@@ -1,0 +1,31 @@
+a	Int32		
+b	Int32		
+c	Int32		
+lc	LowCardinality(String)		
+arr	Array(Int32)		
+1	10	20	x	[123]
+a	Int32		
+b	Int64	ALIAS	a + 100
+c	Int32		
+lc	Int64	ALIAS	a + 200
+arr	Array(Int32)		
+1	101	Int64	20	201	[123]
+0
+1	101	Int64	20	201	[123]
+a	Int32	
+b	Int64	ALIAS
+c	Int64	
+d	Int64	DEFAULT
+e	Int64	MATERIALIZED
+n.b	Array(Int64)	
+n.c	Array(Int32)	
+c	Int64
+d	Int64
+e	Int64
+n.b	Array(Int64)
+1	101	20	30	40
+2
+1	101	101	101	[2]
+1
+1
+1	10

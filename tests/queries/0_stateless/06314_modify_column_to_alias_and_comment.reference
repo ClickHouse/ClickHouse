@@ -1,0 +1,5 @@
+a	Int32		
+b	Int64	ALIAS	x
+c	Int64	ALIAS	y
+0
+1	101	201

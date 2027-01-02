@@ -1411,6 +1411,10 @@ public:
     void checkDropOrRenameCommandDoesntAffectInProgressMutations(
         const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr context) const;
 
+    /// A mutation reads a column with the metadata of the time it runs, so `MODIFY COLUMN` to `ALIAS` changes what it reads.
+    void checkModifyToAliasDoesntAffectInProgressMutations(
+        const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr context) const;
+
     /// A pending `CLEAR COLUMN` is applied when the part is read, so no unfinished mutation ahead of it may read the column.
     /// The same holds for an ALTER that takes away an array of a `Nested` whose sizes another member may need.
     void checkAlterDoesntReorderInProgressMutationReads(
@@ -1422,6 +1426,9 @@ public:
 
     /// Return mapping unfinished mutation name -> Mutation command
     virtual std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const = 0;
+
+    /// Names of the mutations that have a version but are not returned by `getUnfinishedMutationCommands` yet.
+    virtual Strings getMutationsBeingRegistered() const { return {}; }
 
     /// Checks if the Mutation can be performed.
     /// (currently no additional checks: always ok)
@@ -2702,10 +2709,13 @@ private:
 
     /// Storage names of the columns a mutation command reads when it is executed with `metadata`.
     /// default_sources caches the source columns of the defaults of metadata. Writing a column of
-    /// recalculated_columns from its default reads nothing.
+    /// recalculated_columns from its default reads nothing. Every part stores the stored_columns, so their defaults are read
+    /// only if the mutation recalculates them. reads_table is set if the mutation reads a table or a dictionary, with it
+    /// the result also has the ALIAS columns that a default reads.
     NameSet getColumnsReadByMutationCommand(
         const MutationCommand & command, const StorageInMemoryMetadata & metadata,
-        std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr context) const;
+        std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr context,
+        const NameSet & stored_columns = {}, bool * reads_table = nullptr) const;
 
     /// A writable `table_disk` disk holds the data of one table, which owns its root until the instance is destroyed.
     void acquireTableDiskRoots();

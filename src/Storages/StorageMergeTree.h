@@ -162,6 +162,7 @@ public:
     bool scheduleDataMovingJob(BackgroundJobsAssignee & assignee) override;
 
     std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const override;
+    Strings getMutationsBeingRegistered() const override;
 
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
