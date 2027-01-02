@@ -46,6 +46,7 @@ runtime, but some features have their own requirements:
 | Feature | Requirement |
 |---------|-------------|
 | `spark.clickhouse.read.splitByPartitionId` (filters on the `_partition_id` virtual column) | ClickHouse 21.4+ |
+| `spark.clickhouse.read.split.strategy=byPrimaryKey` (reads the primary index with `mergeTreeIndex`) | ClickHouse 24.2+ |
 | `VariantType` / `JSON` type support | ClickHouse 25.3+ |
 | ClickHouse 26.9+ (ZSTD-compressed responses by default) | Connector 0.11.0+ |
 
@@ -1128,8 +1129,11 @@ df.write()
 | `spark.clickhouse.read.pushdown.topN` | `true` | If `true`, push top-N (`ORDER BY ... LIMIT n`) down to ClickHouse. Set to `false` to disable. See [Push-down operations](#push-down-operations). | 0.10.1 |
 | `spark.clickhouse.read.runtimeFilter.enabled` | `false` | Enable runtime filters for reading. | 0.8.0 |
 | `spark.clickhouse.read.settings` | (none) | ClickHouse settings appended as a `SETTINGS` clause to every generated read query, for example `final=1, max_execution_time=300`. Set it on the Spark session; as a DataFrame `.option()` it has no effect. See [Settings for reads or writes only](#query-settings-tableprovider-api). | 0.9.0 |
+| `spark.clickhouse.read.split.byPrimaryKey.parallelismByTargetRows` | (none) | Number of rows to aim for in each Spark task when `spark.clickhouse.read.split.strategy` is `byPrimaryKey`. See [Splitting reads by primary key](#read-split-by-primary-key). | 0.11.2 |
+| `spark.clickhouse.read.split.byPrimaryKey.parallelismFixed` | (none) | Number of Spark tasks to split a read into when `spark.clickhouse.read.split.strategy` is `byPrimaryKey`. See [Splitting reads by primary key](#read-split-by-primary-key). | 0.11.2 |
+| `spark.clickhouse.read.split.strategy` | `byPartition` | How a read is split into Spark tasks. Supported values: `byPartition`, `byPrimaryKey`, `none`. See [Splitting reads by primary key](#read-split-by-primary-key). | 0.11.2 |
 | `spark.clickhouse.read.splitByPartitionId` | `true` | If `true`, build the input partition filter from the virtual column `_partition_id` instead of the partition value. Assembling SQL predicates by partition value has known issues. Requires ClickHouse 21.4+. | 0.4.0 |
-| `spark.clickhouse.sendAnonymousUsageStats` | `true` | Whether to send anonymous usage statistics to ClickHouse when Spark plans a read from ClickHouse or executes a write to it. The event carries only the connector, ClickHouse Java client, ClickHouse server, Spark, and Java versions, the OS name, coarse runtime facts (platform, table engine, wire format, `convertLocal` setting, test-run and streaming flags), a one-way hash of the Spark application name, and a truncated random table UUID; never data, names, hostnames, or credentials. Also disabled when the `DO_NOT_TRACK` environment variable is set to `true` or `1`. | 0.11.0 |
+| `spark.clickhouse.sendAnonymousUsageStats` | `true` | Whether to send anonymous usage statistics to ClickHouse when Spark plans a read from ClickHouse or executes a write to it. The event carries only the connector, ClickHouse Java client, ClickHouse server, Spark, and Java versions, the OS name, coarse runtime facts (platform, table engine, wire format, `convertLocal` setting, read split strategy, test-run and streaming flags), a one-way hash of the Spark application name, and a truncated random table UUID; never data, names, hostnames, or credentials. Also disabled when the `DO_NOT_TRACK` environment variable is set to `true` or `1`. | 0.11.0 |
 | `spark.clickhouse.useNullableQuerySchema` | `false` | If `true`, mark all fields of the query schema as nullable when `CREATE/REPLACE TABLE ... AS SELECT ...` creates the table. Requires SPARK-43390 (Spark 3.5 and later); on Spark 3.3 and 3.4 it always acts as `true`. | 0.8.0 |
 | `spark.clickhouse.write.batchSize` | `10000` | Number of records per batch when writing to ClickHouse. | 0.1.0 |
 | `spark.clickhouse.write.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect on the wire: the ClickHouse Java client always compresses insert requests itself, also when this is set to `none`. | 0.3.0 |
@@ -2122,7 +2126,7 @@ ClickHouse Java client handles compression itself.
 
 **Reads and push-down**
 
-- **A table without `PARTITION BY`, or a view, is read in a single Spark task.** See
+- **A table without `PARTITION BY`, or a view, is read in a single Spark task by default.** See
   [Read parallelism](#read-parallelism).
 - **Joins aren't pushed down.** Each side of a join is read from ClickHouse separately and Spark joins the results.
 - **Projections aren't pushed down beyond column pruning.** Expressions in the select list are evaluated in Spark.
@@ -2174,6 +2178,7 @@ ClickHouse Java client handles compression itself.
 | **Column pruning** | Use explicit `SELECT col1, col2` | Avoid `SELECT *`; the connector pushes column selection to ClickHouse. |
 | **Filter push-down** | Keep `WHERE` clauses on native ClickHouse types | String, numeric, and DateTime filters are pushed down. Complex expressions are evaluated in Spark. |
 | **Parallel reads across shards** | `spark.clickhouse.read.distributed.convertLocal=true` (default) | Enables one Spark task per shard partition. Make sure all shard hosts are accessible. |
+| **Split reads by primary key** | `spark.clickhouse.read.split.strategy=byPrimaryKey` | Creates tasks that read about the same number of rows, also on tables without `PARTITION BY`. See [Splitting reads by primary key](#read-split-by-primary-key). |
 
 ### Write performance {#write-performance}
 
@@ -2366,8 +2371,8 @@ How the connector maps Spark tasks to ClickHouse shards and partitions determine
 
 ### Read parallelism {#read-parallelism}
 
-The connector creates one Spark input partition per ClickHouse partition, so the number of Spark read tasks equals the
-number of distinct partition values in the ClickHouse table. See
+By default, the connector creates one Spark input partition per ClickHouse partition, so the number of Spark read tasks
+equals the number of distinct partition values in the ClickHouse table. See
 [Table partitions](/concepts/core-concepts/partitions) for more on partitioning.
 
 | Scenario | Spark tasks created |
@@ -2377,8 +2382,52 @@ number of distinct partition values in the ClickHouse table. See
 | `Distributed` table with `spark.clickhouse.read.distributed.convertLocal=false` | 1 task, reading through the `Distributed` coordinator node |
 
 A table with no `PARTITION BY` clause, or a view, is read in a single Spark task (one partition in the Spark stage).
-The connector logs a warning that the read may be slow. Use `PARTITION BY` in your ClickHouse table to increase read
-parallelism.
+The connector logs a warning that the read may be slow. To increase read parallelism, use `PARTITION BY` in your
+ClickHouse table or [split the read by primary key](#read-split-by-primary-key).
+
+#### Splitting reads by primary key {#read-split-by-primary-key}
+
+`spark.clickhouse.read.split.strategy` selects how a read is split into Spark tasks:
+
+| Strategy | Spark tasks created |
+|---|---|
+| `byPartition` (default) | One task per ClickHouse partition, as described above |
+| `byPrimaryKey` | One task per range of the primary key, each range with about the same number of rows |
+| `none` | 1 task for the whole table. A `Distributed` table is read through the `Distributed` engine |
+
+Use `byPrimaryKey` for tables without `PARTITION BY`, for partitions of very different sizes, or for queries whose
+filters match only a few partitions:
+
+```text
+spark.clickhouse.read.split.strategy                       byPrimaryKey
+spark.clickhouse.read.split.byPrimaryKey.parallelismFixed  32
+```
+
+The Spark driver cuts the ranges from the primary index, without reading the table's data. Pushed-down filters on primary
+key columns limit the ranges to the part of the table the query needs. If the key contains a time function, such as
+`toStartOfHour(ts)`, comparisons and `IN` filters on `ts` do too.
+
+Set the number of tasks with one of these configurations. Setting both fails the read.
+
+- `spark.clickhouse.read.split.byPrimaryKey.parallelismFixed`: the number of tasks.
+- `spark.clickhouse.read.split.byPrimaryKey.parallelismByTargetRows`: the number of rows to aim for in each task.
+
+With neither set, a read is split into three times Spark's default parallelism (`sparkContext.defaultParallelism`). A
+read can get fewer tasks than you ask for: a range holds at least one granule, and rows with the same key are never
+split between tasks.
+
+The connector logs a warning with the reason and reads the table in a single task when it can't split the primary key,
+for example when:
+
+- the ClickHouse server is older than the [required version](#supported-clickhouse-server-versions);
+- the table isn't a `MergeTree`-family table, for example a view, or it has no primary key;
+- the first column or expression of the primary key isn't an integer of up to 64 bits, a date, a date with time, a
+  string or a UUID. `Nullable` and floating-point keys can't be split.
+
+For a `Distributed` table with `spark.clickhouse.read.distributed.convertLocal=true` (default), the local table on each
+shard is split on its own. `parallelismFixed` is divided equally among the shards, with at least one task for each; a
+value of `1` reads the whole table in one task through the `Distributed` engine. With `convertLocal=false`, the table is
+always read in one task.
 
 ### Write parallelism {#write-parallelism}
 
