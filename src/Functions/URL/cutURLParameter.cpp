@@ -82,7 +82,9 @@ public:
         const char * end_pos = begin_pos;
 
         const char * query_string_begin = find_first_symbols<'?', '#'>(url_begin, url_end);
-        const char * search_pos = query_string_begin + 1;
+
+        /// If there is no query string and no fragment identifier, `query_string_begin` is `url_end`: do not step over it.
+        const char * search_pos = query_string_begin == url_end ? url_end : query_string_begin + 1;
         while (search_pos < url_end)
         {
             const char * pos = static_cast<const char *>(memmem(search_pos, url_end - search_pos, param_str, param_len));
