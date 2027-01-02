@@ -108,12 +108,10 @@ private:
     const std::shared_ptr<const TopKCellSet> hot_cells;
 };
 
-/// The parameters of the candidate pass. The bound of a cell needs the rows of its candidates, which a `count()` of the
-/// pass gives when the aggregation has none (see `rowsColumnOf`). Its tables hold the candidates only, a few thousand
-/// keys at most, which a conversion to two-level would only split into many tiny tables for the merge. With states of a
-/// fixed size, the tables stay that small, so they stay single-level and in memory: the threshold of bytes, which the
-/// memory of a thread can reach first, and the external aggregation do not apply. States that grow, as those of
-/// `uniqExact` do, keep them as in the original aggregation, so that their tables may spill.
+/// A cell bound needs the row count of each candidate. The pass adds `count` if the query has no such aggregate
+/// (see `rowsColumnOf`). With fixed-size states the few thousand candidate keys fit in a small table. Keeping it
+/// single-level avoids merging many tiny buckets. Growing states such as those of `uniqExact` keep both thresholds
+/// for conversion to two-level tables so that the pass can spill under the same conditions as the original query.
 std::unique_ptr<AggregatingStep> makeCandidateAggregation(const MultiPassTopKTemplate & templ, const SharedHeader & header)
 {
     auto aggregates = templ.aggregates;
@@ -121,9 +119,9 @@ std::unique_ptr<AggregatingStep> makeCandidateAggregation(const MultiPassTopKTem
         aggregates.push_back(makeAggregate("count", {}, {}, candidate_rows_column));
 
     auto settings = templ.settings;
-    settings.group_by_two_level_threshold = 0;
     if (hasFixedSizeStates(aggregates))
     {
+        settings.group_by_two_level_threshold = 0;
         settings.group_by_two_level_threshold_bytes = 0;
         settings.max_bytes_before_external_group_by = 0;
         settings.min_bytes_before_external_group_by = 0;

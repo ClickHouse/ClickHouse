@@ -36,11 +36,16 @@ SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT N
 SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_04_rows_to_group_by', max_rows_to_group_by = 67583, max_block_size = 65536;
 SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_05_break', max_rows_to_read = 1000000, read_overflow_mode = 'break', max_block_size = 65536;
 
--- Every block of the candidate pass exceeds the threshold of the external aggregation. Four of the keys tie,
--- so the outer query orders them.
+-- The first run can spill during the pilot. The second uses the learned keys and skips the pilot, so only
+-- the candidate pass can spill. The group count alone must allow the conversion to a two-level table.
 SELECT 'flushes of the candidate pass';
+SET collect_hash_table_stats_during_aggregation = 1, adaptive_aggregator_top_k_cache_candidates = 1;
 SELECT * FROM (SELECT k, count() AS c, uniqExact(x) FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5) ORDER BY k
 SETTINGS log_comment = 'spills_01_candidate_pass', max_threads = 1, max_block_size = 8192, group_by_two_level_threshold_bytes = 1,
+    max_bytes_before_external_group_by = 1, min_bytes_before_external_group_by = 0;
+SELECT * FROM (SELECT k, count() AS c, uniqExact(x) FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5) ORDER BY k
+SETTINGS log_comment = 'spills_02_candidate_rows', max_threads = 1, max_block_size = 8192,
+    group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 0,
     max_bytes_before_external_group_by = 1, min_bytes_before_external_group_by = 0;
 SELECT * FROM (SELECT k, count() AS c, uniqExact(x) FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5) ORDER BY k SETTINGS adaptive_aggregator_top_k = 0, max_block_size = 65536;
 

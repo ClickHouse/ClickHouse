@@ -182,17 +182,15 @@ QueryPlan makeHotFineCellsPlan(
 {
     auto read = cloneReadWithKeyFilter(templ, makeHotFineCellsFilter(*templ.input->bounding_key, std::move(hot_cells), std::move(excluded)));
     QueryPlan plan = makeInputPlan(templ, std::move(read));
-    /// When the streams hold fewer rows of the hot cells than make a table two-level, most of their tables stay small
-    /// and single-level, and a single two-level table would make the merge convert all of them, which allocates the
-    /// buckets of every table. Single-level tables merge in parallel by partitions instead. States that grow, as those
-    /// of `uniqExact` do, keep the threshold of bytes, so that their tables may become two-level and spill as in the
-    /// original aggregation.
+
+    /// When most streams have few rows, a single two-level table would make the merge split every table into
+    /// buckets. Single-level tables merge in parallel by partitions. Growing states keep both thresholds for
+    /// conversion to two-level tables so that they can spill.
     auto settings = templ.settings;
-    if (hot_rows / std::max<size_t>(1, settings.max_threads) < settings.group_by_two_level_threshold)
+    if (hot_rows / std::max<size_t>(1, settings.max_threads) < settings.group_by_two_level_threshold && hasFixedSizeStates(templ.aggregates))
     {
         settings.group_by_two_level_threshold = 0;
-        if (hasFixedSizeStates(templ.aggregates))
-            settings.group_by_two_level_threshold_bytes = 0;
+        settings.group_by_two_level_threshold_bytes = 0;
     }
     plan.addStep(makePassAggregation(templ, plan.getCurrentHeader(), templ.aggregates, std::move(settings), templ.hints));
     filterByMinRank(plan, templ, min_rank);
