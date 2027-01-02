@@ -351,8 +351,7 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
                     continue;
 
                 argument_with_alias->setAlias(name);
-                options.argument_name_aliases->push_back(
-                    {.argument = argument_asts[i], .function = function_ast, .ignore_case = options.ignore_case});
+                options.argument_name_aliases->arguments.emplace_back(argument_asts[i], function_ast);
             }
         }
     }

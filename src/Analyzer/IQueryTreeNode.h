@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <DataTypes/DataTypePtr_fwd.h>
@@ -73,15 +74,14 @@ using TableExpressionNodePtr = std::shared_ptr<ITableExpressionNode>;
 using TableExpressionNodeWeakPtr = std::weak_ptr<ITableExpressionNode>;
 using TableExpressionNodes = std::vector<TableExpressionNodePtr>;
 
-/// An argument that got an alias, its function, and `ConvertToASTOptions::ignore_case` of its `SELECT`.
-struct ArgumentNameAlias
+/// See `ConvertToASTOptions::argument_name_aliases`.
+struct ArgumentNameAliases
 {
-    ASTPtr argument;
-    ASTPtr function;
-    bool ignore_case = false;
+    /// Each argument that got an alias, and its function.
+    VectorWithMemoryTracking<std::pair<ASTPtr, ASTPtr>> arguments;
+    /// The `SELECT`s with `ConvertToASTOptions::ignore_case`.
+    VectorWithMemoryTracking<ASTPtr> case_insensitive_selects;
 };
-
-using ArgumentNameAliases = VectorWithMemoryTracking<ArgumentNameAlias>;
 
 struct ConvertToASTOptions
 {

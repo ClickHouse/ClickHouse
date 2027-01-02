@@ -479,31 +479,31 @@ NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const 
 
 struct InjectedAliases
 {
-    /// By argument, see `ConvertToASTOptions::argument_name_aliases`.
-    UnorderedMapWithMemoryTracking<const IAST *, const ArgumentNameAlias *> aliases;
-    /// The receiver resolves names ignoring case in a `SELECT` with one of these aliases.
-    bool ignore_case = false;
+    /// Arguments with an alias from `ConvertToASTOptions::argument_name_aliases`, and their functions.
+    UnorderedMapWithMemoryTracking<const IAST *, const ASTFunction *> functions;
+    /// The `SELECT`s whose names the receiver lower-cases. A nested `SELECT` has its own entry.
+    UnorderedSetWithMemoryTracking<const IAST *> case_insensitive_selects;
 
-    bool contains(const IAST * argument) const { return aliases.contains(argument); }
-
-    /// Names with the same key can be one name for the receiver.
-    [[nodiscard]] String getNameKey(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
+    bool contains(const IAST * argument) const { return functions.contains(argument); }
+    bool isCaseInsensitive(const IAST * select_query) const { return case_insensitive_selects.contains(select_query); }
 };
+
+String getReceivedName(const String & name, bool ignore_case)
+{
+    return ignore_case ? toLowerCopyASCII(name) : name;
+}
 
 /// A named `Tuple` is cast by element names if at least one of them matches, and the other elements get default values, so a
 /// `tuple` keeps all its aliases or none of them. A column whose name becomes the alias in the receiver does not need it.
-void removeInjectedAlias(ASTWithAlias & argument, const InjectedAliases & injected)
+void removeInjectedAlias(ASTWithAlias & argument, const InjectedAliases & injected, bool ignore_case)
 {
-    const auto * injected_alias = injected.aliases.at(&argument);
-    const auto & function = injected_alias->function->as<ASTFunction &>();
-    String column_name;
-    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument))
-        column_name = injected_alias->ignore_case ? toLowerCopyASCII(identifier->name_parts.back()) : identifier->name_parts.back();
-    const bool is_named_after_column = column_name == argument.alias;
+    const auto * function = injected.functions.at(&argument);
+    const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument);
+    const bool is_named_after_column = identifier && getReceivedName(identifier->name_parts.back(), ignore_case) == argument.alias;
     argument.setAlias(String());
 
-    if (function.name == "tuple" && !is_named_after_column)
-        for (const auto & element : function.arguments->children)
+    if (function->name == "tuple" && !is_named_after_column)
+        for (const auto & element : function->arguments->children)
             if (injected.contains(element.get()))
                 element->setAlias(String());
 }
@@ -514,10 +514,14 @@ void removeInjectedAlias(ASTWithAlias & argument, const InjectedAliases & inject
 void collectIdentifierNames(
     const ASTPtr & ast,
     const InjectedAliases & injected,
+    bool ignore_case,
     UnorderedSetWithMemoryTracking<String> & names,
     UnorderedSetWithMemoryTracking<String> * column_names,
     const UnorderedSetWithMemoryTracking<String> * lambda_parameters)
 {
+    if (ast->as<ASTSelectQuery>())
+        ignore_case = injected.isCaseInsensitive(ast.get());
+
     if (const auto * function = ast->as<ASTFunction>();
         function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
     {
@@ -529,9 +533,9 @@ void collectIdentifierNames(
                 parameters = *lambda_parameters;
             for (const auto & parameter : parameters_tuple->arguments->children)
                 if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
-                    parameters.insert(injected.getNameKey(parameter_identifier->name()));
+                    parameters.insert(getReceivedName(parameter_identifier->name(), ignore_case));
 
-            collectIdentifierNames(function->arguments->children[1], injected, names, column_names, &parameters);
+            collectIdentifierNames(function->arguments->children[1], injected, ignore_case, names, column_names, &parameters);
             return;
         }
     }
@@ -539,43 +543,43 @@ void collectIdentifierNames(
     if (lambda_parameters && injected.contains(ast.get()))
     {
         auto * with_alias = dynamic_cast<ASTWithAlias *>(ast.get());
-        if (with_alias && lambda_parameters->contains(injected.getNameKey(with_alias->alias)))
-            removeInjectedAlias(*with_alias, injected);
+        if (with_alias && lambda_parameters->contains(getReceivedName(with_alias->alias, ignore_case)))
+            removeInjectedAlias(*with_alias, injected, ignore_case);
     }
 
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(ast.get());
-        identifier && !(lambda_parameters && lambda_parameters->contains(injected.getNameKey(identifier->name_parts.front()))))
+        identifier && !(lambda_parameters && lambda_parameters->contains(getReceivedName(identifier->name_parts.front(), ignore_case))))
     {
-        names.insert(injected.getNameKey(identifier->name()));
+        names.insert(getReceivedName(identifier->name(), ignore_case));
         if (identifier->compound())
         {
-            names.insert(injected.getNameKey(identifier->name_parts.front()));
+            names.insert(getReceivedName(identifier->name_parts.front(), ignore_case));
             if (column_names)
-                column_names->insert(injected.getNameKey(identifier->name_parts.back()));
+                column_names->insert(getReceivedName(identifier->name_parts.back(), ignore_case));
         }
     }
 
     for (const auto & child : ast->children)
     {
         const bool nested_select = child->as<ASTSelectWithUnionQuery>() || child->as<ASTSelectQuery>();
-        collectIdentifierNames(child, injected, names, nested_select ? nullptr : column_names, lambda_parameters);
+        collectIdentifierNames(child, injected, ignore_case, names, nested_select ? nullptr : column_names, lambda_parameters);
     }
 }
 
 /// The nodes of one `SELECT` that have an alias: a subquery's alias is in this scope, the subquery's body is not.
 void collectAliasedNodes(
     const ASTPtr & ast,
-    const InjectedAliases & injected,
+    bool ignore_case,
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ASTWithAlias *>> & alias_to_nodes)
 {
     if (ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
         return;
 
     if (auto * with_alias = dynamic_cast<ASTWithAlias *>(ast.get()); with_alias && !with_alias->alias.empty())
-        alias_to_nodes[injected.getNameKey(with_alias->alias)].push_back(with_alias);
+        alias_to_nodes[getReceivedName(with_alias->alias, ignore_case)].push_back(with_alias);
 
     for (const auto & child : ast->children)
-        collectAliasedNodes(child, injected, alias_to_nodes);
+        collectAliasedNodes(child, ignore_case, alias_to_nodes);
 }
 
 /// Drops an alias written by `ConvertToASTOptions::argument_name_aliases` if the receiver could bind its name to something else: an
@@ -586,12 +590,14 @@ void removeConflictingArgumentNameAliases(
     const InjectedAliases & injected,
     const UnorderedSetWithMemoryTracking<String> & identifier_names)
 {
+    const bool ignore_case = injected.isCaseInsensitive(&select_query);
+
     /// Removing an alias changes the hashes of the expressions that contain it, so repeat until nothing is removed.
     while (true)
     {
         UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ASTWithAlias *>> alias_to_nodes;
         for (const auto & child : select_query.children)
-            collectAliasedNodes(child, injected, alias_to_nodes);
+            collectAliasedNodes(child, ignore_case, alias_to_nodes);
 
         VectorWithMemoryTracking<ASTWithAlias *> to_remove;
         for (const auto & [alias, nodes] : alias_to_nodes)
@@ -611,7 +617,7 @@ void removeConflictingArgumentNameAliases(
             break;
 
         for (auto * node : to_remove)
-            removeInjectedAlias(*node, injected);
+            removeInjectedAlias(*node, injected, ignore_case);
     }
 }
 
@@ -643,20 +649,22 @@ ASTPtr queryNodeToDistributedSelectQuery(
     deduplicateProjectionAliasesRecursive(ast);
     stripAliasesOfLambdasNamedLikeFunctions(ast->children, query_node->as<QueryNode &>().getContext());
 
-    if (!argument_name_aliases.empty())
+    if (!argument_name_aliases.arguments.empty())
     {
         InjectedAliases injected;
-        injected.ignore_case = std::ranges::any_of(argument_name_aliases, &ArgumentNameAlias::ignore_case);
-        for (const auto & alias : argument_name_aliases)
-            injected.aliases.emplace(alias.argument.get(), &alias);
+        for (const auto & [argument, function] : argument_name_aliases.arguments)
+            injected.functions.emplace(argument.get(), function->as<ASTFunction>());
+        for (const auto & select_query : argument_name_aliases.case_insensitive_selects)
+            injected.case_insensitive_selects.insert(select_query.get());
+        const bool ignore_case = injected.isCaseInsensitive(ast.get());
 
         UnorderedSetWithMemoryTracking<String> identifier_names;
         UnorderedSetWithMemoryTracking<String> top_level_names;
-        collectIdentifierNames(ast, injected, identifier_names, &top_level_names, /*lambda_parameters=*/nullptr);
+        collectIdentifierNames(ast, injected, ignore_case, identifier_names, &top_level_names, /*lambda_parameters=*/nullptr);
         /// Added to the top-level `WHERE` after this check; the filter of every replica has the same identifiers.
         if (shard_filter_generator)
             if (auto shard_filter = shard_filter_generator(1))
-                collectIdentifierNames(shard_filter, injected, top_level_names, &top_level_names, /*lambda_parameters=*/nullptr);
+                collectIdentifierNames(shard_filter, injected, ignore_case, top_level_names, &top_level_names, /*lambda_parameters=*/nullptr);
 
         for (const auto & child : ast->children)
             removeConflictingArgumentNameAliasesRecursive(child, injected, identifier_names);

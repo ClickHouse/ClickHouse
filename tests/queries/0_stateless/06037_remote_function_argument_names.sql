@@ -150,6 +150,8 @@ SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^
 SET enable_case_insensitive_syntax = 0;
 SELECT t FROM dm_06037 AS r JOIN (SELECT id AS i, tuple(id AS a, COLUMNS('^N$')) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 1) AS s ON r.Id = s.i SETTINGS prefer_localhost_replica = 0;
 SELECT t FROM m_06037 AS r JOIN (SELECT id AS i, tuple(id AS a, COLUMNS('^N$')) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 1) AS s ON r.Id = s.i;
+SELECT formatRowNoNewline('TSKV', r.Id AS n), r.N, t FROM dm_06037 AS r JOIN (SELECT id AS i, tuple(id AS a) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 1) AS s ON r.Id = s.i SETTINGS prefer_localhost_replica = 0;
+SELECT formatRowNoNewline('TSKV', r.Id AS n), r.N, t FROM m_06037 AS r JOIN (SELECT id AS i, tuple(id AS a) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 1) AS s ON r.Id = s.i;
 
 DROP TABLE dm_06037;
 DROP TABLE m_06037;
