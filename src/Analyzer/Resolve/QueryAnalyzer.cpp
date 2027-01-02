@@ -683,7 +683,8 @@ public:
             }
 
             stack.back().second = true;
-            ranges[node] = {next_position++, 0};
+            ranges[node] = {next_position, 0};
+            ++next_position;
             children.clear();
             collectJoinTreeChildTableExpressions(node, children);
             for (const auto * child : children)
