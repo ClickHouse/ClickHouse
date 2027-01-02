@@ -295,23 +295,26 @@ private:
         size_t result_size = 0;
         if (common::mulOverflow(columns.size(), input_rows_count, result_size))
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested arrays to construct an array");
-        VectorWithMemoryTracking<ContainerView> values;
-        VectorWithMemoryTracking<IColumn::OffsetsView> offsets;
-        values.reserve(columns.size());
-        offsets.reserve(columns.size());
-        size_t total_values = 0;
-        for (size_t i = 0; i < columns.size(); ++i)
+        /// A span has no default constructor, so `Source` cannot be created without its members.
+        struct Source /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         {
-            const auto * array = checkAndGetColumn<ColumnArray>(columns[i]);
+            ContainerView values;
+            IColumn::OffsetsView offsets;
+        };
+        VectorWithMemoryTracking<Source> sources;
+        sources.reserve(columns.size());
+        size_t total_values = 0;
+        for (const IColumn * column : columns)
+        {
+            const auto * array = checkAndGetColumn<ColumnArray>(column);
             if (!array)
                 return false;
             const auto * data = checkAndGetColumn<ColVecType>(&array->getData());
             if (!data)
                 return false;
 
-            values.push_back(data->getData());
-            offsets.push_back(array->getOffsets());
-            if (input_rows_count && common::addOverflow(total_values, static_cast<size_t>(offsets[i][input_rows_count - 1]), total_values))
+            const Source & source = sources.emplace_back(data->getData(), array->getOffsets());
+            if (input_rows_count && common::addOverflow(total_values, static_cast<size_t>(source.offsets[input_rows_count - 1]), total_values))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested elements to construct an array");
         }
 
@@ -320,21 +323,29 @@ private:
         auto & result_offsets = out_array.getOffsets();
         result.resize_exact(total_values);
         result_offsets.resize_exact(result_size);
+
+        /// Everything the loop needs is in local variables: otherwise it is read from memory again for every element.
+        const Source * sources_data = sources.data();
+        const size_t num_columns = columns.size();
+        T * result_data = result.data();
+        IColumn::Offset * result_offsets_pos = result_offsets.data();
         size_t position = 0;
-        const ContainerView * values_data = values.data();
-        const IColumn::OffsetsView * offsets_data = offsets.data();
         for (size_t row = 0; row < input_rows_count; ++row)
         {
-            for (size_t column = 0; column < columns.size(); ++column)
+            /// Unrolling slows down the copies of short arrays on x86.
+#pragma clang loop unroll(disable)
+            for (size_t column = 0; column < num_columns; ++column)
             {
-                const size_t start = offsets_data[column][static_cast<ssize_t>(row) - 1];
-                const size_t length = offsets_data[column][row] - start;
+                const Source & source = sources_data[column];
+                const size_t start = source.offsets[static_cast<ssize_t>(row) - 1];
+                const size_t length = source.offsets[row] - start;
                 if (length == 1)
-                    result[position] = values_data[column][start];
+                    result_data[position] = source.values[start];
                 else if (length)
-                    memcpy(result.data() + position, values_data[column].data() + start, length * sizeof(T));
+                    memcpy(result_data + position, source.values.data() + start, length * sizeof(T));
                 position += length;
-                result_offsets[row * columns.size() + column] = position;
+                *result_offsets_pos = position;
+                ++result_offsets_pos;
             }
         }
         chassert(position == total_values);
