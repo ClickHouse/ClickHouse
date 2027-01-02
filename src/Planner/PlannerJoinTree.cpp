@@ -1502,18 +1502,17 @@ void pushOrderByIntoView(
 /// to the underlying MergeTree and applies the MergeTree / replication gates.
 bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const ContextPtr & context, const Settings & query_settings)
 {
-    const auto * table_ptr = current_storage.get();
+    /// Must own the table: some databases, e.g. `Remote`, create a new table object on every lookup.
+    StoragePtr storage = current_storage;
 
     if (query_settings[Setting::parallel_replicas_allow_view_over_mergetree])
     {
         const auto * view = typeid_cast<const StorageView *>(current_storage.get());
         if (view)
         {
-            auto underlying_storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
-            if (!underlying_storage)
+            storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
+            if (!storage)
                 return false;
-
-            table_ptr = underlying_storage.get();
         }
     }
 
@@ -1527,13 +1526,13 @@ bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const
         if (mv->isRefreshable())
             return false;
 
-        table_ptr = mv->getTargetTable().get();
+        storage = mv->getTargetTable();
     }
 
-    if (!table_ptr->isMergeTree())
+    if (!storage->isMergeTree())
         return false;
 
-    if (!table_ptr->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
+    if (!storage->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
         return false;
 
     return true;
