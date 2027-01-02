@@ -210,6 +210,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -7540,6 +7541,123 @@ void collectMarks(const QueryTreeNodePtr & node, NameSet & column_names)
             collectMarks(child, column_names);
 }
 
+/// The aliases that the defaults of a table define and an expression of another default can use.
+struct SharedAliases
+{
+    /// The aliases by the column whose default defines them.
+    MapWithMemoryTracking<String, NameSet> aliases_by_column;
+    /// The number of parameters of the aliases that name a lambda, directly or by another alias of it: `(v -> v + 1) AS inc`,
+    /// `arrayMap(inc AS inc2, [id])`.
+    UnorderedMapWithMemoryTracking<String, size_t> lambda_arities;
+};
+
+SharedAliases getSharedAliases(const ColumnsDescription & columns)
+{
+    SharedAliases result;
+    VectorWithMemoryTracking<std::pair<String, String>> identifier_aliases;
+    for (const auto & column : columns)
+    {
+        /// The callback does not change the expression.
+        ASTPtr expression = column.default_desc.expression;
+        if (!expression)
+            continue;
+        forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
+        {
+            result.aliases_by_column[column.name].insert(alias);
+            if (isLambda(node))
+                result.lambda_arities.emplace(alias, getNumberOfLambdaParameters(node));
+            else if (const auto * identifier = node->as<ASTIdentifier>())
+                identifier_aliases.emplace_back(alias, identifier->name());
+        });
+    }
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (const auto & [alias, name] : identifier_aliases)
+            if (const auto it = result.lambda_arities.find(name); it != result.lambda_arities.end())
+                changed |= result.lambda_arities.emplace(alias, it->second).second;
+    }
+    return result;
+}
+
+/// Calls `callback` for every name that an expression can use for a column or for an alias of another default: an identifier
+/// `a.b.c` can be the column `a.b.c`, a subcolumn of `a.b` or of `a`, and have a name of a table before the column.
+/// Returns false if the expression can read columns that it does not name, as `*` does.
+bool forEachPossibleName(const ASTPtr & ast, const std::function<void(const String & name)> & callback)
+{
+    VectorWithMemoryTracking<const IAST *> to_visit{ast.get()};
+    while (!to_visit.empty())
+    {
+        const auto * node = to_visit.back();
+        to_visit.pop_back();
+        if (const auto * identifier = node->as<ASTIdentifier>())
+        {
+            const auto & name = identifier->name();
+            for (size_t begin = 0; begin != String::npos;)
+            {
+                const size_t first_dot = name.find('.', begin);
+                for (size_t end = first_dot; end != String::npos; end = name.find('.', end + 1))
+                    callback(name.substr(begin, end - begin));
+                callback(name.substr(begin));
+                begin = first_dot == String::npos ? String::npos : first_dot + 1;
+            }
+        }
+        else if (const auto * function = node->as<ASTFunction>())
+            callback(function->name); /// A lambda can have an alias.
+        else if (!node->as<ASTLiteral>() && !node->as<ASTExpressionList>())
+            return false;
+
+        for (const auto & child : node->children)
+            to_visit.push_back(child.get());
+    }
+    return true;
+}
+
+/// The columns `changed_columns`, and the columns whose default expressions may read them, directly or in turn. It only compares
+/// names, so it can return too many columns, such as one whose lambda has a parameter with the name of a changed column, but
+/// does not miss any. It is linear in the number of columns, while `defaultSourceColumns` analyzes one column over the whole table.
+NameSet getColumnsPossiblyComputedFrom(
+    const NameSet & changed_columns, const ColumnsDescription & columns, const SharedAliases & all_aliases)
+{
+    UnorderedMapWithMemoryTracking<String, Names> columns_by_name;
+    NameSet result = changed_columns;
+    Names to_visit(changed_columns.begin(), changed_columns.end());
+    auto add_column = [&](const String & column_name)
+    {
+        if (result.insert(column_name).second)
+            to_visit.push_back(column_name);
+    };
+
+    for (const auto & column : columns)
+    {
+        const auto & expression = column.default_desc.expression;
+        if (expression && !forEachPossibleName(expression, [&](const String & name) { columns_by_name[name].push_back(column.name); }))
+            add_column(column.name);
+    }
+
+    auto add_columns_that_use = [&](const String & name)
+    {
+        if (const auto it = columns_by_name.find(name); it != columns_by_name.end())
+            for (const auto & column_name : it->second)
+                add_column(column_name);
+    };
+
+    while (!to_visit.empty())
+    {
+        const String column_name = std::move(to_visit.back());
+        to_visit.pop_back();
+
+        add_columns_that_use(column_name);
+        /// An expression can read the members of a `Nested` table by its name.
+        for (size_t dot = column_name.find('.'); dot != String::npos; dot = column_name.find('.', dot + 1))
+            add_columns_that_use(column_name.substr(0, dot));
+        if (const auto it = all_aliases.aliases_by_column.find(column_name); it != all_aliases.aliases_by_column.end())
+            for (const auto & alias : it->second)
+                add_columns_that_use(alias);
+    }
+    return result;
+}
+
 /// The columns that the default expression of a column reads, resolved as the reader resolves it: without the parameters of lambdas
 /// and the aliases inside the expression, which may have the names of columns, and with the members of a `Nested` table that the
 /// expression reads by its name, such as `n` of `toString(n)`.
@@ -7551,7 +7669,8 @@ void collectMarks(const QueryTreeNodePtr & node, NameSet & column_names)
 /// The evaluation adds the `ALIAS` columns that the expressions read to the list as `expression AS column`, so their expressions
 /// can use such aliases as well: they are added so too, marked with the column, instead of being expanded by the analyzer in a
 /// scope of their own, which does not see the aliases of the list.
-Names defaultSourceColumns(const String & column_name, const ColumnsDescription & columns, const ContextPtr & context)
+Names defaultSourceColumns(
+    const String & column_name, const ColumnsDescription & columns, const SharedAliases & all_aliases, const ContextPtr & context)
 {
     const auto & default_expression = columns.get(column_name).default_desc.expression;
     if (!default_expression)
@@ -7563,33 +7682,7 @@ Names defaultSourceColumns(const String & column_name, const ColumnsDescription 
     NameSet known_aliases;
     forEachSharedAlias(expression_list->children.front(), [&](const String & alias, ASTPtr &) { known_aliases.insert(alias); });
 
-    /// The aliases that the defaults of the other columns define, and the number of parameters of those that name a lambda,
-    /// directly or by another alias of it: `(v -> v + 1) AS inc`, `arrayMap(inc AS inc2, [id])`.
-    std::map<String, NameSet> shared_aliases;
-    std::unordered_map<String, size_t> lambda_arities;
-    std::vector<std::pair<String, String>> identifier_aliases;
-    for (const auto & column : columns)
-    {
-        if (!column.default_desc.expression)
-            continue;
-        auto expression = column.default_desc.expression->clone();
-        forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
-        {
-            if (column.name != column_name)
-                shared_aliases[column.name].insert(alias);
-            if (isLambda(node))
-                lambda_arities.emplace(alias, getNumberOfLambdaParameters(node));
-            else if (const auto * identifier = node->as<ASTIdentifier>())
-                identifier_aliases.emplace_back(alias, identifier->name());
-        });
-    }
-    for (bool changed = true; changed;)
-    {
-        changed = false;
-        for (const auto & [alias, name] : identifier_aliases)
-            if (const auto it = lambda_arities.find(name); it != lambda_arities.end())
-                changed |= lambda_arities.emplace(alias, it->second).second;
-    }
+    const auto & [shared_aliases, lambda_arities] = all_aliases;
 
     /// Marks the aliases that the expression of `defining_column` defines.
     auto mark_shared_aliases = [&](ASTPtr & expression, const String & defining_column)
@@ -7666,6 +7759,8 @@ Names defaultSourceColumns(const String & column_name, const ColumnsDescription 
 
         for (const auto & [defining_column, aliases] : shared_aliases)
         {
+            if (added_columns.contains(defining_column))
+                continue;
             const bool can_be_used = std::ranges::any_of(aliases, [&](const auto & alias)
             {
                 return names.contains(alias) && !known_aliases.contains(alias)
@@ -7765,6 +7860,11 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
         if (command.type == AlterCommand::DROP_PROJECTION && !command.ignore && !command.clear && !command.partition)
             dropped_projections.insert(command.projection_name);
 
+    const auto all_aliases = getSharedAliases(old_columns);
+    const NameSet columns_to_check = getColumnsPossiblyComputedFrom(changed_columns, old_columns, all_aliases);
+
+    /// Several projections can compute from the same column.
+    UnorderedMapWithMemoryTracking<String, Names> source_columns;
     for (const auto & projection : old_metadata.getProjections())
     {
         /// A projection that only counts rows reads a column, but not its values.
@@ -7783,7 +7883,7 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
             if (!column)
                 continue;
             const String column_name = column->getNameInStorage();
-            if (!visited.insert(column_name).second)
+            if (!visited.insert(column_name).second || !columns_to_check.contains(column_name))
                 continue;
 
             if (changed_columns.contains(column_name))
@@ -7795,7 +7895,10 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
                     backQuoteIfNeed(column_name),
                     projection.name);
 
-            const auto names = defaultSourceColumns(column_name, old_columns, context);
+            auto it = source_columns.find(column_name);
+            if (it == source_columns.end())
+                it = source_columns.emplace(column_name, defaultSourceColumns(column_name, old_columns, all_aliases, context)).first;
+            const auto & names = it->second;
             to_visit.insert(to_visit.end(), names.begin(), names.end());
         }
     }
