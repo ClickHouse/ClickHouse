@@ -8,6 +8,7 @@
 #include <Common/Crypto/X509Certificate.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
@@ -316,6 +317,8 @@ BigQueryStorageReadClient::~BigQueryStorageReadClient() = default;
 
 std::shared_ptr<BigQueryStorageReadClient::Channel> BigQueryStorageReadClient::createChannel() const
 {
+    /// gRPC is not exception-safe: an allocation inside a call must not throw `MEMORY_LIMIT_EXCEEDED`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     grpc::ChannelArguments arguments;
     /// A response with rows can be up to 100 MiB plus the overhead of the message.
     arguments.SetMaxReceiveMessageSize(-1);
@@ -391,26 +394,30 @@ BigQueryReadSession BigQueryStorageReadClient::createReadSession(
     if (!row_restriction.empty())
         read_options.set_row_restriction(row_restriction);
 
-    auto channel = createChannel();
     const String request_params = "read_session.table=" + encodeRequestParam(table_path);
 
     bigquery_storage::ReadSession response;
     grpc::Status status;
-    auto do_request = [&](bool force_new_token)
     {
-        grpc::ClientContext call;
-        call.set_deadline(std::chrono::system_clock::now() + CREATE_READ_SESSION_TIMEOUT);
-        addCallMetadata(call, configuration, context, *token_provider, force_new_token, request_params);
-        response.Clear();
-        status = channel->stub->CreateReadSession(&call, request, &response);
-    };
+        /// Also covers the release of the call and of the channel.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+        auto channel = createChannel();
+        auto do_request = [&](bool force_new_token)
+        {
+            grpc::ClientContext call;
+            call.set_deadline(std::chrono::system_clock::now() + CREATE_READ_SESSION_TIMEOUT);
+            addCallMetadata(call, configuration, context, *token_provider, force_new_token, request_params);
+            response.Clear();
+            status = channel->stub->CreateReadSession(&call, request, &response);
+        };
 
-    do_request(/*force_new_token*/ false);
-    if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED && token_provider->canRefresh())
-    {
-        /// The cached token could have expired, retry once with a fresh one.
-        LOG_DEBUG(log, "Retrying the creation of a BigQuery read session with a fresh token");
-        do_request(/*force_new_token*/ true);
+        do_request(/*force_new_token*/ false);
+        if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED && token_provider->canRefresh())
+        {
+            /// The cached token could have expired, retry once with a fresh one.
+            LOG_DEBUG(log, "Retrying the creation of a BigQuery read session with a fresh token");
+            do_request(/*force_new_token*/ true);
+        }
     }
 
     if (status.error_code() == grpc::StatusCode::PERMISSION_DENIED)
@@ -498,6 +505,7 @@ struct BigQueryStorageReadClient::Stream::Impl
         request.set_read_stream(stream_name);
         request.set_offset(offset);
 
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         {
             std::lock_guard lock(mutex);
             call_context = new_call_context;
@@ -511,6 +519,7 @@ struct BigQueryStorageReadClient::Stream::Impl
     /// Finishes the call and returns its status.
     grpc::Status finish()
     {
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         auto status = reader->Finish();
         reader.reset();
         std::lock_guard lock(mutex);
@@ -558,7 +567,12 @@ BigQueryStorageReadClient::Stream::Stream(const BigQueryStorageReadClient & clie
 {
 }
 
-BigQueryStorageReadClient::Stream::~Stream() = default;
+BigQueryStorageReadClient::Stream::~Stream()
+{
+    /// Finishing and releasing the call allocate, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+    impl.reset();
+}
 
 bool BigQueryStorageReadClient::Stream::read(String & record_batch)
 {
@@ -575,7 +589,12 @@ bool BigQueryStorageReadClient::Stream::read(String & record_batch)
         }
 
         bigquery_storage::ReadRowsResponse response;
-        if (impl->reader->Read(&response))
+        bool received;
+        {
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+            received = impl->reader->Read(&response);
+        }
+        if (received)
         {
             /// Only rows are progress: a stream that sends its statistics and breaks, again and again, is not
             /// continued forever.
@@ -633,6 +652,8 @@ bool BigQueryStorageReadClient::Stream::read(String & record_batch)
 
 void BigQueryStorageReadClient::Stream::cancel() noexcept
 {
+    /// Cancelling the call and releasing the context allocate, and an exception must not leave this function.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     /// Runs in parallel with `read`, which blocks inside the call. The mutex covers only the handover, never the
     /// call itself, and the copy keeps the context alive for the duration of `TryCancel`.
     std::shared_ptr<grpc::ClientContext> context_to_cancel;
