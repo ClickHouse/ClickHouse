@@ -1,0 +1,3 @@
+view hash ignores the on-disk query cache settings: yes
+v_apply	1
+v_apply_seeded	0
