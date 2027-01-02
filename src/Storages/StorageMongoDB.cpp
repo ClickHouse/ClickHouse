@@ -624,7 +624,16 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
         func_name = invertMongoComparison(func_name);
     }
 
-    if (isDecimal(removeNullable(column_node->getResultType())))
+    /// MongoDB compares binary bytes in order, while ClickHouse compares the second half of a `UUID` first.
+    const auto type = removeNullable(column_node->getResultType());
+    if (type->getTypeId() == TypeIndex::UUID && (func_name == "$lt" || func_name == "$lte" || func_name == "$gt" || func_name == "$gte"))
+    {
+        /// Match all documents for this predicate and apply the range locally before LIMIT.
+        is_superset = true;
+        return BSON::DocumentBuilder().build();
+    }
+
+    if (isDecimal(type))
     {
         is_superset = true;
         return decimalColumnFilter(column_node->getColumnName(), column_node->getResultType(), func_name, const_node->getValue());
@@ -915,7 +924,8 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
 
                 if (const auto & column = sort_node->getExpression()->as<ColumnNode>())
                 {
-                    sorted_by_mongodb &= isComparedByMongoDB(context, *column) && !isDecimal(removeNullable(column->getResultType()));
+                    const auto type = removeNullable(column->getResultType());
+                    sorted_by_mongodb &= isComparedByMongoDB(context, *column) && !isDecimal(type) && type->getTypeId() != TypeIndex::UUID;
                     sort.addInt32(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1);
                 }
                 else

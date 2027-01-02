@@ -1236,6 +1236,56 @@ def test_uuid(started_cluster):
     uuid_mongo_table.drop()
 
 
+def test_uuid_order(started_cluster):
+    db = get_mongo_connection(started_cluster)["test"]
+    db.command("dropAllUsersFromDatabase")
+    db.command("createUser", "root", pwd=mongo_pass, roles=["readWrite"])
+    drop_mongo_collection_if_exists(db, "uuid_order")
+    values = {
+        2: "00000000-0000-0000-0000-000000000002",
+        1: "00000000-0000-0001-0000-000000000000",
+        3: "ffffffff-ffff-ffff-0000-000000000001",
+        4: "00000000-0000-0000-0000-000000000003",
+    }
+    rows = []
+    for key, value in values.items():
+        binary = bson.Binary(uuid.UUID(value).bytes, subtype=4)
+        rows.append({"id": key, "u": binary, "nu": binary})
+    db["uuid_order"].insert_many(rows)
+
+    node = started_cluster.instances["node"]
+    node.query(
+        "CREATE OR REPLACE TABLE uuid_order (id Int32, u UUID, nu Nullable(UUID)) "
+        f"ENGINE = MongoDB('mongo1:27017', 'test', 'uuid_order', 'root', '{mongo_pass}')"
+    )
+    try:
+        select = "SELECT id FROM uuid_order"
+        low = f"toUUID('{values[3]}')"
+        high = f"toUUID('{values[2]}')"
+        for col in ("u", "nu"):
+            assert node.query(f"{select} ORDER BY {col} LIMIT 1") == "1\n"
+            assert node.query(f"{select} ORDER BY {col} DESC LIMIT 1") == "4\n"
+            where = f"{select} WHERE"
+            assert node.query(f"{where} {col} = {low}") == "3\n"
+            assert node.query(f"{where} {col} != {low} ORDER BY id") == "1\n2\n4\n"
+            assert node.query(f"{where} {col} IN ({low}, {high}) ORDER BY id") == "2\n3\n"
+            for predicate, expected in [
+                (f"{col} < {high}", "1\n3\n"),
+                (f"{col} > {low}", "2\n4\n"),
+                (f"{low} >= {col}", "1\n3\n"),
+                (f"{high} <= {col}", "2\n4\n"),
+            ]:
+                assert node.query(
+                    f"{where} {predicate} ORDER BY id LIMIT 2"
+                ) == expected
+        db["uuid_order"].insert_one({"id": 5, "u": rows[0]["u"], "nu": None})
+        assert node.query(f"{select} ORDER BY nu NULLS FIRST LIMIT 1") == "5\n"
+        assert node.query(f"{select} WHERE nu < {high} OR nu IS NULL ORDER BY id") == "1\n3\n5\n"
+    finally:
+        node.query("DROP TABLE uuid_order")
+        db["uuid_order"].drop()
+
+
 def test_no_fail_on_unsupported_clauses(started_cluster):
     mongo_connection = get_mongo_connection(started_cluster)
     db = mongo_connection["test"]
