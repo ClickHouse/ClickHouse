@@ -70,6 +70,14 @@ public:
 
         void updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
 
+        /// For a query that spills when the workload scheduler asks it to (`isSchedulerSpillingEnabled`).
+        void ignoreStaticSpillThresholds()
+        {
+            max_bytes_ratio_before_external_sort = 0.;
+            max_bytes_in_block_before_external_sort = 0;
+            max_bytes_in_query_before_external_sort = 0;
+        }
+
         bool operator==(const Settings & other) const = default;
     };
 

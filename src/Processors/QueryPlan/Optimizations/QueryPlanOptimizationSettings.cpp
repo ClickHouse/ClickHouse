@@ -6,6 +6,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 
 #include <Common/SipHash.h>
@@ -533,6 +534,12 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         ExpressionActionsSettings(from),
         from->getPreparedSetsCache())
 {
+    const auto process_list_element = from->getProcessListElementSafe();
+    spilling_driven_by_workload = process_list_element && process_list_element->getMemoryReservationForSpilling();
+    /// The shuffle does not spill, so a sorting that the scheduler can ask to spill is kept.
+    if (spilling_driven_by_workload)
+        use_shuffle_for_order_by_rand = false;
+
     skip_forced_projection_check = from->isExplainWhatIf();
     automatic_parallel_replicas_mode = from->getAutomaticParallelReplicasMode();
     if (from->canUseParallelReplicasOnFollower())

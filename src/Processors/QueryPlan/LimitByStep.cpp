@@ -188,7 +188,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// stays in memory over an input that may never end (see `QueryPipelineBuilder::isUnbounded`), where an
     /// outer `LIMIT` or a streaming consumer needs the rows as they come.
     const UInt64 group_limit_end = computeGroupLimitEnd(group_length, group_offset);
-    const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
+    const size_t external_threshold = build_settings.isSchedulerSpillingEnabled() ? 0 : getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_limit_by, settings.max_bytes_ratio_before_external_limit_by,
         "max_bytes_ratio_before_external_limit_by");
     const bool external = !input_order_unknown && !pipeline.isUnbounded()

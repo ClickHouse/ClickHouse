@@ -7,6 +7,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <boost/intrusive/slist.hpp>
 #include <base/defines.h>
 
@@ -70,7 +71,9 @@ public:
     // steady_clock deadline shared with the query slot so the whole admission phase uses one budget; on
     // expiry the still-pending allocation is canceled and a `MEMORY_RESERVATION_ACQUISITION_TIMEOUT`
     // exception is thrown. `time_point::max()` means no timeout.
-    MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size, ResourceCost min_bytes_to_spill_,
+    // Without `min_bytes_to_spill_` spilling is disabled: the executor registers no spillable objects, so the
+    // query has no reclaimable memory and the scheduler never asks it to spill.
+    MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size, std::optional<ResourceCost> min_bytes_to_spill_,
                       std::chrono::steady_clock::time_point admission_deadline_ = std::chrono::steady_clock::time_point::max());
     ~MemoryReservation() override;
 
@@ -106,6 +109,7 @@ public:
 
     [[nodiscard]] ResourceCost takeSpillRequest(
         const ISpillable * spillable, ResourceCost spillable_bytes, const IProcessor * scheduled_owner = nullptr);
+    [[nodiscard]] bool isSpillingEnabled() const { return spilling_enabled; }
     /// Spills `spillable` for the claim `spill_request` that `takeSpillRequest` returned, and settles the claim.
     void runSpill(ISpillable * spillable, ResourceCost spill_request, ResourceCost spillable_bytes, const MemoryTracker * memory_tracker);
 
@@ -132,6 +136,7 @@ private:
     void allocationFailed(const std::exception_ptr & reason) override;
 
     const ResourceCost reserved_size;
+    const bool spilling_enabled;
     const ResourceCost min_bytes_to_spill;
 
     /// Keeps reclaimable totals and settlements from reaching the queue out of order.

@@ -805,8 +805,11 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const PositionalSort
     }
 }
 
-void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
+    if (build_settings.isSchedulerSpillingEnabled())
+        sort_settings.ignoreStaticSpillThresholds();
+
     /// We consider that a caller has more information what type of sorting to apply.
     /// The type depends on constructor used to create sorting step.
     /// So we'll try to infer sorting to use only in case of Full sorting

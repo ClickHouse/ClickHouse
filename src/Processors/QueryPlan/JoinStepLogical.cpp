@@ -83,6 +83,7 @@
 
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -2722,6 +2723,13 @@ static QueryPlanNode buildPhysicalJoinImpl(
         join_settings.allow_dynamic_type_in_join_keys = true;
         join_settings.max_rows_in_join = 0;
         join_settings.max_bytes_in_join = 0;
+    }
+
+    /// The join has to be a spillable one, but only the workload scheduler makes it spill
+    if (optimization_settings.spilling_driven_by_workload)
+    {
+        join_settings.max_bytes_before_external_join = std::numeric_limits<UInt64>::max();
+        join_settings.max_bytes_ratio_before_external_join = 0;
     }
 
     JoinParameters parameters;

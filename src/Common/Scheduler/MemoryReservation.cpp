@@ -56,11 +56,12 @@ namespace
     constexpr ResourceCost RECLAIMABLE_REPORT_RATIO = 8;
 }
 
-MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size_, ResourceCost min_bytes_to_spill_,
+MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size_, std::optional<ResourceCost> min_bytes_to_spill_,
                                      std::chrono::steady_clock::time_point admission_deadline_)
     : ResourceAllocation(*link.allocation_queue, id_)
     , reserved_size(reserved_size_)
-    , min_bytes_to_spill(min_bytes_to_spill_)
+    , spilling_enabled(min_bytes_to_spill_.has_value())
+    , min_bytes_to_spill(min_bytes_to_spill_.value_or(0))
     , approved_increment(CurrentMetrics::MemoryReservationApproved, 0)
     , demand_increment(CurrentMetrics::MemoryReservationDemand, 0)
     , reclaimable_increment(CurrentMetrics::MemoryReservationReclaimable, 0)
@@ -355,6 +356,8 @@ ResourceCost MemoryReservation::getTotalReclaimable()
 
 void MemoryReservation::registerSpillable(const ISpillable * spillable)
 {
+    /// Otherwise the scheduler could ask the query to spill (see `QueryStatus::getMemoryReservationForSpilling`).
+    chassert(spilling_enabled);
     std::lock_guard lock(mutex);
     auto & entry = spillable->spill_accounting;
     chassert(!entry.reservation || entry.reservation == this);

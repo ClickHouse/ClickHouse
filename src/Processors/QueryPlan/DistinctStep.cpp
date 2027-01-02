@@ -224,7 +224,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
 
     checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before DistinctStep");
 
-    const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
+    const size_t external_threshold = build_settings.isSchedulerSpillingEnabled() ? 0 : getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_distinct,
         settings.max_bytes_ratio_before_external_distinct,
         "max_bytes_ratio_before_external_distinct");
@@ -342,7 +342,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                     header, local_limits, limit_hint, columns,
                     allow_abandoning, /*skip_null_keys_=*/ false, pass_through_threshold, shared_set_bytes,
                     /*coalesce_rows_=*/ coalesce_output ? settings.max_block_size : 0,
-                    /*allow_spilling_=*/ pre_distinct && limit_hint == 0);
+                    /*allow_spilling_=*/ pre_distinct);
             });
     }
 
