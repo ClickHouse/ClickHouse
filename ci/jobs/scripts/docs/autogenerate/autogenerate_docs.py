@@ -2227,6 +2227,12 @@ def generate(gen, binary, docs_dir, repo_root, generated_settings_routes=None):
         with open(dest, encoding="utf-8") as f:
             title = frontmatter_title(f.read())
     content = page_body(content, title)
+    if gen["name"].startswith("functions:") and content.strip():
+        content = (
+            "For help with optional arguments and square brackets, see "
+            "[Reading function syntax](/reference/functions/regular-functions/overview#reading-function-syntax).\n\n"
+            + content
+        )
     if gen["name"] == "beta-and-experimental":
         content = _rewrite_setting_links_from_routes(
             content,

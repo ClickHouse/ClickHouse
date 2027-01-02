@@ -13,6 +13,20 @@ In this section we discuss regular functions. For aggregate functions, see the s
 There is a third type of function that the ['arrayJoin' function](/reference/functions/regular-functions/array-join) belongs to. And [table functions](/reference/functions/table-functions/index) can also be mentioned separately.
 </Note>
 
+## Reading function syntax {#reading-function-syntax}
+
+In a function signature, square brackets mark optional arguments.
+For example, in [`splitByChar(separator, s[, max_substrings])`](/reference/functions/regular-functions/splitting-merging-functions#splitByChar), the comma and `max_substrings` are optional.
+Omit the brackets when you call the function.
+
+```sql
+SELECT splitByChar(' ', 'SW1A 1AA');    -- ['SW1A','1AA']
+SELECT splitByChar(' ', 'SW1A 1AA', 1); -- ['SW1A']
+```
+
+Square brackets after an array expression are part of the SQL query.
+For example, `splitByChar(' ', postcode)[1]` selects the first part of each postcode because ClickHouse array indexes start at 1.
+
 ## Strong Typing {#strong-typing}
 
 In contrast to standard SQL, ClickHouse has strong typing. In other words, it does not make implicit conversions between types. Each function works for a specific set of types. This means that sometimes you need to use type conversion functions.
