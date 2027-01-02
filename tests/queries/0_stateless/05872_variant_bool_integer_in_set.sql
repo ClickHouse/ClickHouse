@@ -60,3 +60,23 @@ SELECT v, variantType(v) FROM format(Values, 'v Variant(LowCardinality(Bool), UI
 -- `SimpleAggregateFunction(any, Bool)` is stored like `Bool`.
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Int64, SimpleAggregateFunction(any, Bool))', '(1+1)') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(CAST(true, \'SimpleAggregateFunction(any, Bool)\'))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
+
+-- A `Bool` value read back as an untagged integer by an aggregate function that keeps a `Field` stays `Bool`.
+SELECT toString(any(v) RESPECT NULLS), variantType(any(v) RESPECT NULLS), toString(groupArrayInsertAt(v, toUInt8(0))), toString(groupArraySorted(1)(v)) FROM (SELECT true::Variant(Bool, UInt32) AS v);
+SELECT toString(any(v) RESPECT NULLS), variantType(any(v) RESPECT NULLS), toString(groupArraySorted(1)(v)) FROM (SELECT 7::UInt32::Variant(Bool, UInt32) AS v);
+
+-- 0 and 1 of a non-integer or wide source are converted to `Bool` when there is no integer alternative.
+SELECT 'bool_uint128', true::Variant(Bool, String) IN (toUInt128(1));
+SELECT 'bool_float', true::Variant(Bool, String) IN (1.0);
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, String)', '(toUInt128(1))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
+
+-- `UInt512` and `Int512` go to the integer alternative.
+DROP TABLE IF EXISTS t_variant_bool_in_512;
+CREATE TABLE t_variant_bool_in_512 (id UInt8, v Variant(Bool, Float64, Int64, String)) ENGINE = Memory;
+INSERT INTO t_variant_bool_in_512 VALUES (1, 5), (2, true);
+SELECT 'uint512', id FROM t_variant_bool_in_512 WHERE v IN (toUInt512(5)) ORDER BY id;
+SELECT 'int512', id FROM t_variant_bool_in_512 WHERE v IN (toInt512(5)) ORDER BY id;
+DROP TABLE t_variant_bool_in_512;
+
+-- A `DateTime` is not treated as an integer.
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Date32, Int64)', '(toDateTime(300, \'UTC\'))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;

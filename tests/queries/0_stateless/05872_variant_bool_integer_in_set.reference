@@ -24,3 +24,11 @@ true	LowCardinality(Bool)
 true	LowCardinality(Bool)
 2	Int64
 true	Bool
+true	Bool	[true]	[true]
+7	UInt32	[7]
+bool_uint128	1
+bool_float	1
+true	Bool
+uint512	1
+int512	1
+1970-01-01	Date32

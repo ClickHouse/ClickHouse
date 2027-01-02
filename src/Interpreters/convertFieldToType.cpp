@@ -2071,23 +2071,33 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// lossy fallback therefore runs only when `strict` is false, and it only rounds floats
         /// when `convert_inexact_floats` was requested by the caller (the `values`/insert path).
         ///
-        /// A `Bool` alternative only accepts a `Bool` result: a conversion of a non-`Bool` value (e.g. of a `UInt128`)
-        /// can return an untagged integer, which would be stored there as a raw byte.
+        /// A `Bool` alternative only accepts a `Bool` result: a conversion of a non-`Bool` value (e.g. of a `UInt128`
+        /// or a `Float64`) returns an untagged integer. 0 and 1 are tagged as `Bool`, any other value is rejected,
+        /// because it would be stored there as a raw byte.
         ///
         /// An integer `Field` prefers an integer alternative, like the text parsing of a `Variant` does:
-        /// e.g. 5 in `Variant(Bool, Float64, Int64, String)` goes to `Int64`, not to `Float64`.
+        /// e.g. 5 in `Variant(Bool, Float64, Int64, String)` goes to `Int64`, not to `Float64`. This is done only
+        /// for a value of an integer type: e.g. a `DateTime` is also a `UInt64` `Field`, and it keeps its conversion.
         const auto try_convert = [&](const DataTypePtr & variant, bool strict_conversion) -> Field
         {
             Field res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, strict_conversion, convert_inexact_floats && !strict_conversion);
             if (!res.isNull() && !is_bool_field && res.getType() != Field::Types::Bool && is_bool_alternative(variant))
+            {
+                if (res.getType() == Field::Types::UInt64 && res.safeGet<UInt64>() <= 1)
+                    return Field(res.safeGet<UInt64>() != 0);
+                if (res.getType() == Field::Types::Int64 && (res.safeGet<Int64>() == 0 || res.safeGet<Int64>() == 1))
+                    return Field(res.safeGet<Int64>() != 0);
                 return {};
+            }
             return res;
         };
 
         const bool is_integer_field = src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64
             || src.getType() == Field::Types::UInt128 || src.getType() == Field::Types::Int128
-            || src.getType() == Field::Types::UInt256 || src.getType() == Field::Types::Int256;
-        if (is_integer_field)
+            || src.getType() == Field::Types::UInt256 || src.getType() == Field::Types::Int256
+            || src.getType() == Field::Types::UInt512 || src.getType() == Field::Types::Int512;
+        const bool is_integer_source = !from_type_hint || isInteger(*unwrapNullableAndLowCardinalityHint(from_type_hint));
+        if (is_integer_field && is_integer_source)
         {
             for (const auto & variant : type_variant->getVariants())
             {

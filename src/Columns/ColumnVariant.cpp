@@ -545,9 +545,12 @@ bool ColumnVariant::tryInsert(const DB::Field & x)
     /// `ColumnUInt8`), whose `tryInsert` accepts any integer in 0..255 and stores it as a raw byte. The alternatives
     /// are sorted by type name and `Bool` sorts before every integer type, so a plain scan in order would put an
     /// integer such as 2 into the `Bool` alternative even when a real integer alternative (e.g. `UInt32`) exists.
-    /// So, unless the field is a `Bool`, try the `ColumnUInt8` alternatives only after all others, and among them
-    /// take the last one in the sorted order: the types stored as `ColumnUInt8` are `Bool`, `LowCardinality(Bool)`,
-    /// `LowCardinality(UInt8)` and `UInt8`, and each `UInt8` sorts after the `Bool` with the same wrapper.
+    /// So a value that is not a valid `Bool` (an integer other than 0 and 1) tries the `ColumnUInt8` alternatives only
+    /// after all others, and among them takes the last one in the sorted order: the types stored as `ColumnUInt8` are
+    /// `Bool`, `LowCardinality(Bool)`, `LowCardinality(UInt8)` and `UInt8`, and each `UInt8` sorts after the `Bool`
+    /// with the same wrapper.
+    /// 0 and 1 keep the plain order: a `Bool` value read back from a `Variant` (e.g. by `IColumn::get` in an aggregate
+    /// function that keeps a `Field`) is an untagged integer 0 or 1, and it must return to the `Bool` alternative.
     const auto is_uint8_storage = [](const IColumn & column)
     {
         if (typeid_cast<const ColumnUInt8 *>(&column))
@@ -556,11 +559,19 @@ bool ColumnVariant::tryInsert(const DB::Field & x)
             return typeid_cast<const ColumnUInt8 *>(low_cardinality->getDictionary().getNestedNotNullableColumn().get()) != nullptr;
         return false;
     };
-    const bool is_bool_field = x.getType() == Field::Types::Bool;
+    const auto is_out_of_bool_domain = [](const Field & field)
+    {
+        if (field.getType() == Field::Types::UInt64)
+            return field.safeGet<UInt64>() > 1;
+        if (field.getType() == Field::Types::Int64)
+            return field.safeGet<Int64>() < 0 || field.safeGet<Int64>() > 1;
+        return false;
+    };
+    const bool defer_uint8_variants = is_out_of_bool_domain(x);
     bool has_deferred_uint8_variant = false;
     for (Discriminator i = 0; i != variants.size(); ++i)
     {
-        if (!is_bool_field && is_uint8_storage(*variants[i]))
+        if (defer_uint8_variants && is_uint8_storage(*variants[i]))
         {
             has_deferred_uint8_variant = true;
             continue;
