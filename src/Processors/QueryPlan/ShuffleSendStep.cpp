@@ -14,6 +14,7 @@
 #include <Core/ColumnNumbers.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
 
 namespace DB
 {
@@ -115,7 +116,16 @@ void ShuffleSendStep::serialize(Serialization & ctx) const
 
     writeVarUInt(hash_cast_types.size(), ctx.out);
     for (const auto & type : hash_cast_types)
-        writeStringBinary(type ? type->getName() : "", ctx.out);
+    {
+        if (ctx.step_version >= 2)
+        {
+            writeBinary(type != nullptr, ctx.out);
+            if (type)
+                encodeDataType(type, ctx.out, ctx.data_type_encoding_version);
+        }
+        else
+            writeStringBinary(type ? type->getName() : "", ctx.out);
+    }
 
     if (ctx.step_version >= 1)
         writeBinary(mix_key_hash, ctx.out);
@@ -139,9 +149,18 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
     DataTypes hash_cast_types;
     for (size_t i = 0; i < hash_cast_count; ++i)
     {
-        String type_name;
-        readStringBinary(type_name, ctx.in);
-        hash_cast_types.push_back(type_name.empty() ? nullptr : DataTypeFactory::instance().get(type_name));
+        if (ctx.step_version >= 2)
+        {
+            bool has_type = false;
+            readBinary(has_type, ctx.in);
+            hash_cast_types.push_back(has_type ? decodeDataType(ctx.in, ctx.max_type_complexity) : nullptr);
+        }
+        else
+        {
+            String type_name;
+            readStringBinary(type_name, ctx.in);
+            hash_cast_types.push_back(type_name.empty() ? nullptr : DataTypeFactory::instance().get(type_name));
+        }
     }
 
     /// The workers that run version 0 do not mix the hash, and all workers must send equal keys to the same bucket.
@@ -156,7 +175,10 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
 void registerShuffleSendStep(QueryPlanStepRegistry & registry);
 void registerShuffleSendStep(QueryPlanStepRegistry & registry)
 {
-    const QueryPlanStepRegistry::StepVersions versions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SHUFFLE_KEY_HASH_MIX}};
+    const QueryPlanStepRegistry::StepVersions versions{
+        {0, 0},
+        {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SHUFFLE_KEY_HASH_MIX},
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_IMPLICIT_TIME_ZONES}};
     registry.registerStep("ShuffleSend", ShuffleSendStep::deserialize, versions);
 }
 

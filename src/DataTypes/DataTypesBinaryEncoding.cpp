@@ -34,6 +34,7 @@
 #include <IO/ReadBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
+#include <Common/DateLUT.h>
 #include <Common/FieldBinaryEncoding.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
@@ -73,7 +74,28 @@ const UInt8 TYPE_JSON_SERIALIZATION_VERSION_WITH_TYPED_PATH_FLAGS = 1;
 /// Flags of a typed path in version 1. Other bits are reserved.
 const UInt8 TYPED_PATH_FLAG_SHARED = 0x1;
 
-BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type)
+/// The reader has the same `session_timezone`, so it gives the default time zone of the writer to a type without a time zone.
+bool needsImplicitTimeZone(const TimezoneMixin & type, UInt64 version)
+{
+    return version >= 1 && !type.hasExplicitTimeZone() && getDateLUTTimeZone(type.getTimeZone()) != getDateLUTTimeZone(DateLUT::instance());
+}
+
+/// The time zone of the server has an empty name, because the server of the reader can have another one, and so its tables.
+void encodeImplicitTimeZone(const TimezoneMixin & type, WriteBuffer & buf)
+{
+    const String & time_zone = getDateLUTTimeZone(type.getTimeZone());
+    const bool is_server_time_zone = time_zone == getDateLUTTimeZone(DateLUT::serverTimezoneInstance());
+    writeStringBinary(is_server_time_zone ? String{} : time_zone, buf);
+}
+
+TimezoneMixin decodeImplicitTimeZone(ReadBuffer & buf)
+{
+    String time_zone;
+    readStringBinaryGrowing(time_zone, buf);
+    return TimezoneMixin(time_zone.empty() ? DateLUT::serverTimezoneInstance() : DateLUT::instance(time_zone));
+}
+
+BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type, UInt64 version)
 {
     /// By default custom types don't have their own BinaryTypeIndex.
     if (type->hasCustomName())
@@ -137,13 +159,23 @@ BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type)
         case TypeIndex::Date32:
             return BinaryTypeIndex::Date32;
         case TypeIndex::DateTime:
-            if (assert_cast<const DataTypeDateTime &>(*type).hasExplicitTimeZone())
+        {
+            const auto & datetime_type = assert_cast<const DataTypeDateTime &>(*type);
+            if (datetime_type.hasExplicitTimeZone())
                 return BinaryTypeIndex::DateTimeWithTimezone;
+            if (needsImplicitTimeZone(datetime_type, version))
+                return BinaryTypeIndex::DateTimeWithImplicitTimezone;
             return BinaryTypeIndex::DateTimeUTC;
+        }
         case TypeIndex::DateTime64:
-            if (assert_cast<const DataTypeDateTime64 &>(*type).hasExplicitTimeZone())
+        {
+            const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*type);
+            if (datetime64_type.hasExplicitTimeZone())
                 return BinaryTypeIndex::DateTime64WithTimezone;
+            if (needsImplicitTimeZone(datetime64_type, version))
+                return BinaryTypeIndex::DateTime64WithImplicitTimezone;
             return BinaryTypeIndex::DateTime64UTC;
+        }
         case TypeIndex::Time:
             return BinaryTypeIndex::Time;
         case TypeIndex::Time64:
@@ -324,7 +356,7 @@ template <bool encode_for_hash_calculation>
 void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf, UInt64 version)
 {
     /// First, write the BinaryTypeIndex byte.
-    auto binary_type_index = getBinaryTypeIndex(type);
+    auto binary_type_index = getBinaryTypeIndex(type, version);
     buf.write(UInt8(binary_type_index));
     /// Then, write additional information depending on the data type.
     switch (binary_type_index)
@@ -347,6 +379,18 @@ void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf, UInt64 vers
             const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*type);
             buf.write(UInt8(datetime64_type.getScale()));
             writeStringBinary(getDateLUTTimeZone(datetime64_type.getTimeZone()), buf);
+            break;
+        }
+        case BinaryTypeIndex::DateTimeWithImplicitTimezone:
+        {
+            encodeImplicitTimeZone(assert_cast<const DataTypeDateTime &>(*type), buf);
+            break;
+        }
+        case BinaryTypeIndex::DateTime64WithImplicitTimezone:
+        {
+            const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*type);
+            buf.write(UInt8(datetime64_type.getScale()));
+            encodeImplicitTimeZone(datetime64_type, buf);
             break;
         }
         case BinaryTypeIndex::Time64:
@@ -569,7 +613,7 @@ void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf, UInt64 vers
 
 void encodeDataType(const DataTypePtr & type, WriteBuffer & buf)
 {
-    encodeDataTypeImpl<false>(type, buf, DataTypeBinaryEncodingVersion::max);
+    encodeDataTypeImpl<false>(type, buf, /*version=*/ 0);
 }
 
 void encodeDataType(const DataTypePtr & type, WriteBuffer & buf, DataTypeBinaryEncodingVersion version)
@@ -583,13 +627,13 @@ void encodeDataType(const DataTypePtr & type, WriteBuffer & buf, DataTypeBinaryE
 
 void encodeDataTypeForHashCalculation(const DataTypePtr & type, WriteBuffer & buf)
 {
-    encodeDataTypeImpl<true>(type, buf, DataTypeBinaryEncodingVersion::max);
+    encodeDataTypeImpl<true>(type, buf, /*version=*/ 0);
 }
 
 String encodeDataType(const DataTypePtr & type)
 {
     WriteBufferFromOwnString buf;
-    encodeDataTypeImpl<false>(type, buf, DataTypeBinaryEncodingVersion::max);
+    encodeDataTypeImpl<false>(type, buf, /*version=*/ 0);
     return buf.str();
 }
 
@@ -654,6 +698,14 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             String time_zone;
             readStringBinaryGrowing(time_zone, buf);
             return make_intrusive<DataTypeDateTime64>(scale, time_zone);
+        }
+        case BinaryTypeIndex::DateTimeWithImplicitTimezone:
+            return make_intrusive<DataTypeDateTime>(decodeImplicitTimeZone(buf));
+        case BinaryTypeIndex::DateTime64WithImplicitTimezone:
+        {
+            UInt8 scale = 0;
+            readBinary(scale, buf);
+            return make_intrusive<DataTypeDateTime64>(scale, decodeImplicitTimeZone(buf));
         }
         case BinaryTypeIndex::Time:
             return make_intrusive<DataTypeTime>();

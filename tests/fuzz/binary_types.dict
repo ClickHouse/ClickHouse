@@ -110,6 +110,10 @@
 "\x36"
 # QBit(T, N, stride)
 "\x37"
+# DateTime with an implicit time zone
+"\x3B"
+# DateTime64(P) with an implicit time zone
+"\x3C"
 
 # VarUInt encodings for small counts (1-byte encoding for values 0-127)
 # count = 0

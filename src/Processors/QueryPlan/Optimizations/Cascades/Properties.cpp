@@ -1,4 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
+#include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -8,6 +10,17 @@
 
 namespace DB
 {
+
+KeyHashType::KeyHashType(DataTypePtr type_)
+    : type(std::move(type_))
+    , name(type->getName())
+{
+}
+
+bool KeyHashType::operator==(const KeyHashType & other) const
+{
+    return name == other.name && haveSameImplicitTimeZones(*type, *other.type);
+}
 
 void ExpressionProperties::setDisjointStreams(DistributionColumns columns)
 {
@@ -107,7 +120,7 @@ bool ExpressionProperties::isDistributionSatisfiedBy(const DistributionDescripti
     /// The partition hash chains the key columns in order and may cast them first, so the
     /// match must be positional and the hash types must agree: data shuffled by `(b, a)`
     /// or hashed at a different type does not colocate with data shuffled by `(a, b)`.
-    if (required.hash_type_names != existing.hash_type_names)
+    if (required.hash_types != existing.hash_types)
         return false;
 
     for (size_t i = 0; i < required.columns.size(); ++i)

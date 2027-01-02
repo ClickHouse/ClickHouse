@@ -4,6 +4,8 @@
 #include <Columns/ColumnObject.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -20,11 +22,13 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesCache.h>
+#include <DataTypes/Utils.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
+#include <Common/DateLUT.h>
 #include <Common/tests/gtest_global_register.h>
 #include <Common/SipHash.h>
 
@@ -137,6 +141,59 @@ GTEST_TEST(DataTypesBinaryEncoding, EncodeAndDecode)
     check(DataTypeFactory::instance().get("JSON"));
     check(DataTypeFactory::instance().get("JSON(max_dynamic_paths=10)"));
     check(DataTypeFactory::instance().get("JSON(max_dynamic_paths=10, max_dynamic_types=10, a.b.c UInt32, SKIP a.c, b.g String, SKIP l.d.f)"));
+}
+
+/// The name of a `DateTime` without an explicit time zone does not tell its time zone.
+GTEST_TEST(DataTypesBinaryEncoding, ImplicitTimeZone)
+{
+    tryRegisterAggregateFunctions();
+
+    const auto & default_time_zone = DateLUT::instance();
+    const auto & other_time_zone = DateLUT::instance(getDateLUTTimeZone(default_time_zone) == "Asia/Tokyo" ? "CET" : "Asia/Tokyo");
+
+    auto encode = [](const DataTypePtr & type, UInt64 version)
+    {
+        WriteBufferFromOwnString out;
+        encodeDataType(type, out, DataTypeBinaryEncodingVersion(version));
+        return out.str();
+    };
+
+    auto make_types = [](const DateLUTImpl & time_zone)
+    {
+        const TimezoneMixin implicit_time_zone(time_zone);
+        DataTypes types{make_intrusive<DataTypeDateTime>(implicit_time_zone), make_intrusive<DataTypeDateTime64>(3, implicit_time_zone)};
+        for (size_t i = 0; i < 2; ++i)
+        {
+            types.push_back(make_intrusive<DataTypeArray>(types[i]));
+            AggregateFunctionProperties properties;
+            auto function = AggregateFunctionFactory::instance().get("max", NullsAction::EMPTY, {types[i]}, {}, properties);
+            types.push_back(make_intrusive<DataTypeAggregateFunction>(function, DataTypes{types[i]}, Array{}));
+            types.push_back(createSimpleAggregateFunctionType(function, {types[i]}, {}));
+        }
+        return types;
+    };
+
+    const auto types = make_types(other_time_zone);
+    const auto default_types = make_types(default_time_zone);
+    for (size_t i = 0; i < types.size(); ++i)
+    {
+        const auto & type = types[i];
+        SCOPED_TRACE(type->getName());
+        /// Every release reads version 0 and the data without a version, so their bytes cannot change.
+        EXPECT_EQ(encode(type, 0), encode(default_types[i], 0));
+        EXPECT_EQ(encodeDataType(type), encode(type, 0));
+        EXPECT_EQ(encode(default_types[i], 1), encode(default_types[i], 0));
+
+        const auto bytes = encode(type, 1);
+        EXPECT_NE(bytes, encode(type, 0));
+
+        ReadBufferFromString in(bytes);
+        const auto decoded_type = decodeDataType(in);
+        EXPECT_TRUE(in.eof());
+        EXPECT_EQ(decoded_type->getName(), type->getName());
+        EXPECT_EQ(encode(decoded_type, 1), bytes);
+        EXPECT_FALSE(hasImplicitTimeZoneOtherThan(*decoded_type, getDateLUTTimeZone(other_time_zone)));
+    }
 }
 
 GTEST_TEST(DataTypesCache, GetSerializationFromDeepType)

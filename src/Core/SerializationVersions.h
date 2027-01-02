@@ -36,11 +36,9 @@ public:
     [[nodiscard]] constexpr UInt64 get() const { return value; }
     [[nodiscard]] constexpr bool isVersioned() const { return value != 0; }
 
-    /// Every version of `ActionsDAG` encodes the types with the version 0.
     [[nodiscard]] constexpr DataTypeBinaryEncodingVersion dataTypeEncodingVersion() const
     {
-        static_assert(DataTypeBinaryEncodingVersion::max == 0);
-        return DataTypeBinaryEncodingVersion(0);
+        return DataTypeBinaryEncodingVersion(value >= 2 ? 1 : 0);
     }
 
 private:
@@ -67,16 +65,16 @@ public:
     /// version in the stream.
     [[nodiscard]] constexpr ActionsDAGSerializationVersion actionsDAGVersion() const
     {
+        if (value >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_IMPLICIT_TIME_ZONES)
+            return ActionsDAGSerializationVersion(2);
         if (value >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG_VERSION)
             return ActionsDAGSerializationVersion(1);
         return ActionsDAGSerializationVersion(0);
     }
 
-    /// Every version of a plan encodes the types with the version 0.
     [[nodiscard]] constexpr DataTypeBinaryEncodingVersion dataTypeEncodingVersion() const
     {
-        static_assert(DataTypeBinaryEncodingVersion::max == 0);
-        return DataTypeBinaryEncodingVersion(0);
+        return DataTypeBinaryEncodingVersion(value >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_IMPLICIT_TIME_ZONES ? 1 : 0);
     }
 
 private:

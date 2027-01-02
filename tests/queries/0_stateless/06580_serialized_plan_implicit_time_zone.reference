@@ -1,0 +1,15 @@
+remote shard
+0	0	0	0	0	0	9
+parallel replicas
+0	0	0	0	0	0	9
+distributed plan
+0	0	0	0	0	0	9
+a column after an exchange
+0
+a cast to the type of the other branch
+0
+a shuffle by keys of different types
+50
+a shuffle of the Cascades optimizer by keys of different types
+2
+50

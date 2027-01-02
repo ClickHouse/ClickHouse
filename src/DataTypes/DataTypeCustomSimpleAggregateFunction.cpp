@@ -3,11 +3,14 @@
 #include <Core/Defines.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Utils.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -205,10 +208,27 @@ DataTypeCustomDescPtr DataTypeCustomSimpleAggregateFunction::rederiveFor(
 
 DataTypePtr createSimpleAggregateFunctionType(const AggregateFunctionPtr & function, const DataTypes & argument_types, const Array & parameters)
 {
-    auto custom_desc = std::make_unique<DataTypeCustomDesc>(
-        std::make_unique<DataTypeCustomSimpleAggregateFunction>(function, argument_types, parameters));
+    auto create_custom_desc = [&]
+    {
+        return std::make_unique<DataTypeCustomDesc>(
+            std::make_unique<DataTypeCustomSimpleAggregateFunction>(function, argument_types, parameters));
+    };
 
-    return DataTypeFactory::instance().getCustom(std::move(custom_desc));
+    auto type = DataTypeFactory::instance().getCustom(create_custom_desc());
+    const auto & argument_type = argument_types.front();
+    if (haveSameImplicitTimeZones(*type, *argument_type))
+        return type;
+
+    /// The name does not tell the implicit time zones. The customization refers to the argument, so the argument cannot own it.
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(argument_type.get()))
+        type = make_intrusive<DataTypeDateTime>(static_cast<const TimezoneMixin &>(*date_time));
+    else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(argument_type.get()))
+        type = make_intrusive<DataTypeDateTime64>(date_time64->getScale(), static_cast<const TimezoneMixin &>(*date_time64));
+    else
+        type = argument_type->cloneWithChildren(argument_type->getChildren());
+
+    type->setCustomization(create_custom_desc());
+    return type;
 }
 
 DataTypePtr getSimpleAggregateFunctionStorageType(const DataTypePtr & type)

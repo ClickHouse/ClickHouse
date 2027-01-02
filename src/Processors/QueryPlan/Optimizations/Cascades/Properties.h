@@ -3,6 +3,7 @@
 #include <Core/Names.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Columns/Collator.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
@@ -16,12 +17,23 @@ namespace DB
 /// A set of columns, but each column can also have multiple equivalent names derived from equality predicates
 using DistributionColumns = VectorWithMemoryTracking<NameSet>;
 
+/// The type a key is cast to before hashing. The name does not tell the time zone of a `DateTime` without an explicit one.
+struct KeyHashType
+{
+    DataTypePtr type;
+    String name;
+
+    explicit KeyHashType(DataTypePtr type_);
+
+    bool operator==(const KeyHashType & other) const;
+};
+
 struct DistributionDescription
 {
     DistributionColumns columns;    /// Columns by which data is distributed. E.g. for shuffle exchange or partitioned table scan.
     /// Type each key is cast to before hashing (parallel to `columns`; empty when the raw
     /// types agree). Aligns buckets across both sides of a shuffle join.
-    Names hash_type_names;
+    VectorWithMemoryTracking<KeyHashType> hash_types;
     bool is_replicated = false;     /// All data is replicated to all nodes, so any distribution is satisfied. E.g. for small tables that are broadcasted to all nodes.
     size_t node_count = 1;          /// Number of nodes among which data is distributed. E.g. for a shuffle exchange or a partitioned read.
     /// In a requirement: the input must have this distribution already, `DistributionEnforcer` must not add
@@ -94,8 +106,8 @@ struct ExpressionPropertiesHash
                 set_hash += std::hash<String>()(name);
             boost::hash_combine(h, set_hash);
         }
-        for (const auto & type_name : props.distribution.hash_type_names)
-            boost::hash_combine(h, type_name);
+        for (const auto & hash_type : props.distribution.hash_types)
+            boost::hash_combine(h, hash_type.name);
         boost::hash_combine(h, static_cast<UInt8>(props.stream_layout));
         boost::hash_combine(h, props.sorting_for_window);
         boost::hash_combine(h, props.aggregation_buckets_in_order);

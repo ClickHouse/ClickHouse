@@ -1,4 +1,4 @@
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/IDataType.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
@@ -245,12 +245,8 @@ void DistributionEnforcer::EnforcerEnumerator::addKeyedShuffle()
     /// Cast keys before hashing when the requirement pins hash types (mismatched
     /// join key types), so both sides of the join hash into the same buckets.
     DataTypes hash_cast_types;
-    if (!required_properties.distribution.hash_type_names.empty())
-    {
-        const auto & type_factory = DataTypeFactory::instance();
-        for (const auto & type_name : required_properties.distribution.hash_type_names)
-            hash_cast_types.push_back(type_factory.get(type_name));
-    }
+    for (const auto & hash_type : required_properties.distribution.hash_types)
+        hash_cast_types.push_back(hash_type.type);
 
     const bool is_scatter = expression->properties.distribution.node_count == 1;
     QueryPlanStepPtr exchange_step =
