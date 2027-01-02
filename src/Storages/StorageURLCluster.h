@@ -45,6 +45,9 @@ private:
     String format_name;
     /// Whether a locked key is sent to the nodes, decided when the columns were chosen.
     const bool send_not_overridable;
+    /// The constant body evaluated on the initiator. It replaces the `body(...)` argument of the query sent to the
+    /// workers, which would otherwise re-evaluate the expression and could get a different value, e.g. `hostName()`.
+    std::optional<String> body_literal;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
 };
 

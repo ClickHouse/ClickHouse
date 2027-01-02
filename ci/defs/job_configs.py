@@ -133,6 +133,10 @@ CI_LOGS_CREDENTIALS_HOOK = (
 # for the upload, so the insert happens here, after the job. See perf_cidb_upload_hook.py.
 PERF_CIDB_UPLOAD_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_cidb_upload_hook.py"
 
+# Post-hook that posts a Slack alert when the job is not OK. For scheduled jobs in workflows
+# with `enable_cidb=False`, whose failures are recorded nowhere else.
+CI_BUDDY_ALERT_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_buddy_alert_hook.py"
+
 # Pre-hook (runs on the host, which has AWS access) that runs the PR performance
 # test selection where the privileged CIDB connection is reachable, and hands the
 # result to the in-docker job, which has no AWS access. See perf_select_tests_hook.py.
@@ -176,6 +180,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
         "./ci/jobs/scripts/qemu_smoke.py",
+        "./ci/jobs/scripts/job_hooks/build_master_head_hook.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
         "./utils/prepare-time-trace/prepare-time-trace.sh",
@@ -230,6 +235,13 @@ darwin_fast_test_digest_config = Job.CacheDigestConfig(
         "./ci/jobs/scripts/darwin_tart.py",
         "./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py",
     ],
+)
+
+# The clang-tidy builds also depend on the clang-tidy configuration, which is not an input of the other builds.
+tidy_build_digest_config = Job.CacheDigestConfig(
+    include_paths=build_digest_config.include_paths + ["./.clang-tidy"],
+    exclude_paths=build_digest_config.exclude_paths,
+    with_git_submodules=True,
 )
 
 # The limited clang-tidy check is configured exactly like the full tidy build, so
@@ -454,7 +466,6 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_TINY,
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
-        enable_gh_auth=True,
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
@@ -560,7 +571,7 @@ class JobConfigs:
     )
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
-    tidy_build_arm_jobs = common_build_job_config.parametrize(
+    tidy_build_arm_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{BuildTypes.ARM_TIDY}, {i}/{TIDY_SHARDS}",
@@ -571,7 +582,7 @@ class JobConfigs:
             for i in range(1, TIDY_SHARDS + 1)
         ]
     )
-    tidy_build_amd_jobs = common_build_job_config.parametrize(
+    tidy_build_amd_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.AMD_TIDY,
             provides=[],
