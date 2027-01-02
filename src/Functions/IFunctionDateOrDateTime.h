@@ -109,8 +109,15 @@ public:
     [[nodiscard]] String getName() const override { return name; }
 
     /// The result is calculated in a time zone, so it is as stable as the time zone. See `getStabilityOfDateTimeFunction`.
+    /// A transform that does not use the time zone (such as `toStartOfSecond`) is stable: a time zone of the argument
+    /// or an explicit time zone argument only labels the result and does not change the stored value.
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
+        if constexpr (requires { Transform::uses_time_zone; })
+        {
+            if constexpr (!Transform::uses_time_zone)
+                return FunctionStability::Stable;
+        }
         return getStabilityOfDateTimeFunction(arguments, /*time_zone_arg_num=*/ 1, /*datetime_arg_num=*/ 0, usesTimeZoneForDates());
     }
 
