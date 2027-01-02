@@ -2,6 +2,7 @@
 
 #include <map>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
@@ -215,6 +216,8 @@ public:
         MarkRanges unmatched_mark_ranges;
         /// Granules the query PREWHERE emptied on its own, see `MergeTreeReadersChain::takePrewhereDroppedMarks`.
         MarkRanges prewhere_dropped_mark_ranges;
+        /// Pairs of (mark, number of its rows that passed PREWHERE) for the granules read completely.
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> mark_match_counts;
         size_t row_count = 0;
         size_t num_read_rows = 0;
         size_t num_read_bytes = 0;
@@ -248,6 +251,9 @@ public:
 
     void addPrewhereUnmatchedMarks(const MarkRanges & mark_ranges_);
     const MarkRanges & getPrewhereUnmatchedMarks() { return prewhere_unmatched_marks; }
+
+    void addPrewhereMarkMatchCounts(const VectorWithMemoryTracking<std::pair<size_t, size_t>> & mark_match_counts_);
+    [[nodiscard]] const VectorWithMemoryTracking<std::pair<size_t, size_t>> & getPrewhereMarkMatchCounts() const { return prewhere_mark_match_counts; }
 
     /// Returns true if a reader earlier in the chain than PREWHERE can skip whole marks based on
     /// secondary indexes (skip-index or projection-index). When true, marks that appear in
@@ -306,6 +312,7 @@ private:
 
     /// Tracks which mark ranges are not matched by PREWHERE (needed for query condition cache)
     MarkRanges prewhere_unmatched_marks;
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> prewhere_mark_match_counts;
 
     BlockSizeParams block_size_params;
 

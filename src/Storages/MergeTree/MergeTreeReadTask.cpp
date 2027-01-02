@@ -550,6 +550,9 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
         .read_mark_ranges = read_result.read_mark_ranges,
         .unmatched_mark_ranges = use_query_condition_cache ? read_result.computeUnmatchedMarkRanges() : MarkRanges{},
         .prewhere_dropped_mark_ranges = use_query_condition_cache ? readers_chain.takePrewhereDroppedMarks() : MarkRanges{},
+        .mark_match_counts = use_query_condition_cache && readers.main->getMergeTreeReaderSettings().query_condition_cache_write_match_counts
+            ? read_result.computeMarkMatchCounts(info->data_part_info->getIndexGranularity())
+            : VectorWithMemoryTracking<std::pair<size_t, size_t>>{},
         .row_count = read_result.num_rows,
         .num_read_rows = num_read_rows,
         .num_read_bytes = num_read_bytes };
@@ -560,6 +563,11 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
 void MergeTreeReadTask::addPrewhereUnmatchedMarks(const MarkRanges & mark_ranges_)
 {
     prewhere_unmatched_marks.insert(prewhere_unmatched_marks.end(), mark_ranges_.begin(), mark_ranges_.end());
+}
+
+void MergeTreeReadTask::addPrewhereMarkMatchCounts(const VectorWithMemoryTracking<std::pair<size_t, size_t>> & mark_match_counts_)
+{
+    prewhere_mark_match_counts.insert(prewhere_mark_match_counts.end(), mark_match_counts_.begin(), mark_match_counts_.end());
 }
 
 bool MergeTreeReadTask::readersChainCanSkipMarksBeforePrewhere(bool prewhere_filters_by_top_k_threshold) const

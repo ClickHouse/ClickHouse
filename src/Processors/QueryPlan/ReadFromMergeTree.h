@@ -212,7 +212,7 @@ public:
         UInt64 total_marks_pk = 0;
         UInt64 selected_rows = 0;
         bool has_exact_ranges = false;
-        /// `ranges` exclude `exact_ranges`: their rows are counted from the primary key without being read.
+        /// `ranges` exclude `exact_ranges`: their rows are counted from the primary key or the query condition cache without being read.
         bool exact_ranges_excluded = false;
         /// Set only on a parallel replicas follower: it kept every part, and the coordinator chooses its ranges
         /// from the analysis done on the initiator.
@@ -822,6 +822,12 @@ public:
     /// `initializePipeline` applies. A read shipped to stateless workers takes the same decision on the coordinator.
     bool canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const;
 
+    /// The query condition cache key of the exact per-mark match counts of the PREWHERE, if it is deterministic, is the only
+    /// filter, and nothing else (row policy, FINAL, SAMPLE, pending mutations, TopK, parallel replicas) changes the rows read.
+    std::optional<UInt64> getQueryConditionCacheKeyForMatchCounts() const;
+    bool canUseQueryConditionCacheMatchCountsOfPart(const IMergeTreeDataPart & part) const;
+    void enableQueryConditionCacheMatchCounts() { write_query_condition_cache_match_counts = true; }
+
     bool hasPendingTopKDynamicFilter() const
     {
         return top_k_filter_info.has_value() && top_k_filter_info->dynamic_filter_pending;
@@ -1185,6 +1191,7 @@ private:
     bool allow_query_condition_cache = true;
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;
+    bool write_query_condition_cache_match_counts = false;
     bool no_rows_needed = false;
 
     std::shared_ptr<const PrewhereSizing> prewhere_sizing;
