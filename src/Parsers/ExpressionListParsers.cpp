@@ -4570,6 +4570,11 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
+        /// ':' and OR have the same priority, but OR belongs to the else branch.
+        /// Leave ':' on the stack so mergeElement can pop it together with '?'.
+        if (layers.back()->previousType() == OperatorType::FinishIf && op.function_name == "or")
+            break;
+
         if (isStartingPartOfOperator(layers.back()->previousType()))
             return Action::NONE;
 
