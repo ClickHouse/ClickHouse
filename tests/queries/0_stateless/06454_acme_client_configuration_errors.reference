@@ -1,3 +1,9 @@
+missing_agreement
+refused to start: 1, timed out: 0
+INVALID_CONFIG_PARAMETER for acme.terms_of_service_agreed
+false_agreement
+refused to start: 1, timed out: 0
+INVALID_CONFIG_PARAMETER for acme.terms_of_service_agreed
 no_domains_element
 refused to start: 1, timed out: 0
 NO_ELEMENTS_IN_CONFIG 1, KEEPER_EXCEPTION 0

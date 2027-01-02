@@ -25,13 +25,9 @@ rm -rf "$work"
 mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 
-# $1: the name of the case. $2: what its <acme> element holds besides the terms of service.
-# Starts a server with that configuration and writes down whether the server refused to start and
-# which of the two error codes it reported. The rest of the configuration is minimal:
-# terms_of_service_agreed is true, because a section that does not accept the terms is rejected
-# before the list of domains is read at all; <http_port> is present, because the ACME client reads
-# it with no default, and it is 0, so the port comes from the operating system and is shared with
-# nothing; listen_host names a single address.
+# $1 names the case and $2 supplies the entire content of `<acme>`.
+# The server checks agreement before reading domains. All cases use an ephemeral HTTP port
+# on loopback and the same unreachable Keeper node.
 #
 # The <zookeeper> section matters for what the cases prove. Right after the list of domains the ACME
 # client asks for the Keeper connection, and a configuration with no <zookeeper> section at all is
@@ -57,7 +53,7 @@ function acme_startup()
         <operation_timeout_ms>1000</operation_timeout_ms>
     </zookeeper>
     <acme>
-        <terms_of_service_agreed>true</terms_of_service_agreed>$2
+        $2
     </acme>
     <profiles><default></default></profiles>
     <users><default><profile>default</profile><no_password/></default></users>
@@ -66,11 +62,25 @@ function acme_startup()
 EOF
     timeout 60 "$CLICKHOUSE_BINARY" server --config-file="$dir/config.xml" > "$dir/output" 2>&1
     local code=$?
+    echo "$1"
+    echo "refused to start: $(( code != 0 )), timed out: $(( code == 124 ))"
+
+    if [[ $1 == *_agreement ]]; then
+        # A normal server exit returns the low byte of the exception code.
+        local exception_code
+        exception_code=$(sed -nE 's/.*Code: ([0-9]+)\. DB::Exception: .*acme\.terms_of_service_agreed.*\(INVALID_CONFIG_PARAMETER\).*/\1/p' "$dir/output" | head -n 1)
+        if [[ -n $exception_code ]] && (( code == exception_code % 256 )); then
+            echo "INVALID_CONFIG_PARAMETER for acme.terms_of_service_agreed"
+        else
+            echo "Unexpected server exit $code"
+            cat "$dir/output"
+        fi
+        return
+    fi
+
     local no_elements=0 keeper=0
     grep -q -F "(NO_ELEMENTS_IN_CONFIG)" "$dir/output" && no_elements=1
     grep -q -F "(KEEPER_EXCEPTION)" "$dir/output" && keeper=1
-    echo "$1"
-    echo "refused to start: $(( code != 0 )), timed out: $(( code == 124 ))"
     echo "NO_ELEMENTS_IN_CONFIG $no_elements, KEEPER_EXCEPTION $keeper"
     # Neither code appears only when the server did something this test does not know about; then
     # show what that was.
@@ -79,21 +89,21 @@ EOF
     fi
 }
 
-# The section accepts the terms of service and stops there: there is no <domains> element, so the
-# list of domains is empty because nothing names one. Everything else in the section has a default,
-# so this is the shortest <acme> section a configuration can hold, and it has to be rejected. The
-# server never gets to the Keeper connection, so the dead node is not reached either.
-acme_startup no_domains_element ''
+acme_startup missing_agreement ''
+acme_startup false_agreement '<terms_of_service_agreed>false</terms_of_service_agreed>'
+
+accepted='<terms_of_service_agreed>true</terms_of_service_agreed>'
+acme_startup no_domains_element "$accepted"
 
 # The <domains> element is present but holds no <domain> entry. The element alone names no name
 # either, so an empty list is what the ACME client gets here as well, and the outcome is the same.
 # Were the element itself enough, this case would start while the one above does not.
-acme_startup empty_domains_element '
+acme_startup empty_domains_element "$accepted"'
         <domains></domains>'
 
 # The same configuration with one name in the list. It is accepted: the client gets past the list of
 # domains and is stopped only by the dead Keeper node, with the other code. So nothing else in these
 # configurations is refused with NO_ELEMENTS_IN_CONFIG, and the two cases above report that code
 # because of their empty list of domains and for no other reason.
-acme_startup one_domain_element '
+acme_startup one_domain_element "$accepted"'
         <domains><domain>acme.test.invalid</domain></domains>'
