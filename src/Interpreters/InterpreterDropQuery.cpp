@@ -254,10 +254,17 @@ static void checkTableIsEmpty(const StoragePtr & table, const String & table_nam
     /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
     /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
     /// `TRUNCATE` deletes the data even when the table does not own it (e.g. `File` with an explicit path), so it always refuses.
-    if (!rows && (truncate || table->storesDataOnDisk()))
+    /// A materialized view keeps its data in the inner table, which `DROP` deletes too.
+    StoragePtr data_table = table;
+    const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(table.get());
+    if (materialized_view && materialized_view->hasInnerTable())
+        if (auto inner_table = materialized_view->tryGetTargetTable())
+            data_table = inner_table;
+
+    if (!rows && (truncate || data_table->storesDataOnDisk()))
         throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
             "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
-            backQuoteIfNeed(table_name), table->getName());
+            backQuoteIfNeed(table_name), data_table->getName());
 }
 
 /// The dependents are checked before the table is shut down. A dependent registered after that check cannot stop the removal
