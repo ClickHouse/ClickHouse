@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <!-- Merges with a `Tuple` in the sorting key. Each `INSERT` writes four parts with the same keys, and the small
          blocks of the `ORDER BY` query give the merge many cursors. -->
     <settings>

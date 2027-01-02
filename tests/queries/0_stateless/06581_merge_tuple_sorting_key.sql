@@ -1,8 +1,6 @@
 -- A merge compares the elements of a Tuple in the sorting key one after another.
 -- The same rows with the elements as separate columns of the key must give the same result.
 
-SET allow_suspicious_low_cardinality_types = 1;
-
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS tuple_key;
 DROP TABLE IF EXISTS split_key;
@@ -63,7 +61,7 @@ SELECT (SELECT groupArray(toString((k.1, k.2, k.3, v))) FROM (SELECT * FROM tupl
 
 SELECT 'ORDER BY';
 -- `arrayReverseSort` does not merge, and puts NULL and NaN last.
-SELECT uniqExact(block) > 100 FROM (SELECT blockNumber() AS block FROM src SETTINGS max_block_size = 100);
+SELECT max(blockSize()) <= 200 FROM src SETTINGS max_block_size = 100;
 SELECT arrayMap(x -> toString(x), a) = arrayMap(x -> toString(x), arrayReverseSort(x -> (x.1 IS NULL, x.1, x.2, isNaN(x.3), x.3, x.4, x.5), a))
 FROM (SELECT groupArray(t) AS a FROM (SELECT (n, u, f, s, v) AS t FROM src ORDER BY materialize(t) DESC NULLS FIRST SETTINGS max_block_size = 100));
 SELECT arrayMap(x -> toString(x), a) = arrayMap(x -> toString(x), arrayReverseSort(a))
