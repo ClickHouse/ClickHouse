@@ -68,6 +68,12 @@ void SerializationDateTime64::serializeText(const IColumn & column, size_t row_n
         case FormatSettings::DateTimeOutputFormat::ISO:
             writeDateTimeTextISO(value, scale, ostr, utc_time_zone);
             return;
+        case FormatSettings::DateTimeOutputFormat::SimpleOrUnixTimestamp:
+            if (isLocalTimeReadAsAnotherInstant(DecimalUtils::getWholePart(value, scale), time_zone))
+                writeDateTimeUnixTimestamp(value, scale, ostr);
+            else
+                writeDateTimeText(value, scale, ostr, time_zone);
+            return;
     }
 }
 

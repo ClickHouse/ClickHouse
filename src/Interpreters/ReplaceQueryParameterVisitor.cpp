@@ -292,9 +292,26 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     /// because CAST from field may not work correctly (for example for type IPv6, JSON, Dynamic, etc).
     if (needCastFromString(data_type))
     {
-        WriteBufferFromOwnString value_buf;
-        serialization->serializeText(temp_column, 0, value_buf, format_settings);
-        literal = value_buf.str();
+        auto to_text = [&](const IColumn & column, FormatSettings::DateTimeOutputFormat date_time_format)
+        {
+            format_settings.date_time_output_format = date_time_format;
+            WriteBufferFromOwnString buf;
+            serialization->serializeText(column, 0, buf, format_settings);
+            return buf.str();
+        };
+
+        String text = to_text(temp_column, FormatSettings::DateTimeOutputFormat::Simple);
+        String exact_text = to_text(temp_column, FormatSettings::DateTimeOutputFormat::SimpleOrUnixTimestamp);
+        if (exact_text != text)
+        {
+            /// A Unix timestamp may be read back as another member of a `Variant`, e.g. `UInt64`.
+            auto reread_column = data_type->createColumn();
+            ReadBufferFromString reread_buffer{exact_text};
+            if (serialization->tryDeserializeWholeText(*reread_column, reread_buffer, format_settings) && reread_buffer.eof()
+                && to_text(*reread_column, FormatSettings::DateTimeOutputFormat::Simple) == text)
+                text = std::move(exact_text);
+        }
+        literal = std::move(text);
     }
     else
     {

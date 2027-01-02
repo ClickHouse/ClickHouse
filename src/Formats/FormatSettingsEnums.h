@@ -27,7 +27,8 @@ struct FormatSettingsEnums
     {
         Simple,
         ISO,
-        UnixTimestamp
+        UnixTimestamp,
+        SimpleOrUnixTimestamp /// `Simple`, but a Unix timestamp where that text reads back as another instant. Not a value of the setting.
     };
 
     enum class EscapingRule : uint8_t

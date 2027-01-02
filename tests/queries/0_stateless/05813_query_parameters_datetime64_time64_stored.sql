@@ -56,3 +56,44 @@ SELECT 'remote', {t:Time64(3)} FROM remote('127.0.0.{1,2}', system.one);
 
 DROP TABLE t_rp_time_params;
 DROP TABLE t_def_time_params;
+
+-- A `DateTime` / `DateTime64` in a type with a `Variant`, `Dynamic` or `JSON`, at the same DST overlap.
+SET param_vtup = '(1, 1730615400.123456789)', param_vdt = '(1, 1730615400)', param_vns = '1730615400.123456789', param_vs = '1730615400', param_vjson = '{"a": 1730615400}';
+SELECT 'Variant, Dynamic, JSON in query',
+    toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}, 2)),
+    toUnixTimestamp(tupleElement({vdt:Tuple(Variant(UInt8, String), DateTime('America/New_York'))}, 2)),
+    toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Dynamic, DateTime64(9, 'America/New_York'))}, 2)),
+    toUnixTimestamp64Nano(variantElement({vns:Variant(DateTime64(9, 'America/New_York'), String)}, 'DateTime64(9, \'America/New_York\')')),
+    toUnixTimestamp(variantElement({vs:Variant(DateTime('America/New_York'), String)}, 'DateTime(\'America/New_York\')')),
+    toUnixTimestamp({vjson:JSON(a DateTime('America/New_York'))}.a),
+    toUnixTimestamp(variantElement({vjson:JSON(a Variant(DateTime('America/New_York'), String))}.a, 'DateTime(\'America/New_York\')'));
+SELECT 'Variant remote', toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}, 2)) FROM remote('127.0.0.{1,2}', system.one);
+
+DROP TABLE IF EXISTS t_variant_dst_params;
+CREATE TABLE t_variant_dst_params (k UInt8, a Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York')) DEFAULT {vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}) ENGINE = MergeTree ORDER BY k;
+DETACH TABLE t_variant_dst_params;
+ATTACH TABLE t_variant_dst_params;
+INSERT INTO t_variant_dst_params (k) VALUES (1);
+CREATE ROW POLICY p_variant_dst_params ON t_variant_dst_params USING toUnixTimestamp64Nano(tupleElement({vtup:Tuple(Variant(UInt8, String), DateTime64(9, 'America/New_York'))}, 2)) = 1730615400123456789 TO ALL;
+SELECT 'Variant DEFAULT and row policy', k, toUnixTimestamp64Nano(a.2) FROM t_variant_dst_params;
+DROP ROW POLICY p_variant_dst_params ON t_variant_dst_params;
+DROP TABLE t_variant_dst_params;
+
+-- The rest of such a parameter does not change: a nested JSON path and all digits of another date-time.
+SET param_vnested = '{"a": {"b": 1730615400}}', param_vsibling = '(1730615400, \'{"x": "2024-01-01 00:00:00.000000001"}\')';
+SELECT 'nested JSON path', toUnixTimestamp({vnested:JSON(a.b DateTime('America/New_York'))}.a.b), {vnested:JSON(a.b DateTime('America/New_York'))} SETTINGS json_type_escape_dots_in_keys = 1;
+SELECT 'sibling DateTime64(9) in JSON', toUnixTimestamp(tupleElement({vsibling:Tuple(DateTime('America/New_York'), JSON(x DateTime64(9, 'UTC')))}, 1)), toUnixTimestamp64Nano(tupleElement({vsibling:Tuple(DateTime('America/New_York'), JSON(x DateTime64(9, 'UTC')))}, 2).x);
+
+-- An integer member of a `Variant` reads a Unix timestamp too. The date-time stays the active member there and keeps its local time.
+SET param_vint = '{"a": 1730615400.5, "b": [1730615400.5]}', param_vint64 = '1730615400.5';
+WITH {vint:JSON(a Variant(UInt64, DateTime('America/New_York')), b Variant(Array(UInt64), Array(DateTime('America/New_York'))))} AS json, {vint64:Variant(UInt64, DateTime64(0, 'America/New_York'))} AS v
+SELECT 'Variant with an integer', variantType(json.a), json.a, variantType(json.b), json.b, variantType(v), v;
+
+SET param_vjson64 = '{"a": 1730615400.000}';
+SELECT 'JSON DateTime64, legacy number reading', toUnixTimestamp64Milli({vjson64:JSON(a DateTime64(3, 'America/New_York'))}.a) SETTINGS input_format_read_datetime_number_as_raw_value = 1;
+
+-- The parameter is one literal, so its AST does not grow with the value.
+SET param_varr = '[(0,1730615400),(1,1730615400),(2,1730615400),(3,1730615400),(4,1730615400),(5,1730615400),(6,1730615400),(7,1730615400),(8,1730615400),(9,1730615400)]';
+SET max_ast_elements = 50;
+SELECT 'Variant array', arraySum(x -> toUnixTimestamp(x.2) = 1730615400, {varr:Array(Tuple(Variant(UInt8, String), DateTime('America/New_York')))});
+SET max_ast_elements = DEFAULT;

@@ -1166,6 +1166,13 @@ inline void writeDateTimeUnixTimestamp(DateTime64 datetime64, UInt32 scale, Writ
     }
 }
 
+/// Whether the local time of `datetime` reads back as another instant, as the second pass of a repeated DST hour does.
+/// Only for timestamps of 9 or 10 digits: the best-effort parsers do not read others as a Unix timestamp.
+inline bool isLocalTimeReadAsAnotherInstant(time_t datetime, const DateLUTImpl & time_zone)
+{
+    return datetime >= 100'000'000 && datetime < 10'000'000'000 && LocalDateTime(datetime, time_zone).to_time_t(time_zone) != datetime;
+}
+
 template <typename DecimalType, bool cut_trailing_zeros_align_to_groups_of_thousands = false>
 inline void writeTime64FractionalText(typename DecimalType::NativeType fractional, UInt32 scale, WriteBuffer & buf)
 {
