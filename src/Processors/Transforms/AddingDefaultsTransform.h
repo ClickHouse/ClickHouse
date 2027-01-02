@@ -18,7 +18,7 @@ class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 /// Adds defaults to columns using BlockDelayedDefaults bitmask attached to Block by child InputStream.
-class AddingDefaultsTransform final : public ISimpleTransform
+class AddingDefaultsTransform : public ISimpleTransform
 {
 public:
     /// Returns `num_rows` rows of the `extra_inputs` among `read_by_defaults`, the columns (not subcolumns) the defaults

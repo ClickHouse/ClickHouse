@@ -221,6 +221,7 @@ class AvroConfluentRowInputFormat final : public IRowInputFormat
 public:
     AvroConfluentRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_);
     String getName() const override { return "AvroConfluentRowInputFormat"; }
+    [[nodiscard]] bool isErrorOfExternalSchema() const override { return external_schema_failed; }
 
 private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
@@ -233,6 +234,8 @@ private:
     using SchemaId = uint32_t;
     UnorderedMapWithMemoryTracking<SchemaId, AvroDeserializer> deserializer_cache;
     const AvroDeserializer & getOrCreateDeserializer(SchemaId schema_id);
+    /// The last call of `getOrCreateDeserializer` failed to get the schema or to apply it to the header.
+    bool external_schema_failed = false;
 
     avro::InputStreamPtr input_stream;
     avro::DecoderPtr decoder;
