@@ -155,7 +155,7 @@ public:
     Watches watches;
     Watches list_watches; /// Watches for 'list' request (watches on children).
     /// Watches of list requests that returned children stats or data. They also fire on a change of a child's ACL,
-    /// and of its data if the child passes their filter.
+    /// and of its data if the child passes their filter. Set only with `list_watch_on_child_data_change`.
     ListWithDataWatches list_with_data_watches;
     Watches persistent_watches;
     Watches persistent_list_watches;

@@ -970,8 +970,9 @@ ResponsePtr TestKeeperMultiRequest::createResponse() const
 }
 
 
-TestKeeper::TestKeeper(const zkutil::ZooKeeperArgs & args_)
+TestKeeper::TestKeeper(const zkutil::ZooKeeperArgs & args_, bool list_watch_on_child_data_change_)
     : args(args_)
+    , list_watch_on_child_data_change(list_watch_on_child_data_change_)
 {
     container.emplace("/", Node());
 
@@ -1054,7 +1055,7 @@ void TestKeeper::processingThread()
                             return std::nullopt;
                         }();
 
-                        if (with_data_filter)
+                        if (with_data_filter && list_watch_on_child_data_change)
                         {
                             auto & watch = list_with_data_watches
                                 .try_emplace(info.request->getPath(), ListWithDataWatch{.callbacks = {}, .filter = *with_data_filter})

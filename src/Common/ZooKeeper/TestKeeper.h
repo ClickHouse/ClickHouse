@@ -34,7 +34,8 @@ using TestKeeperRequestPtr = std::shared_ptr<TestKeeperRequest>;
 class TestKeeper final : public IKeeper
 {
 public:
-    explicit TestKeeper(const zkutil::ZooKeeperArgs & args_);
+    /// `list_watch_on_child_data_change_` does what the Keeper coordination setting of that name does.
+    explicit TestKeeper(const zkutil::ZooKeeperArgs & args_, bool list_watch_on_child_data_change_ = false);
     ~TestKeeper() override;
 
     bool isExpired() const override { return expired; }
@@ -165,6 +166,7 @@ private:
     Container container;
 
     zkutil::ZooKeeperArgs args;
+    const bool list_watch_on_child_data_change;
 
     std::mutex push_request_mutex;
     std::atomic<bool> expired{false};
@@ -175,6 +177,7 @@ private:
     Watches watches;
     Watches list_watches; /// Watches for 'list' request (watches on children).
     /// Same for a 'list' request with children stats or data: also fires on a child's data change.
+    /// Set only with `list_watch_on_child_data_change`.
     ListWithDataWatches list_with_data_watches;
 
     int64_t last_ttl_cleanup_ms = 0;
