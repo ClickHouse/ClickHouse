@@ -19,7 +19,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/MergeTree/PatchParts/applyPatches.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
