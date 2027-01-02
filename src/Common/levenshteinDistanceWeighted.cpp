@@ -80,19 +80,11 @@ Float64 fillMatrix(
         row[0] += rhs_weight;
         for (size_t i = 1; i <= m; ++i)
         {
-            Accumulator old = row[i];
-            if (comparer.isEqual(i - 1))
-            {
-                row[i] = prev;
-                prev = old;
-                continue;
-            }
-
+            const Accumulator old = row[i];
             const Accumulator lhs_weight = lhs_weights[i - 1];
-            row[i] = std::min(
-                {old + rhs_weight, // deletion
-                 row[i - 1] + lhs_weight, // insertion
-                 prev + lhs_weight + rhs_weight}); // substitution
+            /// Even for equal elements, skipping one can be cheaper if another occurrence has a higher weight.
+            const Accumulator diagonal = comparer.isEqual(i - 1) ? prev : prev + lhs_weight + rhs_weight;
+            row[i] = std::min({old + rhs_weight, row[i - 1] + lhs_weight, diagonal});
             prev = old;
         }
     }
