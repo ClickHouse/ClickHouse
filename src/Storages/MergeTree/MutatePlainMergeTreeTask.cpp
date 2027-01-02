@@ -2,8 +2,6 @@
 #include <Storages/MergeTree/MutatePlainMergeTreeTask.h>
 
 #include <Storages/StorageMergeTree.h>
-#include <Storages/MergeTree/MergedPartOffsets.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Interpreters/TransactionManager.h>
@@ -189,23 +187,6 @@ bool MutatePlainMergeTreeTask::executeStep()
 
                 if (uk_txn.getTransaction())
                 {
-                    /// Rows stay in place: read below every version, each source kill is a late kill at the same offset,
-                    /// so the row mapping is the identity.
-                    const DeleteBitmapSnapshot nothing_dead(storage.uniqueKeyTxnManager().deleteBitmapStore(), Tx::UnknownCSN);
-                    MergedPartOffsets rows_in_place(1);
-                    const UInt64 source_rows = future_part->parts.front()->rows_count;
-                    if (new_part->rows_count != source_rows)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "UNIQUE KEY mutation: mutated part {} has {} rows, its source part {} had {}",
-                            new_part->name, new_part->rows_count, future_part->parts.front()->name, source_rows);
-                    const std::vector<UInt64> source_part_index(std::min<UInt64>(source_rows, 65536), 0);
-                    for (UInt64 mapped = 0; mapped < source_rows; mapped += source_part_index.size())
-                    {
-                        const size_t batch = std::min<UInt64>(source_part_index.size(), source_rows - mapped);
-                        rows_in_place.insert(source_part_index.data(), source_part_index.data() + batch);
-                    }
-                    rows_in_place.flush();
-
                     /// `KILL MUTATION` can cancel the task after the pipeline finishes. Removing the
                     /// mutation entry does not roll back the implicit `UNIQUE KEY` transaction.
                     if ((*merge_list_entry)->is_cancelled)
@@ -216,8 +197,10 @@ bool MutatePlainMergeTreeTask::executeStep()
                         {.transaction = uk_txn,
                         .source_parts = future_part->parts,
                         .merged_part = new_part,
-                        .read_snapshot = nothing_dead,
-                        .merged_part_offsets = rows_in_place});
+                        .publish = [&](const MergeTreeTransactionPtr & commit_txn)
+                        {
+                            storage.publishUniqueKeyMerge(new_part, future_part->parts, commit_txn);
+                        }});
                 }
                 else
                 {

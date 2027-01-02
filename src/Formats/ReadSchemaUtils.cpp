@@ -5,6 +5,7 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
+#include <IO/UTFConvertingReadBuffer.h>
 #include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -174,7 +175,8 @@ static std::pair<ColumnsDescription, String> readSchemaFromFormatImpl(
     std::optional<String> format_name,
     const std::optional<FormatSettings> & format_settings,
     IReadBufferIterator & read_buffer_iterator,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    bool structure_is_required)
 try
 {
     FormatFactory & format_factory = FormatFactory::instance();
@@ -210,6 +212,8 @@ try
     {
         IReadBufferIterator::Data iterator_data;
         VectorWithMemoryTracking<std::pair<NamesAndTypesList, String>> schemas_for_union_mode;
+        /// Whether some file had columns with empty names, which are removed before the schemas are merged in UNION mode.
+        bool removed_columns_with_empty_names = false;
         std::string exception_messages;
         size_t max_rows_to_read = format_settings ? format_settings->max_rows_to_read_for_schema_inference
                                                   : context->getSettingsRef()[Setting::input_format_max_rows_to_read_for_schema_inference];
@@ -241,8 +245,8 @@ try
 
                     if (mode == SchemaInferenceMode::DEFAULT)
                     {
-                        /// The schema is cached before the columns with empty names are removed from it
-                        /// and before the schema inference hints are applied to it.
+                        /// Both cache writers below already drop empty names, so normally there is nothing to remove here.
+                        /// The schema is cached before the schema inference hints are applied to it.
                         auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
                         if (!hints && !iterator_data.cached_columns->has(""))
                             return {*iterator_data.cached_columns, *format_name};
@@ -345,14 +349,18 @@ try
                     if (num_rows)
                         read_buffer_iterator.setNumRowsToLastFile(*num_rows);
 
-                    if (!names_and_types.empty())
-                        read_buffer_iterator.setSchemaToLastFile(ColumnsDescription(names_and_types));
+                    /// A cache hit skips the checks below, so the cache must hold the same filtered structure this function returns.
+                    auto columns_to_cache = names_and_types;
+                    removeColumnsWithEmptyNames(columns_to_cache);
+                    removed_columns_with_empty_names |= columns_to_cache.size() != names_and_types.size();
+                    if (!columns_to_cache.empty())
+                        read_buffer_iterator.setSchemaToLastFile(ColumnsDescription(columns_to_cache));
 
                     /// In default mode, we finish when schema is inferred successfully from any file.
                     if (mode == SchemaInferenceMode::DEFAULT)
                         break;
 
-                    schemas_for_union_mode.emplace_back(names_and_types, read_buffer_iterator.getLastFilePath());
+                    schemas_for_union_mode.emplace_back(columns_to_cache, read_buffer_iterator.getLastFilePath());
                 }
                 catch (...)
                 {
@@ -362,7 +370,7 @@ try
                         size_t rows_read = schema_reader->getNumRowsRead();
                         chassert(rows_read <= max_rows_to_read);
                         max_rows_to_read -= schema_reader->getNumRowsRead();
-                        size_t bytes_read = iterator_data.buf->count();
+                        size_t bytes_read = std::max(iterator_data.buf->count(), schema_reader->getNumBytesRead());
                         /// We could exceed max_bytes_to_read a bit to complete row parsing.
                         max_bytes_to_read -= std::min(bytes_read, max_bytes_to_read);
                         if (rows_read != 0 && (max_rows_to_read == 0 || max_bytes_to_read == 0))
@@ -464,6 +472,42 @@ try
                     bool has_zero_byte = !detection_buf.eof()
                         && memchr(detection_buf.position(), 0, std::min(detection_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
 
+                    if (has_zero_byte)
+                    {
+                        const FormatSettings resolved_settings = format_settings ? *format_settings : getFormatSettings(context);
+                        const size_t avail = detection_buf.available();
+                        const auto * raw = reinterpret_cast<const uint8_t *>(detection_buf.position());
+                        const bool has_utf16_or_utf32_bom = (avail >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF)))
+                            || (avail >= 4 && raw[0] == 0x00 && raw[1] == 0x00 && raw[2] == 0xFE && raw[3] == 0xFF);
+
+                        /// UTF-16 and UTF-32 ASCII text contains NUL bytes before BOM conversion; check
+                        /// for NUL bytes in the decoded UTF-8 prefix instead so auto-detection still works
+                        /// for `TSV`/`CSV` while keeping binary NUL rejection intact.
+                        if (resolved_settings.detect_utf_bom && has_utf16_or_utf32_bom)
+                        {
+                            try
+                            {
+                                UTFConvertingReadBuffer utf_buf(detection_buf, resolved_settings.utf_replace_invalid_sequences);
+                                has_zero_byte = !utf_buf.eof()
+                                    && memchr(utf_buf.position(), 0, std::min(utf_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
+                            }
+                            catch (const std::exception &) // NOLINT(bugprone-empty-catch)
+                            {
+                                has_zero_byte = true;
+                            }
+
+                            if (support_buf_recreation)
+                            {
+                                read_buffer_iterator.setPreviousReadBuffer(std::move(iterator_data.buf));
+                                iterator_data.buf = read_buffer_iterator.recreateLastReadBuffer();
+                            }
+                            else
+                            {
+                                peekable_buf->rollbackToCheckpoint();
+                            }
+                        }
+                    }
+
                     static const VectorWithMemoryTracking<String> no_formats;
                     UnorderedMapWithMemoryTracking<String, NamesAndTypesList> format_to_schema;
                     const auto & formats_set_to_detect = has_zero_byte ? no_formats : getSimilarFormatsSetForDetection();
@@ -514,8 +558,15 @@ try
                         read_buffer_iterator.setFormatName(*format_name);
                 }
 
+                NamesAndTypesList columns_to_cache;
                 if (format_name)
-                    read_buffer_iterator.setSchemaToLastFile(ColumnsDescription(names_and_types));
+                {
+                    columns_to_cache = names_and_types;
+                    removeColumnsWithEmptyNames(columns_to_cache);
+                    removed_columns_with_empty_names |= columns_to_cache.size() != names_and_types.size();
+                    if (!columns_to_cache.empty())
+                        read_buffer_iterator.setSchemaToLastFile(ColumnsDescription(columns_to_cache));
+                }
 
                 if (mode == SchemaInferenceMode::UNION)
                 {
@@ -525,7 +576,7 @@ try
                     if (!format_name)
                         throw Exception(ErrorCodes::CANNOT_DETECT_FORMAT, "The data format cannot be detected by the contents of the files. You can specify the format manually");
 
-                    schemas_for_union_mode.emplace_back(names_and_types, read_buffer_iterator.getLastFilePath());
+                    schemas_for_union_mode.emplace_back(columns_to_cache, read_buffer_iterator.getLastFilePath());
                 }
 
                 if (format_name && mode == SchemaInferenceMode::DEFAULT)
@@ -603,7 +654,11 @@ try
                 names_and_types.emplace_back(name, names_to_types[name]);
         }
 
-        if (names_and_types.empty())
+        /// An empty merge in UNION mode can also mean that the files had only columns with empty names.
+        /// It is checked below, after the columns with empty names are removed in the DEFAULT mode too.
+        const bool only_empty_names_in_union_mode = mode == SchemaInferenceMode::UNION && removed_columns_with_empty_names;
+
+        if (names_and_types.empty() && !only_empty_names_in_union_mode)
         {
             /// A schema reader returns an empty schema without an error, for example when a
             /// `*_skip_columns_with_unsupported_types_in_schema_inference` setting skipped every column.
@@ -648,6 +703,13 @@ try
 
         removeColumnsWithEmptyNames(names_and_types);
 
+        if (structure_is_required && names_and_types.empty())
+            throw Exception(
+                ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+                "The table structure cannot be extracted from a {} format file: all inferred column names are empty. "
+                "You can specify the structure manually",
+                *format_name);
+
         /// In the UNION mode the hints are already applied to the schema of each file.
         if (hints && mode == SchemaInferenceMode::DEFAULT)
             applySchemaInferenceHints(names_and_types, *hints);
@@ -674,15 +736,16 @@ ColumnsDescription readSchemaFromFormat(
     IReadBufferIterator & read_buffer_iterator,
     const ContextPtr & context)
 {
-    return readSchemaFromFormatImpl(format_name, format_settings, read_buffer_iterator, context).first;
+    return readSchemaFromFormatImpl(format_name, format_settings, read_buffer_iterator, context, /*structure_is_required=*/true).first;
 }
 
 std::pair<ColumnsDescription, String> detectFormatAndReadSchema(
     const std::optional<FormatSettings> & format_settings,
     IReadBufferIterator & read_buffer_iterator,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    bool structure_is_required)
 {
-    return readSchemaFromFormatImpl(std::nullopt, format_settings, read_buffer_iterator, context);
+    return readSchemaFromFormatImpl(std::nullopt, format_settings, read_buffer_iterator, context, structure_is_required);
 }
 
 SchemaCache::Key getKeyForSchemaCache(

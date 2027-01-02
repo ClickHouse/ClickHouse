@@ -473,6 +473,12 @@ private:
 
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr context) override;
+
+    /// Throws if the table has a non-adaptive part, in any state or detached. Such a part takes its granule size from
+    /// `index_granularity` whenever it is loaded, so the setting cannot change under it. Called under
+    /// `lockOperationsWithParts`, which `ATTACH`, `REPLACE` and `MOVE PARTITION` hold.
+    void checkNoNonAdaptivePartsForGranularityChange() const;
+
     bool partIsAssignedToBackgroundOperation(const DataPartPtr & part) const override;
     /// Update mutation entries after part mutation execution. May reset old
     /// errors if mutation was successful. Otherwise update last_failed* fields
@@ -598,12 +604,14 @@ private:
     /// cleanup iteration re-checks it to fail closed even when the stop callback is delayed.
     bool canRunDestructiveCleanup() const override;
 
+    /// Makes the result `part` of a merge or mutation Active under `txn`, retiring `source_parts`.
+    void publishUniqueKeyMerge(
+        MutableDataPartPtr & part, const DataPartsVector & source_parts, const MergeTreeTransactionPtr & txn);
+
     friend class MergeTreeSink;
     friend class MergeTreeSinkPatch;
     friend class MergeTreeData;
     friend class MergePlainMergeTreeTask;
-    /// Publishes a unique-key merge, so it needs the same reach as `MergePlainMergeTreeTask`:
-    /// the rename runs inside the commit's critical section.
     friend class UniqueKeyTxnCommit;
     friend class MutatePlainMergeTreeTask;
     friend class MergeTreeCleanupThread;
@@ -619,7 +627,9 @@ private:
             std::lock_guard lock(mutex);
             if (it == parts.end())
                 return nullptr;
-            return *(it++);
+            DataPartPtr res = *it;
+            ++it;
+            return res;
         }
 
         size_t size() const override

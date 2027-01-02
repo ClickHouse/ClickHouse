@@ -1,0 +1,21 @@
+-- one deletion vector per data file, all added by one snapshot
+operation=overwrite added-delete-files=3 removed-delete-files=- added-position-deletes=5 removed-position-deletes=- total-delete-files=3 total-position-deletes=5
+manifest	3	0	0	5	0	0	4
+entry	ADDED	3	5
+-- first rewrite: the replaced vector becomes DELETED, the two others EXISTING
+operation=overwrite added-delete-files=1 removed-delete-files=1 added-position-deletes=3 removed-position-deletes=2 total-delete-files=3 total-position-deletes=6
+manifest	0	2	1	0	3	2	4
+manifest	1	0	0	3	0	0	5
+entry	ADDED	1	3
+entry	DELETED	1	2
+entry	EXISTING	2	3
+-- second rewrite of the same manifest: its DELETED entry is gone, the untouched entry stays EXISTING
+operation=overwrite added-delete-files=1 removed-delete-files=1 added-position-deletes=2 removed-position-deletes=1 total-delete-files=3 total-position-deletes=7
+manifest	0	1	1	0	2	1	4
+manifest	1	0	0	2	0	0	6
+manifest	1	0	0	3	0	0	5
+entry	ADDED	2	5
+entry	DELETED	1	1
+entry	EXISTING	1	2
+-- the surviving rows
+23	[3,4,5,6,7,8,9,102,103,104,105,106,107,108,109,202,203,204,205,206,207,208,209]

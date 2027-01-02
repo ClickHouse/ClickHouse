@@ -143,8 +143,10 @@ ColumnPtr CacheDictionary<dictionary_key_type>::getColumn(
 
     if (is_short_circuit)
     {
-        IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
-        return getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_mask).front();
+        Filters default_masks;
+        ColumnPtr result = getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_masks).front();
+        std::get<RefFilter>(default_or_filter).get() = std::move(default_masks.front());
+        return result;
     }
 
     const ColumnPtr & default_values_column = std::get<RefDefault>(default_or_filter).get();
@@ -174,7 +176,7 @@ Columns CacheDictionary<dictionary_key_type>::getColumns(
     * use default value.
     */
 
-    bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
+    bool is_short_circuit = std::holds_alternative<RefFilters>(defaults_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
 
     if (dictionary_key_type == DictionaryKeyType::Complex)
@@ -191,7 +193,7 @@ Columns CacheDictionary<dictionary_key_type>::getColumns(
 
     IColumn::Filter * default_mask = nullptr;
     if (is_short_circuit)
-        default_mask= &std::get<RefFilter>(defaults_or_filter).get();
+        default_mask = &std::get<RefFilters>(defaults_or_filter).get().emplace_back();
 
     {
         const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
@@ -382,8 +384,8 @@ ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::hasKeys(const Columns & k
 
 template <DictionaryKeyType dictionary_key_type>
 ColumnPtr CacheDictionary<dictionary_key_type>::getHierarchy(
-    ColumnPtr key_column [[maybe_unused]],
-    const DataTypePtr & key_type [[maybe_unused]]) const
+    ColumnPtr key_column,
+    const DataTypePtr & key_type) const
 {
     if (dictionary_key_type == DictionaryKeyType::Simple)
     {
@@ -398,9 +400,9 @@ ColumnPtr CacheDictionary<dictionary_key_type>::getHierarchy(
 
 template <DictionaryKeyType dictionary_key_type>
 ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::isInHierarchy(
-    ColumnPtr key_column [[maybe_unused]],
-    ColumnPtr in_key_column [[maybe_unused]],
-    const DataTypePtr & key_type [[maybe_unused]]) const
+    ColumnPtr key_column,
+    ColumnPtr in_key_column,
+    const DataTypePtr & key_type) const
 {
     if (dictionary_key_type == DictionaryKeyType::Simple)
     {
