@@ -70,7 +70,9 @@ public:
     [[nodiscard]] std::string getDescription() const override;
 
     /// Evaluate a columnar batch and return its surviving granule numbers.
-    [[nodiscard]] FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules) const override;
+    [[nodiscard]] FilteredGranules getPossibleGranules(
+        const MergeTreeIndexBulkGranulesPtr & idx_granules,
+        const CreateUpdatePartialDisjunctionResultFn & create_update_partial_disjunction_result_fn) const override;
 
     [[nodiscard]] bool supportsBulkFiltering() const override;
 
@@ -83,11 +85,6 @@ public:
     /// Bulk omits per-leaf partial-disjunction bits. A rejected granule is reported with all owned leaves `false`,
     /// which excludes it in the final merge only when this index owns no leaf below an `OR` or a `NOT`.
     [[nodiscard]] bool bulkFilteringPreservesPartialDisjunctions() const override { return condition.everyOwnedLeafIsUnderConjunctionsOnly(); }
-
-    void reportBulkRejectedGranule(const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override
-    {
-        condition.reportOwnedLeavesAsFalse(update_partial_disjunction_result_fn);
-    }
 
     ~MergeTreeIndexConditionMinMax() override = default;
 private:

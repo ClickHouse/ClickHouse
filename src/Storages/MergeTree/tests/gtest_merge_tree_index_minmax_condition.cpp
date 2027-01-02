@@ -37,7 +37,7 @@ struct MergeTreeIndexConditionMinMaxTestAccess
         const std::shared_ptr<MergeTreeIndexBulkGranulesMinMaxColumnar> & granules)
     {
         std::vector<UInt8> result(granules->size());
-        for (size_t index : condition.getPossibleGranules(granules))
+        for (size_t index : condition.getPossibleGranules(granules, {}))
             result[index] = true;
         return result;
     }

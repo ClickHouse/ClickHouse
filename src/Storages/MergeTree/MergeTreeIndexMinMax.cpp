@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <DataTypes/TypeTree.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
@@ -25,7 +24,6 @@
 #include <limits>
 
 #include <Common/FieldAccurateComparison.h>
-#include <Common/iota.h>
 #include <Common/quoteString.h>
 
 #include <IO/ReadHelpers.h>
@@ -1029,7 +1027,8 @@ MergeTreeIndexBulkGranulesPtr MergeTreeIndexMinMax::createIndexBulkGranules() co
 }
 
 IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPossibleGranules(
-    const MergeTreeIndexBulkGranulesPtr & idx_granules) const
+    const MergeTreeIndexBulkGranulesPtr & idx_granules,
+    const CreateUpdatePartialDisjunctionResultFn & create_update_partial_disjunction_result_fn) const
 {
     const auto & bulk = assert_cast<const MergeTreeIndexBulkGranulesMinMaxColumnar &>(*idx_granules);
 
@@ -1041,13 +1040,6 @@ IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPos
 
     if (bulk.size() == 0)
         return {};
-
-    auto all_granules = [&bulk]
-    {
-        FilteredGranules all(bulk.size());
-        iota(all.data(), all.size(), bulk.first_granule);
-        return all;
-    };
 
     Block block;
     for (size_t i = 0; i < bulk.cols.size(); ++i)
@@ -1061,16 +1053,18 @@ IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPos
     }
     size_t num_rows = bulk.size();
     minmax_actions->execute(block, num_rows);
-    const auto & can_be_true = block.getByName(OUTPUT_CAN_BE_TRUE).column;
-    if (const auto * constant = typeid_cast<const ColumnConst *>(can_be_true.get()))
-        return constant->getUInt(0) == 0 ? FilteredGranules{} : all_granules();
-
+    const auto can_be_true = block.getByName(OUTPUT_CAN_BE_TRUE).column->convertToFullColumnIfConst();
     const auto & data = assert_cast<const ColumnUInt8 &>(*can_be_true).getData();
     FilteredGranules out;
     out.reserve(data.size());
     for (size_t i = 0; i < data.size(); ++i)
+    {
+        const size_t granule_num = bulk.first_granule + i;
         if (data[i])
-            out.push_back(bulk.first_granule + i);
+            out.push_back(granule_num);
+        else if (create_update_partial_disjunction_result_fn)
+            condition.reportOwnedLeavesAsFalse(create_update_partial_disjunction_result_fn(granule_num));
+    }
     return out;
 }
 
