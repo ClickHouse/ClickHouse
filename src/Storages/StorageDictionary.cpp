@@ -340,6 +340,25 @@ LoadablesConfigurationPtr StorageDictionary::getConfiguration() const
     return configuration;
 }
 
+void StorageDictionary::checkTableCanBeRenamed(const StorageID & new_name) const
+{
+    /// Same check as in `renameInMemory`, but for an `Atomic` database, where `renameInMemory` is called too late to throw.
+    if (location != Location::SameDatabaseAndNameAsDictionary)
+        return;
+
+    if (new_name.getFullNameNotQuoted() != getStorageID().getFullNameNotQuoted()
+        && getContext()->getExternalDictionariesLoader().getCurrentStatus(new_name.getFullNameNotQuoted()) != ExternalLoader::Status::NOT_EXIST)
+        throw Exception(ErrorCodes::DICTIONARY_ALREADY_EXISTS,
+                "Dictionary {} already exists.", new_name.getFullNameNotQuoted());
+}
+
+void StorageDictionary::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
+{
+    auto new_table_id = getStorageID();
+    new_table_id.database_name = new_database_name;
+    checkTableCanBeRenamed(new_table_id);
+}
+
 void StorageDictionary::renameInMemory(const StorageID & new_table_id)
 {
     auto old_table_id = getStorageID();
@@ -348,7 +367,9 @@ void StorageDictionary::renameInMemory(const StorageID & new_table_id)
     /// In an `Ordinary` database the dictionary is registered in the loader by its full name, which can be taken
     /// by a dictionary of another database (`c` in `r.b` and `b.c` in `r`) or by a dictionary from *.xml config files.
     /// The lock is taken even if the name stays the same, because the name is free while the repository is re-added below.
-    if (location == Location::SameDatabaseAndNameAsDictionary && new_table_id.uuid == UUIDHelpers::Nil)
+    /// A rename in an `Atomic` database is checked earlier, in `checkTableCanBeRenamed`.
+    if (location == Location::SameDatabaseAndNameAsDictionary
+        && (old_table_id.uuid == UUIDHelpers::Nil || new_table_id.uuid == UUIDHelpers::Nil))
     {
         dictionary_names_lock = std::unique_lock(dictionary_names_mutex);
         const auto & external_dictionaries_loader = getContext()->getExternalDictionariesLoader();
