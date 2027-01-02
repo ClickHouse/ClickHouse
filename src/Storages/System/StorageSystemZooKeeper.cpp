@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeString.h>
+#include <Interpreters/castColumn.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -485,10 +486,11 @@ static void extractPathImpl(const ActionsDAG::Node & node, Paths & res, ContextP
 
         set->checkColumnsNumber(1);
         auto type = set->getElementsTypes()[0];
-        if (!isString(removeNullable(removeLowCardinality(type))))
-            return;
-
         auto values = set->getSetElements()[0];
+        if (isDynamic(type) && set->hasDynamicFixedStringKeys())
+            values = castColumn({values, type, ""}, make_intrusive<DataTypeString>());
+        else if (!isString(removeNullable(removeLowCardinality(type))))
+            return;
         size_t size = values->size();
 
         for (size_t row = 0; row < size; ++row)

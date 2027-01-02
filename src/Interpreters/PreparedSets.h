@@ -136,7 +136,7 @@ public:
     /// With source_node_, the source AST is built from it on the first getSourceAST call; only remote filters read it.
     FutureSetFromTuple(
         Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits,
-        QueryTreeNodePtr source_node_ = nullptr);
+        DataTypes lookup_types_ = {}, QueryTreeNodePtr source_node_ = nullptr);
 
     SetPtr get() const override { return set; }
     SetPtr buildOrderedSetInplace(const ContextPtr & context) override;
@@ -145,6 +145,7 @@ public:
     bool isMutableDuringQuery() const override { return false; }
 
     DataTypes getTypes() const override;
+    const DataTypes & getLookupTypes() const;
     Hash getHash() const override;
     /// Hash based on actual set element data, computed order-independently so that two IN-clause
     /// sets with the same values (regardless of insertion order or duplicates) hash equal. Lives
@@ -172,6 +173,7 @@ private:
     mutable QueryTreeNodePtr source_node;
     mutable OnceFlag source_ast_once;
     SetPtr set;
+    DataTypes lookup_types;
     mutable SetKeyColumns set_key_columns;
     mutable OnceFlag fill_set_elements_once;
     mutable OnceFlag content_hash_once;
@@ -330,7 +332,8 @@ public:
     /// both hand over the table's own `Set` object, which an `INSERT` writes into in place.
     FutureSetFromStoragePtr addFromStorage(const Hash & key, ASTPtr ast, SetPtr set_, StorageID storage_id);
     FutureSetFromTuplePtr addFromTuple(
-        const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, QueryTreeNodePtr source_node = nullptr);
+        const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings,
+        DataTypes lookup_types = {}, QueryTreeNodePtr source_node = nullptr);
 
     FutureSetFromSubqueryPtr addFromSubquery(
         const Hash & key,

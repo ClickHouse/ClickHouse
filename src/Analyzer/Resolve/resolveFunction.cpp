@@ -1411,7 +1411,83 @@ static void validateInColumnsCountMatch(const QueryTreeNodePtr & in_first_argume
     }
 }
 
-/// Builds and resolves `IF(isNull(element), NULL, has(array, element))`
+/// has() compares Dynamic tags after casting the probe to Dynamic. Use
+/// scalar equality for String probes so FixedString padding is respected
+/// without trimming zero bytes from ordinary Strings.
+static bool needsDynamicInEquality(const DataTypePtr & key, const DataTypePtr & value)
+{
+    auto lhs = removeNullable(removeLowCardinality(key));
+    auto rhs = removeNullable(removeLowCardinality(value));
+    if (isString(lhs) && isDynamic(rhs))
+        return true;
+
+    const auto * left = typeid_cast<const DataTypeTuple *>(lhs.get());
+    const auto * right = typeid_cast<const DataTypeTuple *>(rhs.get());
+    if (!left || !right || left->getElements().size() != right->getElements().size())
+        return false;
+    for (size_t i = 0; i < left->getElements().size(); ++i)
+        if (needsDynamicInEquality(left->getElements()[i], right->getElements()[i]))
+            return true;
+    return false;
+}
+
+static QueryTreeNodePtr makeInComparison(
+    const QueryTreeNodePtr & key, const QueryTreeNodePtr & value, const DataTypePtr & key_type, const DataTypePtr & value_type)
+{
+    auto call = [](const String & name, QueryTreeNodes args)
+    {
+        auto function = std::make_shared<FunctionNode>(name);
+        function->getArguments().getNodes() = std::move(args);
+        return function;
+    };
+    if (!needsDynamicInEquality(key_type, value_type))
+        return call("isNotDistinctFrom", {key, value});
+
+    auto lhs = removeNullable(removeLowCardinality(key_type));
+    auto rhs = removeNullable(removeLowCardinality(value_type));
+    if (isString(lhs))
+    {
+        /// Only FixedString needs padding-aware equality. Mask other alternatives before
+        /// comparing so eager evaluation cannot coerce an unrelated Dynamic value.
+        auto fixed = call("startsWith", {call("dynamicType", {value}), std::make_shared<ConstantNode>(String("FixedString("))});
+        auto masked = call("if", {fixed, value, std::make_shared<ConstantNode>(Field())});
+        return call("if", {fixed, call("equals", {key, masked}), call("isNotDistinctFrom", {key, value})});
+    }
+
+    const auto & left = assert_cast<const DataTypeTuple &>(*lhs).getElements();
+    const auto & right = assert_cast<const DataTypeTuple &>(*rhs).getElements();
+    QueryTreeNodes comparisons;
+    for (size_t i = 0; i < left.size(); ++i)
+    {
+        auto index = std::make_shared<ConstantNode>(static_cast<UInt64>(i + 1));
+        comparisons.push_back(makeInComparison(
+            call("tupleElement", {key, index}), call("tupleElement", {value, index}), left[i], right[i]));
+    }
+    if (comparisons.size() == 1)
+        return comparisons.front();
+    return call("and", std::move(comparisons));
+}
+
+static QueryTreeNodePtr makeInMembership(const QueryTreeNodePtr & array, const QueryTreeNodePtr & key)
+{
+    const auto * type = typeid_cast<const DataTypeArray *>(array->getResultType().get());
+    if (type && needsDynamicInEquality(key->getResultType(), type->getNestedType()))
+    {
+        const String name = "__in_dynamic_element";
+        auto comparison = makeInComparison(
+            key, std::make_shared<IdentifierNode>(Identifier{name}), key->getResultType(), type->getNestedType());
+        auto arguments = std::make_shared<LambdaArgumentsNode>(Names{name});
+        auto predicate = std::make_shared<LambdaNode>(std::move(arguments), std::move(comparison), false);
+        auto exists = std::make_shared<FunctionNode>("arrayExists");
+        exists->getArguments().getNodes() = {std::move(predicate), array};
+        return exists;
+    }
+    auto has = std::make_shared<FunctionNode>("has");
+    has->getArguments().getNodes() = {array, key};
+    return has;
+}
+
+/// Preserve the SQL NULL result for a nullable probe.
 QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
     QueryTreeNodePtr array_arg,    // [1,2,number]
     QueryTreeNodePtr element_arg,  // x (e.g. NULL)
@@ -1420,11 +1496,7 @@ QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
     auto is_null_fn = std::make_shared<FunctionNode>("isNull");
     is_null_fn->getArguments().getNodes().push_back(element_arg);
 
-    auto has_fn = std::make_shared<FunctionNode>("has");
-    has_fn->getArguments().getNodes().push_back(array_arg);
-    has_fn->getArguments().getNodes().push_back(element_arg);
-
-    QueryTreeNodePtr in_result = has_fn;
+    QueryTreeNodePtr in_result = makeInMembership(array_arg, element_arg);
     /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL element of a
     /// nullable key column never matches, while `has` compares the tuples as values, where equal NULL elements match.
     /// Guard those elements to preserve the `IN` semantics; a `Variant` or `Dynamic` NULL is a value (see
@@ -1470,6 +1542,10 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
 {
     auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
 
+    /// The array(...) shortcut can reach us before its type has been inferred.
+    if (const auto * function = array_arg->as<FunctionNode>(); function && !function->isResolved())
+        resolveFunction(array_arg, scope);
+
     if (!compare_nulls)
     {
         QueryTreeNodePtr result_node = makeNullSafeHas(array_arg, element_arg, scope);
@@ -1482,9 +1558,7 @@ ProjectionNames QueryAnalyzer::buildHasExpression(
         return ProjectionNames{proj};
     }
 
-    auto has_fn = std::make_shared<FunctionNode>("has");
-    has_fn->getArguments().getNodes() = {array_arg, element_arg};
-    QueryTreeNodePtr result_node = has_fn;
+    QueryTreeNodePtr result_node = makeInMembership(array_arg, element_arg);
     resolveFunction(result_node, scope);
 
     if (is_not_in)

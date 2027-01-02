@@ -138,8 +138,8 @@ SetPtr FutureSetFromStorage::buildOrderedSetInplace(const ContextPtr &)
 
 FutureSetFromTuple::FutureSetFromTuple(
     Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block,
-    bool transform_null_in, SizeLimits size_limits, QueryTreeNodePtr source_node_)
-    : hash(hash_), ast(std::move(ast_)), source_node(std::move(source_node_))
+    bool transform_null_in, SizeLimits size_limits, DataTypes lookup_types_, QueryTreeNodePtr source_node_)
+    : hash(hash_), ast(std::move(ast_)), source_node(std::move(source_node_)), lookup_types(std::move(lookup_types_))
 {
     ColumnsWithTypeAndName header = block;
     for (auto & elem : header)
@@ -162,7 +162,8 @@ FutureSetFromTuple::FutureSetFromTuple(
     set->insertFromColumns(columns, set_key_columns);
     set->finishInsert();
 
-    for (const auto & type : set->getElementsTypes())
+    /// Serialized sets with identical stored Dynamic types may retain different NULL rows.
+    for (const auto & type : getLookupTypes())
     {
         auto name = type->getName();
         hash = CityHash_v1_0_2::CityHash128WithSeed(name.data(), name.size(), hash);
@@ -170,6 +171,11 @@ FutureSetFromTuple::FutureSetFromTuple(
 }
 
 DataTypes FutureSetFromTuple::getTypes() const { return set->getElementsTypes(); }
+const DataTypes & FutureSetFromTuple::getLookupTypes() const
+{
+    return lookup_types.empty() ? set->getElementsTypes() : lookup_types;
+}
+
 FutureSet::Hash FutureSetFromTuple::getHash() const { return hash; }
 
 ASTPtr FutureSetFromTuple::getSourceAST() const
@@ -821,18 +827,19 @@ String PreparedSets::toString(const PreparedSets::Hash & key, const DataTypes & 
 }
 
 FutureSetFromTuplePtr PreparedSets::addFromTuple(
-    const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, QueryTreeNodePtr source_node)
+    const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings,
+    DataTypes lookup_types, QueryTreeNodePtr source_node)
 {
     const FutureSetSettings set_settings(settings);
     auto from_tuple = std::make_shared<FutureSetFromTuple>(
         key, std::move(ast), std::move(block),
-        set_settings.transform_null_in, set_settings.size_limits, std::move(source_node));
+        set_settings.transform_null_in, set_settings.size_limits, std::move(lookup_types), std::move(source_node));
 
-    const auto & set_types = from_tuple->getTypes();
+    const auto & set_types = from_tuple->getLookupTypes();
     auto & sets_by_hash = sets_from_tuple[key];
 
     for (const auto & set : sets_by_hash)
-        if (equals(set->getTypes(), set_types))
+        if (equals(set->getLookupTypes(), set_types))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Duplicate set: {}", toString(key, set_types));
 
     sets_by_hash.push_back(from_tuple);
@@ -895,7 +902,7 @@ FutureSetFromTuplePtr PreparedSets::findTuple(const Hash & key, const DataTypes 
         return nullptr;
 
     for (const auto & set : it->second)
-        if (equals(set->getTypes(), types))
+        if (equals(set->getLookupTypes(), types))
             return set;
 
     return nullptr;
