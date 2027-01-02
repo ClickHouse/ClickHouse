@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <IO/MMappedFile.h>
+#include <IO/OpenedFile.h>
 #include <IO/PlatformFileIO.h>
 
 
@@ -57,6 +58,15 @@ MMappedFile::MMappedFile(const std::string & file_name_, size_t offset_)
     : MMappedFile(file_name_)
 {
     set(fd, offset_);
+}
+
+
+MMappedFile::MMappedFile(const OpenedFile & file)
+    : file_name(file.getFileName())
+{
+    set(file.getFD(), 0);
+    fd = -1; /// `file` closes it.
+    metric_increment.destroy();
 }
 
 

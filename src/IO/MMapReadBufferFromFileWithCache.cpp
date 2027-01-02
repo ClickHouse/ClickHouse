@@ -1,5 +1,11 @@
 #include <IO/MMapReadBufferFromFileWithCache.h>
+#include <IO/OpenedFile.h>
+#include <IO/PlatformFileIO.h>
+#include <Common/ErrnoException.h>
+#include <Common/filesystemHelpers.h>
 #include <base/getPageSize.h>
+
+#include <fmt/format.h>
 
 
 namespace DB
@@ -8,6 +14,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int CANNOT_FSTAT;
     extern const int CANNOT_SEEK_THROUGH_FILE;
 }
 
@@ -26,11 +33,11 @@ void MMapReadBufferFromFileWithCache::init()
 
 
 MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(
-    MMappedFileCache & cache, const std::string & file_name, size_t offset, size_t length)
+    MMappedFileCache & cache, const std::string & file_name, size_t offset, size_t length_hint)
 {
-    mapped = cache.getOrSet(MMappedFileCache::hash(file_name, offset, length), [&]
+    mapped = cache.getOrSet(MMappedFileCache::hash(file_name, offset, length_hint), [&]
     {
-        return std::make_shared<MMappedFile>(file_name, offset, length);
+        return std::make_shared<MMappedFile>(file_name, offset);
     });
 
     init();
@@ -43,6 +50,20 @@ MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(
     {
         return std::make_shared<MMappedFile>(file_name, offset);
     });
+
+    init();
+}
+
+MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const OpenedFile & file)
+{
+    const std::string file_name = file.getFileName();
+    PlatformFileVersion version;
+    if (0 != platformFileVersionOfDescriptor(file.getFD(), version))
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, file_name, "Cannot fstat file {}", file_name);
+
+    /// The cache can hold a mapping of another file with the same path and size, so the key has the version of the file.
+    const std::string key = fmt::format("{}:{}", file_name, computeFileCacheVersionToken(version));
+    mapped = cache.getOrSet(MMappedFileCache::hash(key, 0), [&] { return std::make_shared<MMappedFile>(file); });
 
     init();
 }
