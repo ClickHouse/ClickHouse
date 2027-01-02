@@ -15,7 +15,6 @@
 namespace DB
 {
 
-class StorageMergeTree;
 class MergeTask;
 
 struct UniqueKeyInsertOutcome
@@ -34,7 +33,7 @@ class UniqueKeyTxnCommit
 public:
     struct InsertRequest
     {
-        StorageMergeTree & storage;
+        MergeTreeData & storage;
         StorageMetadataPtr metadata_snapshot;
         ContextPtr context;
         const MergeTreeTemporaryPart & temp_part;
@@ -63,13 +62,14 @@ public:
     /// MERGE and mutation:
     /// 1. The caller merges or mutates the sources
     /// 2. Commit: Reconciles the rows killed by concurrent operations into the merged part's self-bitmap
-    static void merge(StorageMergeTree & storage, MergeRequest request);
+    static void merge(MergeTreeData & storage, MergeRequest request);
 
     struct DeleteRequest
     {
         MergeTreeTransactionHolder & transaction;
         String partition_id;
         const DeleteRowsByPart & rows_by_part;
+        ContextPtr context;
         /// Out: on a conflict with a committed write, the csn the retry's snapshot must include.
         CSN * out_conflict_csn = nullptr;
     };
@@ -77,10 +77,9 @@ public:
     /// DELETE: Stages a 0-row marker part to carry the commit's csn, and installs one delta
     /// per touched part -- the rows this DELETE kills, and none it inherited.
     /// Returns the newly-dead rows committed.
-    static size_t deleteRows(StorageMergeTree & storage, DeleteRequest request);
+    static size_t deleteRows(MergeTreeData & storage, DeleteRequest request);
 
 private:
-    /// Nested rather than file-local so they inherit this class's access
     class InsertCommit;
     class MergeCommit;
     class DeleteCommit;

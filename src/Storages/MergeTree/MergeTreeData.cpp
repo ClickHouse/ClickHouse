@@ -6840,14 +6840,14 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
     /// An explicit transaction, or `implicit_transaction=1`, is already the pin.
     if (auto txn = local_context->getCurrentTransaction())
     {
-        /// Delete bitmaps are kept for the snapshot a transaction registers when it begins, until it ends:
-        /// `SET TRANSACTION SNAPSHOT` registers nothing.
+        /// `SET TRANSACTION SNAPSHOT` refuses a snapshot below the watermark, except the reserved ones, and no delete
+        /// bitmaps are kept for those.
         const auto state = txn->getState();
         const CSN snapshot_csn = txn->getSnapshot();
-        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < txn->tid.start_csn)
+        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < Tx::MaxReservedCSN)
             throw Exception(ErrorCodes::INVALID_TRANSACTION,
-                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot is below its start",
-                txn->tid, getStorageID().getNameForLogs());
+                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot {} is a reserved one",
+                txn->tid, getStorageID().getNameForLogs(), snapshot_csn);
         return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid);
     }
 
@@ -6862,6 +6862,11 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
         snapshot_csn, txn->tid);
 
     return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid, std::move(pin));
+}
+
+std::unique_ptr<PartitionLock> MergeTreeData::createUniqueKeyPartitionLock(const String & /*partition_id*/)
+{
+    return std::make_unique<PartitionLock>();
 }
 
 UniqueKeyTxnManager & MergeTreeData::uniqueKeyTxnManager() const
@@ -6924,6 +6929,16 @@ void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
 
     DeleteBitmapFileOps::checkPack(*part);
     uniqueKeyTxnManager().deleteBitmapStore().loadPart(*part);
+}
+
+std::unique_ptr<BlockAllocation> MergeTreeData::allocateUniqueKeyBlock(IMergeTreeDataPart & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot write UNIQUE KEY part {}", getStorageID().getNameForLogs(), part.name);
+}
+
+void MergeTreeData::publishUniqueKeyPart(MutableDataPartPtr & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &, const ContextPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot publish UNIQUE KEY part {}", getStorageID().getNameForLogs(), part->name);
 }
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
