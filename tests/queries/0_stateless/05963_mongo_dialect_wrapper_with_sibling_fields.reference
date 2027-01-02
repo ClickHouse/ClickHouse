@@ -1,0 +1,6 @@
+-- a wrapper alone is converted
+-- a wrapper with siblings is refused
+must have no other fields
+must have no other fields
+must have no other fields
+1	[{"n":1}]

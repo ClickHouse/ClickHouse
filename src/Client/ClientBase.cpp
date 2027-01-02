@@ -79,6 +79,10 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
 #include <Parsers/Polyglot/ParserPolyglotQuery.h>
+#if USE_RAPIDJSON
+#include <Parsers/Mongo/parseMongoQuery.h>
+#include <Parsers/Mongo/ParserMongoQuery.h>
+#endif
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
 #include <Parsers/LogsQL/LogsQLLexer.h>
@@ -950,6 +954,12 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
         else if (dialect == Dialect::prql)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The PRQL dialect was removed. Use `SET dialect = 'clickhouse'` to switch to ClickHouse SQL, which has pipe operators (`|>`)");
+        else if (dialect == Dialect::mongo)
+#if USE_RAPIDJSON
+            parser = std::make_unique<Mongo::ParserMongoQuery>(max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Support for the MongoDB dialect is disabled: ClickHouse is built without rapidjson");
+#endif
         else if (dialect == Dialect::promql)
             parser = std::make_unique<ParserPrometheusQuery>(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
         else if (dialect == Dialect::polyglot)
@@ -970,6 +980,11 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
             String message;
             try
             {
+#if USE_RAPIDJSON
+                if (dialect == Dialect::mongo)
+                    res = Mongo::tryParseMongoQuery(*parser, pos, end, message, true, "", allow_multi_statements, max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks], true);
+                else
+#endif
                 if (dialect == Dialect::logsql)
                     res = tryParseLogsQLQuery(*parser, pos, end, message, nullptr, allow_multi_statements, max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
                 else
@@ -999,6 +1014,11 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
         }
         else
         {
+#if USE_RAPIDJSON
+            if (dialect == Dialect::mongo)
+                res = Mongo::parseMongoQueryAndMovePosition(*parser, pos, end, "", allow_multi_statements, max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+            else
+#endif
             if (dialect == Dialect::logsql)
                 res = parseLogsQLQueryAndMovePosition(*parser, pos, end, allow_multi_statements, max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
             else

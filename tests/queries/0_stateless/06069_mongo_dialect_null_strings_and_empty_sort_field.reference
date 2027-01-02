@@ -1,0 +1,8 @@
+-- a null input
+1				
+2	ABC	abc	a	Bc
+2
+1
+-- an empty sort field
+must not be empty
+must not be empty
