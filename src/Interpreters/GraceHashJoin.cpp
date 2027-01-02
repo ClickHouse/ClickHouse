@@ -201,29 +201,25 @@ public:
     void addLeftChunk(const Chunk & chunk)
     {
         std::unique_lock<std::mutex> lock(left_file_mutex);
-        addChunkImpl(chunk, left_file, lock);
+        addChunkImpl<JoinTableSide::Left>(chunk, lock);
     }
 
     void addRightChunk(const Chunk & chunk)
     {
         std::unique_lock<std::mutex> lock(right_file_mutex);
-        addChunkImpl(chunk, right_file, lock);
-        addToRightPart(chunk);
+        addChunkImpl<JoinTableSide::Right>(chunk, lock);
     }
 
     bool tryAddLeftChunk(const Chunk & chunk)
     {
         std::unique_lock<std::mutex> lock(left_file_mutex, std::try_to_lock);
-        return addChunkImpl(chunk, left_file, lock);
+        return addChunkImpl<JoinTableSide::Left>(chunk, lock);
     }
 
     bool tryAddRightChunk(const Chunk & chunk)
     {
         std::unique_lock<std::mutex> lock(right_file_mutex, std::try_to_lock);
-        if (!addChunkImpl(chunk, right_file, lock))
-            return false;
-        addToRightPart(chunk);
-        return true;
+        return addChunkImpl<JoinTableSide::Right>(chunk, lock);
     }
 
     bool empty() const { return is_empty.load(); }
@@ -240,6 +236,9 @@ public:
             for (const auto & part : right_parts)
                 if (part.num_blocks > 0)
                     parts.push_back(part);
+            /// Finish the file before several threads read its parts: if its last flush fails, only one thread must report it.
+            if (!parts.empty())
+                right_file.getHolder()->finishWriting();
         }
         return parts;
     }
@@ -277,7 +276,8 @@ public:
     const size_t idx;
 
 private:
-    bool addChunkImpl(const Chunk & chunk, TemporaryBlockStreamHolder & writer, std::unique_lock<std::mutex> & lock)
+    template <JoinTableSide side>
+    bool addChunkImpl(const Chunk & chunk, std::unique_lock<std::mutex> & lock)
     {
         ensureState(State::WRITING_BLOCKS);
 
@@ -287,7 +287,22 @@ private:
         if (chunk.hasRows())
             is_empty = false;
 
-        writer->write(writer.getHeader().cloneWithColumns(chunk.getColumns()));
+        auto & file = side == JoinTableSide::Left ? left_file : right_file;
+        auto & write_failure = side == JoinTableSide::Left ? left_write_failure : right_write_failure;
+        if (write_failure)
+            std::rethrow_exception(write_failure);
+
+        try
+        {
+            file->write(file.getHeader().cloneWithColumns(chunk.getColumns()));
+            if constexpr (side == JoinTableSide::Right)
+                addToRightPart(chunk);
+        }
+        catch (...)
+        {
+            write_failure = std::current_exception();
+            throw;
+        }
         return true;
     }
 
@@ -323,6 +338,11 @@ private:
     TemporaryBlockStreamHolder right_file;
     mutable std::mutex left_file_mutex;
     mutable std::mutex right_file_mutex;
+
+    /// A failed write cancels the file, so the threads that write to it later throw the original error.
+    /// Each is guarded by the mutex of its file.
+    std::exception_ptr left_write_failure;
+    std::exception_ptr right_write_failure;
 
     std::atomic_bool is_empty = true;
     /// Guarded by `right_file_mutex`.
