@@ -497,30 +497,25 @@ bool convertsNullToDefault(const Block & block, const String & name, const DataT
 /// The state of building the default expressions of the missing columns.
 struct MissingColumnsDefaults
 {
-    explicit MissingColumnsDefaults(const ColumnsDescription & columns_) : columns(columns_) {}
-
-    const ColumnsDescription & columns;
     NameSet added_columns;
 
     /// The default expressions are evaluated in one expression list, so a top-level callable alias of one of them
     /// (`(x -> 42) AS defaultValueOfTypeName`) is visible in the others, and a call of a function with its name that is
-    /// added here would be resolved to it. Such a call is not added then. The aliases are not renamed instead: a rename
-    /// would have to respect every binding of the name in all the default expressions, such as the parameters of nested
-    /// lambdas and the columns preferred to aliases by `prefer_column_name_to_alias`.
-    bool isCallableAliasOfDefaults(const String & function_name)
-    {
-        if (!callable_aliases_of_defaults)
-        {
-            callable_aliases_of_defaults.emplace();
-            for (const auto & [_, column_default] : columns.getDefaults())
-                if (column_default.expression)
-                    collectLambdaBodyLambdaAliases(column_default.expression, *callable_aliases_of_defaults);
-        }
-        return callable_aliases_of_defaults->contains(function_name);
-    }
+    /// added here would be resolved to it. Such a call is not added then (`disabled_functions`, see `defaultRequiredExpressions`).
+    /// The aliases are not renamed instead: a rename would have to respect every binding of the name in all the default
+    /// expressions, such as the parameters of nested lambdas and the columns preferred to aliases by `prefer_column_name_to_alias`.
+    NameSet disabled_functions;
+    /// The functions added here and the callable aliases of the added table defaults.
+    NameSet used_functions;
+    NameSet callable_aliases_of_defaults;
 
-private:
-    std::optional<NameSet> callable_aliases_of_defaults;
+    bool canAddFunction(const String & function_name)
+    {
+        if (disabled_functions.contains(function_name))
+            return false;
+        used_functions.insert(function_name);
+        return true;
+    }
 };
 
 ASTPtr makeNestedMemberDefault(const DataTypeArray & type, const String & sizes_source)
@@ -627,6 +622,7 @@ void addDefaultRequiredExpressionsRecursively(
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
 
         state.added_columns.emplace(required_column_name);
+        collectLambdaBodyLambdaAliases(column_default_expr, state.callable_aliases_of_defaults);
 
         for (const auto & next_required_column_name : required_columns_names)
         {
@@ -671,16 +667,17 @@ void addDefaultRequiredExpressionsRecursively(
         /// the default expressions that depend on this column are evaluated over a different type, and the result of `ifNull`
         /// below can be of a different type too.
         ASTPtr expr;
-        if (!state.isCallableAliasOfDefaults("defaultValueOfTypeName"))
+        if (state.canAddFunction("defaultValueOfTypeName"))
         {
             expr = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column.type->getName()));
         }
         else
         {
-            /// A call of `defaultValueOfTypeName` would be resolved to a callable alias, see `isCallableAliasOfDefaults`.
+            /// A call of `defaultValueOfTypeName` would be resolved to a callable alias, see `MissingColumnsDefaults`.
+            /// Cast the literal to keep the type, except for `QBit`, whose literal cannot be cast back unless required by `ifNull`.
             expr = make_intrusive<ASTLiteral>(column.type->getDefault());
-            if (is_column_in_query && convert_null_to_default)
-                expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
+            if (!isQBit(column.type) || (is_column_in_query && convert_null_to_default))
+                expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(column.type->getName()));
         }
         if (is_column_in_query && convert_null_to_default)
             expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
@@ -688,11 +685,11 @@ void addDefaultRequiredExpressionsRecursively(
         state.added_columns.emplace(required_column_name);
     }
     else if (auto subcolumn = tryGetSubcolumnOfColumn(block, columns, required_column_name);
-             subcolumn && !state.isCallableAliasOfDefaults("getSubcolumn"))
+             subcolumn && state.canAddFunction("getSubcolumn"))
     {
         /// A subcolumn (e.g. `payload.note`) of a column missing in the part: take it from the default of that column, which
         /// also covers subcolumns that differ from the default of their own type, such as `.null` of a `Nullable` column.
-        /// When a call of `getSubcolumn` would be resolved to a callable alias (see `isCallableAliasOfDefaults`), the
+        /// When a call of `getSubcolumn` would be resolved to a callable alias (see `MissingColumnsDefaults`), the
         /// subcolumn is left to the reader, which fills it with the default of its own type.
         addDefaultRequiredExpressionsRecursively(block,
             subcolumn->column_name, subcolumn->column_type,
@@ -711,11 +708,33 @@ ASTPtr defaultRequiredExpressions(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default,
     const NameToNameMap & nested_sizes_sources)
 {
-    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
+    ASTPtr default_expr_list;
+    NameSet disabled_functions;
 
-    MissingColumnsDefaults state(columns);
-    for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, state, null_as_default, nested_sizes_sources);
+    /// Only the callable aliases of the table defaults that are added matter. They are known after the list is built,
+    /// so it is built again without the functions that they would capture. The set of such functions only grows.
+    while (true)
+    {
+        default_expr_list = make_intrusive<ASTExpressionList>();
+        MissingColumnsDefaults state;
+        state.disabled_functions = disabled_functions;
+
+        for (const auto & column : required_columns)
+            addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, state, null_as_default, nested_sizes_sources);
+
+        bool captured = false;
+        for (const auto & function_name : state.used_functions)
+        {
+            if (state.callable_aliases_of_defaults.contains(function_name))
+            {
+                disabled_functions.insert(function_name);
+                captured = true;
+            }
+        }
+
+        if (!captured)
+            break;
+    }
 
     if (default_expr_list->children.empty())
         return nullptr;
