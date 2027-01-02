@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 #include <Core/Field.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -284,6 +285,27 @@ ASTPtr tryParseMongoConstant(const rapidjson::Value & value)
     return nullptr;
 }
 
+namespace
+{
+
+/// The pattern and the options of a document holding the Extended JSON `$regularExpression`.
+std::pair<std::string_view, std::string_view> parseMongoRegularExpressionParts(const rapidjson::Value & value)
+{
+    auto it = value.FindMember("$regularExpression");
+    chassert(it != value.MemberEnd());
+    if (!it->value.IsObject())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of '$regularExpression' must be a document");
+    auto pattern_it = it->value.FindMember("pattern");
+    if (pattern_it == it->value.MemberEnd() || !pattern_it->value.IsString())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'$regularExpression' must have a string 'pattern'");
+    std::string_view options;
+    if (auto options_it = it->value.FindMember("options"); options_it != it->value.MemberEnd() && options_it->value.IsString())
+        options = stringView(options_it->value);
+    return {stringView(pattern_it->value), options};
+}
+
+}
+
 std::optional<std::string> tryParseMongoRegularExpression(const rapidjson::Value & value)
 {
     if (!value.IsObject())
@@ -292,27 +314,46 @@ std::optional<std::string> tryParseMongoRegularExpression(const rapidjson::Value
     std::string_view pattern;
     std::string_view options;
 
-    if (auto it = value.FindMember("$regularExpression"); it != value.MemberEnd())
+    if (value.FindMember("$regularExpression") != value.MemberEnd())
     {
-        if (!it->value.IsObject())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of '$regularExpression' must be a document");
-        auto pattern_it = it->value.FindMember("pattern");
-        if (pattern_it == it->value.MemberEnd() || !pattern_it->value.IsString())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "'$regularExpression' must have a string 'pattern'");
-        pattern = stringView(pattern_it->value);
-        if (auto options_it = it->value.FindMember("options"); options_it != it->value.MemberEnd() && options_it->value.IsString())
-            options = stringView(options_it->value);
+        std::tie(pattern, options) = parseMongoRegularExpressionParts(value);
     }
     else if (auto regex_it = value.FindMember("$regex"); regex_it != value.MemberEnd())
     {
-        /// The driver may nest the Extended JSON form under `$regex`.
+        std::string_view sibling_options;
+        if (auto options_it = value.FindMember("$options"); options_it != value.MemberEnd())
+        {
+            if (!options_it->value.IsString())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of '$options' must be a string");
+            sibling_options = stringView(options_it->value);
+        }
+
         if (regex_it->value.IsObject())
-            return tryParseMongoRegularExpression(regex_it->value);
-        if (!regex_it->value.IsString())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of '$regex' must be a string");
-        pattern = stringView(regex_it->value);
-        if (auto options_it = value.FindMember("$options"); options_it != value.MemberEnd() && options_it->value.IsString())
-            options = stringView(options_it->value);
+        {
+            /** The driver may nest the Extended JSON form under `$regex`. A sibling `$options`
+              * still applies to it, as Mongo applies it to a BSON regular expression that has no
+              * options of its own; options given in both places are refused, as Mongo does,
+              * rather than letting one of them silently win.
+              */
+            if (regex_it->value.FindMember("$regularExpression") == regex_it->value.MemberEnd())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The document value of '$regex' must be a '$regularExpression'");
+            auto nested = parseMongoRegularExpressionParts(regex_it->value);
+            pattern = nested.first;
+            options = nested.second;
+            if (!sibling_options.empty())
+            {
+                if (!options.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The options of a regular expression are set both in '$regex' and in '$options'");
+                options = sibling_options;
+            }
+        }
+        else
+        {
+            if (!regex_it->value.IsString())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of '$regex' must be a string");
+            pattern = stringView(regex_it->value);
+            options = sibling_options;
+        }
     }
     else
         return std::nullopt;
