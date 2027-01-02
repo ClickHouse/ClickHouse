@@ -195,6 +195,11 @@ public:
     /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
     bool is_restricted_replay = false;
 
+    /// Not sent. The query arrived as a secondary one, so a client may have made up its initial query id and start time.
+    /// Without a cluster secret, the next server gets them only if the query goes on as the same user: otherwise a client
+    /// could pass off its query as a part of the query of another user (see `QuerySchedulingGroup`).
+    bool is_received_secondary_query = false;
+
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};
     UInt64 obsolete_count_participating_replicas{0};

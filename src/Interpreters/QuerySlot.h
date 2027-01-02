@@ -55,6 +55,7 @@ private:
     std::optional<CurrentMetrics::Increment> acquired_slot_increment;
 };
 
-using QuerySlotPtr = std::unique_ptr<QuerySlot>;
+/// Shared by the parts of a query on one server (see `QuerySchedulingGroup`).
+using QuerySlotPtr = std::shared_ptr<QuerySlot>;
 
 }

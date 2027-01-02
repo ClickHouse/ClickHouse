@@ -138,6 +138,8 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
     EXPECT_TRUE(header.client_info.http_request_url.empty());
     EXPECT_TRUE(header.client_info.http_host.empty());
     EXPECT_TRUE(header.client_info.tls_sni.empty());
+    /// A batch of a server that did not write this field may come from a secondary query of a client.
+    EXPECT_TRUE(header.client_info.is_received_secondary_query);
 }
 
 /// The handler name, the request URL, the `Host` header and the TLS SNI still propagate through the queue
@@ -178,6 +180,7 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
         writeStringBinary("/some/url", header_buf);
         writeStringBinary("some.host:8443", header_buf);
         writeStringBinary("some.host", header_buf);
+        writeBinary(false, header_buf); /// is_received_secondary_query
         header_buf.finalize();
 
         const std::string_view header_data = header_buf.stringView();
@@ -190,6 +193,7 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
     EXPECT_EQ(header.client_info.http_request_url, "/some/url");
     EXPECT_EQ(header.client_info.http_host, "some.host:8443");
     EXPECT_EQ(header.client_info.tls_sni, "some.host");
+    EXPECT_FALSE(header.client_info.is_received_secondary_query);
 }
 
 /// A non-zero version identifies the real initiator and must be preserved as is.
