@@ -11,6 +11,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <Common/MapWithMemoryTracking.h>
@@ -88,6 +89,122 @@ Entry rename(std::string_view clickhouse_name, size_t min_arguments, size_t max_
 ASTPtr toDateTime(const ASTPtr & argument)
 {
     return makeASTFunction("parseDateTime64BestEffortOrNull", asString(argument), lit(static_cast<UInt64>(7)), litS("UTC"));
+}
+
+/// The start of the period containing `moment`, or of the one after it. `toStartOfWeek`, `toStartOfMonth`
+/// and `toStartOfYear` return a `Date`, so the period is stepped as a date and widened in the time zone of
+/// the argument. That zone is a constant except inside a `Dynamic` or `Variant` value: there `moment` is
+/// moved by whole days onto the date and truncated to the day, which is several times slower. A time of day
+/// missing on that day in a DST gap falls back to the day before, so it is moved one more day. A result out
+/// of range divides by zero: unlike `throwIf`, that still folds for constant arguments. The lambda keeps
+/// `moment` in the tree once, however deeply calls are nested; its parameter is named after the function for
+/// `defaultAggregateName` and `defaultGroupKeyName`.
+ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
+{
+    if (name == "toStartOfDay")
+    {
+        ASTPtr start = makeASTFunction(name, moment);
+        return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
+    }
+    /// A small argument without columns is repeated in the tree instead: a lambda is not a constant for
+    /// `take`, `top` and the other places that need one, and a repeat of a small tree costs nothing. The walk
+    /// stops at the size limit, which also bounds its depth: a long sum is a deep tree.
+    size_t moment_size = 0;
+    std::function<bool(const IAST &)> is_small_constant = [&](const IAST & node)
+    {
+        ++moment_size;
+        if (moment_size > 500)
+            return false;
+        if (const auto * identifier = node.as<ASTIdentifier>(); identifier && identifier->name() != "kql_day")
+            return false;
+        return std::ranges::all_of(node.children, [&](const ASTPtr & child) { return is_small_constant(*child); });
+    };
+    const bool inline_moment = is_small_constant(*moment);
+    const auto x = [&]
+    {
+        return inline_moment ? moment->clone() : ASTPtr(make_intrusive<ASTIdentifier>("kql_" + name));
+    };
+    const auto date = [&]
+    {
+        ASTPtr start = name == "toStartOfWeek" ? makeASTFunction(name, x(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, x());
+        start = makeASTFunction("toDate32", start);
+        return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
+    };
+    const auto shifted = [&]
+    {
+        ASTPtr days = makeASTFunction("dateDiff", litS("day"), makeASTFunction("toDate32", x()), date());
+        return ASTPtr(makeASTFunction("plus", x(), makeASTFunction("toIntervalDay", days)));
+    };
+    const auto day = [&]
+    {
+        ASTPtr in_gap = makeASTFunction("less", makeASTFunction("toDate32", shifted()), date());
+        return ASTPtr(makeASTFunction("plus", shifted(), makeASTFunction("toIntervalDay", in_gap)));
+    };
+    const auto checked = [&](const ASTPtr & value, const ASTPtr & failed)
+    {
+        return makeASTFunction(
+            "plus",
+            value,
+            makeASTFunction(
+                "toIntervalDay", makeASTFunction("minus", makeASTFunction("intDiv", litI(1), makeASTFunction("not", failed)), litI(1))));
+    };
+    const auto not_after = [&] { return makeASTFunction("lessOrEquals", date(), makeASTFunction("toDate32", x())); };
+    ASTPtr out_of_range = makeASTFunction("notEquals", makeASTFunction("toDate32", day()), date());
+    if (next_period)
+        out_of_range = makeASTFunction("or", out_of_range, not_after());
+    /// Either truncation can narrow to `DateTime`, depending on the type and on compatibility settings. The
+    /// result is then on another day, so the next one is tried. Setting the time of day to zero does not depend
+    /// on settings, but is slower, and falls back by an hour in a DST gap. It narrows a `Date`, but that has no
+    /// time zone to keep.
+    const auto target = [] { return make_intrusive<ASTIdentifier>("kql_day"); };
+    const auto by_interval = [&] { return makeASTFunction("toStartOfInterval", target(), makeASTFunction("toIntervalDay", litI(1))); };
+    const auto by_trunc = [&] { return makeASTFunction("dateTrunc", litS("day"), target()); };
+    const auto midnight = [&]
+    {
+        ASTPtr hour = makeASTFunction("changeHour", target(), litI(0));
+        return makeASTFunction("changeSecond", makeASTFunction("changeMinute", hour, litI(0)), litI(0));
+    };
+    const auto by_change = [&]
+    {
+        ASTPtr in_gap = makeASTFunction("less", makeASTFunction("toDate32", midnight()), makeASTFunction("toDate32", target()));
+        return makeASTFunction("plus", midnight(), makeASTFunction("toIntervalHour", in_gap));
+    };
+    const auto same_day = [&](const ASTPtr & start)
+    {
+        return makeASTFunction("equals", makeASTFunction("toDate32", start), makeASTFunction("toDate32", target()));
+    };
+    const auto widen = [&](const ASTPtr & start) { return makeASTFunction("toDateTime64", start, lit(static_cast<UInt64>(7))); };
+    ASTPtr truncated = makeASTFunction(
+        "multiIf",
+        same_day(by_interval()),
+        widen(by_interval()),
+        same_day(by_trunc()),
+        widen(by_trunc()),
+        same_day(by_change()),
+        widen(makeASTFunction("toDateTime64", by_change(), lit(static_cast<UInt64>(0)))),
+        widen(makeASTFunction("toDate32", target())));
+    ASTPtr moved = makeASTFunction(
+        "arrayElement",
+        makeASTFunction(
+            "arrayMap",
+            makeASTFunction("lambda", makeASTFunction("tuple", target()), truncated),
+            makeASTFunction("array", checked(day(), out_of_range))),
+        litI(1));
+    ASTPtr epoch = makeASTFunction("toDateTime64", litI(0), lit(static_cast<UInt64>(7)), litS("UTC"));
+    ASTPtr time_zone = makeASTFunction(
+        "timeZoneOf", makeASTFunction("ifNull", makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7))), epoch));
+    ASTPtr widened = makeASTFunction(
+        "toDateTime64", next_period ? ASTPtr(checked(date(), not_after())) : date(), lit(static_cast<UInt64>(7)), time_zone);
+    ASTPtr has_inner_type = makeASTFunction("match", makeASTFunction("toTypeName", x()), litS("Dynamic|Variant"));
+    ASTPtr body = makeASTFunction(
+        "if", makeASTFunction("isNull", x()), lit(Field()), makeASTFunction("if", has_inner_type, moved, widened));
+    if (inline_moment)
+        return body;
+    ASTPtr map = makeASTFunction(
+        "arrayMap",
+        makeASTFunction("lambda", makeASTFunction("tuple", x()), body),
+        makeASTFunction("array", moment));
+    return makeASTFunction("arrayElement", map, litI(1));
 }
 
 /// Builds `match(haystack, <anchored, quoted needle>)`.
@@ -623,9 +740,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    if (name == "toStartOfWeek")
-                        return makeASTFunction(name, moment, litI(0));
-                    return makeASTFunction(name, moment);
+                    return truncateTo(name, interval, moment, false);
                 }};
         };
         result.emplace("startofday", start_of("toStartOfDay", "toIntervalDay"));
@@ -645,9 +760,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    ASTPtr start = name == "toStartOfWeek" ? ASTPtr(makeASTFunction(name, moment, litI(0)))
-                                                           : ASTPtr(makeASTFunction(name, moment));
-                    ASTPtr next = makeASTFunction("plus", start, makeASTFunction(interval, litI(1)));
+                    ASTPtr next = truncateTo(name, interval, moment, true);
                     return makeASTFunction("minus", next, makeASTFunction("toIntervalNanosecond", litI(100)));
                 }};
         };

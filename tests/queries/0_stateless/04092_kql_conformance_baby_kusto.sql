@@ -480,24 +480,21 @@ CREATE TABLE _dt (d Nullable(DateTime64(3))) ENGINE = Memory;
 INSERT INTO _dt VALUES ('2017-01-01'), ('2017-01-01 10:10:17'), ('2017-01-07'), ('2017-01-07 23:59:59.999'), ('2017-01-08');
 set dialect='kusto';
 print '-- BuiltIns_StartOfWeek_EndOfWeek --';
--- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
--- _dt | project v1 = startofweek(d), v2 = endofweek(d);
+_dt | project v1 = startofweek(d), v2 = endofweek(d);
 set dialect='clickhouse';
 DROP TABLE IF EXISTS _dt;
 CREATE TABLE _dt (d Nullable(DateTime64(3))) ENGINE = Memory;
 INSERT INTO _dt VALUES ('2017-01-01'), ('2017-01-31 23:59:59.999'), ('2017-02-01'), ('2020-02-29 23:59:59.999'), ('2020-03-01');
 set dialect='kusto';
 print '-- BuiltIns_StartOfMonth_EndOfMonth --';
--- FIXME: endofmonth produces non-deterministic results in test runner mode
--- _dt | project v1 = startofmonth(d), v2 = endofmonth(d);
+_dt | project v1 = startofmonth(d), v2 = endofmonth(d);
 set dialect='clickhouse';
 DROP TABLE IF EXISTS _dt;
 CREATE TABLE _dt (d Nullable(DateTime64(3))) ENGINE = Memory;
 INSERT INTO _dt VALUES ('2017-01-01'), ('2017-02-01'), ('2020-02-29 23:59:59.999'), ('2020-03-01');
 set dialect='kusto';
 print '-- BuiltIns_StartOfYear_EndOfYear --';
--- FIXME: endofyear produces non-deterministic results in test runner mode
--- _dt | project v1 = startofyear(d), v2 = endofyear(d);
+_dt | project v1 = startofyear(d), v2 = endofyear(d);
 print '-- BuiltIns_array_length_Scalar --';
 print a=array_length(dynamic([])), b=array_length(dynamic([1,2]));
 set dialect='clickhouse';
