@@ -1,0 +1,21 @@
+cityHash64	0	0
+sipHash64	0	0
+sipHash128	0	0
+xxHash32	0	0
+murmurHash3_128	0	0
+wyHash64	0	0
+filter	1500	0
+large value	10000	0
+unused large value	9900	0
+memory	10000	0
+memory, map	10000	10000
+LowCardinality(UInt64)	UInt64	UInt64	Nullable(UInt64)
+0	1	1	1	1
+1	0	0	0	1
+2	1	1	1	1
+3	1	1	0	1
+4	1	1	1	1
+5	0	0	0	1
+2813579135121183556	4405165096683397325	12141544612252108282	189D829D2112CBA4524A1EF004337337
+sipHash64Keyed	0
+999	1

@@ -1,0 +1,22 @@
+<test>
+    <create_query>
+        CREATE TABLE hash_low_cardinality (n UInt64, service LowCardinality(String), metric LowCardinality(String), pod LowCardinality(String), attributes Map(LowCardinality(String), String))
+        ENGINE = MergeTree ORDER BY tuple()
+    </create_query>
+    <fill_query>
+        INSERT INTO hash_low_cardinality
+        SELECT number, 'service-' || toString(number % 50), 'metric.name.' || toString(number % 700), 'pod-' || toString(cityHash64(number) % 7000),
+            map('service.name', 'service-' || toString(number % 50), 'k8s.pod.name', 'pod-' || toString(number % 5000), 'k8s.namespace.name', 'default',
+                'http.request.method', 'GET', 'http.response.status_code', toString(200 + number % 7), 'cloud.region', 'region-' || toString(number % 3))
+        FROM numbers_mt(15000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE hash_low_cardinality FINAL</fill_query>
+
+    <query>SELECT sum(cityHash64(attributes)) FROM hash_low_cardinality</query>
+    <query>SELECT sum(cityHash64(service, metric)) FROM hash_low_cardinality SETTINGS max_threads = 1</query>
+    <query>SELECT sum(sipHash64(service, metric)) FROM hash_low_cardinality SETTINGS max_threads = 1</query>
+    <!-- The blocks have fewer rows than the dictionary has values, so the values of the rows are hashed. -->
+    <query>SELECT sum(cityHash64(pod, n)) FROM hash_low_cardinality WHERE n % 200 = 7 SETTINGS max_threads = 1, max_block_size = 1024</query>
+
+    <drop_query>DROP TABLE IF EXISTS hash_low_cardinality</drop_query>
+</test>

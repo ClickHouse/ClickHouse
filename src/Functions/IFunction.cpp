@@ -747,7 +747,21 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
                 }
             }
 
-            convertLowCardinalityColumnsToFull(columns_without_low_cardinality);
+            if (canBeExecutedOnLowCardinalityColumns())
+            {
+                for (auto & column : columns_without_low_cardinality)
+                {
+                    if (column.type->isLowCardinalityNullable())
+                    {
+                        column.column = recursiveRemoveLowCardinality(column.column);
+                        column.type = recursiveRemoveLowCardinality(column.type);
+                    }
+                }
+            }
+            else
+            {
+                convertLowCardinalityColumnsToFull(columns_without_low_cardinality);
+            }
             result = executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, input_rows_count, dry_run);
         }
     }

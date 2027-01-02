@@ -31,6 +31,7 @@ protected:
     [[nodiscard]] bool useDefaultImplementationForNothing() const final { return function->useDefaultImplementationForNothing(); }
     [[nodiscard]] bool useDefaultImplementationForConstants() const final { return function->useDefaultImplementationForConstants(); }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const final { return function->useDefaultImplementationForLowCardinalityColumns(); }
+    [[nodiscard]] bool canBeExecutedOnLowCardinalityColumns() const final { return function->canBeExecutedOnLowCardinalityColumns(); }
     [[nodiscard]] ColumnPtr executeForLowCardinalityResultImpl(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const final
     {
