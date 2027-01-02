@@ -4,6 +4,7 @@ import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.network import PartitionManager
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
@@ -85,3 +86,46 @@ def test_non_leader_replica(started_cluster):
     )
     assert node1.query("EXISTS new_table_with_ddl") == "1\n"
     assert node2.query("EXISTS new_table_with_ddl") == "1\n"
+
+
+def test_leader_only_ddl_with_inactive_replica(started_cluster):
+    table = "ddl_inactive_replica"
+    path = f"/clickhouse/tables/{table}"
+    queue = "/clickhouse/task_queue/ddl"
+    settings = {
+        "lightweight_deletes_sync": 2,
+        "alter_sync": 2,
+        "mutations_sync": 2,
+        "replication_wait_for_inactive_replica_timeout": 0,
+    }
+    zk = started_cluster.get_kazoo_client("zoo1")
+    try:
+        node1.query(
+            f"CREATE TABLE {table} ON CLUSTER test_cluster (id UInt64) "
+            f"ENGINE = ReplicatedMergeTree('{path}', '{{instance}}') ORDER BY id"
+        )
+        node1.query(f"INSERT INTO {table} VALUES (1), (2), (3)")
+        node2.query(f"SYSTEM SYNC REPLICA {table}")
+
+        # Keep both DDL workers online while the table replica is inactive.
+        node2.query(f"SYSTEM STOP REPLICATION QUEUES {table}")
+        zk.delete(f"{path}/replicas/node2/is_active")
+        for query in (
+            f"DELETE FROM {table} ON CLUSTER test_cluster WHERE id = 1",
+            f"ALTER TABLE {table} ON CLUSTER test_cluster ADD COLUMN c UInt8, DELETE WHERE id = 2",
+        ):
+            before = set(zk.get_children(queue))
+            error = node1.query_and_get_error(query, settings=settings, timeout=30)
+            assert "(UNFINISHED)" in error and "replicas are inactive right now" in error
+            (entry,) = set(zk.get_children(queue)) - before
+            assert zk.exists(f"{queue}/{entry}/shards/node1:9000,node2:9000/executed")
+
+        node2.query(f"SYSTEM START REPLICATION QUEUES {table}")
+        node2.query(f"SYSTEM RESTART REPLICA {table}")
+        for node in (node1, node2):
+            assert_eq_with_retry(node, f"SELECT id, c FROM {table} ORDER BY id", "3\t0\n")
+    finally:
+        zk.stop()
+        zk.close()
+        for node in (node1, node2):
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")
