@@ -78,6 +78,8 @@ private:
     ContextMutablePtr global_context;
     /// Updated/recent config, to compare http_handlers
     ConfigurationPtr latest_config;
+    /// The introspection listeners of `main`, which are not reconfigured on config reload. Set once at startup, read under `servers_lock`.
+    const std::vector<ProtocolServerAdapter> * introspection_servers_ptr = nullptr;
 
     HTTPContextPtr httpContext() const;
 
