@@ -1,9 +1,9 @@
 ---
-title: 'Migrating from New Relic OTLP'
-sidebarTitle: 'Migrating from New Relic OTLP'
-description: 'Move OpenTelemetry data you send to New Relic over to managed or self-managed ClickHouse Observability by changing the endpoint and header.'
+title: 'Migrating from New Relic'
+sidebarTitle: 'Migrating from New Relic'
+description: 'Send what NRDOT, the New Relic distribution of the OpenTelemetry Collector, collects to ClickHouse Observability, next to New Relic or in place of it.'
 doc_type: 'guide'
-keywords: ['New Relic', 'NRDOT', 'migration', 'OpenTelemetry', 'OTLP', 'ClickHouse Observability']
+keywords: ['New Relic', 'NRDOT', 'nr-k8s-otel-collector', 'migration', 'OpenTelemetry', 'OTLP', 'ClickHouse Observability']
 ---
 
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
@@ -14,13 +14,13 @@ import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry
 
 <ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
 
-This guide is for OpenTelemetry data you send to New Relic over OTLP: from OpenTelemetry SDKs, or from a collector such as NRDOT, New Relic's distribution of the OpenTelemetry Collector. Moving that data to ClickHouse Observability is an endpoint and header change. New Relic's own APM and infrastructure agents use New Relic's protocol and can't send to other backends. Pick the path that matches your setup:
+NRDOT, New Relic's distribution of the OpenTelemetry Collector, can send what it collects to any OTLP endpoint. Add ClickHouse Observability as a second exporter, and NRDOT keeps sending to New Relic while you compare. That covers the metrics and logs of your hosts and Kubernetes clusters, and what your applications send to NRDOT.
 
-| Your setup | What to change |
-| --- | --- |
-| Applications send OTLP straight to New Relic | [Point the SDKs at ClickHouse Observability](#from-opentelemetry-sdks) |
-| An OpenTelemetry Collector or NRDOT exports to New Relic | [Add an exporter](#from-a-collector) and send to both while you compare |
-| Applications run New Relic APM agents | [Switch to OpenTelemetry instrumentation](#from-new-relic-agents) |
+## Prerequisites {#prerequisites}
+
+- **Version:** NRDOT 1.12.0 or later. On Kubernetes, version 0.12.0 or later of New Relic's `nr-k8s-otel-collector` Helm chart.
+- **Limits:** New Relic's APM and infrastructure agents send to New Relic only. See [New Relic agents](#new-relic-agents).
+- **Tested with:** NRDOT 2.13.0 and 1.12.0, and version 0.16.1 of the Helm chart, December 2026.
 
 ## Connection details {#connection-details}
 
@@ -34,71 +34,108 @@ This guide is for OpenTelemetry data you send to New Relic over OTLP: from OpenT
 </Tab>
 <Tab title="Self-managed" id="self-managed">
 
-Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `authorization` header.
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out `headers`. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
 
 </Tab>
 </Tabs>
 
-## From OpenTelemetry SDKs {#from-opentelemetry-sdks}
+## Configure NRDOT {#configure-nrdot}
 
-Applications that send straight to New Relic use New Relic's OTLP endpoint (`https://otlp.nr-data.net`, `https://otlp.eu01.nr-data.net` in the EU, or `https://gov-otlp.nr-data.net` for FedRAMP) and an `api-key` header with the license key. Set these values instead:
+<Tabs>
+<Tab title="Host">
 
-```shell
-export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
-export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
-export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
-```
-
-Remove the `api-key` entry from `OTEL_EXPORTER_OTLP_HEADERS`. Also remove any signal-specific variables left over from New Relic, because they take precedence over the general ones. An old endpoint keeps sending that signal to New Relic, an old `api-key` header replaces the new `authorization` header, and an old `grpc` protocol doesn't work with this endpoint, which accepts OTLP over HTTP:
-
-```shell
-unset OTEL_EXPORTER_OTLP_TRACES_ENDPOINT OTEL_EXPORTER_OTLP_METRICS_ENDPOINT OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
-unset OTEL_EXPORTER_OTLP_TRACES_HEADERS OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
-unset OTEL_EXPORTER_OTLP_TRACES_PROTOCOL OTEL_EXPORTER_OTLP_METRICS_PROTOCOL OTEL_EXPORTER_OTLP_LOGS_PROTOCOL
-```
-
-## From an OpenTelemetry Collector or NRDOT {#from-a-collector}
-
-A collector that exports to New Relic uses the `otlphttp` exporter with New Relic's endpoint and `api-key` header. Add a second `otlphttp` exporter for ClickHouse Observability and list it next to the New Relic exporter, so both receive the same data until you switch over:
+NRDOT merges the configuration files it gets, so the new exporter can go in a file of its own, and New Relic's file stays as it is. Save this as `/etc/nrdot-collector/clickhouse.yaml`:
 
 ```yaml
 exporters:
-  # Your existing New Relic exporter stays as it is.
-  otlphttp/newrelic:
-    endpoint: https://otlp.nr-data.net
-    headers:
-      api-key: ${env:NEW_RELIC_LICENSE_KEY}
-  otlphttp/clickstack:
+  otlp_http/clickhouse:
     endpoint: https://YOUR_OTEL_ENDPOINT:4318
     headers:
       authorization: Bearer YOUR_API_KEY
 
 service:
   pipelines:
+    # `otlphttp` is the exporter that sends to New Relic.
+    metrics/host:
+      exporters: [otlphttp, otlp_http/clickhouse]
+    logs/host:
+      exporters: [otlphttp, otlp_http/clickhouse]
     traces:
-      receivers: [otlp]
-      processors: [batch]
-      exporters: [otlphttp/newrelic, otlphttp/clickstack]
+      exporters: [otlphttp, otlp_http/clickhouse]
     metrics:
-      receivers: [otlp]
-      processors: [batch]
-      exporters: [otlphttp/newrelic, otlphttp/clickstack]
+      exporters: [otlphttp, otlp_http/clickhouse]
     logs:
-      receivers: [otlp]
-      processors: [batch]
-      exporters: [otlphttp/newrelic, otlphttp/clickstack]
+      exporters: [otlphttp, otlp_http/clickhouse]
 ```
 
-Keep your own receivers and processors; only the `otlphttp/clickstack` exporter and its entries in `exporters` are new. When you're ready to switch, remove the New Relic exporter.
+These are the pipelines of NRDOT's default configuration. If you use your own, add the exporter to the pipelines you have.
 
-Tested with the OpenTelemetry Collector Contrib 0.165.0, December 2026.
+Then give NRDOT the file, next to its own. The Linux packages take the options from `/etc/nrdot-collector/nrdot-collector.conf`:
 
-## From New Relic APM agents {#from-new-relic-agents}
+```shell
+OTELCOL_OPTIONS="--config=/etc/nrdot-collector/config.yaml --config=/etc/nrdot-collector/clickhouse.yaml"
+```
 
-New Relic's APM agents send data in New Relic's format, so they can't point at ClickHouse Observability. Replace the agent with OpenTelemetry instrumentation for that language, for example the [Java](/clickstack/observability/ingesting-data/sdks/java), [Python](/clickstack/observability/ingesting-data/sdks/python), or [Node.js](/clickstack/observability/ingesting-data/sdks/nodejs) guides. For a Java service, that means swapping the `-javaagent:newrelic.jar` flag for the OpenTelemetry Java agent.
+Apply the change with `sudo systemctl restart nrdot-collector`. In Docker, mount the file into the container, and add the same two `--config` options after the image name.
+
+To keep the key out of the file, set it as an environment variable, for example in `nrdot-collector.conf`, and refer to it as `Bearer ${env:OTLP_API_KEY}`.
+
+</Tab>
+<Tab title="Kubernetes">
+
+Add this to your values for New Relic's [`nr-k8s-otel-collector` chart](https://github.com/newrelic/helm-charts/tree/master/charts/nr-k8s-otel-collector), and upgrade the release:
+
+```yaml
+exporters:
+  otlp_http/clickhouse:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    headers:
+      authorization: Bearer YOUR_API_KEY
+
+metricsPipeline:
+  collectorEgress:
+    exporters: [otlp_http/clickhouse]
+
+logsPipeline:
+  collectorEgress:
+    exporters: [otlp_http/clickhouse]
+```
+
+The chart keeps its own exporter to New Relic in each pipeline.
+
+</Tab>
+</Tabs>
+
+NRDOT prepares data for New Relic before it exports it. For example, it turns counters into deltas. Both destinations get the same data.
+
+## Stop sending to New Relic {#stop-new-relic}
+
+On a host, take `otlphttp` out of the lists and restart NRDOT.
+
+On Kubernetes, the chart always sends to New Relic. To stop, replace it with the OpenTelemetry Collector, as described in [Monitoring Kubernetes](/clickstack/observability/integration-examples/kubernetes).
+
+## Applications that send to New Relic directly {#applications}
+
+Applications that send OTLP to New Relic themselves, without NRDOT, need a new endpoint and key. The [language guides](/clickstack/observability/ingesting-data/sdks) show the settings.
+
+Remove what's left from New Relic: the `api-key` entry in `OTEL_EXPORTER_OTLP_HEADERS`, and variables for a single signal, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. A variable for a single signal takes precedence over the general one, so that signal would keep going to New Relic.
+
+## New Relic agents {#new-relic-agents}
+
+New Relic's APM and infrastructure agents use New Relic's own protocol, so they can't send to ClickHouse Observability. Replace an APM agent with OpenTelemetry instrumentation for its language, as in the [language guides](/clickstack/observability/ingesting-data/sdks), and an infrastructure agent with NRDOT.
 
 Dashboards and alerts built on NRQL don't carry over. Rebuild the ones you need in ClickHouse Observability once data arrives.
 
 ## Verify {#verify}
 
-Open **Search** and filter on `ServiceName`. Services keep the `service.name` they already send, so the names you used in New Relic appear unchanged.
+The first data can take two minutes after a restart. NRDOT looks up cloud metadata when it starts, and collects host metrics once a minute.
+
+- **Host metrics:** in **Chart Explorer**, select your metrics source and look for `system.cpu.utilization`. On Kubernetes, look for names that start with `k8s.` or `kube_`.
+- **Host logs:** in **Search**, select your logs source. Lines from `/var/log` have the host in `host.name` and the file in `log.file.name`. They have no service name.
+- **Applications:** what they send through NRDOT keeps its `service.name`.
+
+## Troubleshooting {#troubleshooting}
+
+- **NRDOT doesn't start and reports `unknown type: "otlp_http"`.** It's older than 1.12.0. Upgrade it, or use the older name, `otlphttp/clickhouse`.
+- **NRDOT logs `Exporting failed` with `HTTP Status Code 401`.** Check that the header value is `Bearer`, a space, and your API key.
+- **Data stops arriving in New Relic.** NRDOT replaces a pipeline's list of exporters with the one in your file. Check that `otlphttp` is still in each list.

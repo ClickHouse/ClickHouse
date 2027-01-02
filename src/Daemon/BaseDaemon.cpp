@@ -4,9 +4,7 @@
 #include <base/time.h>
 #include <base/pathToString.h>
 #include <base/defines.h>
-#include <Common/KernelFileDescriptor.h>
 #include <base/errnoToString.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Daemon/BaseDaemon.h>
 #include <Daemon/CrashWriter.h>
@@ -40,7 +38,6 @@
 #include <base/scope_guard.h>
 
 #include <IO/WriteBufferFromFileDescriptorDiscardOnFailure.h>
-#include <IO/ReadHelpers.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
@@ -388,74 +385,6 @@ std::string BaseDaemon::getDefaultConfigFileName() const
     return "config.xml";
 }
 
-void BaseDaemon::closeFDs()
-{
-#if defined(OS_WINDOWS)
-    /// Nothing to close. On POSIX a process gets every descriptor that the process that started it has not marked
-    /// as close-on-exec. On Windows it gets only the handles that were made inheritable on purpose, which in
-    /// practice are the standard ones, and it has no supported way to list its handles to close the others.
-#else
-
-#if !defined(USE_XRAY)
-    /// NOTE: may benefit from close_range() (linux 5.9+)
-#if defined(OS_FREEBSD) || defined(OS_DARWIN)
-    fs::path proc_path{"/dev/fd"};
-#else
-    fs::path proc_path{"/proc/self/fd"};
-#endif
-
-    const auto & signal_pipe = HandledSignals::instance().signal_pipe;
-    /// With `--daemon`, the process that was started waits on it until the initialization is done.
-    const int daemon_launcher_fd = getDaemonLauncherDescriptor();
-    if (fs::is_directory(proc_path)) /// Hooray, proc exists
-    {
-        /// in /proc/self/fd directory filenames are numeric file descriptors (kernel ones, see KernelFileDescriptor.h).
-        /// Iterate directory separately from closing fds to avoid closing iterated directory fd.
-        VectorWithMemoryTracking<int> kernel_fds;
-        for (const auto & path : fs::directory_iterator(proc_path))
-            kernel_fds.push_back(parse<int>(path.path().filename()));
-
-        for (const auto & kernel_fd : kernel_fds)
-        {
-            /// An inherited descriptor may have no descriptor of the program (-1): it is closed as well.
-            int fd = fromKernelFileDescriptor(kernel_fd);
-            if (kernel_fd > 2 && (fd < 0 || (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)))
-            {
-                int err = closeKernelFileDescriptor(kernel_fd);
-                /// NOTE: it is OK to ignore error here since at least one fd
-                /// is already closed (for proc_path), and there can be some
-                /// tricky cases, likely.
-                (void)err;
-            }
-        }
-    }
-    else
-    {
-        int max_fd = -1;
-#if defined(_SC_OPEN_MAX)
-        // fd cannot be > INT_MAX
-        max_fd = static_cast<int>(sysconf(_SC_OPEN_MAX));
-        if (max_fd == -1)
-#endif
-            max_fd = 256; /// bad fallback
-        for (int kernel_fd = 3; kernel_fd < max_fd; ++kernel_fd)
-        {
-            int fd = fromKernelFileDescriptor(kernel_fd);
-            if (fd < 0 || (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd))
-            {
-                int err = closeKernelFileDescriptor(kernel_fd);
-                /// NOTE: it is OK to get EBADF here, since it is simply
-                /// iterator over all possible fds, without any checks does
-                /// this process has this fd or not.
-                (void)err;
-            }
-        }
-    }
-#endif
-#endif
-}
-
-
 void BaseDaemon::initialize(Application & self)
 {
     try
@@ -473,7 +402,6 @@ void BaseDaemon::initialize(Application & self)
 
 void BaseDaemon::initializeImpl(Application & self)
 {
-    closeFDs();
     ServerApplication::initialize(self);
 
     /// now highest priority (lowest value) is PRIO_APPLICATION = -100, we want higher!

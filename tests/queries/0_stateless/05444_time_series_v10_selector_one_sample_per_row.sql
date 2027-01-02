@@ -21,17 +21,17 @@ SELECT timestamp, value FROM timeSeriesSelector(ts_v10, 'm{env="prod"}', min_tim
 SELECT count() FROM timeSeriesSelector(ts_v10, 'm', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value');
 
 SELECT '-- a range selector skips the stale marker and merges the rows of a series into one array';
-SELECT * FROM prometheusQuery(ts_v10, 'm[5m]', 300) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts_v10, 'm[5m]', time = 300) ORDER BY tags;
 
 SELECT '-- an instant selector returns the last sample, a stale marker hides the series';
-SELECT * FROM prometheusQuery(ts_v10, 'm', 200) ORDER BY tags;
-SELECT * FROM prometheusQuery(ts_v10, 'm', 300) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts_v10, 'm', time = 200) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts_v10, 'm', time = 300) ORDER BY tags;
 
 SELECT '-- offset and timestamp()';
-SELECT * FROM prometheusQuery(ts_v10, 'm offset 1m', 260) ORDER BY tags;
-SELECT * FROM prometheusQuery(ts_v10, 'timestamp(m)', 200) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts_v10, 'm offset 1m', time = 260) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts_v10, 'timestamp(m)', time = 200) ORDER BY tags;
 
 SELECT '-- a function over a range';
-SELECT * FROM prometheusQueryRange(ts_v10, 'count_over_time(m[2m])', 160, 280, 60) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts_v10, 'count_over_time(m[2m])', start_time = 160, end_time = 280, step = 60) ORDER BY tags;
 
 DROP TABLE ts_v10;

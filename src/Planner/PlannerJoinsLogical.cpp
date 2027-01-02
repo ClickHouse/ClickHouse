@@ -16,9 +16,11 @@
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageDictionary.h>
+#include <Storages/StorageSnapshot.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
@@ -53,7 +55,10 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 
+#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
@@ -679,7 +684,7 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     {
         if (join_expression_node->getNodeType() != QueryTreeNodeType::FUNCTION)
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                "JOIN {} join expression expected function",
+                "{} join expression expected function",
                 join_node.formatASTForErrorMessage());
 
         bool use_general_join_planning = (isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)
@@ -733,7 +738,36 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     return join_step;
 }
 
-PreparedJoinStorage tryGetStorageInTableJoin(const QueryTreeNodePtr & table_expression, const PlannerContextPtr & planner_context)
+static std::shared_ptr<const IKeyValueEntity> getEntityForLookup(const std::shared_ptr<const IDictionary> & dictionary)
+{
+    if (dictionary->getSpecialKeyType() == DictionarySpecialKeyType::Range)
+        return nullptr;
+    /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
+    return std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);
+}
+
+/// The read of an `Alias` has resolved the target and checked the access. The lookup replaces the plan,
+/// so there must be nothing but the renaming of the columns above the read.
+static std::shared_ptr<const IKeyValueEntity> tryGetKeyValueStorageOfRead(const QueryPlan & plan)
+{
+    const auto * root = plan.getRootNode();
+    if (!root || !typeid_cast<const ExpressionStep *>(root->step.get()) || root->children.size() != 1)
+        return nullptr;
+
+    const auto * read_step = root->children.front()->step.get();
+    if (const auto * read_dictionary = typeid_cast<const ReadFromDictionaryStep *>(read_step))
+        return getEntityForLookup(read_dictionary->getDictionary());
+    if (const auto * read_storage = dynamic_cast<const SourceStepWithFilter *>(read_step))
+    {
+        /// The storage of a snapshot is a proxy if the table is loaded lazily.
+        const auto storage = std::const_pointer_cast<IStorage>(read_storage->getStorageSnapshot()->storage.shared_from_this());
+        return castStorage<const IKeyValueEntity>(storage, DeferredTable::Load);
+    }
+    return nullptr;
+}
+
+PreparedJoinStorage tryGetStorageInTableJoin(
+    const QueryTreeNodePtr & table_expression, const QueryPlan & plan, const PlannerContextPtr & planner_context)
 {
     StoragePtr storage;
 
@@ -758,16 +792,14 @@ PreparedJoinStorage tryGetStorageInTableJoin(const QueryTreeNodePtr & table_expr
     if (auto storage_dictionary = std::dynamic_pointer_cast<StorageDictionary>(storage))
     {
         /// This runs even if the right table is not read, e.g. for `CREATE VIEW`, so the access must be checked here.
-        auto dictionary = storage_dictionary->getDictionary(planner_context->getQueryContext());
-        if (dictionary->getSpecialKeyType() != DictionarySpecialKeyType::Range)
-        {
-            /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
-            result.storage_key_value = std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);
+        result.storage_key_value = getEntityForLookup(storage_dictionary->getDictionary(planner_context->getQueryContext()));
+        if (result.storage_key_value)
             return result;
-        }
     }
 
     result.storage_key_value = castStorage<IKeyValueEntity>(storage, DeferredTable::Load);
+    if (!result.storage_key_value && castStorage<StorageAlias>(storage, DeferredTable::Load))
+        result.storage_key_value = tryGetKeyValueStorageOfRead(plan);
     if (result.storage_key_value)
         return result;
 
