@@ -426,8 +426,7 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
 
 Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(TagsKey && key)
 {
-    /// Growing a vector can throw MEMORY_LIMIT_EXCEEDED, and other threads of the query still use the collector after that.
-    /// So both vectors are grown before the group is added to the map.
+    /// Other threads still use the collector after a MEMORY_LIMIT_EXCEEDED, so nothing may throw after the insertion into the map.
     if (groups.size() == groups.capacity() || sampling_keys.size() == sampling_keys.capacity())
     {
         if (auto it = groups_for_tags.find(key); it != groups_for_tags.end())
