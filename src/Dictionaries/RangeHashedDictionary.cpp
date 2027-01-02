@@ -20,6 +20,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
     extern const int TYPE_MISMATCH;
 }
 
@@ -125,17 +126,6 @@ RangeStorageTypeOf<RangeType> toRangeStorage(RangeType value)
         return static_cast<RangeStorageTypeOf<RangeType>>(value);
 }
 
-template <typename RangeType>
-RangeType fromRangeStorage(RangeStorageTypeOf<RangeType> value)
-{
-    if constexpr (is_decimal<RangeType>)
-        return RangeType{value};
-    else if constexpr (is_shifted_in_range_storage<RangeType>)
-        return static_cast<RangeType>(value) ^ highest_bit<RangeType>;
-    else
-        return static_cast<RangeType>(value);
-}
-
 }
 
 RangeStorageValues createRangeStorageValues(const DataTypePtr & range_type)
@@ -195,34 +185,29 @@ RangeStorageValues toRangeStorageValues(
     return res;
 }
 
-void fillColumnFromRangeStorageValues(
-    IColumn & column,
-    const RangeStorageValues & values,
-    const DataTypePtr & range_type,
-    const IDictionary & dictionary,
-    std::string_view column_description)
+bool isShiftedInRangeStorage(const DataTypePtr & range_type)
 {
+    bool res = false;
+
     callOnRangeType(range_type, [&](const auto & types)
     {
         using RangeColumnType = typename std::decay_t<decltype(types)>::LeftType;
         using RangeType = typename RangeColumnType::ValueType;
 
-        auto * column_typed = typeid_cast<RangeColumnType *>(&column);
-        if (!column_typed)
-            throw Exception(ErrorCodes::TYPE_MISMATCH,
-                "Dictionary {} {} column type should be equal to {}",
-                dictionary.getFullName(),
-                column_description,
-                range_type->getName());
+        /// Then `RangeColumnWriter` is the reverse of `toRangeStorage`.
+        static_assert(sizeof(RangeType) == sizeof(RangeStorageTypeOf<RangeType>)
+            || (sizeof(RangeType) < sizeof(Int32) && std::is_same_v<RangeStorageTypeOf<RangeType>, Int32>));
 
-        const auto & stored_values = std::get<PaddedPODArray<RangeStorageTypeOf<RangeType>>>(values);
-        const size_t size = stored_values.size();
-
-        auto & data = column_typed->getData();
-        data.resize(size);
-        for (size_t i = 0; i < size; ++i)
-            data[i] = fromRangeStorage<RangeType>(stored_values[i]);
+        res = is_shifted_in_range_storage<RangeType>;
     });
+
+    return res;
+}
+
+void throwRangeColumnSizeMismatch(size_t size, size_t written)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR,
+        "A range column of {} values of a range_hashed dictionary is written with {} values", size, written);
 }
 
 }
