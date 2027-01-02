@@ -7687,6 +7687,20 @@ static bool getOrderedColumnsFromTableExpression(
     return true;
 }
 
+/// Whether the expression reads a column, also in its parts that were replaced by constants.
+static bool readsColumn(const QueryTreeNodePtr & node)
+{
+    checkStackSize();
+
+    if (const auto * constant_node = node->as<ConstantNode>())
+        return constant_node->hasSourceExpression() && readsColumn(constant_node->getSourceExpression());
+
+    if (const auto * function_node = node->as<FunctionNode>())
+        return std::ranges::any_of(function_node->getArguments().getNodes(), readsColumn);
+
+    return node->getNodeType() == QueryTreeNodeType::COLUMN;
+}
+
 /// Resolve join node in scope
 void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
 {
@@ -7784,6 +7798,15 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         scope.resolving_join_on_expression = join_node.get();
         SCOPE_EXIT(scope.resolving_join_on_expression = previous_resolving_join_on_expression);
         resolveExpressionNode(join_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+        /// No row matches an always-false `ON`, so an ordinary join returns the same rows, and it needs no keys and no inequality.
+        /// `ON 0` or `ON 1 = 2` never had them, so it stays an `ASOF JOIN`, which rejects it.
+        if (join_node_typed.getStrictness() == JoinStrictness::Asof && isInnerOrLeft(join_node_typed.getKind()))
+        {
+            const auto condition = tryExtractConstantFromConditionNode(join_expression);
+            if (condition && !*condition && readsColumn(join_expression))
+                join_node_typed.setStrictness(JoinStrictness::All);
+        }
 
         join_node_typed.getJoinExpression() = std::move(join_expression);
     }
