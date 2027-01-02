@@ -17,7 +17,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="${USER_FILES_PATH}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 mkdir -p "${DIR}"
-trap 'rm -rf "${DIR}"; kill ${HTTP_PID} 2>/dev/null; wait ${HTTP_PID} 2>/dev/null' EXIT
+trap 'rm -rf "${DIR}"; kill ${HTTP_PID} 2>/dev/null; wait ${HTTP_PID} 2>/dev/null; rm -f "${PORT_FILE}"' EXIT
 
 # A static file server with `Last-Modified` (from the modification time of the file), `HEAD` and
 # `Range` requests, like a typical web server. The file `date_skew` shifts the `Date` of its responses
@@ -25,13 +25,7 @@ trap 'rm -rf "${DIR}"; kill ${HTTP_PID} 2>/dev/null; wait ${HTTP_PID} 2>/dev/nul
 # The path `latest.parquet` redirects to the file named in the file `redirect`. The path `auth.parquet`
 # redirects to the absolute URL of `export.parquet`, which serves `d.parquet` to the user `alice` and
 # `e.parquet` to the user `bob`. The path `token.parquet` serves the same files depending on the header `X-Token`.
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 python3 -c "
 import base64, os, re, time
@@ -60,7 +54,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if name == 'auth.parquet':
             self.send_response(302)
-            self.send_header('Location', 'http://127.0.0.1:${HTTP_PORT}/export.parquet')
+            self.send_header('Location', 'http://127.0.0.1:%d/export.parquet' % self.server.server_address[1])
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
@@ -110,14 +104,19 @@ class Server(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         pass
 
-Server(('127.0.0.1', $HTTP_PORT), Handler).serve_forever()
+server = Server(('127.0.0.1', 0), Handler)
+with open('$PORT_FILE', 'w') as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
 " &
 HTTP_PID=$!
 
-for _ in $(seq 1 50); do
-    curl -s -o /dev/null "http://127.0.0.1:${HTTP_PORT}/" && break
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+HTTP_PORT=$(cat "$PORT_FILE")
+[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 # Writes `$1.parquet` with the values `$2`..`$2 + 999` in the row group `$3` of 100.
 function write_file()

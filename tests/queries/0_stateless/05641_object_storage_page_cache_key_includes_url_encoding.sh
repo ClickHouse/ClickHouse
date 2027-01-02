@@ -21,19 +21,11 @@ mkdir -p "${work_dir}"
 page_cache_max_size: 134217728
 "
 
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 python3 -c "
 import sys
 from http.server import HTTPServer, BaseHTTPRequestHandler
-
-port = int(sys.argv[1])
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -82,15 +74,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.respond(True)
 
-HTTPServer(('127.0.0.1', port), Handler).serve_forever()
-" "${HTTP_PORT}" &
+server = HTTPServer(('127.0.0.1', 0), Handler)
+port = server.server_address[1]
+with open(sys.argv[1], 'w') as f:
+    f.write(str(port))
+server.serve_forever()
+" "${PORT_FILE}" &
 HTTP_PID=$!
-trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
 
-for _ in $(seq 1 50); do
-    curl -s "http://127.0.0.1:$HTTP_PORT/d/" -o /dev/null 2>/dev/null && break
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+HTTP_PORT=$(cat "$PORT_FILE")
+[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 base="http://127.0.0.1:${HTTP_PORT}"
 settings="use_page_cache_for_object_storage = 1, http_max_tries = 1"

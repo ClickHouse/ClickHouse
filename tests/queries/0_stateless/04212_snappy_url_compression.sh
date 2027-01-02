@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DIR="${USER_FILES_PATH}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 mkdir -p "${DIR}"
 chmod 777 "${DIR}"
-trap 'rm -rf "${DIR}"; kill ${HTTP_PID} 2>/dev/null; wait ${HTTP_PID} 2>/dev/null' EXIT
+trap 'rm -rf "${DIR}"; kill ${HTTP_PID} 2>/dev/null; wait ${HTTP_PID} 2>/dev/null; rm -f "${PORT_FILE}"' EXIT
 
 FRAMED_FILE="${DIR}/framed.tsv.snappy"
 
@@ -24,13 +24,7 @@ SETTINGS snappy_mode = 'framed';
 "
 
 # Start a tiny HTTP server that serves the generated framed-snappy payload.
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 python3 -c "
 import sys
@@ -49,15 +43,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-HTTPServer(('127.0.0.1', $HTTP_PORT), Handler).serve_forever()
+server = HTTPServer(('127.0.0.1', 0), Handler)
+with open('$PORT_FILE', 'w') as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
 " &
 HTTP_PID=$!
 
-# Wait for the server to start.
-for _ in $(seq 1 50); do
-    curl -s "http://127.0.0.1:$HTTP_PORT/framed.tsv.snappy" -o /dev/null 2>/dev/null && break
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+HTTP_PORT=$(cat "$PORT_FILE")
+[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 # Reading framed-snappy via `url()` with `snappy_mode='framed'` must succeed.
 ${CLICKHOUSE_CLIENT} -q "

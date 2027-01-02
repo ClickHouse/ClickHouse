@@ -11,13 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-read -r PORT1 PORT2 < <(python3 -c "
-import socket
-sockets = [socket.socket() for _ in range(2)]
-for s in sockets:
-    s.bind(('127.0.0.1', 0))
-print(*[s.getsockname()[1] for s in sockets])
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 # The shard on the first port serves `1`, the one on the second port serves `2`.
 python3 -c "
@@ -71,23 +65,24 @@ def make_handler(value):
             self.respond(True)
     return Handler
 
-servers = [ThreadingHTTPServer(('127.0.0.1', int(port)), make_handler(value))
-           for port, value in ((sys.argv[1], b'1\n'), (sys.argv[2], b'2\n'))]
+servers = [ThreadingHTTPServer(('127.0.0.1', 0), make_handler(value)) for value in (b'1\n', b'2\n')]
+with open(sys.argv[1], 'w') as f:
+    f.write('%d %d\n' % (servers[0].server_address[1], servers[1].server_address[1]))
 threads = [threading.Thread(target=server.serve_forever) for server in servers]
 for thread in threads:
     thread.start()
 for thread in threads:
     thread.join()
-" "${PORT1}" "${PORT2}" &
+" "${PORT_FILE}" &
 HTTP_PID=$!
-trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
 
-for port in "${PORT1}" "${PORT2}"; do
-    for _ in $(seq 1 50); do
-        curl -s "http://127.0.0.1:${port}/d/" -o /dev/null 2>/dev/null && break
-        sleep 0.1
-    done
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
+    sleep 0.1
 done
+read -r PORT1 PORT2 < "$PORT_FILE"
+[ -n "$PORT2" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 for i in 1 2; do
     ${CLICKHOUSE_CLIENT} --query_id "${CLICKHOUSE_TEST_UNIQUE_NAME}_${i}" --query "

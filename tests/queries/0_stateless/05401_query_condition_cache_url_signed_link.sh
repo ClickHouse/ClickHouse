@@ -20,13 +20,7 @@ ${CLICKHOUSE_LOCAL} --query "
     SELECT number * 2 AS b FROM numbers(1000000) INTO OUTFILE '${WORKING_FOLDER}/data.parquet' FORMAT Parquet
     SETTINGS output_format_parquet_row_group_size = 100000"
 
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 python3 -c "
 import sys
@@ -79,15 +73,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.respond(True)
 
-HTTPServer(('127.0.0.1', int(sys.argv[2])), Handler).serve_forever()
-" "${WORKING_FOLDER}/data.parquet" "${HTTP_PORT}" &
+server = HTTPServer(('127.0.0.1', 0), Handler)
+with open(sys.argv[2], 'w') as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
+" "${WORKING_FOLDER}/data.parquet" "${PORT_FILE}" &
 HTTP_PID=$!
-trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
 
-for _ in $(seq 1 50); do
-    curl -s "http://127.0.0.1:$HTTP_PORT/data/" -o /dev/null 2>/dev/null && break
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+HTTP_PORT=$(cat "$PORT_FILE")
+[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 QUERY="SELECT count() FROM url('http://127.0.0.1:${HTTP_PORT}/data/*.parquet', Parquet) WHERE b = 3
     SETTINGS use_query_condition_cache = 1, http_max_tries = 1"
