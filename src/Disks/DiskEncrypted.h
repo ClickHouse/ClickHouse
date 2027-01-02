@@ -419,7 +419,6 @@ private:
         return DiskEncryptedTransaction::wrappedPath(disk_path, path);
     }
 
-    /// The stages of `prepareRead` after the ones of the wrapped disk.
     void addDecryptionStages(const String & path, const ReadSettings & settings, ReadPipeline & pipeline) const;
 
     DiskPtr delegate;
