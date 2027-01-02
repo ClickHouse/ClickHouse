@@ -174,6 +174,8 @@ public:
     void cancel(CancelReason reason) noexcept override;
     using ISource::cancel;
 
+    void onCancel() noexcept override;
+
     static std::shared_ptr<IObjectIterator> createFileIterator(
         StorageObjectStorageConfigurationPtr configuration,
         const StorageObjectStorageQuerySettings & query_settings,
@@ -296,6 +298,7 @@ protected:
         /// the entries of the predicate alone did not.
         bool skipped_row_groups_by_top_k_entry = false;
         [[nodiscard]] const IInputFormat * getInputFormat() const { return dynamic_cast<const IInputFormat *>(source.get()); }
+        [[nodiscard]] IInputFormat * getInputFormat() { return dynamic_cast<IInputFormat *>(source.get()); }
         [[nodiscard]] ReadBuffer * readBuffer() const { return read_buf.get(); }
         /// The rows that the reader will read, if known. A format knows them after the first `pull`, which reads the metadata.
         [[nodiscard]] std::optional<size_t> getApproxTotalRowsToRead() const;
@@ -335,6 +338,8 @@ public:
     };
 
 protected:
+    /// `reader` is replaced only under `reader_mutex`, which `onCancel` takes from another thread.
+    std::mutex reader_mutex;
     ReaderHolder reader;
     ThreadPoolCallbackRunnerUnsafe<ReaderHolder> create_reader_scheduler;
     /// Private to the source if none was given to it.

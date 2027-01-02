@@ -20,6 +20,7 @@ namespace DB::ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int QUERY_WAS_CANCELLED;
 }
 
 namespace ProfileEvents
@@ -138,6 +139,11 @@ void Prefetcher::shutdownTasks()
     shutdown->shutdown();
 }
 
+void Prefetcher::cancelReads()
+{
+    shutdown->begin_shutdown();
+}
+
 Prefetcher::~Prefetcher()
 {
     shutdownTasks();
@@ -218,11 +224,12 @@ bool Prefetcher::isRangeCachedLocally(size_t offset, size_t size) const
 
 void Prefetcher::readSync(char * to, size_t n, size_t offset)
 {
-    readImpl(to, n, offset);
+    if (!readImpl(to, n, offset))
+        throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Read was cancelled: offset {}, length {}", offset, n);
     ProfileEvents::increment(ProfileEvents::ParquetPrefetcherUsedBytes, n);
 }
 
-void Prefetcher::readImpl(char * to, size_t n, size_t offset)
+bool Prefetcher::readImpl(char * to, size_t n, size_t offset)
 {
     if (offset > file_size || n > file_size - offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File read out of bounds: offset {}, length {}, file size {}", offset, n, file_size);
@@ -248,7 +255,7 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
         case ReadMode::RandomRead:
             if (fd_reader)
                 fd_reader->adviseWillNeedIfNotCached(offset, n);
-            nread = reader->readBigAt(to, n, offset, /*progress_callback*/ nullptr);
+            nread = reader->readBigAt(to, n, offset, [this](size_t) { return shutdown->shutdown_requested(); });
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadRandomRead);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadBytes, nread);
             break;
@@ -273,7 +280,11 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
             break;
     }
     if (nread != n)
+    {
+        if (shutdown->shutdown_requested())
+            return false;
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof: offset {}, length {}, bytes read {}, expected file size {}", offset, n, nread, file_size);
+    }
 
     if (measure)
     {
@@ -284,6 +295,7 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
         if (counters[ProfileEvents::S3GetObject] - requests_before == 1 && first_byte_us > 0)
             remote_read_cost_model->addRead(s3_bytes, static_cast<double>(s3_us) / 1e6, static_cast<double>(first_byte_us) / 1e6);
     }
+    return true;
 }
 
 PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used)
@@ -917,6 +929,12 @@ std::span<const char> Prefetcher::getRangeData(const PrefetchHandle & request)
     }
     if (s == Task::State::Exception)
         rethrowException(task);
+    if (s == Task::State::Cancelled)
+    {
+        /// The reads are stopped only when the results of the waiting tasks are not needed, so this is not an error.
+        Exception::SuppressErrorCodesScope suppress_error_codes;
+        throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Read was cancelled");
+    }
     chassert(s == Task::State::Done);
 
     /// Both `buf` and `cached_region` below cover at least [task->offset, task->offset + task->length).
@@ -955,9 +973,13 @@ Prefetcher::Task::State Prefetcher::runTask(Task * task)
     auto final_state = Task::State::Done;
     try
     {
+        if (shutdown->shutdown_requested())
+        {
+            final_state = Task::State::Cancelled;
+        }
         /// When the reader supports zero-copy cached reads, get retained cache cells
         /// instead of allocating a buffer and copying data into it.
-        if (read_mode == ReadMode::RandomRead && reader->supportsReadAtRetainCells() && task->length > 0)
+        else if (read_mode == ReadMode::RandomRead && reader->supportsReadAtRetainCells() && task->length > 0)
         {
             auto cached_regions = reader->readBigAtRetainCells(task->length, task->offset);
             chassert(!cached_regions.empty());
@@ -997,7 +1019,8 @@ Prefetcher::Task::State Prefetcher::runTask(Task * task)
         else
         {
             task->buf.resize_exact(task->length);
-            readImpl(task->buf.data(), task->length, task->offset);
+            if (!readImpl(task->buf.data(), task->length, task->offset))
+                final_state = Task::State::Cancelled;
         }
     }
     catch (...)

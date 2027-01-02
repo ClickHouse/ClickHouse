@@ -28,7 +28,6 @@ namespace DB::ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int QUERY_WAS_CANCELLED;
 }
 
 namespace DB::FailPoints
@@ -184,6 +183,9 @@ void ReadManager::init(
             finishRowGroupStage(i, ReadStage::NotStarted, diff);
     }
     flushMemoryUsageDiff(std::move(diff));
+
+    std::lock_guard lock(delivery_mutex);
+    initialized = true;
 }
 
 /// The ReadManager whose admitTopKRowGroups is running in this thread, to keep it from recursing.
@@ -264,6 +266,8 @@ void ReadManager::releaseTopKAdmission(size_t row_group_idx, MemoryUsageDiff & d
 
 void ReadManager::shutdownTasks()
 {
+    /// Decode tasks may be waiting for reads, so the reads are stopped before waiting for the tasks.
+    reader.prefetcher.cancelReads();
     shutdown->shutdown();
     reader.prefetcher.shutdownTasks();
 }
@@ -286,13 +290,16 @@ ReadManager::~ReadManager()
 
 void ReadManager::cancel() noexcept
 {
+    bool stop_reads = false;
     {
         std::lock_guard lock(delivery_mutex);
-        if (exception)
-            return;
-        exception = std::make_exception_ptr(Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Cancelled"));
+        cancelled = true;
+        stop_reads = initialized;
     }
     delivery_cv.notify_all();
+    /// With the manual executor, `read` itself runs the decode tasks, which may be waiting for a read.
+    if (stop_reads)
+        reader.prefetcher.cancelReads();
 }
 
 void ReadManager::finishRowGroupStage(size_t row_group_idx, ReadStage stage, MemoryUsageDiff & diff)
@@ -1405,7 +1412,10 @@ void ReadManager::runBatchOfTasks(const VectorWithMemoryTracking<Task> & tasks) 
     {
         {
             std::lock_guard lock(delivery_mutex);
-            exception = exc;
+            /// After `cancel` a task may fail only because `cancel` stopped its read, and `read` returns end of data.
+            /// An error recorded before `cancel` is still thrown by `read`.
+            if (!cancelled)
+                exception = exc;
         }
         delivery_cv.notify_all();
     }
@@ -1695,6 +1705,9 @@ ReadManager::ReadResult ReadManager::read()
                 if (exception)
                     std::rethrow_exception(copyMutableException(exception));
 
+                if (cancelled)
+                    return {};
+
                 /// If `preserve_order`, only deliver chunks from `first_incomplete_row_group`.
                 /// This ensures that row groups are delivered in order. Within a row group, row
                 /// subgroups are read and added to `delivery_queue` in order.
@@ -1726,6 +1739,10 @@ ReadManager::ReadResult ReadManager::read()
                     /// A task that failed after its row group was read did not flush its accounting.
                     if (exception)
                         std::rethrow_exception(copyMutableException(exception));
+
+                    /// Errors of the tasks are not recorded after `cancel`, so the accounting may be incomplete.
+                    if (cancelled)
+                        return {};
 
                     for (const RowGroup & row_group : reader.row_groups)
                     {
