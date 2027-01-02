@@ -11,11 +11,15 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/validateColumnType.h>
+#include <Common/assert_cast.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <optional>
@@ -421,6 +425,29 @@ static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWi
     return lazy_executed_nodes.contains(node);
 }
 
+/// Each execution of a random function returns another value, and of an expensive one like `aiGenerate` sends requests to a service.
+static bool mustBeExecutedOncePerRow(const ActionsDAG::Node * node)
+{
+    /// The result of a block-dependent function (`blockSize`, `arrayShuffle` with a seed) depends on the other rows it is executed with.
+    auto is_excluded = [](const IFunctionBase & function)
+        { return !function.isExpensive() && (function.isDeterministicInScopeOfQuery() || function.isBlockDependent()); };
+
+    return node->type == ActionsDAG::ActionType::FUNCTION && !WhichDataType(node->result_type).isFunction()
+        && (!is_excluded(*node->function_base) || std::ranges::any_of(node->children, [&](const auto * child)
+            { return WhichDataType(child->result_type).isFunction() && !allNodeFunctions(*child, is_excluded); }));
+}
+
+/// A node with one consumer is executed again each time this consumer is.
+static bool canBeExecutedSeveralTimes(
+    const ActionsDAG::Node * node,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
+    const ActionsDAGReverseInfo & reverse_info)
+{
+    const auto & parents = reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents;
+    return isLazilyExecuted(node, lazy_executed_nodes)
+        && (parents.size() > 1 || canBeExecutedSeveralTimes(parents.front(), lazy_executed_nodes, reverse_info));
+}
+
 static bool hasLazilyExecutedNodesUsedOutside(
     const ActionsDAG::Node * argument,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
@@ -781,6 +808,7 @@ void ExpressionActions::linearizeActions(
         if (action.is_lazy_executed && countConsumers(node, reverse_info) >= 2
             && !hasOrderSensitiveFunctions(node, has_order_sensitive_functions_cache))
             action.is_shared_lazy_executed = true;
+        action.is_executed_once_per_row = mustBeExecutedOncePerRow(node) && canBeExecutedSeveralTimes(node, lazy_executed_nodes, reverse_info);
 
         for (const auto & parent : cur_info.parents)
         {
@@ -977,6 +1005,76 @@ namespace
         VectorWithMemoryTracking<ssize_t> inputs_pos = {};
         size_t num_rows = 0;
     };
+
+    /// The first argument is the number of the row in the block.
+    class FunctionExecutedOncePerRow final : public IFunction
+    {
+    public:
+        FunctionExecutedOncePerRow(FunctionBasePtr function_, size_t num_rows)
+            : function(std::move(function_)), value_positions(num_rows, num_rows) {}
+
+        String getName() const override { return function->getName(); }
+        size_t getNumberOfArguments() const override { return function->getArgumentTypes().size() + 1; }
+        bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+        bool useDefaultImplementationForNulls() const override { return false; }
+        bool useDefaultImplementationForNothing() const override { return false; }
+        bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+
+        ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t num_rows) const override
+        {
+            const auto & row_numbers = assert_cast<const ColumnUInt64 &>(*arguments[0].column).getData();
+            auto positions = ColumnUInt64::create(num_rows);
+            IColumn::Filter is_new_row(num_rows);
+            size_t num_values = values->size();
+            bool is_same_order = true;
+            for (size_t i = 0; i < num_rows; ++i)
+            {
+                auto & position = value_positions[row_numbers[i]];
+                is_new_row[i] = position == value_positions.size();
+                position = is_new_row[i] ? num_values : position;
+                num_values += is_new_row[i];
+                positions->getData()[i] = position;
+                is_same_order &= position == i;
+            }
+
+            if (size_t num_new_rows = num_values - values->size())
+            {
+                ColumnsWithTypeAndName new_arguments(arguments.begin() + 1, arguments.end());
+                if (num_new_rows != num_rows)
+                    for (auto & argument : new_arguments)
+                        argument.column = argument.column->filter(is_new_row, num_new_rows);
+                auto new_values = function->execute(new_arguments, function->getResultType(), num_new_rows, /*dry_run=*/ false)->convertToFullIfWrapped();
+                if (!values->empty())
+                {
+                    /// A column that was returned before can share data with `values`.
+                    auto mutable_values = IColumn::mutate(std::move(values));
+                    mutable_values->insertRangeFrom(*new_values, 0, num_new_rows);
+                    new_values = std::move(mutable_values);
+                }
+                values = std::move(new_values);
+            }
+            return is_same_order && num_rows == num_values ? values : values->index(*positions, 0);
+        }
+
+    private:
+        FunctionBasePtr function;
+        /// For each row of the block, the position of its value in `values`, or the number of rows when it is not executed yet.
+        /// Only one thread executes the actions for a block.
+        mutable PaddedPODArray<UInt64> value_positions;
+        mutable ColumnPtr values = function->getResultType()->createColumn();
+    };
+}
+
+static FunctionBasePtr executeOncePerRow(const FunctionBasePtr & function, ColumnsWithTypeAndName & arguments, size_t num_rows)
+{
+    auto row_numbers = ColumnUInt64::create(num_rows);
+    iota(row_numbers->getData().data(), num_rows, UInt64(0));
+    arguments.insert(arguments.begin(), ColumnWithTypeAndName(std::move(row_numbers), make_intrusive<DataTypeUInt64>(), ""));
+
+    DataTypes argument_types = function->getArgumentTypes();
+    argument_types.insert(argument_types.begin(), arguments.front().type);
+    return std::make_shared<FunctionToFunctionBaseAdaptor>(
+        std::make_shared<FunctionExecutedOncePerRow>(function, num_rows), std::move(argument_types), function->getResultType());
 }
 
 static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
@@ -1048,9 +1146,12 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
             }
 
             if (action.is_lazy_executed)
+            {
+                auto function = action.is_executed_once_per_row
+                    ? executeOncePerRow(action.node->function_base, arguments, num_rows) : action.node->function_base;
                 res_column.column = ColumnFunction::create(
                     num_rows,
-                    action.node->function_base,
+                    std::move(function),
                     std::move(arguments),
                     /*is_short_circuit_argument_=*/ true,
                     action.node->is_function_compiled,
@@ -1059,6 +1160,7 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                     action.short_circuit_argument_statistics,
                     action.short_circuit_eager_argument,
                     action.is_shared_lazy_executed ? action.node : nullptr);
+            }
             else
             {
                 ProfileEvents::increment(ProfileEvents::FunctionExecute);
