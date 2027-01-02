@@ -1,0 +1,22 @@
+ts_16	recentsamples	
+ts_16	samples	
+ts_16_user	recentsamples	
+ts_16_user	samples	merge_selector_base = 10
+ts_copy	recentsamples	min_partition_age_to_force_merge_seconds = 900
+ts_copy	samples	merge_selector_base = 10
+ts_copy_as_16	recentsamples	
+ts_copy_as_16	samples	
+ts_copy_no_recent	samples	
+ts_copy_of_16	recentsamples	min_partition_age_to_force_merge_seconds = 900
+ts_copy_of_16	samples	merge_selector_base = 10
+ts_copy_of_16_user	recentsamples	min_partition_age_to_force_merge_seconds = 900
+ts_copy_of_16_user	samples	merge_selector_base = 10
+ts_copy_of_16_user_as_16	recentsamples	
+ts_copy_of_16_user_as_16	samples	merge_selector_base = 10
+ts_default	recentsamples	min_partition_age_to_force_merge_seconds = 900
+ts_default	samples	merge_selector_base = 10
+ts_no_recent	samples	
+ts_pair	recentsamples	min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1
+ts_pair	samples	merge_selector_base = 10
+ts_user	recentsamples	min_partition_age_to_force_merge_seconds = 0
+ts_user	samples	merge_selector_base = 5

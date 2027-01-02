@@ -12,6 +12,7 @@
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <gtest/gtest.h>
 
@@ -75,6 +76,11 @@ namespace
         static const Settings default_query_settings;
         if (!params.query_settings)
             params.query_settings = &default_query_settings;
+        static const MergeTreeSettings default_merge_tree_settings;
+        if (!params.merge_tree_settings)
+            params.merge_tree_settings = &default_merge_tree_settings;
+        if (!params.replicated_merge_tree_settings)
+            params.replicated_merge_tree_settings = &default_merge_tree_settings;
         auto create_query = parseCreateQuery(query);
         normalizeTimeSeriesDefinitionImpl(*create_query, params);
         return create_query->formatWithSecretsOneLine();
@@ -222,10 +228,15 @@ namespace
         + ", `bucket` DateTime64(3)" + DEFAULT_TIMESTAMP_CODEC
         + ", `min_time` SimpleAggregateFunction(min, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC
         + ", `max_time` SimpleAggregateFunction(max, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS;
+    /// The merge settings generated for the inner samples tables.
+    const String DEFAULT_SAMPLES_MERGE_SETTINGS = ", merge_selector_base = 10";
+    const String DEFAULT_RECENT_SAMPLES_MERGE_SETTINGS = ", min_partition_age_to_force_merge_seconds = 900";
+
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
-        "SETTINGS index_granularity = 720, index_granularity_bytes = 262144";
+        "SETTINGS index_granularity = 720, index_granularity_bytes = 262144" + DEFAULT_SAMPLES_MERGE_SETTINGS;
     const String DEFAULT_RECENT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
-        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1"
+        + DEFAULT_RECENT_SAMPLES_MERGE_SETTINGS;
 
     const String DEFAULT_TAGS_INDEX = ", INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000";
     const String DEFAULT_TAGS_COLUMNS = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
@@ -947,12 +958,14 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesEngineSettings)
         "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS samples_partition_by = 'toStartOfWeek(bucket)', samples_index_granularity = 1024, samples_index_granularity_bytes = 65536 "
         "SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 2048");
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toStartOfWeek(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 1024, index_granularity_bytes = 65536");
+        "AggregatingMergeTree PARTITION BY toStartOfWeek(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 1024, index_granularity_bytes = 65536"
+        + DEFAULT_SAMPLES_MERGE_SETTINGS);
 
     /// A declared partition key is kept.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 720, index_granularity_bytes = 262144");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 720, index_granularity_bytes = 262144"
+        + DEFAULT_SAMPLES_MERGE_SETTINGS);
 
     /// The samples tables require an aggregating engine: the rows of the same series and bucket are merged.
     for (const String & engine : {"MergeTree", "ReplacingMergeTree", "Memory", "ReplicatedMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}')"})
@@ -962,6 +975,99 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesEngineSettings)
     }
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}')");
     EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").starts_with("ReplicatedAggregatingMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}') ")) << definition;
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, GeneratedMergeSettings)
+{
+    const String create = "CREATE TABLE db.ts ENGINE = TimeSeries";
+    const String create_16 = create + " SETTINGS version = 16";
+    const String declare_recent_samples = create + " RECENT SAMPLES ENGINE = AggregatingMergeTree ";
+
+    auto samples_engine = [&](const String & query, const NormalizeTimeSeriesDefinitionParams & params = {})
+    { return extractInnerEngine(normalizeNewTable(query, params), "SAMPLES"); };
+    auto recent_samples_engine = [&](const String & query, const NormalizeTimeSeriesDefinitionParams & params = {})
+    { return extractInnerEngine(normalizeNewTable(query, params), "RECENT SAMPLES"); };
+
+    /// Without the recent samples table the alerts read the samples table.
+    EXPECT_FALSE(samples_engine(create + " SETTINGS recent_samples_ttl_seconds = 0").contains("merge"));
+
+    /// Tables of earlier versions don't get the settings.
+    EXPECT_FALSE(samples_engine(create_16).contains("merge"));
+    EXPECT_FALSE(recent_samples_engine(create_16).contains("merge"));
+
+    /// The settings of the user win.
+    auto engine = samples_engine(create + " SAMPLES ENGINE = AggregatingMergeTree SETTINGS merge_selector_base = 5");
+    EXPECT_TRUE(engine.ends_with("merge_selector_base = 5, index_granularity = 720, index_granularity_bytes = 262144")) << engine;
+    engine = recent_samples_engine(declare_recent_samples + "SETTINGS min_partition_age_to_force_merge_seconds = 0");
+    EXPECT_TRUE(engine.contains("min_partition_age_to_force_merge_seconds = 0")) << engine;
+    EXPECT_FALSE(engine.contains("min_partition_age_to_force_merge_seconds = 900")) << engine;
+
+    /// A recent samples table with its own partition key isn't merged by force.
+    EXPECT_FALSE(recent_samples_engine(create + " SETTINGS recent_samples_partition_by = 'toYYYYMM(bucket)'").contains("merge"));
+    EXPECT_FALSE(recent_samples_engine(declare_recent_samples + "PARTITION BY toYYYYMM(bucket)").contains("merge"));
+
+    /// The settings of the server configuration win and aren't written to the definition.
+    /// The engines of the ReplicatedMergeTree family have their own ones.
+    MergeTreeSettings changed_settings;
+    changed_settings.set("merge_selector_base", 7);
+    changed_settings.set("min_partition_age_to_force_merge_seconds", 60);
+    Settings replicated_engines;
+    replicated_engines[Setting::default_table_engine] = DefaultTableEngine::ReplicatedMergeTree;
+    for (bool change_replicated : {false, true})
+    {
+        NormalizeTimeSeriesDefinitionParams params;
+        (change_replicated ? params.replicated_merge_tree_settings : params.merge_tree_settings) = &changed_settings;
+        for (bool create_replicated : {false, true})
+        {
+            params.query_settings = create_replicated ? &replicated_engines : nullptr;
+            const bool generated = (change_replicated != create_replicated);
+            EXPECT_EQ(samples_engine(create, params).contains("merge_selector_base = 10"), generated) << change_replicated << create_replicated;
+            EXPECT_EQ(recent_samples_engine(create, params).contains("min_partition_age_to_force_merge_seconds = 900"), generated) << change_replicated << create_replicated;
+            EXPECT_EQ(samples_engine(create, params).contains("merge_selector_base"), generated) << change_replicated << create_replicated;
+            EXPECT_EQ(recent_samples_engine(create, params).contains("min_partition_age"), generated) << change_replicated << create_replicated;
+        }
+    }
+
+    /// `min_partition_age_to_force_merge_seconds` isn't added to other forced merges, wherever they are set.
+    EXPECT_FALSE(recent_samples_engine(declare_recent_samples + "SETTINGS min_age_to_force_merge_seconds = 60").contains("min_partition_age"));
+    MergeTreeSettings forced_merges;
+    forced_merges.set("min_age_to_force_merge_seconds", 60);
+    NormalizeTimeSeriesDefinitionParams forced_merges_params;
+    forced_merges_params.merge_tree_settings = &forced_merges;
+    EXPECT_FALSE(recent_samples_engine(create, forced_merges_params).contains("min_partition_age"));
+    EXPECT_EQ(samples_engine(create, forced_merges_params), DEFAULT_SAMPLES_ENGINE);
+
+    /// An engine replayed from another server is kept as it is, a missing one is generated.
+    NormalizeTimeSeriesDefinitionParams replay_params;
+    replay_params.mode = LoadingStrictnessLevel::SECONDARY_CREATE;
+    replay_params.is_replayed_definition = true;
+    String replayed = normalizeNewTable(create);
+    for (const auto & merge_settings : {DEFAULT_SAMPLES_MERGE_SETTINGS, DEFAULT_RECENT_SAMPLES_MERGE_SETTINGS})
+        replayed.erase(replayed.find(merge_settings), merge_settings.size());
+    EXPECT_FALSE(replayed.contains("merge_s")) << replayed;
+    EXPECT_EQ(normalizeNewTable(replayed, replay_params), replayed);
+    const String create_latest = create + " SETTINGS " + latest_version_setting + ", recent_samples_ttl_seconds = 345600";
+    EXPECT_EQ(samples_engine(create_latest, replay_params), DEFAULT_SAMPLES_ENGINE);
+    EXPECT_EQ(recent_samples_engine(create_latest, replay_params), DEFAULT_RECENT_SAMPLES_ENGINE);
+
+    /// The clause AS: the generated settings are generated again for the new table, the settings of the user are kept.
+    auto copied_engine = [&](const String & settings, const String & old_query, const String & target)
+    { return extractInnerEngine(normalizeNewTableAs("CREATE TABLE db.ts2 AS db.ts ENGINE = TimeSeries SETTINGS " + settings, normalizeNewTable(old_query)), target); };
+
+    EXPECT_EQ(copied_engine(latest_version_setting, create, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
+    EXPECT_EQ(copied_engine(latest_version_setting, create, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
+    for (const String & settings : {"version = 16", "recent_samples_ttl_seconds = 0"})
+        EXPECT_FALSE(copied_engine(settings, create, "SAMPLES").contains("merge")) << settings;
+    for (const String & settings : {"version = 16", "recent_samples_partition_by = 'toYYYYMM(bucket)'"})
+        EXPECT_FALSE(copied_engine(settings, create, "RECENT SAMPLES").contains("merge")) << settings;
+
+    const String user_base_16 = create_16 + " SAMPLES ENGINE = AggregatingMergeTree SETTINGS merge_selector_base = 10";
+    for (const String & settings : {"version = 16", "version = 17", "version = 17, recent_samples_ttl_seconds = 0"})
+        EXPECT_TRUE(copied_engine(settings, user_base_16, "SAMPLES").contains("merge_selector_base = 10")) << settings;
+
+    const String user_partition_age = declare_recent_samples + "PARTITION BY toYYYYMM(bucket) SETTINGS min_partition_age_to_force_merge_seconds = 900";
+    EXPECT_TRUE(copied_engine(latest_version_setting, user_partition_age, "RECENT SAMPLES").contains("min_partition_age_to_force_merge_seconds = 900"));
 }
 
 
@@ -1396,7 +1502,8 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedSamples)
     EXPECT_TRUE(extractInnerColumns(definition, "RECENT SAMPLES").contains("`samples` " + DEFAULT_SAMPLES_TYPE + ", `histograms` " + DEFAULT_HISTOGRAMS_TYPE + ", `bucket` DateTime64(3)")) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "RECENT SAMPLES").contains("`timestamp`")) << definition;
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 65536, index_granularity_bytes = 262144");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 65536, index_granularity_bytes = 262144"
+        + DEFAULT_SAMPLES_MERGE_SETTINGS);
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
 }
 

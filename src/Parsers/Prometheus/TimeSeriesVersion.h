@@ -76,6 +76,7 @@ namespace DB
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
 ///  17 - The default `index_granularity` of an inner "tags" table (the setting `tags_index_granularity`) is 1024 instead of 8192,
 ///       and of an inner "samples" table (the setting `samples_index_granularity`) 720 instead of 256.
+///       New inner "samples" and "recent samples" tables get their own `MergeTree` merge settings (e.g. `merge_selector_base`).
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -156,7 +157,7 @@ namespace TimeSeriesVersion
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
     /// The first version whose inner "tags" table is generated with `index_granularity = 1024` by default (see the version history above).
-    /// It also changes the default `index_granularity` of the inner "samples" table to 720.
+    /// It also changes the default `index_granularity` of the inner "samples" table to 720, and generates merge settings.
     constexpr UInt64 MIN_WITH_SMALL_TAGS_GRANULES = 17;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
