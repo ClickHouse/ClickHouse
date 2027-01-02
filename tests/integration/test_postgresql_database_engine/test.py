@@ -927,6 +927,28 @@ def test_postgresql_database_engine_lists_tables_after_unreadable_one(started_cl
         cursor.execute("DROP TABLE a_ok, m_bad, z_ok")
 
 
+def test_postgresql_database_engine_lists_tables_with_pool_size_one(started_cluster):
+    conn = get_postgres_conn(
+        started_cluster.postgres_ip, started_cluster.postgres_port, database=True
+    )
+    cursor = conn.cursor()
+
+    cursor.execute("CREATE TABLE a_ok (x integer)")
+    node1.query("DROP DATABASE IF EXISTS postgres_database")
+    try:
+        node1.query(
+            f"CREATE DATABASE postgres_database ENGINE = PostgreSQL('postgres1:5432', 'postgres_database', 'postgres', '{pg_pass}')",
+            settings={
+                "postgresql_connection_pool_size": 1,
+                "postgresql_connection_pool_wait_timeout": 1,
+            },
+        )
+        assert node1.query("SHOW TABLES FROM postgres_database") == "a_ok\n"
+    finally:
+        node1.query("DROP DATABASE IF EXISTS postgres_database")
+        cursor.execute("DROP TABLE a_ok")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")
