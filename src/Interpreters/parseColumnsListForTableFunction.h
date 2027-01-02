@@ -18,6 +18,8 @@ struct DataTypeValidationSettings
 
     explicit DataTypeValidationSettings(const Settings & settings);
 
+    [[nodiscard]] bool refusesNestedVersion0LostByName() const;
+
     bool allow_suspicious_low_cardinality_types = true;
     bool allow_suspicious_fixed_string_types = true;
     bool allow_suspicious_variant_types = true;
