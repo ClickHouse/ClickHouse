@@ -60,6 +60,11 @@ namespace JoinStuff
 class JoinUsedFlags;
 }
 
+namespace JoinPartitionedBuild
+{
+struct BuildTask;
+}
+
 namespace JoinCommon
 {
 class JoinMask;
@@ -115,7 +120,7 @@ struct HashJoinMixedCondition
 };
 
 /// How a `HashJoin` is built: with two-level maps (the parallel layout) or one-bucket maps (the serial layout),
-/// how many build streams may fill it, and how many slots split the buckets of its maps.
+/// how many build streams may fill it, and whether its tables have one build slot (`num_slots` is 1) or one per bucket.
 struct HashJoinBuildLayout
 {
     bool two_level;
@@ -127,7 +132,8 @@ struct HashJoinBuildLayout
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
 
-    /// Two-level maps with one slot per build stream, rounded up to a power of two and capped at the bucket count.
+    /// Two-level maps. With several build streams `num_slots` is above 1, and each table then has a build slot per bucket.
+    /// With one build stream each table has one slot.
     static HashJoinBuildLayout twoLevel(size_t num_build_streams)
     {
         const size_t streams = std::max<size_t>(1, num_build_streams);
@@ -160,7 +166,7 @@ struct HashJoinBuildPolicy
     JoinSpillBudgetPtr budget = {};
 };
 
-/// The growth limit that the buckets of one build slot share. The slot lock protects it.
+/// The growth limit that the buckets of one build slot share. Only the thread that inserts into the slot uses it.
 struct JoinGrowthStop
 {
     size_t max_cells = 0;
@@ -183,6 +189,9 @@ public:
         chassert(max_fill + 2 <= this->bufSize());
         this->precalculated_max_fill = max_fill;
     }
+
+    /// The number of elements above which an insert grows the table.
+    [[nodiscard]] size_t maxFill() const { return this->precalculated_max_fill; }
 
     /// Grows without limit while `growth_stop->max_cells` is 0. Otherwise grows up to `max_cells`, then fills a bucket of
     /// that size to `round_max_fill_percent`, then refuses: sets `growth_refused` and returns false. The key that
@@ -223,6 +232,28 @@ public:
     }
 };
 
+/// A bucket of a two-level join map. `JoinPartitionedBuild::insertWithRing` fills its cells directly.
+template <typename Table>
+class JoinBucket : public Table
+{
+public:
+    using Table::emplaceIfZero;
+    using Table::isRobinHood;
+
+    [[nodiscard]] typename Table::cell_type * cells() { return this->buf; }
+
+    /// Puts `key` into `cell`, which must be empty and where linear probing places the key. The caller keeps the bucket
+    /// within `maxFill` of its grower, and it must not be in the Robin Hood mode.
+    ALWAYS_INLINE void claimEmptyCell(typename Table::cell_type * cell, const typename Table::key_type & key)
+    {
+        new (cell) typename Table::cell_type(key, *this);
+        ++this->m_size;
+    }
+};
+
+template <typename... Args>
+using JoinMapBucket = JoinBucket<HashMapTable<Args...>>;
+
 /** Data structure for implementation of hash JOIN.
   * It is a hash table: keys -> rows of joined ("right") table.
   *
@@ -262,10 +293,11 @@ public:
   * This is done in insertFromBlock method.
   *
   * With the parallel layout, several threads can build the hash table at once. A bucket is a part of the key space
-  * that is always filled under the same lock. It is a sub-table of a `TwoLevelHashTable`, or a set of cache lines
+  * that one thread at a time fills. It is a sub-table of a `TwoLevelHashTable`, or a set of cache lines
   * of the flat `PartitionedFixedHashTable`. The parallel layout has `NUM_HASH_TABLE_BUCKETS` buckets, and the
-  * serial layout has one. A slot is a group of buckets with one lock (see `BuildSlots`). The serial
-  * layout has one slot, and the parallel layout one per build stream, rounded up to a power of two and capped at the bucket count.
+  * serial layout has one. With several build slots (`HashJoinBuildLayout::num_slots`), the build threads copy the keys and
+  * row references of the right blocks into one queue per bucket, and each bucket has one writer at a time, see
+  * `JoinPartitionedBuild`. With one slot, one thread inserts each block straight from its columns.
   *
   * 2. Process "left" table and join corresponding rows from "right" table by lookups in the map.
   * This is done in joinBlock methods.
@@ -634,8 +666,14 @@ public:
     template <typename Key, typename Mapped, typename Hash>
     using JoinTwoLevelHashMap = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
-        TwoLevelHashSet<Key, Hash, JoinTwoLevelHashTableGrower>,
-        TwoLevelHashMap<Key, Mapped, Hash, JoinTwoLevelHashTableGrower>>;
+        TwoLevelHashTable<
+            Key,
+            HashTableCell<Key, Hash>,
+            Hash,
+            JoinTwoLevelHashTableGrower,
+            HashTableAllocator,
+            JoinBucket<HashSet<Key, Hash, JoinTwoLevelHashTableGrower>>>,
+        TwoLevelHashMap<Key, Mapped, Hash, JoinTwoLevelHashTableGrower, HashTableAllocator, JoinMapBucket>>;
 
     template <typename Key, typename Mapped>
     using JoinTwoLevelHashMapWithSavedHash = std::conditional_t<
@@ -900,6 +938,7 @@ public:
 
 private:
     friend class HashJoinTable;
+    friend struct JoinPartitionedBuild::BuildTask;
     friend class NotJoinedHash;
     friend class JoinSource;
 
@@ -1069,6 +1108,12 @@ private:
     /// Sets `waiting.referenced` if the maps refer to the block. Returns false when the round refuses growth; the maps may
     /// then hold some of its rows.
     bool insertStoredBlock(WaitingBlock & waiting, Arena & pool, BuildRound & round);
+    /// Call after the keys of clause `keys` of the block are inserted. `referenced` tells whether the maps refer to the block.
+    /// Saves the null map of a `RIGHT` or `FULL` join. Returns whether the join must keep the block: for a row reference or
+    /// for a skipped `NULL` key.
+    bool keepBlockWithSkippedNulls(WaitingBlock & waiting, const JoinOnKeyColumns & keys, bool referenced);
+    /// Does for a block whose records the partitioned build has inserted what `insertStoredBlock` does after its inserts.
+    void finishPartitionedBlock(WaitingBlock & waiting, bool referenced);
     /// Replaces the columns of `stored_block` with copies that fit their rows, but keeps the null maps of the nullable columns.
     void shrinkStoredBlock(StoredBlock & stored_block);
     /// Releases the block and its charge. Call only when no row refers to it.

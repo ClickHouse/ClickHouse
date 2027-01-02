@@ -4,22 +4,18 @@
 #include <Common/CacheLine.h>
 #include <Common/HashTable/BucketPartitionedTable.h>
 
-#include <absl/functional/function_ref.h>
-
 #include <algorithm>
 #include <bit>
-#include <mutex>
-#include <span>
-#include <thread>
 #include <vector>
 
 namespace DB
 {
 
 /// The slots that the build threads of a hash join insert through. Slot `s` holds bucket `b` of the
-/// map when `b % size() == s`. Its lock guards those buckets, so
-/// threads that insert into different slots do not wait for each other. With one slot, `HashJoinTable::insertTyped`
-/// inserts without the lock, and `HashJoin::openRound` runs one worker. `StorageJoin` clones share
+/// map when `b % size() == s`. One thread at a time inserts into a slot, so
+/// threads that insert into different slots do not wait for each other. A table has one slot, or one per bucket.
+/// With one slot, `HashJoinTable::insertTyped` inserts, and `HashJoin::openRound` runs one worker. With a slot per
+/// bucket, `JoinPartitionedBuild` gives each bucket one writer at a time. `StorageJoin` clones share
 /// the slots of the join they read, but never insert.
 class BuildSlots
 {
@@ -27,7 +23,6 @@ public:
     explicit BuildSlots(size_t num_slots)
         : slots(num_slots)
     {
-        /// `HashJoinTable::scatterBySlot` takes `bucket % num_slots` as `bucket & (num_slots - 1)`.
         chassert(std::has_single_bit(num_slots));
     }
 
@@ -49,10 +44,10 @@ public:
         }
     }
 
-    /// Use under the lock of `slot`.
+    /// For the thread that inserts into `slot`.
     [[nodiscard]] const JoinGrowthStop & growthStop(size_t slot) const { return slots[slot].growth_stop; }
 
-    /// Call under the slot lock. At the first insert of a round, sizes the buckets of `slot` and returns the bytes their
+    /// For the thread that inserts into `slot`. At the first insert of a round, sizes the buckets of `slot` and returns the bytes their
     /// buffers grew by. An unsized round reserves `min_keys_per_bucket` keys per bucket, or `max_cells / 2` if smaller,
     /// once over the lifetime of the slot.
     template <typename Map>
@@ -80,63 +75,9 @@ public:
         return growth;
     }
 
-    /// Calls `insert_slot(slot)` under the lock of every slot that `per_slot` gives rows to, until it returns false. Slots are
-    /// taken in whatever order they come free, and the span of each inserted slot is cleared. Returns false if `insert_slot` did.
-    bool insert(std::span<std::span<const UInt32>> per_slot, absl::FunctionRef<bool(size_t)> insert_slot)
-    {
-        const size_t num_slots = slots.size();
-        size_t slots_left = std::ranges::count_if(per_slot, [](auto rows) { return !rows.empty(); });
-
-        /// Where to look for a slot to wait for. It differs between the threads, so that they do not queue
-        /// for the same slot while the other slots become free.
-        size_t wait_from = std::hash<std::thread::id>()(std::this_thread::get_id()) % num_slots;
-
-        while (slots_left > 0)
-        {
-            bool made_progress = false;
-
-            /// Take the slots that are free at the moment.
-            for (size_t slot = 0; slot < num_slots; ++slot)
-            {
-                if (per_slot[slot].empty())
-                    continue;
-
-                std::unique_lock lock(slots[slot].mutex, std::try_to_lock);
-                if (!lock.owns_lock())
-                    continue;
-
-                made_progress = true;
-                if (!insert_slot(slot))
-                    return false;
-                per_slot[slot] = {};
-                --slots_left;
-                wait_from = (slot + 1) % num_slots;
-            }
-
-            if (made_progress)
-                continue;
-
-            /// Every slot that is left is taken by another thread, so wait for one of them on its mutex.
-            /// Do not try again in a loop, not even with a yield in between: a thread that does it
-            /// takes the CPU time from the threads that insert.
-            size_t slot = wait_from;
-            while (per_slot[slot].empty())
-                slot = (slot + 1) % num_slots;
-
-            std::lock_guard lock(slots[slot].mutex);
-            if (!insert_slot(slot))
-                return false;
-            per_slot[slot] = {};
-            --slots_left;
-            wait_from = (slot + 1) % num_slots;
-        }
-        return true;
-    }
-
 private:
     struct alignas(CH_CACHE_LINE_SIZE) Slot
     {
-        std::mutex mutex;
         /// The growers of the buckets of the slot point to it after `prepareSlot`.
         JoinGrowthStop growth_stop;
         bool needs_round_size = false;

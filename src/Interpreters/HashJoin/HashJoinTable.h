@@ -246,14 +246,25 @@ public:
     template <typename Maps>
     bool holds() const { return std::holds_alternative<Maps>(maps); }
 
-    /// One block and clause across all build slots.
-    struct InsertContext
+    /// The arena of one worker of a round, and what the worker has told the round about the memory it allocated.
+    struct WorkerMemory
     {
-        const JoinOnKeyColumns & keys;
-        UInt32 block_no;
         Arena & pool;
         HashJoin::BuildRound & round;
         bool checked;
+
+        size_t reported_arena_bytes = pool.allocatedBytes();
+        /// Hands new arena chunks and `table_growth` bytes of new table buffers over from the workload reservation to the memory tracker.
+        void reportAllocation(size_t table_growth = 0);
+        /// Reserves a new arena chunk of `growth` bytes. False when the round has no room for it.
+        bool reserveChunk(size_t growth, size_t table_growth);
+    };
+
+    /// One block and clause of a table with one build slot.
+    struct InsertContext : WorkerMemory
+    {
+        const JoinOnKeyColumns & keys;
+        UInt32 block_no;
         bool any_take_last_row;
         bool enable_software_prefetch;
         std::optional<TypeIndex> asof_type;
@@ -261,18 +272,12 @@ public:
         bool referenced = false;
         bool all_values_unique = true;
 
-        size_t reported_arena_bytes = pool.allocatedBytes();
-        /// Hands new arena chunks and `table_growth` bytes of new table buffers over from the workload reservation to the memory tracker.
-        void reportAllocation(size_t table_growth = 0);
-        /// Reserves a new arena chunk of `growth` bytes. False when the round has no room for it.
-        bool reserveChunk(size_t growth, size_t table_growth);
-
-        template <typename Maps, bool row_list, typename Map, typename KeyGetter>
+        template <typename Maps, typename Map, typename KeyGetter>
         NO_INLINE bool insert(
-            Map & map, KeyGetter & getter, const JoinGrowthStop & stop, const UInt8 * skip, std::atomic<size_t> & key_count,
-            std::span<const UInt32> indexes = {});
+            Map & map, KeyGetter & getter, const JoinGrowthStop & stop, const UInt8 * skip, std::atomic<size_t> & key_count);
     };
 
+    /// For a table with one build slot. A table with a slot per bucket is built by `JoinPartitionedBuild`.
     /// False when the round refuses growth of the table or the arena. Rows already inserted stay in the table.
     bool insert(InsertContext & context)
     {
@@ -305,7 +310,8 @@ public:
     /// The buckets that a round sizes, 0 for a map that has all its cells from the start.
     size_t roundBuckets() const;
 
-    /// The bytes that the insert of one block allocates and frees: routing arrays, prepared keys and skip masks.
+    /// The bytes that the insert of one block allocates and frees: partition numbers, prepared keys and skip masks. It does
+    /// not count the records that the partitioned build queues, see `JoinPartitionedBuild::Layout::maxOutputBytes`.
     size_t insertScratchBytes(const JoinOnKeyColumns & keys) const;
 
     /// The cells that a bucket grows to while `keys` keys come, from the reserve at its first insert, see
@@ -484,6 +490,8 @@ public:
     }
 
 private:
+    friend struct JoinPartitionedBuild::BuildTask;
+
     template <Type TYPE, typename Maps, typename Self>
     static auto & typedMap(Self & self)
     {
@@ -497,61 +505,6 @@ private:
 
     template <Type TYPE, typename Maps>
     bool insertTyped(InsertContext & context);
-
-    /// Routes each row that `skip` does not mark the way `map` places its key: by `map.hash` and `getBucketOfKey`.
-    /// Slot `s` gets its rows in ascending order in `result[s]`, which points into `indexes`.
-    template <typename Map, typename KeyGetter>
-    VectorWithMemoryTracking<std::span<const UInt32>> scatterBySlot(
-        const Map & map, KeyGetter & key_getter, size_t num_rows, const UInt8 * skip, PODArray<UInt32> & indexes) const
-    {
-        if constexpr (requires { KeyGetter::has_pre_computed_hashes; })
-            static_assert(!KeyGetter::has_pre_computed_hashes, "Bucket routing assumes the map computes the hash it places by");
-
-        if constexpr (PreparedKeyGetter<KeyGetter>)
-            key_getter.buildAllKeys(skip);
-
-        /// Nothing here outlives the call: the key holders are read for their hash, never persisted.
-        Arena scratch_pool;
-
-        const size_t num_slots = slots.size();
-
-        static_assert(NUM_HASH_TABLE_BUCKETS <= 256);
-        PODArray<UInt8> row_to_slot(num_rows);
-        VectorWithMemoryTracking<size_t> offsets(num_slots + 1, 0);
-        for (size_t i = 0; i < num_rows; ++i)
-        {
-            if (skip && skip[i])
-                continue;
-            auto key_holder = key_getter.getKeyHolder(i, scratch_pool);
-            const auto & key = keyHolderGetKey(key_holder);
-
-            const size_t bucket = getBucketOfKey<Map>(key, map.hash(key));
-            /// The slot count is a power of two, so this is `bucket % num_slots`.
-            const auto slot = static_cast<UInt8>(bucket & (num_slots - 1));
-            row_to_slot[i] = slot;
-            ++offsets[slot];
-        }
-
-        /// The prefix sums are the ends of the slots. Fill backwards to preserve the input order
-        /// for `ANY` and leave the offsets pointing at the starts.
-        std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
-        indexes.resize_exact(offsets.back());
-        for (size_t i = num_rows; i > 0; --i)
-        {
-            if (skip && skip[i - 1])
-                continue;
-            auto & offset = offsets[row_to_slot[i - 1]];
-            --offset;
-            indexes[offset] = static_cast<UInt32>(i - 1);
-        }
-
-        VectorWithMemoryTracking<std::span<const UInt32>> result;
-        result.reserve(num_slots);
-        for (size_t slot = 0; slot < num_slots; ++slot)
-            result.emplace_back(indexes.data() + offsets[slot], offsets[slot + 1] - offsets[slot]);
-
-        return result;
-    }
 
     template <Type TYPE, typename Maps>
     size_t scanNotJoinedTyped(

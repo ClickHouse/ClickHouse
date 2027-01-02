@@ -106,7 +106,8 @@ HashJoinTable::HashJoinTable(
     : key_type(layout.two_level ? toTwoLevelType(key_class) : key_class)
     , key_sizes(std::move(key_sizes_))
     , table_budget(growth_budget)
-    , slots(layout.num_slots)
+    /// A parallel build gives each bucket its own writer.
+    , slots(layout.num_slots > 1 ? NUM_HASH_TABLE_BUCKETS : 1)
     /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
     , robin_hood_buckets(layout.two_level ? robin_hood_mode : RobinHoodMode::Never)
 {
@@ -337,10 +338,11 @@ size_t HashJoinTable::insertScratchBytes(const JoinOnKeyColumns & keys) const
     {
         using Map = JoinMapOf<TYPE, HashJoin::MapsSet>;
         using Getter = typename KeyGetterForType<TYPE, Map>::Type;
-        /// A parallel insert routes the block by slot, then reads the same keys in each slot.
+        /// The partitioned build keeps the partition of each row, and the hash of each string key, between its two passes
+        /// over the block. It reads the same keys in both. Each worker also has a row count and two pointers per partition.
         const size_t count = slots.size();
-        size_t bytes = count == 1 ? 0 : rows * (sizeof(UInt8) + sizeof(UInt32))
-            + (count + 1) * sizeof(size_t) + count * sizeof(std::span<const UInt32>);
+        size_t bytes = count == 1 ? 0 : rows * (sizeof(UInt8) + (join_map_copies_key<Map> ? sizeof(size_t) : 0))
+            + count * (sizeof(UInt32) + 2 * sizeof(void *));
         /// A null map can serve as the skip mask without an `ON` filter.
         if (keys.join_mask_column.getKind() != JoinCommon::JoinMask::Kind::AllTrue || (PreparedKeyGetter<Getter> && !keys.null_map))
             bytes += rows + IColumn::Filter::pad_left + IColumn::Filter::pad_right;
