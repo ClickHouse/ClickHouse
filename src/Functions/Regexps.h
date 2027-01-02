@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -246,11 +247,13 @@ public:
     {}
 
     /// Returns nullptr if Vectorscan rejects a pattern, and then fills `rejection` if given. Only a compiled set is kept.
-    Regexps * tryGet(PatternRejection * rejection = nullptr)
+    Regexps * tryGet(PatternRejection * rejection = nullptr, const std::function<void()> & check_before_construct = {})
     {
         std::lock_guard lock(mutex);
         if (regexps)
             return &*regexps;
+        if (check_before_construct)
+            check_before_construct();
         auto result = constructor();
         if (auto * rejected = std::get_if<PatternRejection>(&result))
         {
@@ -262,10 +265,10 @@ public:
         return &*regexps;
     }
 
-    Regexps * get()
+    Regexps * get(const std::function<void()> & check_before_construct = {})
     {
         PatternRejection rejection;
-        if (Regexps * result = tryGet(&rejection))
+        if (Regexps * result = tryGet(&rejection, check_before_construct))
             return result;
         rejection.throwException();
     }
