@@ -44,6 +44,7 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// the records or for keys repeating across partitions. It checks the next window and retries
 /// combining misses when possible before starting a new table. When that table freezes, the
 /// thread probes it as usual.
+/// Long runs of a key start a new table too, once combining them costs more than new groups would.
 ///
 /// If the thread keeps its table and the staged stream repeats the same keys over and over, it
 /// can thaw the table and return to the baseline path. A key's first staged record is the price

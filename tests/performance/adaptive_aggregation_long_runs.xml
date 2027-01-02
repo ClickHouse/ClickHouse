@@ -1,0 +1,39 @@
+<test>
+    <!-- The rows of a key come in long runs, as in a table sorted by the key. Each run stages only a few
+         records, but every row of it is compared with the record once per `max`. When these comparisons
+         cost more than adding the key to a table, the thread learns the keys in a new table: with five `max`
+         from about 26 rows per key, with one from 128. The first query stays below that and keeps combining. -->
+    <query>
+        SELECT intDiv(number, 10) AS k, max(number), max(number % 7), max(number % 11), max(number % 13), max(number % 17)
+        FROM numbers_mt(100000000) GROUP BY k FORMAT Null
+    </query>
+    <query>
+        SELECT intDiv(number, 100) AS k, max(number), max(number % 7), max(number % 11), max(number % 13), max(number % 17)
+        FROM numbers_mt(300000000) GROUP BY k FORMAT Null
+    </query>
+    <query>SELECT intDiv(number, 300) AS k, max(number) FROM numbers_mt(600000000) GROUP BY k FORMAT Null</query>
+
+    <!-- Daily readings of 800000 drives, most of them zero. Few drives have errors, and some do not report
+         all the counters. -->
+    <create_query>
+        CREATE TABLE adaptive_long_runs
+        (
+            serial_number String, day UInt16,
+            a Nullable(Int64), b Nullable(Int64), c Nullable(Int64), d Nullable(Int64), e Nullable(Int64)
+        )
+        ENGINE = MergeTree ORDER BY (serial_number, day)
+    </create_query>
+    <fill_query>
+        INSERT INTO adaptive_long_runs
+        WITH intDiv(number, 100) AS drive, number % 100 AS day_of_drive
+        SELECT leftPad(toString(drive), 12, 'Z0'), day_of_drive,
+            if(drive % 50 = 0, intDiv(day_of_drive, 10), 0), if(drive % 3 = 0, NULL, drive % 40 = 0), if(drive % 3 = 0, NULL, 0),
+            if(drive % 100 = 0, day_of_drive % 8, 0), 0
+        FROM numbers_mt(80000000)
+    </fill_query>
+    <!-- One merged part on both servers: the background merges stop at a different point on each. -->
+    <fill_query>OPTIMIZE TABLE adaptive_long_runs FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <query>SELECT serial_number, max(a), max(b), max(c), max(d), max(e) FROM adaptive_long_runs GROUP BY serial_number FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS adaptive_long_runs</drop_query>
+</test>

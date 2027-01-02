@@ -181,9 +181,15 @@ public:
     /// when it is strictly more extreme, and a floating-point `NaN` replaces none.
     [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
     {
+        /// The state of a number has no destructor, and the other states compare or copy values of any length.
+        constexpr bool updates_by_comparison = std::is_trivially_destructible_v<Data>;
         if (singleValueTypeIsTotallyOrdered(this->result_type))
-            return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 0, .largest = !isMin};
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+            return {
+                .kind = AggregateFunctionRowSelection::Kind::BestRow,
+                .ordering_argument = 0,
+                .largest = !isMin,
+                .updates_by_comparison = updates_by_comparison};
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows, .updates_by_comparison = updates_by_comparison};
     }
 
 #if USE_EMBEDDED_COMPILER

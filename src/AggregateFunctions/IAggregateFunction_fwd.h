@@ -62,6 +62,8 @@ struct AggregateFunctionRowSelection
     Kind kind = Kind::AllRows;
     size_t ordering_argument = 0;
     bool largest = false;
+    /// Whether adding a row costs about one comparison of its arguments, as for `max` of a number.
+    bool updates_by_comparison = false;
 
     /// Whether a row whose arguments have the bytes of a row that the group already has leaves the result
     /// unchanged, so that a caller may skip it. Of such rows a skip keeps the first, which `any` returns and
@@ -78,7 +80,7 @@ struct AggregateFunctionRowSelection
     [[nodiscard]] static AggregateFunctionRowSelection ofRowFilter(const AggregateFunctionRowSelection & nested)
     {
         if (nested.ignoresRepeatedRows())
-            return {.kind = Kind::DistinctRows};
+            return {.kind = Kind::DistinctRows, .updates_by_comparison = nested.updates_by_comparison};
         return {};
     }
 };

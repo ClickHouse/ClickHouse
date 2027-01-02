@@ -86,6 +86,81 @@ FROM
 )
 SETTINGS log_comment = '06426 burst';
 
+-- Combining a run of 128 rows takes two comparisons per row, more than a group of a new table costs.
+SELECT count(), sum(a), sum(b)
+FROM (SELECT intDiv(number, 128) AS k, max(number) AS a, max(number % 7) AS b FROM numbers(606208) GROUP BY k)
+SETTINGS log_comment = '06426 several';
+
+-- With runs of 32 rows, combining is cheaper.
+SELECT count(), sum(a), sum(b)
+FROM (SELECT intDiv(number, 32) AS k, max(number) AS a, max(number % 7) AS b FROM numbers(212992) GROUP BY k)
+SETTINGS log_comment = '06426 short';
+
+-- One comparison per row needs longer runs.
+SELECT count(), sum(a)
+FROM (SELECT intDiv(number, 256) AS k, max(number) AS a FROM numbers(344064) GROUP BY k)
+SETTINGS adaptive_aggregator_freeze_threshold = 1024, log_comment = '06426 single';
+
+-- Nullable arguments are compared with those of the record. Repeated rows of a fixed-width key are found
+-- faster than a table takes them.
+SELECT count(), sum(a), sum(b)
+FROM
+(
+    WITH intDiv(number, 128) AS id
+    SELECT concat('key', toString(id)) AS k, max(toNullable(id)) AS a, max(toNullable(id % 7)) AS b
+    FROM numbers(606208) GROUP BY k
+)
+SETTINGS optimize_aggregators_of_group_by_keys = 0, optimize_injective_functions_in_group_by = 0, log_comment = '06426 nullable';
+
+SELECT count(), sum(a), sum(b)
+FROM
+(
+    WITH intDiv(number, 128) AS id
+    SELECT id AS k, max(toNullable(id)) AS a, max(toNullable(id % 7)) AS b
+    FROM numbers(393216) GROUP BY k
+)
+SETTINGS adaptive_aggregator_freeze_threshold = 1024, optimize_aggregators_of_group_by_keys = 0,
+    optimize_injective_functions_in_group_by = 0, log_comment = '06426 fixed';
+
+-- In a block with a `NULL` key every row is compared on its own.
+SELECT count(), sum(a), sum(b)
+FROM
+(
+    WITH intDiv(number, 128) AS id
+    SELECT if(number % 8192 = 0, NULL, id) AS k, max(toNullable(id)) AS a, max(toNullable(id % 7)) AS b
+    FROM numbers(393216) GROUP BY k
+)
+SETTINGS adaptive_aggregator_freeze_threshold = 1024, optimize_aggregators_of_group_by_keys = 0,
+    optimize_injective_functions_in_group_by = 0, log_comment = '06426 nulls';
+
+-- With a `count` every row is compared on its own.
+SELECT count(), sum(c), sum(a), sum(b)
+FROM
+(
+    WITH intDiv(number, 128) AS id
+    SELECT id AS k, count() AS c, max(toNullable(id)) AS a, max(toNullable(id % 7)) AS b
+    FROM numbers(606208) GROUP BY k
+)
+SETTINGS optimize_aggregators_of_group_by_keys = 0, optimize_injective_functions_in_group_by = 0, log_comment = '06426 counted';
+
+-- The runs start after the thread bypassed its table, and two windows of them start a new one.
+SELECT count(), sum(a), sum(b)
+FROM
+(
+    SELECT if(number < 73728, number, 73728 + intDiv(number, 128)) AS k, max(number) AS a, max(number % 7) AS b
+    FROM numbers(237568) GROUP BY k
+)
+SETTINGS log_comment = '06426 later';
+
+-- Combining also saves copies of strings.
+SELECT count(), sum(a), max(b)
+FROM
+(
+    SELECT intDiv(number, 128) AS k, max(number) AS a, max(toString(intDiv(number, 1280))) AS b
+    FROM numbers(606208) GROUP BY k
+)
+SETTINGS log_comment = '06426 strings';
+
 -- The top-K heap holds all 3071 groups, so it rejects no keys and the run can cache its thaw verdict.
 -- On a repeat the size hint can skip the heap. Check that the plain query can relearn after either
 -- a run with a heap or a run with a zero freeze threshold.

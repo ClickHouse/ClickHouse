@@ -96,6 +96,13 @@ struct AdaptiveRowSelection
     VectorWithMemoryTracking<size_t> count_aggregates;
     /// The aggregates whose arguments a miss repeats to combine, in query order.
     VectorWithMemoryTracking<size_t> compared_aggregates;
+    bool updates_by_comparison = true;
+
+    /// The comparisons that combining a row takes, or 0 when they save more work than they cost.
+    [[nodiscard]] size_t comparisonsPerRow() const
+    {
+        return updates_by_comparison ? ordering_groups.size() + compared_aggregates.size() : 0;
+    }
 
     /// Whether a record carries the number of rows it stands for, which a `count` needs.
     [[nodiscard]] bool countsRows() const { return !count_aggregates.empty(); }

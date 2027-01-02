@@ -904,6 +904,8 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         if (false) {} // NOLINT
         APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
+        if (adaptive_row_selection)
+            adaptive_comparisons_per_row = adaptive_row_selection->comparisonsPerRow();
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
             keys_positions,
