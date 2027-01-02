@@ -53,6 +53,9 @@ struct DatasetOptions
     UInt64 s3_request_timeout_ms = 0;
     /// S3 connect timeout (object_store). 0 = library default.
     UInt64 s3_connect_timeout_ms = 0;
+    /// The CA certificates (PEM) that verify an HTTPS endpoint instead of the ones built into the `Lance` object store:
+    /// the ones the HTTPS clients of the server trust. Empty: the built-in ones.
+    String s3_ca_certificates_pem{};
 
     /// Stable cache key for query-scoped dataset reuse (includes credentials fingerprint).
     /// Timeouts are intentionally excluded: they do not change dataset identity.

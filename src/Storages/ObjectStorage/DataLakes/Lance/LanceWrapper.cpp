@@ -163,6 +163,7 @@ ch_lance_dataset_options toNativeOptions(const DatasetOptions & options, ch_lanc
         .s3_virtual_hosted_style_request = options.s3_virtual_hosted_style_request,
         .s3_request_timeout_ms = options.s3_request_timeout_ms,
         .s3_connect_timeout_ms = options.s3_connect_timeout_ms,
+        .s3_ca_certificates_pem = options.s3_ca_certificates_pem.c_str(),
         .cancel = cancel,
     };
 }
@@ -213,6 +214,8 @@ String DatasetOptions::identityKey() const
     /// timeouts cannot be shared.
     hash.update(s3_request_timeout_ms);
     hash.update(s3_connect_timeout_ms);
+    /// The trusted CA certificates configure the client too, and change when they are reloaded.
+    update_string(s3_ca_certificates_pem);
     return getSipHash128AsHexString(hash);
 }
 

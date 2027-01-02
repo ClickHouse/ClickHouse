@@ -71,6 +71,9 @@ typedef struct ch_lance_dataset_options
     uint64_t s3_request_timeout_ms;
     /// TCP/connect timeout for S3 (object_store `connect_timeout`). 0 = library default (5s).
     uint64_t s3_connect_timeout_ms;
+    /// Optional. The CA certificates (PEM) that verify an HTTPS endpoint, used instead of the built-in ones.
+    /// Null or empty: the built-in ones.
+    const char * s3_ca_certificates_pem;
     /// Optional. When non-null, open can be interrupted by ch_lance_cancel_handle_cancel.
     ch_lance_cancel_handle * cancel;
 } ch_lance_dataset_options;

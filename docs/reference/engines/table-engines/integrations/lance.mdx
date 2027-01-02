@@ -74,6 +74,8 @@ The arguments for `LanceS3` follow the same S3 argument rules as other S3 data l
 
 Named arguments and named collection fields such as `region`, `no_sign_request`, and `use_environment_credentials` are routed through the existing S3 configuration path.
 
+An `https` endpoint is verified with the CA certificates that the HTTPS clients of the server trust: the ones of `openSSL.client.caConfig` and, unless `openSSL.client.loadDefaultCAFile` is disabled, the default ones of the system, so an endpoint with a certificate of a private CA is accepted exactly when the other S3 reads of the server accept it.
+
 ### Local engine arguments {#local-engine-arguments}
 
 `LanceLocal(path)` takes the path to an existing dataset directory, including its manifests and data files. On a server, the dataset must be inside the directory set by [`user_files_path`](/reference/settings/server-settings/settings#user_files_path), otherwise ClickHouse returns `PATH_ACCESS_DENIED`; a relative path is resolved relative to `user_files_path`. The dataset files must be readable by the server process or by `clickhouse-local`. With `SETTINGS disk = 'disk_name'`, the path is relative to the configured local disk. Every server reading the table must have access to the dataset.

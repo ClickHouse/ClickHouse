@@ -39,6 +39,7 @@
 #include <Common/ProfileEvents.h>
 #if USE_AWS_S3
 #include <IO/S3/Client.h>
+#include <Server/TrustedCACertificates.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #endif
@@ -1490,6 +1491,11 @@ Lance::DatasetOptions LanceMetadata::getDatasetOptions(const ContextPtr & local_
         options.s3_no_sign_request = auth_settings[S3AuthSetting::no_sign_request].value
             || options.s3_access_key_id.empty() || options.s3_secret_access_key.empty();
         options.s3_allow_http = s3_configuration->url.uri.getScheme() == "http";
+        /// The `Lance` object store verifies an HTTPS endpoint by itself, so it is given the CA certificates that the
+        /// HTTPS clients of the server trust (`openSSL.client.caConfig`): otherwise it would reject an endpoint with
+        /// a certificate of a private CA that the S3 client accepts, and accept ones that the server does not trust.
+        if (!options.s3_allow_http)
+            options.s3_ca_certificates_pem = trustedClientCACertificates("the S3 endpoint of the `Lance` dataset");
         options.s3_virtual_hosted_style_request = s3_configuration->url.is_virtual_hosted_style;
 
         /// Align Lance object_store deadlines with ClickHouse HTTP settings (Phase C safety net).

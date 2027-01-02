@@ -159,6 +159,8 @@ pub struct ch_lance_dataset_options {
     s3_virtual_hosted_style_request: bool,
     s3_request_timeout_ms: u64,
     s3_connect_timeout_ms: u64,
+    /// The CA certificates (PEM) that verify an HTTPS endpoint instead of the built-in ones; null or empty: the built-in ones.
+    s3_ca_certificates_pem: *const c_char,
     cancel: *mut ch_lance_cancel_handle,
 }
 
@@ -1154,6 +1156,11 @@ unsafe fn apply_dataset_options(
                 format!("{}ms", options.s3_connect_timeout_ms),
             );
         }
+        let ca_certificates_pem = cstr_to_string(options.s3_ca_certificates_pem)
+            .map_err(|err| err.with_origin(origin))?;
+        if !ca_certificates_pem.is_empty() {
+            values.insert(CA_CERTIFICATES_PEM_OPTION.to_string(), ca_certificates_pem);
+        }
         Some(values)
     } else {
         None
@@ -1673,11 +1680,17 @@ async fn checkout_exact_snapshot(
 /// destination as well. The default `object_store` client follows redirects without checking them,
 /// so an allowed endpoint could make the server contact any host. A redirect response is returned
 /// to `object_store` instead, which fails the request.
+///
+/// It is also separate from the TLS configuration of ClickHouse, so it is given the CA certificates that the HTTPS
+/// clients of the server trust (`openSSL.client.caConfig`, `loadDefaultCAFile`) and uses only them: an endpoint with
+/// a certificate of a private CA is then accepted exactly when the S3 client of ClickHouse accepts it.
 #[derive(Debug)]
 struct NoRedirectConnector {
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
     allow_http: bool,
+    /// Empty: the built-in root certificates.
+    root_certificates: Vec<reqwest::Certificate>,
 }
 
 impl HttpConnector for NoRedirectConnector {
@@ -1697,6 +1710,12 @@ impl HttpConnector for NoRedirectConnector {
         if let Some(connect_timeout) = self.connect_timeout {
             builder = builder.connect_timeout(connect_timeout);
         }
+        if !self.root_certificates.is_empty() {
+            builder = builder.tls_built_in_root_certs(false);
+            for certificate in &self.root_certificates {
+                builder = builder.add_root_certificate(certificate.clone());
+            }
+        }
         let client = builder
             .build()
             .map_err(|err| object_store::Error::Generic {
@@ -1705,6 +1724,28 @@ impl HttpConnector for NoRedirectConnector {
             })?;
         Ok(HttpClient::new(client))
     }
+}
+
+/// The storage option with the CA certificates (PEM) for `NoRedirectConnector`; not an option of `object_store`.
+const CA_CERTIFICATES_PEM_OPTION: &str = "clickhouse_ca_certificates_pem";
+
+fn parse_root_certificates(
+    storage_options: &HashMap<String, String>,
+) -> FfiResult<Vec<reqwest::Certificate>> {
+    let Some(pem) = storage_options.get(CA_CERTIFICATES_PEM_OPTION) else {
+        return Ok(Vec::new());
+    };
+    let certificates = reqwest::Certificate::from_pem_bundle(pem.as_bytes()).map_err(|err| {
+        FfiError::invalid_argument(format!("Cannot parse the CA certificates: {err}"))
+            .with_origin(ChLanceErrorOrigin::S3)
+    })?;
+    if certificates.is_empty() {
+        return Err(
+            FfiError::invalid_argument("The list of CA certificates is empty".to_string())
+                .with_origin(ChLanceErrorOrigin::S3),
+        );
+    }
+    Ok(certificates)
 }
 
 fn build_s3_store(
@@ -1767,6 +1808,7 @@ fn build_s3_store(
         allow_http: storage_options
             .get("aws_allow_http")
             .is_some_and(|value| value == "true"),
+        root_certificates: parse_root_certificates(storage_options)?,
     });
 
     // Cap overall retry budget so a flaky/hanging endpoint cannot retry for minutes.
@@ -1787,7 +1829,10 @@ fn build_s3_store(
 
     for (key, value) in storage_options {
         // Already applied above; skip to avoid double-setting or unknown-key noise.
-        if key == "timeout" || key == "connect_timeout" || key == "aws_use_environment_credentials"
+        if key == "timeout"
+            || key == "connect_timeout"
+            || key == "aws_use_environment_credentials"
+            || key == CA_CERTIFICATES_PEM_OPTION
         {
             continue;
         }
@@ -3304,6 +3349,7 @@ mod tests {
             s3_virtual_hosted_style_request: false,
             s3_request_timeout_ms: 0,
             s3_connect_timeout_ms: 0,
+            s3_ca_certificates_pem: ptr::null(),
             cancel: ptr::null_mut(),
         }
     }
@@ -4966,6 +5012,7 @@ mod tests {
             s3_virtual_hosted_style_request: false,
             s3_request_timeout_ms: 12_000,
             s3_connect_timeout_ms: 2_000,
+            s3_ca_certificates_pem: ptr::null(),
             cancel: ptr::null_mut(),
         };
         let open = unsafe { apply_dataset_options(&options) }.unwrap();
@@ -4975,6 +5022,69 @@ mod tests {
             storage.get("connect_timeout").map(String::as_str),
             Some("2000ms")
         );
+    }
+
+    /// A self-signed CA certificate, only parsed by the tests.
+    const TEST_CA_CERTIFICATE_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBnDCCAUOgAwIBAgIUIaIjLFTdN+HJooMJU6aYu72hd+wwCgYIKoZIzj0EAwIw\nIzEhMB8GA1UEAwwYQ2xpY2tIb3VzZSBMYW5jZSB0ZXN0IENBMCAXDTI3MDEwMjA2\nNTY0MloYDzIxMjYxMjA5MDY1NjQyWjAjMSEwHwYDVQQDDBhDbGlja0hvdXNlIExh\nbmNlIHRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQ/NzM+g3tdMF9r\npRGU7HgOuvSTa5Wzl6n1uv8UVRnuJt7QVVF17USHJobY2z3LcHMF3UWO1cHtkJa/\n9q36S4CDo1MwUTAdBgNVHQ4EFgQUFrK6+cmxLW8T8eBp9T6k8Oz6tnIwHwYDVR0j\nBBgwFoAUFrK6+cmxLW8T8eBp9T6k8Oz6tnIwDwYDVR0TAQH/BAUwAwEB/zAKBggq\nhkjOPQQDAgNHADBEAiBN0IvXClys77uaZL9T4CCoWFAT/t54oukw8b0gbQzKlAIg\nFFJAUOdDutybU6rdMojV+CyCup5xIGmy/8UhWVrG/+Y=\n-----END CERTIFICATE-----\n";
+
+    #[test]
+    fn apply_dataset_options_records_ca_certificates() {
+        let uri = CString::new("s3://bucket/path").unwrap();
+        let bundle = format!("{TEST_CA_CERTIFICATE_PEM}{TEST_CA_CERTIFICATE_PEM}");
+        let ca_certificates = CString::new(bundle.clone()).unwrap();
+        let empty = CString::new("").unwrap();
+        let options_with = |pem: *const c_char| ch_lance_dataset_options {
+            uri: uri.as_ptr(),
+            use_s3: true,
+            s3_region: ptr::null(),
+            s3_endpoint: ptr::null(),
+            s3_access_key_id: ptr::null(),
+            s3_secret_access_key: ptr::null(),
+            s3_session_token: ptr::null(),
+            s3_role_arn: ptr::null(),
+            s3_role_session_name: ptr::null(),
+            s3_use_environment_credentials: false,
+            s3_no_sign_request: true,
+            s3_allow_http: false,
+            s3_virtual_hosted_style_request: false,
+            s3_request_timeout_ms: 0,
+            s3_connect_timeout_ms: 0,
+            s3_ca_certificates_pem: pem,
+            cancel: ptr::null_mut(),
+        };
+
+        let storage = unsafe { apply_dataset_options(&options_with(ca_certificates.as_ptr())) }
+            .unwrap()
+            .storage_options
+            .expect("s3 options");
+        assert_eq!(
+            storage.get(CA_CERTIFICATES_PEM_OPTION).map(String::as_str),
+            Some(bundle.as_str())
+        );
+        assert_eq!(parse_root_certificates(&storage).unwrap().len(), 2);
+
+        // Without certificates, the built-in ones are used.
+        for pem in [ptr::null(), empty.as_ptr()] {
+            let storage = unsafe { apply_dataset_options(&options_with(pem)) }
+                .unwrap()
+                .storage_options
+                .expect("s3 options");
+            assert!(!storage.contains_key(CA_CERTIFICATES_PEM_OPTION));
+            assert!(parse_root_certificates(&storage).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_ca_certificates_without_certificates() {
+        // The certificates are passed only when the server trusts some, so none means a broken bundle,
+        // which must not silently fall back to the built-in certificates.
+        let storage = HashMap::from([(
+            CA_CERTIFICATES_PEM_OPTION.to_string(),
+            "not a certificate".to_string(),
+        )]);
+        let error = parse_root_certificates(&storage).unwrap_err();
+        assert_eq!(error.kind, ChLanceErrorKind::InvalidArgument);
+        assert_eq!(error.origin, ChLanceErrorOrigin::S3);
     }
 
     #[test]
@@ -6288,6 +6398,7 @@ mod tests {
             s3_virtual_hosted_style_request: false,
             s3_request_timeout_ms: 0,
             s3_connect_timeout_ms: 0,
+            s3_ca_certificates_pem: ptr::null(),
             cancel: ptr::null_mut(),
         };
         let mut error = empty_error();
