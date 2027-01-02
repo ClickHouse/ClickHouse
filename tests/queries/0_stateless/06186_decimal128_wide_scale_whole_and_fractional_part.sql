@@ -119,6 +119,7 @@ SELECT toUInt64(materialize(toDecimal128('-0.99', 20))), toUInt256(materialize(t
 SELECT toUInt64(materialize(toDecimal128('-1', 20))); -- { serverError DECIMAL_OVERFLOW }
 SELECT toUInt256(materialize(toDecimal128('-1', 20))); -- { serverError DECIMAL_OVERFLOW }
 
--- A value out of range is an error, except under a NULL.
-SELECT CAST(if(number = 1, NULL, toDecimal128(number * 1000, 20)) AS Nullable(Int8)) FROM numbers(2);
+-- A value out of range is an error, except under a NULL. `nullIf` keeps the value under the NULL.
+SELECT CAST(nullIf(toDecimal128(number * 1000 + 5, 20), 1005) AS Nullable(Int8)) FROM numbers(2);
 SELECT CAST(toNullable(toDecimal128(number * 1000, 20)) AS Nullable(Int8)) FROM numbers(2); -- { serverError DECIMAL_OVERFLOW }
+SELECT CAST(nullIf(toDecimal128(number * 1000, 20), 0) AS Nullable(Int8)) FROM numbers(2); -- { serverError DECIMAL_OVERFLOW }
