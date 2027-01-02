@@ -1,0 +1,15 @@
+<test>
+    <!-- substringIndex and substringIndexUTF8 with a one-byte delimiter: a negative count, long strings without the
+         delimiter, delimiters at varying positions. The multi-byte delimiter query is a control. -->
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <query>SELECT substringIndex(materialize('https://www.site12345.com/catalog/item/678?id=12345'), '/', 3) FROM numbers(20000000) FORMAT Null</query>
+    <query>SELECT substringIndexUTF8(materialize('https://сайт12345.рф/catalog/item/678?id=12345'), '?', -1) FROM numbers(20000000) FORMAT Null</query>
+    <query>SELECT substringIndex(materialize(repeat('a', 1000)), '.', 1) FROM numbers(1000000) FORMAT Null</query>
+    <query>SELECT substringIndexUTF8(materialize(concat('官网', repeat('a', 1000))), '.', -1) FROM numbers(2000000) FORMAT Null</query>
+    <query>SELECT substringIndex(materialize(concat(repeat('a', 300), '.', repeat('b', 300))), '.', -1) FROM numbers(4000000) FORMAT Null</query>
+    <query>SELECT substringIndex(concat(repeat('a', cityHash64(number) % 40), '.', repeat('b', cityHash64(number, 1) % 40), '.c'), '.', 2) FROM numbers(5000000) FORMAT Null</query>
+    <query>SELECT substringIndexUTF8(materialize('官网www界clickhouse界com'), '界', 2) FROM numbers(20000000) FORMAT Null</query>
+</test>
