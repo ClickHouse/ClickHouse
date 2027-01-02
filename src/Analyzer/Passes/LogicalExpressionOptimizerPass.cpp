@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -2422,6 +2423,24 @@ public:
             return it->second;
 
         bool has_folded_and = folded_ands.contains(node);
+        /// The projection references an `ARRAY JOIN` column without its expression.
+        /// Follow only that column's definition, leaving the rest of the join tree alone.
+        if (const auto * column = node->as<ColumnNode>(); column && !column->getExpression())
+        {
+            auto source = column->getColumnSourceOrNull();
+            if (const auto * array_join = source ? source->as<ArrayJoinNode>() : nullptr)
+            {
+                for (const auto & item : array_join->getJoinExpressions().getNodes())
+                {
+                    const auto & definition = item->as<ColumnNode &>();
+                    if (definition.getColumnName() == column->getColumnName())
+                    {
+                        has_folded_and |= keepTypesOfInArguments(definition.getExpression(), visited);
+                        break;
+                    }
+                }
+            }
+        }
         for (const auto & child : node->getChildren())
             has_folded_and |= keepTypesOfInArguments(child, visited);
         visited.emplace(node.get(), has_folded_and);
