@@ -18,7 +18,7 @@ namespace DB
 /// A `bcrypt_password` is not probed, because verifying its hash is expensive by design.
 /// The warning reports only the number of such users, not their names.
 ///
-/// The warning is re-checked when a user changes (users.xml reload, `ALTER USER`, ...), when the listeners change
+/// The warning is re-checked asynchronously when a user changes (users.xml reload, `ALTER USER`, ...), when the listeners change
 /// (`setListeners`), and when the `VALID UNTIL` of a reported login passes. A user that cannot be checked is logged and not
 /// counted, without stopping the check of the others. A failed check is retried on the next access change.
 /// After `TRUNCATE TABLE system.warnings` the warning stays hidden until its text changes, i.e. until the listen addresses or
@@ -41,7 +41,7 @@ public:
     UsersWithoutPasswordWarning(const UsersWithoutPasswordWarning &) = delete;
     UsersWithoutPasswordWarning & operator=(const UsersWithoutPasswordWarning &) = delete;
 
-    /// Replaces the listeners and re-checks. Loopback listeners are ignored. Never throws.
+    /// Replaces the listeners and schedules a re-check. Loopback listeners are ignored. Never throws.
     void setListeners(const std::vector<Listener> & listeners);
 
     /// Whether the address a server listens on is a loopback one. A host name other than `localhost` is not resolved and
