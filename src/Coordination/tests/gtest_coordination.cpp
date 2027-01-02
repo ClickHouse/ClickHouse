@@ -41,6 +41,9 @@
 
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <libnuraft/nuraft.hxx>
+#include <libnuraft/raft_server_handler.hxx>
+
 #include <future>
 #include <limits>
 #include <thread>
@@ -61,6 +64,9 @@ namespace DB::CoordinationSetting
     extern const CoordinationSettingsUInt64 max_request_queue_bytes_size;
     extern const CoordinationSettingsUInt64 max_response_queue_bytes_size;
     extern const CoordinationSettingsMilliseconds operation_timeout_ms;
+    extern const CoordinationSettingsMilliseconds election_timeout_lower_bound_ms;
+    extern const CoordinationSettingsMilliseconds election_timeout_upper_bound_ms;
+    extern const CoordinationSettingsUInt64 fresh_log_gap;
 }
 
 namespace DB::ErrorCodes
@@ -3416,6 +3422,227 @@ TEST(KeeperServer, TransferLeadershipToCurrentLeaderIsAccepted)
 
     EXPECT_EQ(server.applyConfigUpdate(DB::TransferLeadership{1}), DB::KeeperServer::ConfigUpdateState::Accepted);
     EXPECT_TRUE(server.isLeader());
+}
+
+namespace DB
+{
+
+/// The Raft instance of a `KeeperServer` is private, and NuRaft only takes a request from a `raft_server_handler`.
+class KeeperServerTestAccessor : private nuraft::raft_server_handler
+{
+public:
+    static nuraft::ptr<nuraft::resp_msg> processRaftRequest(KeeperServer & server, nuraft::req_msg & request)
+    {
+        return process_req(server.raft_instance.get(), request);
+    }
+};
+
+}
+
+namespace
+{
+
+/// Server 1 of 3, restarted with no snapshot and a log tail of `tail_size` entries of term 1. The other servers do not
+/// run: the test sends the requests of server 2, the leader of term 2.
+struct RestartedFollower
+{
+    static constexpr uint64_t tail_size = 10;
+    static constexpr uint64_t fresh_log_gap = 5;
+    static constexpr uint64_t tail_term = 1;
+    static constexpr uint64_t leader_term = 2;
+
+    explicit RestartedFollower(const std::string & path, uint64_t entries_on_disk = tail_size) : dir(path)
+    {
+        {
+            DB::KeeperLogStore log_store(
+                DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 1000},
+                DB::FlushSettings(),
+                DB::ReadAheadSettings{},
+                makeContext());
+            log_store.init(0, 0);
+            for (uint64_t idx = 1; idx <= entries_on_disk; ++idx)
+            {
+                auto entry = makeEntry(idx, tail_term);
+                log_store.append(entry);
+            }
+            log_store.end_of_append_batch(0, 0);
+            waitDurableLogs(log_store);
+        }
+
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(R"(<clickhouse><keeper_server>
+            <server_id>1</server_id>
+            <create_snapshot_on_exit>false</create_snapshot_on_exit>
+            <raft_configuration>
+                <server><id>1</id><hostname>localhost</hostname><port>0</port></server>
+                <server><id>2</id><hostname>localhost</hostname><port>1</port></server>
+                <server><id>3</id><hostname>localhost</hostname><port>2</port></server>
+            </raft_configuration>
+        </keeper_server></clickhouse>)");
+
+        server = std::make_unique<DB::KeeperServer>(
+            DB::KeeperConfiguration::loadFromConfig(*config, true),
+            *config,
+            [](DB::KeeperResponseForSession) {},
+            snapshots_queue,
+            makeContext(),
+            snapshot_s3,
+            [](uint64_t, const DB::KeeperRequestForSession &, int32_t) {});
+        server->startup(*config);
+    }
+
+    ~RestartedFollower() { server->shutdown(); }
+
+    DB::KeeperContextPtr makeContext() const
+    {
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+        (*settings)[DB::CoordinationSetting::fresh_log_gap] = fresh_log_gap;
+        /// No election during the test.
+        (*settings)[DB::CoordinationSetting::election_timeout_lower_bound_ms] = 600'000;
+        (*settings)[DB::CoordinationSetting::election_timeout_upper_bound_ms] = 1'200'000;
+        auto context = ::makeKeeperContext(false, settings);
+        context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
+        context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", dir.path));
+        context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", dir.path));
+        return context;
+    }
+
+    static nuraft::ptr<nuraft::log_entry> makeEntry(uint64_t idx, uint64_t term)
+    {
+        return getLogEntryFromZKRequest(term, /*session_id=*/ 1, /*zxid=*/ idx, makeCreateRequest("/node_" + std::to_string(idx), ""));
+    }
+
+    /// An append request with the entries (`last_log_idx`, `last_log_idx` + `entries_count`]. Returns whether it was accepted.
+    bool append(uint64_t last_log_idx, uint64_t last_log_term, uint64_t commit_idx, uint64_t entries_count = 0)
+    {
+        nuraft::req_msg request(
+            leader_term, nuraft::msg_type::append_entries_request, /*src=*/ 2, /*dst=*/ 1, last_log_term, last_log_idx, commit_idx);
+        for (uint64_t i = 1; i <= entries_count; ++i)
+            request.log_entries().push_back(makeEntry(last_log_idx + i, leader_term));
+        auto response = DB::KeeperServerTestAccessor::processRaftRequest(*server, request);
+        return response && response->get_accepted();
+    }
+
+    uint64_t lastLogIndex() const { return server->getKeeperLogInfo().last_log_idx; }
+    uint64_t committedIndex() const { return server->getKeeperStateMachine()->last_commit_index(); }
+
+    static bool waitFor(const std::function<bool()> & condition)
+    {
+        Stopwatch watch;
+        while (!condition())
+        {
+            if (watch.elapsedMilliseconds() > 30'000)
+                return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return true;
+    }
+
+    ChangelogDirTest dir;
+    DB::SnapshotsQueue snapshots_queue{1};
+    DB::KeeperSnapshotManagerS3 snapshot_s3;
+    std::unique_ptr<DB::KeeperServer> server;
+};
+
+}
+
+/// NuRaft knows the leader after an append request that it denied, but stores the leader's commit index only after the
+/// callback of the first accepted one. That callback must not compare with the initial value, 0.
+TEST(KeeperServer, FollowerBehindLeaderIsNotReadyAfterDeniedAppend)
+{
+    RestartedFollower follower("./follower_behind_leader_logs");
+    const uint64_t tail_size = RestartedFollower::tail_size;
+    const uint64_t leader_idx = tail_size + 4 * RestartedFollower::fresh_log_gap;
+
+    /// The leader starts from its own last index, which this server does not have.
+    ASSERT_FALSE(follower.append(leader_idx, RestartedFollower::leader_term, leader_idx));
+    EXPECT_FALSE(follower.server->checkInit());
+
+    ASSERT_TRUE(follower.append(tail_size, RestartedFollower::tail_term, leader_idx));
+    EXPECT_FALSE(follower.server->checkInit()) << "ready on the first accepted request";
+
+    /// The local tail is not enough, the leader is still too far ahead.
+    ASSERT_TRUE(RestartedFollower::waitFor([&] { return follower.committedIndex() == tail_size; }));
+    ASSERT_TRUE(follower.append(tail_size, RestartedFollower::tail_term, leader_idx));
+    EXPECT_FALSE(follower.server->checkInit()) << "ready after the local tail";
+
+    ASSERT_TRUE(follower.append(tail_size, RestartedFollower::tail_term, leader_idx, leader_idx - tail_size));
+    EXPECT_TRUE(RestartedFollower::waitFor([&] { return follower.server->checkInit(); }));
+}
+
+/// The same with no local tail to commit, so that only the leader's commit index from the request can tell that the
+/// follower is behind.
+TEST(KeeperServer, FollowerWithoutTailBehindLeaderIsNotReadyAfterDeniedAppend)
+{
+    RestartedFollower follower("./follower_without_tail_logs", /*entries_on_disk=*/ 0);
+    const uint64_t leader_idx = 4 * RestartedFollower::fresh_log_gap;
+
+    ASSERT_FALSE(follower.append(leader_idx, RestartedFollower::leader_term, leader_idx));
+    ASSERT_TRUE(follower.append(0, 0, leader_idx));
+    EXPECT_FALSE(follower.server->checkInit()) << "ready on the first accepted request";
+
+    ASSERT_TRUE(follower.append(0, 0, leader_idx, leader_idx));
+    EXPECT_TRUE(RestartedFollower::waitFor([&] { return follower.server->checkInit(); }));
+}
+
+/// When the whole cluster restarts, the leader has a log tail to commit too, so its commit index says nothing about
+/// how far behind a follower is.
+TEST(KeeperServer, FollowerWithUncommittedTailIsNotReady)
+{
+    RestartedFollower follower("./follower_with_tail_logs");
+    const uint64_t tail_size = RestartedFollower::tail_size;
+
+    for (size_t i = 0; i < 3; ++i)
+        ASSERT_TRUE(follower.append(tail_size, RestartedFollower::tail_term, /*commit_idx=*/ 0));
+    EXPECT_EQ(follower.committedIndex(), 0u);
+    EXPECT_FALSE(follower.server->checkInit());
+
+    ASSERT_TRUE(follower.append(tail_size, RestartedFollower::tail_term, tail_size));
+    ASSERT_TRUE(RestartedFollower::waitFor([&] { return follower.committedIndex() == tail_size; }));
+    ASSERT_TRUE(follower.append(tail_size, RestartedFollower::tail_term, tail_size));
+    EXPECT_TRUE(follower.server->checkInit());
+}
+
+/// The end of the local tail may never be committed: the leader overwrites it. The follower must get ready without any
+/// entry beyond the one that the leader wrote when it was elected.
+TEST(KeeperServer, FollowerWithOverwrittenTailGetsReady)
+{
+    RestartedFollower follower("./follower_with_overwritten_tail_logs");
+    const uint64_t common_idx = RestartedFollower::tail_size - 3;
+    const uint64_t leader_idx = common_idx + 1;
+
+    EXPECT_TRUE(RestartedFollower::waitFor([&]
+    {
+        if (follower.lastLogIndex() != leader_idx)
+            follower.append(common_idx, RestartedFollower::tail_term, common_idx, /*entries_count=*/ 1);
+        else
+            follower.append(leader_idx, RestartedFollower::leader_term, leader_idx);
+        return follower.server->checkInit();
+    }));
+}
+
+/// Requests without entries must be enough to get ready. The commit index can reach the end of the local tail without a
+/// commit, and then only a request with entries sets `localLogsPreprocessed`. An idle cluster sends none.
+TEST(KeeperServer, FollowerGetsReadyWithoutNewEntries)
+{
+    RestartedFollower follower("./follower_without_new_entries_logs");
+    const uint64_t common_idx = RestartedFollower::tail_size - 3;
+
+    for (size_t i = 0; i < 2; ++i)
+        ASSERT_TRUE(follower.append(common_idx, RestartedFollower::tail_term, common_idx));
+    ASSERT_TRUE(RestartedFollower::waitFor([&] { return follower.committedIndex() == common_idx; }));
+    EXPECT_FALSE(follower.server->checkInit());
+
+    /// The leader overwrites the rest of the tail. The follower drops the entry, and no other one follows.
+    ASSERT_TRUE(follower.append(common_idx, RestartedFollower::tail_term, common_idx, /*entries_count=*/ 1));
+    ASSERT_TRUE(follower.append(common_idx, RestartedFollower::tail_term, common_idx));
+    EXPECT_TRUE(follower.server->checkInit());
+
+    /// The leader sends the dropped entry again, and now it replaces the rest of the tail.
+    EXPECT_TRUE(RestartedFollower::waitFor([&]
+    {
+        follower.append(common_idx, RestartedFollower::tail_term, common_idx, /*entries_count=*/ 1);
+        return follower.lastLogIndex() == common_idx + 1;
+    }));
 }
 
 #endif

@@ -38,6 +38,7 @@ public:
 
 private:
     friend class KeeperRequestDispatcher;
+    friend class KeeperServerTestAccessor;
 
     /**
      * Tiny wrapper around nuraft::raft_server which adds some functions
