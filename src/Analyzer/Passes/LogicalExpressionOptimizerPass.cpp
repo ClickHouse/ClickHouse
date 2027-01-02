@@ -509,6 +509,11 @@ static bool canBeNullWithoutNullable(const DataTypePtr & type)
     return canContainNull(*type) && !isNullableOrLowCardinalityNullable(type);
 }
 
+static bool isLogicalFunctionName(std::string_view name)
+{
+    return name == "and" || name == "or" || name == "not" || name == "xor";
+}
+
 static bool isAndOrFunction(const QueryTreeNodePtr & node)
 {
     const auto * function = node->as<FunctionNode>();
@@ -2551,33 +2556,47 @@ public:
         if (folded_constants.empty() || !getContext()->isDistributed())
             return;
 
-        /// A filter does not affect the header. Keep its constants visible to the primary index.
+        /// The filters are processed with another rule below, so they must not share nodes with the other clauses.
         auto & query_node = query->as<QueryNode &>();
         copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
         UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> visited;
+        UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> visited_in_filters;
         for (const auto & child : query_node.getChildren())
-            if (&child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
-                collectFoldedConstants(child, visited);
+        {
+            const bool is_filter = &child == &query_node.getJoinTreeNode() || &child == &query_node.getPrewhere()
+                || &child == &query_node.getWhere();
+            collectFoldedConstants(child, is_filter ? visited_in_filters : visited);
+        }
 
         /// The initiator resolved every function before its operands were folded, and a shard resolves the folded query from
         /// the start. The types of a function can depend on which of its arguments are constants: `if` over constant strings
         /// returns `LowCardinality(String)` or `String`, and with aggregates the planner drops a key that is constant, such as
         /// `if(0, 1, 2)` after `p AND NOT p` became `0`. This changes the name of an `IN` set, the header the initiator expects,
-        /// and the argument types of every consumer, for example `lowCardinalityIndices` after `arrayJoin`.
+        /// and the argument types of every consumer, for example `lowCardinalityIndices` after `arrayJoin`, in every clause.
         /// So keep the folded arguments non-constant during resolution on the shard, as they were on the initiator. `identity`
         /// returns the constant column unchanged at execution. An expression that is itself a constant has the same type on
         /// both sides, and a key that is a constant can be dropped on both sides.
-        for (const auto & [node, has_folded_constant] : visited)
+        /// In `WHERE`, `PREWHERE` and the join tree, the logical functions keep their plain constant arguments, which the
+        /// primary index can use: their type does not depend on it. Any other function there had a non-constant argument
+        /// before the folding, so the index loses nothing.
+        const auto wrap_folded_arguments = [&](const UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> & nodes, bool is_filter)
         {
-            auto * function = node->as<FunctionNode>();
-            if (!has_folded_constant || !function || !function->isOrdinaryCall())
-                continue;
+            for (const auto & [node, has_folded_constant] : nodes)
+            {
+                auto * function = node->as<FunctionNode>();
+                if (!has_folded_constant || !function || !function->isOrdinaryCall())
+                    continue;
+                if (is_filter && isLogicalFunctionName(function->getFunctionName()))
+                    continue;
 
-            for (auto & argument : function->getArguments().getNodes())
-                if (folded_constants.contains(argument))
-                    argument = createResolvedFunction(getContext(), "identity", {argument});
-        }
+                for (auto & argument : function->getArguments().getNodes())
+                    if (folded_constants.contains(argument))
+                        argument = createResolvedFunction(getContext(), "identity", {argument});
+            }
+        };
+        wrap_folded_arguments(visited, /*is_filter=*/ false);
+        wrap_folded_arguments(visited_in_filters, /*is_filter=*/ true);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
