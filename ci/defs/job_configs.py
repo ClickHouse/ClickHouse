@@ -2819,7 +2819,7 @@ class JobConfigs:
     )
     parser_memory_check_job = Job.Config(
         name=JobNames.PARSER_MEMORY_CHECK,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/test-base",
         command="python3 ./ci/jobs/parser_memory_check.py",
         requires=[ArtifactNames.CLICKHOUSE_EXAMPLES],
@@ -2833,7 +2833,7 @@ class JobConfigs:
     )
     storage_memory_check_job = Job.Config(
         name=JobNames.STORAGE_MEMORY_CHECK,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/test-base",
         command="python3 ./ci/jobs/storage_memory_check.py",
         requires=[ArtifactNames.CLICKHOUSE_EXAMPLES],
@@ -2889,7 +2889,7 @@ class JobConfigs:
     # comment when the change is significant.
     build_profile_diff_job = Job.Config(
         name=JobNames.BUILD_PROFILE_DIFF,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/stateless-test",
         requires=["Build (arm_release)"],
         command="python3 ./ci/jobs/build_profile_diff_job.py",
