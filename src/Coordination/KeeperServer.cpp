@@ -1452,10 +1452,8 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
         initialized_cv.notify_all();
     };
 
-    /// A follower is ready when it is close to the leader and has committed its own log tail. Until then it drops the
-    /// leader's entries (see above), so it does not count for the quorum. The index alone does not show that: the commit
-    /// index of a leader that has just restarted is low, as it has a tail to commit too.
-    /// This does not wait for `localLogsPreprocessed`, which may need one more request with entries: an idle cluster has none.
+    /// The commit index of a leader that has just restarted is low, as it has a log tail to commit too.
+    /// `localLogsPreprocessed` may need one more request with entries, and an idle cluster sends none.
     const auto is_fresh_follower = [&](uint64_t leader_index)
     {
         if (!keeper_context->localLogsPreprocessed() && state_machine->last_commit_index() < last_log_idx_on_disk)
@@ -1478,8 +1476,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
             if (param->leaderId != -1)
             {
                 uint64_t leader_index = raft_instance->get_leader_committed_log_idx();
-                /// NuRaft stores the leader's commit index after this callback, so until the first accepted request
-                /// of this process it is 0. Take it from the request.
+                /// NuRaft stores the leader's commit index after this callback, so it is 0 on the first accepted request.
                 if (type == nuraft::cb_func::GotAppendEntryReqFromLeader)
                     leader_index = std::max<uint64_t>(leader_index, static_cast<nuraft::req_msg *>(param->ctx)->get_commit_idx());
 
@@ -1494,8 +1491,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
         }
         case nuraft::cb_func::BecomeFresh:
         {
-            /// We are fresh follower, ready to serve requests. NuRaft calls this once, so if the local tail is not
-            /// committed yet, a later append request from the leader sets the flag.
+            /// NuRaft calls this once, so if the local tail is not committed yet, a later append request sets the flag.
             if (is_fresh_follower(raft_instance->get_leader_committed_log_idx()))
                 set_initialized();
             return nuraft::cb_func::ReturnCode::Ok;
