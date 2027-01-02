@@ -10,6 +10,7 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Passes/InverseDictionaryLookupPass.h>
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
@@ -52,6 +53,8 @@ extern const SettingsUInt64 max_rows_in_set;
 extern const SettingsOverflowMode set_overflow_mode;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool enable_cascades_optimizer;
+extern const SettingsBool group_by_use_nulls;
+extern const SettingsBool group_by_use_nulls_with_totals;
 extern const SettingsBool optimize_inverse_dictionary_lookup;
 extern const SettingsBool validate_enum_literals_in_operators;
 }
@@ -490,15 +493,92 @@ bool canReplaceWithDictGetKeys(
     return canCompareWithoutCast(const_arg_type, dict_attr_col_type);
 }
 
+/// Whether `node` is a comparison with a `dictGet`. The pass rewrites no other functions.
+bool isDictionaryComparison(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node)
+        return false;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    return arguments.size() == 2
+        && std::ranges::any_of(
+            arguments,
+            [](const auto & argument)
+            {
+                const auto * argument_function = argument->template as<FunctionNode>();
+                return argument_function && isSupportedDictGetFunction(argument_function->getFunctionName());
+            });
+}
+
+/// The comparisons that are a `GROUP BY` key or its copy when `group_by_use_nulls` makes the keys `Nullable` after aggregation.
+/// The planner reads a key from the aggregation result by its expression, and a rewritten key would not match its copies.
+/// `WHERE` and `PREWHERE` get their own copy of the nodes they share with other clauses, so they are still rewritten.
+std::unordered_set<QueryTreeNodePtr> collectKeptComparisons(QueryNode & query_node, const Settings & settings)
+{
+    const bool keys_become_nullable = settings[Setting::group_by_use_nulls]
+        && (query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets()
+            || (query_node.isGroupByWithTotals() && settings[Setting::group_by_use_nulls_with_totals]));
+    if (!settings[Setting::optimize_inverse_dictionary_lookup] || !keys_become_nullable)
+        return {};
+
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet group_by_keys;
+    for (const auto & key : getGroupByKeys(query_node))
+        if (isDictionaryComparison(key))
+            group_by_keys.insert(key);
+    if (group_by_keys.empty())
+        return {};
+
+    QueryTreeNodes nodes;
+    for (const auto & clause : {query_node.getProjectionNode(), query_node.getGroupByNode(), query_node.getHaving(),
+             query_node.getWindowNode(), query_node.getQualify(), query_node.getOrderByNode(), query_node.getInterpolate(),
+             query_node.getLimitByNode(), query_node.getLimitAfter(), query_node.getLimitUntil()})
+        if (clause)
+            nodes.push_back(clause);
+
+    std::unordered_set<QueryTreeNodePtr> result;
+    while (!nodes.empty())
+    {
+        auto node = std::move(nodes.back());
+        nodes.pop_back();
+        if (isQueryOrUnionNode(node))
+            continue;
+        const auto * function_node = node->as<FunctionNode>();
+        /// Its arguments are computed before aggregation.
+        if (function_node && function_node->isAggregationCall())
+            continue;
+        if (isDictionaryComparison(node) && (function_node->isConvertedToNullable() || group_by_keys.contains(node)))
+            result.insert(node);
+        for (const auto & child : node->getChildren())
+            if (child)
+                nodes.push_back(child);
+    }
+
+    if (!result.empty())
+        copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
+    return result;
+}
+
 class InverseDictionaryLookupVisitor : public InDepthQueryTreeVisitorWithContext<InverseDictionaryLookupVisitor>
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<InverseDictionaryLookupVisitor>;
     static constexpr bool collects_group_by_key_readers = true;
-    using Base::Base;
+
+    explicit InverseDictionaryLookupVisitor(ContextPtr context)
+        : Base(std::move(context))
+    {
+        kept_comparisons_stack.emplace_back();
+    }
 
     void enterImpl(QueryTreeNodePtr & node)
     {
+        if (auto * query_node = node->as<QueryNode>())
+        {
+            kept_comparisons_stack.push_back(collectKeptComparisons(*query_node, getSettings()));
+            return;
+        }
+
         if (!getSettings()[Setting::optimize_inverse_dictionary_lookup] || !node->as<FunctionNode>())
             return;
 
@@ -522,7 +602,7 @@ public:
         if (!node_function)
             return;
 
-        if (readsGroupByKey(node))
+        if (readsGroupByKey(node) || kept_comparisons_stack.back().contains(node))
             return;
 
         const String & function_name = node_function->getFunctionName();
@@ -730,6 +810,12 @@ public:
             return;
 
         node = preserveResultType(std::move(in_function_node), original_result_type);
+    }
+
+    void leaveImpl(QueryTreeNodePtr & node)
+    {
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+            kept_comparisons_stack.pop_back();
     }
 
 private:
@@ -1089,6 +1175,9 @@ private:
 
     std::optional<bool> create_temporary_table_granted;
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> rewritten_nodes;
+
+    /// `collectKeptComparisons` of each query being visited, innermost last.
+    std::vector<std::unordered_set<QueryTreeNodePtr>> kept_comparisons_stack;
 };
 
 }
