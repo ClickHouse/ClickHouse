@@ -190,6 +190,21 @@
             <port>8223</port>
             <description>http with PROXYv1</description>
         </http_proxy>
+        <https_verify_strict>
+            <type>tls</type>
+            <impl>http</impl>
+            <port>8460</port>
+            <description>https without its own key pair, requires a client certificate</description>
+            <verificationMode>strict</verificationMode>
+            <caConfig>/etc/clickhouse-server/config.d/client_ca.crt</caConfig>
+        </https_verify_strict>
+        <postgres_verify_strict>
+            <type>postgres</type>
+            <port>5460</port>
+            <description>postgres without its own key pair, requires a client certificate</description>
+            <verificationMode>strict</verificationMode>
+            <caConfig>/etc/clickhouse-server/config.d/client_ca.crt</caConfig>
+        </postgres_verify_strict>
     </protocols>
 
     <!--tcp_port>9010</tcp_port--> 

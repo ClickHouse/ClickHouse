@@ -29,6 +29,9 @@ private:
     int disabled_protocols = 0;
     bool extended_verification = false;
     bool prefer_server_ciphers = false;
+    bool uses_server_certificate = false;
+    std::string static_private_key_file;
+    std::string static_certificate_file;
     const LayeredConfiguration & config;
     std::string prefix;
     TCPProtocolStackData & stack_data;
