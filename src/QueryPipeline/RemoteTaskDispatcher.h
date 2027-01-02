@@ -80,6 +80,7 @@ private:
     const String initial_query_id;
     const ExchangeDescriptions exchanges;
     const SettingsChanges settings_changes;
+    const Strings query_secrets;
     ContextPtr context;
     DistributedQueryCancellationPtr cancellation;
     LoggerPtr logger;
