@@ -601,7 +601,8 @@ getShardFilterGeneratorForCustomKey(const Cluster & cluster, ContextPtr context,
             my_custom_key_ast,
             {custom_key_type, custom_key_range_lower, custom_key_range_upper},
             column_description,
-            query_context);
+            query_context,
+            /*reject_null_key_at_runtime=*/ true);
     };
 }
 

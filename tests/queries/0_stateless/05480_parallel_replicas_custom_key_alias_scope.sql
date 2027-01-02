@@ -41,8 +41,9 @@ SELECT groupArray(x) FROM custom_key_alias_scope
 SETTINGS parallel_replicas_custom_key = 'x IN system.one', parallel_replicas_mode = 'custom_key_sampling'; -- { serverError BAD_ARGUMENTS }
 
 -- The alias column itself, unqualified, is an array.
+-- `IN` over an array column is `Nullable`, and a nullable custom key is rejected, hence `assumeNotNull`.
 SELECT arraySort(groupArray(x)) FROM (SELECT x FROM custom_key_alias_scope
-SETTINGS parallel_replicas_custom_key = 'x IN one', parallel_replicas_mode = 'custom_key_sampling');
+SETTINGS parallel_replicas_custom_key = 'assumeNotNull(x IN one)', parallel_replicas_mode = 'custom_key_sampling');
 
 -- A harmless chain inside a lambda that shadows its root keeps working.
 SELECT count() FROM custom_key_alias_scope

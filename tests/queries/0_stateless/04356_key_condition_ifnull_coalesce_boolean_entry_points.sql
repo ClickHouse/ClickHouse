@@ -21,17 +21,17 @@ SELECT count() FROM numbers(1000000) WHERE coalesce(number < 100, 0);
 SELECT count() FROM system.numbers WHERE number < 100 SETTINGS max_rows_to_read = 1000;
 SELECT count() FROM system.numbers WHERE ifNull(number < 100, 0) SETTINGS max_rows_to_read = 1000;
 SELECT count() FROM system.numbers WHERE coalesce(number < 100, 0) SETTINGS max_rows_to_read = 1000;
--- Truthy fallback is not rewritten: no range is extracted, the unbounded scan trips the row cap.
-SELECT count() FROM system.numbers WHERE ifNull(number < 100, 1) SETTINGS max_rows_to_read = 1000; -- { serverError TOO_MANY_ROWS }
+-- Truthy fallback over a nullable condition is not rewritten (over a non-nullable one it is the condition itself): no range is extracted, the unbounded scan trips the row cap.
+SELECT count() FROM system.numbers WHERE ifNull(toNullable(number) < 100, 1) SETTINGS max_rows_to_read = 1000; -- { serverError TOO_MANY_ROWS }
 
 -- primes(): same mechanism over the unbounded sieve.
 SELECT count() FROM system.primes WHERE prime < 100 SETTINGS max_rows_to_read = 1000;
 SELECT count() FROM system.primes WHERE ifNull(prime < 100, 0) SETTINGS max_rows_to_read = 1000;
 SELECT count() FROM system.primes WHERE coalesce(prime < 100, 0) SETTINGS max_rows_to_read = 1000;
-SELECT count() FROM system.primes WHERE ifNull(prime < 100, 1) SETTINGS max_rows_to_read = 1000; -- { serverError TOO_MANY_ROWS }
+SELECT count() FROM system.primes WHERE ifNull(toNullable(prime) < 100, 1) SETTINGS max_rows_to_read = 1000; -- { serverError TOO_MANY_ROWS }
 
 -- Partition pruning: granularity 1 so each row is its own granule. The bare predicate selects 1 of 4
--- parts; the falsy-fallback wrappers prune identically; the truthy fallback does not (keeps 4/4).
+-- parts; the falsy-fallback wrappers prune identically; the truthy fallback over a nullable condition does not (keeps 4/4).
 DROP TABLE IF EXISTS t_ifnull_part;
 CREATE TABLE t_ifnull_part (p UInt8, v UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY v SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_ifnull_part SELECT number % 4, number FROM numbers(40);
@@ -39,7 +39,7 @@ INSERT INTO t_ifnull_part SELECT number % 4, number FROM numbers(40);
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_part WHERE p = 1) WHERE explain LIKE '%Parts%' OR explain LIKE '%Granules%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_part WHERE ifNull(p = 1, 0)) WHERE explain LIKE '%Parts%' OR explain LIKE '%Granules%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_part WHERE coalesce(p = 1, 0)) WHERE explain LIKE '%Parts%' OR explain LIKE '%Granules%';
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_part WHERE ifNull(p = 1, 1)) WHERE explain LIKE '%Parts%' OR explain LIKE '%Granules%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_part WHERE ifNull(toNullable(p) = 1, 1)) WHERE explain LIKE '%Parts%' OR explain LIKE '%Granules%';
 
 DROP TABLE t_ifnull_part;
 
@@ -53,6 +53,6 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_mm WHE
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_mm WHERE coalesce(x = 7, 0)) WHERE explain LIKE '%Name%' OR explain LIKE '%Granules%';
 SELECT count() FROM t_ifnull_mm WHERE ifNull(x = 7, 0) SETTINGS force_data_skipping_indices = 'idx';
 SELECT count() FROM t_ifnull_mm WHERE coalesce(x = 7, 0) SETTINGS force_data_skipping_indices = 'idx';
-SELECT count() FROM t_ifnull_mm WHERE ifNull(x = 7, 1) SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM t_ifnull_mm WHERE ifNull(toNullable(x) = 7, 1) SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
 
 DROP TABLE t_ifnull_mm;

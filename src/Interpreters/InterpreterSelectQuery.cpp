@@ -853,8 +853,24 @@ InterpreterSelectQuery::InterpreterSelectQuery(
                         table_id, parallel_replicas_custom_filter_ast, context, storage, storage_snapshot, metadata_snapshot, filter_tables_with_columns, required_columns,
                         prepared_sets);
 
+                if (const auto * filter_node = parallel_replicas_custom_filter_info->actions.tryFindInOutputs(parallel_replicas_custom_filter_info->column_name))
+                    checkCustomKeyFilterType(filter_node->result_type, settings[Setting::parallel_replicas_custom_key].value);
+
                 parallel_replicas_custom_filter_info->do_remove_column = true;
                 query_info.filter_asts.push_back(parallel_replicas_custom_filter_ast);
+            }
+
+            if (parallel_replicas_custom_key_ast_to_check)
+            {
+                /// The replicas get the filter as an ordinary `WHERE` condition, so only the initiator can reject a nullable key.
+                /// The actions are built only to know the type of the key, so the columns they read are not added to `required_columns`.
+                Names custom_key_required_columns;
+                auto custom_key_info = generateFilterActions(
+                    table_id, parallel_replicas_custom_key_ast_to_check, context, storage, storage_snapshot, metadata_snapshot,
+                    filter_tables_with_columns, custom_key_required_columns, prepared_sets);
+
+                if (const auto * key_node = custom_key_info->actions.tryFindInOutputs(custom_key_info->column_name))
+                    checkCustomKeyFilterType(key_node->result_type, settings[Setting::parallel_replicas_custom_key].value);
             }
 
             source_header = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(required_columns));
