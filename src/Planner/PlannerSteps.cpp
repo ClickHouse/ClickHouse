@@ -449,7 +449,10 @@ AggregationSettings getAggregationSettings(
     /// query that needs to spill keeps spilling exactly as without the optimization.
     /// `group_by_each_block_no_merge` is set here instead of in the generic `getAggregationSettings`: it applies only to
     /// the `GROUP BY` of the query itself, not to the other aggregations built from the settings of the query.
-    aggregation_settings.group_by_each_block_no_merge = query_context->getSettingsRef()[Setting::group_by_each_block_no_merge];
+    /// It is off for an aggregation without keys, which has a single group: a rewrite can copy these settings into an
+    /// aggregation with generated keys (the decorrelation of a subquery), and the mode must stay off there.
+    aggregation_settings.group_by_each_block_no_merge = query_context->getSettingsRef()[Setting::group_by_each_block_no_merge]
+        && !aggregation_analysis_result.aggregation_keys.empty();
 
     if (trivial_group_by_limit)
     {

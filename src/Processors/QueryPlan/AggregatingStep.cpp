@@ -279,6 +279,12 @@ AggregatingStep::AggregatingStep(
     , temporary_data_merge_threads(temporary_data_merge_threads_)
     , storage_has_evenly_distributed_read(storage_has_evenly_distributed_read_)
 {
+    /// An aggregation without keys has a single group, so `group_by_each_block_no_merge` is off for it (see
+    /// `Aggregator::Params`). Store it normalized: a rewrite that copies these settings into an aggregation with
+    /// generated keys (the decorrelation of a subquery, `DistinctAggregationSplit`) must not turn the mode on.
+    if (description.keys.empty())
+        aggregation_settings.group_by_each_block_no_merge = false;
+
     output_header = makeOutputHeader();
     setKeyOrder(sort_description_for_merging, group_by_sort_description);
 }
