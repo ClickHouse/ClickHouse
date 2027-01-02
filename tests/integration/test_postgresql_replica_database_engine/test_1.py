@@ -828,6 +828,20 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
         f"CREATE TABLE merge_over_matpg (value Nullable(Int32)) ENGINE = Merge('test_database', '^{table_name}')"
     )
     assert instance.query("SELECT count() FROM merge_over_matpg") == "4\n"
+    # The column the `Merge` table substitutes for the missing `value` must not disable the
+    # filtering of deleted rows either, with and without the `Merge` virtual columns.
+    assert (
+        instance.query(
+            f"SELECT value FROM merge_over_matpg WHERE _table = '{other_table_name}'"
+        )
+        == "\\N\n\\N\n"
+    )
+    assert (
+        instance.query(
+            "SELECT _table, count(), countIf(value IS NULL) FROM merge_over_matpg GROUP BY _table ORDER BY _table"
+        )
+        == f"{table_name}\t2\t0\n{other_table_name}\t2\t2\n"
+    )
     instance.query("DROP TABLE merge_over_matpg")
 
 

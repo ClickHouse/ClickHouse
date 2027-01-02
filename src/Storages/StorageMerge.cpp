@@ -1930,7 +1930,11 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 if (can_read_own_table_virtual_column)
                     real_column_names.push_back("_table");
                 else
-                    real_column_names.push_back(ExpressionActions::getSmallestColumn(storage_metadata_snapshot->getColumns().getAllPhysical()).name);
+                {
+                    /// Skip the columns the child cannot read faithfully, such as `_sign` of a
+                    /// `MaterializedPostgreSQL` table, which disables the filtering of deleted rows.
+                    real_column_names.push_back(getSmallestColumnToRead(nested_storage_snapshot, modified_context).name);
+                }
                 is_smallest_column_requested = true;
             }
 
