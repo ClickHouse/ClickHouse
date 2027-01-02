@@ -85,7 +85,19 @@ uint64_t KeeperLogStore::append(nuraft::ptr<nuraft::log_entry> & entry)
 void KeeperLogStore::write_at(uint64_t index, nuraft::ptr<nuraft::log_entry> & entry)
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    changelog.writeAt(index, entry);
+    try
+    {
+        changelog.writeAt(index, entry);
+    }
+    catch (...)
+    {
+        /// NuRaft has already rolled back the state machine before it calls `write_at`, and it does not undo
+        /// the rollback when this throws: it only stops the session. The log store would still hold the old
+        /// entries, so the next `append_entries` would roll them back again and fail, leaving the follower
+        /// stuck. Terminate, so that startup resolves the state of the changelog on disk.
+        tryLogCurrentException(log, fmt::format("Failed to write the changelog entry at index {}, terminating", index), LogsLevel::fatal);
+        std::terminate();
+    }
 }
 
 nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>> KeeperLogStore::log_entries(uint64_t start, uint64_t end)
@@ -239,7 +251,18 @@ bool KeeperLogStore::discard_all(uint64_t last_log_index)
 {
     {
         ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-        changelog.discardAllEntries(last_log_index);
+        try
+        {
+            changelog.discardAllEntries(last_log_index);
+        }
+        catch (...)
+        {
+            /// NuRaft has already installed the snapshot that conflicts with the log. Terminate, so that startup
+            /// detects the conflict again and repeats the discard, see `write_at`.
+            tryLogCurrentException(
+                log, fmt::format("Failed to discard all changelog entries up to index {}, terminating", last_log_index), LogsLevel::fatal);
+            std::terminate();
+        }
     }
 
     if (discard_all_callback)

@@ -21,11 +21,13 @@
 #include <filesystem>
 #include <memory>
 #include <system_error>
+#include <utility>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
 #include <Disks/IO/WriteBufferFromTemporaryFile.h>
+#include <base/scope_guard.h>
 
 #include <Common/randomSeed.h>
 #include <IO/ReadHelpers.h>
@@ -58,11 +60,46 @@ namespace ErrorCodes
     extern const int CANNOT_TRUNCATE_FILE;
     extern const int CANNOT_UNLINK;
     extern const int CANNOT_RMDIR;
+    extern const int CANNOT_FSYNC;
+    extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_CLOSE_FILE;
     extern const int CANNOT_STAT;
 }
 
 namespace
 {
+
+void syncLocalPath(const fs::path & fs_path, bool is_directory)
+{
+    const String path = pathToGenericString(fs_path);
+    const char * kind = is_directory ? "directory" : "file";
+
+    /// `O_CLOEXEC` keeps the descriptor from leaking into processes spawned concurrently, which would pin unlinked files.
+    int fd = is_directory ? platformOpenDirectory(path) : platformOpenFile(path, O_RDONLY | O_CLOEXEC);
+    if (fd == -1)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open {} {}", kind, path);
+
+    SCOPE_EXIT({
+        if (fd != -1)
+        {
+            [[maybe_unused]] int err = ::close(fd);
+            chassert(!err || errno == EINTR);
+        }
+    });
+
+    const int sync_result =
+#if defined(OS_LINUX) || defined(OS_FREEBSD)
+        /// The entries of a directory are its metadata, which `fdatasync` does not have to write.
+        is_directory ? ::fsync(fd) : platformFDataSync(fd);
+#else
+        platformFDataSync(fd);
+#endif
+    if (sync_result == -1)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, path, "Cannot synchronize {} {}", kind, path);
+
+    if (::close(std::exchange(fd, -1)) == -1)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_CLOSE_FILE, path, "Cannot close {} {}", kind, path);
+}
 
 std::atomic<UInt64> unsettled_file_reads{0};
 
@@ -682,6 +719,16 @@ void DiskLocal::copyDirectoryContent(
 SyncGuardPtr DiskLocal::getDirectorySyncGuard(const String & path) const
 {
     return std::make_unique<LocalDirectorySyncGuard>(pathToGenericString(absolutePath(path)));
+}
+
+void DiskLocal::syncFile(const String & path) const
+{
+    syncLocalPath(absolutePath(path), /*is_directory=*/false);
+}
+
+void DiskLocal::syncDirectory(const String & path) const
+{
+    syncLocalPath(absolutePath(path), /*is_directory=*/true);
 }
 
 

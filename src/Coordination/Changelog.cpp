@@ -23,8 +23,8 @@
 #include <IO/ZstdDeflatingAppendableWriteBuffer.h>
 #include <IO/ZstdInflatingReadBuffer.h>
 #include <base/errnoToString.h>
+#include <base/EnumReflection.h>
 #include <base/scope_guard.h>
-#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Common/Exception.h>
@@ -115,7 +115,7 @@ namespace FailPoints
 namespace
 {
 
-void moveChangelogBetweenDisks(
+KeeperMoveResult moveChangelogBetweenDisks(
     DiskPtr disk_from,
     ChangelogFileDescriptionPtr description,
     DiskPtr disk_to,
@@ -123,7 +123,7 @@ void moveChangelogBetweenDisks(
     const KeeperContextPtr & keeper_context)
 {
     auto path_from = description->path;
-    moveFileBetweenDisks(
+    const auto move_result = moveFileBetweenDisks(
         disk_from,
         path_from,
         disk_to,
@@ -142,6 +142,105 @@ void moveChangelogBetweenDisks(
         },
         getLogger("Changelog"),
         keeper_context);
+
+    if (!move_result)
+        LOG_WARNING(
+            getLogger("Changelog"),
+            "Failed to move changelog {} from disk {} to {} on disk {} at stage {}; keeping it at {} on disk {}",
+            path_from,
+            disk_from->getName(),
+            path_to,
+            disk_to->getName(),
+            magic_enum::enum_name(move_result.error()),
+            description->path,
+            description->disk->getName());
+    return move_result;
+}
+
+/// Move a changelog to `disk_to` before appending to it. When the move fails, the writer continues on
+/// the source, so no file at the destination may survive: restart would select it, either because it
+/// matches its move marker or by disk precedence, and lose the entries appended to the source. This
+/// includes a destination that existed before the move: a move that failed to synchronize its marker
+/// may still have published a marker it matches. The caller archives a retained recovery copy at the
+/// destination before the move, so the file removed here is never the only copy of its entries.
+/// Throws if the destination cannot be removed.
+/// Throws if the source disk is not local: appending to it is supported only for `DiskLocal`. Then the
+/// destination is kept: nothing is appended to the source, so it cannot lose entries.
+/// Returns the source when the destination was published but the source could not be removed. The
+/// caller must retire it before appending: it is a stale copy of the range that would compete with
+/// the appended changelog on restart, and win once a rotation renames the appended one.
+std::optional<std::pair<DiskPtr, std::string>> moveChangelogBetweenDisksForAppend(
+    DiskPtr disk_from,
+    ChangelogFileDescriptionPtr description,
+    DiskPtr disk_to,
+    const KeeperContextPtr & keeper_context)
+{
+    const auto path_to = description->path;
+    const auto move_result = moveChangelogBetweenDisks(disk_from, description, disk_to, path_to, keeper_context);
+    if (move_result)
+        return std::nullopt;
+
+    switch (move_result.error())
+    {
+        case KeeperMoveError::DestinationPublishedSourceRemovalFailed:
+            /// The description already points to the destination.
+            return std::make_pair(std::move(disk_from), path_to);
+        case KeeperMoveError::FailedBeforeMarkerPublication:
+            /// Nothing was copied, but a preexisting destination may match a marker that was written
+            /// before its synchronization failed.
+        case KeeperMoveError::MarkerPublishedCopyNotCompleted:
+        case KeeperMoveError::CopyCompletedDestinationValidationFailed:
+        case KeeperMoveError::MarkerRemovalFailed:
+        case KeeperMoveError::CallbackRejectedOrThrew:
+            break;
+    }
+
+    chassert(description->disk != disk_to);
+    /// An append to object storage publishes its metadata only on finalization, so `sync` does not
+    /// make the appended entries durable. Also, `ChangelogWriter` knows the initial size of the file
+    /// only for `WriteBufferFromFile`, so the offsets of appended entries would be wrong, and reading
+    /// them after they are evicted from the latest cache would return other entries.
+    if (dynamic_cast<const DiskLocal *>(description->disk.get()) == nullptr)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot move changelog {} from disk {} to disk {}, and cannot append to it on disk {} because the disk is not of type "
+            "DiskLocal",
+            description->path,
+            description->disk->getName(),
+            disk_to->getName(),
+            description->disk->getName());
+
+    if (disk_to->existsFile(path_to))
+    {
+        LOG_WARNING(
+            getLogger("Changelog"),
+            "Removing unpublished copy {} of changelog {} from disk {} before appending to it on disk {}",
+            path_to,
+            description->path,
+            disk_to->getName(),
+            description->disk->getName());
+    }
+    /// A leftover move marker without its destination is an orphan that startup removes.
+    removeKeeperFileIfExists(disk_to, path_to);
+    return std::nullopt;
+}
+
+/// A recovery copy for the source of a changelog that was moved to another disk, but whose source
+/// could not be removed. It is a stale copy of the range that must be retired with the range.
+ChangelogFileDescriptionPtr makeLeftoverSourceCopy(const ChangelogFileDescription & description, DiskPtr disk, std::string path)
+{
+    auto copy = std::make_shared<ChangelogFileDescription>();
+    copy->prefix = description.prefix;
+    copy->from_log_index = description.from_log_index;
+    copy->to_log_index = description.to_log_index;
+    copy->extension = description.extension;
+    copy->is_compressed = description.is_compressed;
+    copy->disk = std::move(disk);
+    copy->path = std::move(path);
+    /// The move unlinks the source before it synchronizes the parent directory, so a failure of the
+    /// synchronization leaves no file to remove.
+    copy->may_be_absent = true;
+    return copy;
 }
 
 constexpr auto DEFAULT_PREFIX = "changelog";
@@ -151,8 +250,23 @@ constexpr size_t CHANGELOG_RECORD_HEADER_BYTES
     = sizeof(Checksum) + sizeof(ChangelogVersion) + sizeof(uint64_t) + sizeof(uint64_t) + sizeof(int32_t) + sizeof(uint64_t);
 static_assert(CHANGELOG_RECORD_HEADER_BYTES == 37);
 
+bool isChangelogGapCoveredBySnapshot(uint64_t next_from_log_index, uint64_t last_commited_log_index)
+{
+    chassert(next_from_log_index > 0);
+    return next_from_log_index - 1 <= last_commited_log_index;
+}
+
+/// Whether a retained recovery copy is the same file as the registered changelog of its range.
+/// Recovery copies are never moved, so only the registered changelog needs the lock.
+bool aliasesChangelog(const ChangelogFileDescription & recovery_copy, ChangelogFileDescription & registered)
+{
+    return registered.withReadLock([&] { return registered.disk == recovery_copy.disk && registered.path == recovery_copy.path; });
+}
+
 struct RemoveChangelog
 {
+    /// Set when removing a retained recovery copy: the registered changelog of the same range.
+    ChangelogFileDescriptionPtr registered;
 };
 
 struct MoveChangelog
@@ -214,10 +328,31 @@ void ChangelogFileDescription::waitAllAsyncOperations()
     for (const auto & op : file_operations)
     {
         if (auto op_locked = op.lock())
+        {
             op_locked->done.wait(false);
+            if (auto error = op_locked->getError())
+                std::rethrow_exception(error);
+        }
     }
 
     file_operations.clear();
+
+    std::exception_ptr error;
+    {
+        std::lock_guard lock(move_error_mutex);
+        error = move_error;
+    }
+    if (error)
+        std::rethrow_exception(error);
+}
+
+void ChangelogFileDescription::setMoveError(std::exception_ptr e)
+{
+    if (!e)
+        return;
+    std::lock_guard lock(move_error_mutex);
+    if (!move_error)
+        move_error = e;
 }
 
 void ChangelogFileDescription::ValidRuns::addLocatedRecord(uint64_t index, size_t position, size_t size_in_file)
@@ -441,15 +576,16 @@ public:
                 cancelCurrentFile();
             }
 
-            auto latest_log_disk = getLatestLogDisk();
-            chassert(file_description->disk == latest_log_disk);
+            auto file_disk = file_description->disk;
+            chassert(file_disk);
             current_file_prefilled = false;
 #ifdef OS_LINUX
             /// A new segment takes the spare, if one is ready: no rotation waits for it. A file that exists is opened as before.
             /// `flush` syncs the directory (`directory_sync_pending`) before the first records are durable, so a crash before that
             /// leaves at most a `tmp_` spare with no acknowledged record, which the next start removes.
+            /// The spare is on the latest log disk, so only a file on that disk can take it.
             std::optional<std::string> prefilled_path;
-            if (prefiller && mode == WriteMode::Rewrite && !latest_log_disk->existsFile(file_description->path))
+            if (prefiller && mode == WriteMode::Rewrite && file_disk == getLatestLogDisk() && !file_disk->existsFile(file_description->path))
                 prefilled_path = prefiller->take(file_description->path);
             current_file_prefilled = prefilled_path.has_value();
 
@@ -458,25 +594,26 @@ public:
                 file_buf = std::make_unique<WriteBufferFromFile>(*prefilled_path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_CLOEXEC);
             else
 #endif
-                file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
+                file_buf = file_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
             /// Record positions are offsets in the file as the disk reads it.
             /// A rewritten file starts empty, and object storage reports its old size until finalize.
-            initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
-                ? latest_log_disk->getFileSize(file_description->path) : 0;
+            initial_file_size = mode == WriteMode::Append && file_disk->existsFile(file_description->path)
+                ? file_disk->getFileSize(file_description->path) : 0;
 
             last_index_written.reset();
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
 
-            /// Readers pick the decoder from the file name, so an existing file keeps its encoding.
+            /// A reader decodes a changelog according to its extension, so the file keeps its encoding:
+            /// only a new file follows `compress_logs`, see `rotate`.
             if (current_file_description->is_compressed)
                 compressed_buffer = std::make_unique<ZstdDeflatingAppendableWriteBuffer>(
                     std::move(file_buf),
                     /* compression level = */ 3,
                     /* append_to_existing_file_ = */ mode == WriteMode::Append,
-                    [latest_log_disk, path = current_file_description->path, read_settings = getReadSettings()]
-                    { return latest_log_disk->readFile(path, read_settings); });
+                    [file_disk, path = current_file_description->path, read_settings = getReadSettings()]
+                    { return file_disk->readFile(path, read_settings); });
 
             prealloc_done = false;
         }
@@ -936,6 +1073,7 @@ readChangelogRecordAfterChecksum(Checksum record_checksum, ReadBuffer & header_b
     /// Read data
     if (record.header.blob_size != 0)
     {
+        checkKeeperSerializedBufferSize(record.header.blob_size, "a changelog record");
         auto buffer = nuraft::buffer::alloc(record.header.blob_size);
         auto * buffer_begin = reinterpret_cast<char *>(buffer->data_begin());
         read_buf.readStrict(buffer_begin, record.header.blob_size);
@@ -1306,7 +1444,7 @@ void checkFirstChangelogFile(
     LOG_INFO(
         log, "from log index: {}, to log index: {}, last committed log index: {}", from_log_index, to_log_index, last_commited_log_index);
 
-    if (from_log_index > last_commited_log_index && (from_log_index - last_commited_log_index) > 1)
+    if (!isChangelogGapCoveredBySnapshot(from_log_index, last_commited_log_index))
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
             "Some records were lost, last committed log index {}, smallest available log index on disk {}. Manual intervention "
@@ -1412,7 +1550,7 @@ StitchState replayStartupMetadata(
         else if (file_description->from_log_index > stitch_state.last_read_index
                  && (file_description->from_log_index - stitch_state.last_read_index) > 1)
         {
-            if (file_description->from_log_index <= last_commited_log_index)
+            if (isChangelogGapCoveredBySnapshot(file_description->from_log_index, last_commited_log_index))
             {
                 LOG_INFO(
                     log,
@@ -3982,9 +4120,393 @@ void Changelog::spliceChangelog(ChangelogFileDescriptionPtr source_changelog, Ch
     writer.finalize();
 }
 
+namespace
+{
+
+struct DiskInventory
+{
+    DiskPtr disk;
+    size_t precedence = 0;
+    std::vector<ChangelogFileDescriptionPtr> files;
+    std::vector<std::pair<String, String>> markers; /// target basename, marker path
+};
+
+struct ChangelogRecoveryMarker
+{
+    DiskPtr disk;
+    String path;
+};
+
+struct ChangelogRecoveryCandidate
+{
+    ChangelogFileDescriptionPtr description;
+    size_t precedence = 0;
+    std::optional<ChangelogRecoveryMarker> marker;
+    bool has_unknown_marker_version = false;
+    /// The marker is malformed, empty (legacy), or does not match the file.
+    bool has_mismatched_marker = false;
+    size_t file_size = 0;
+};
+
+/// Rank old/current/latest changelog disks by precedence and list changelog files and move markers on
+/// each.
+std::vector<DiskInventory> inventoryDisks(
+    const LoggerPtr & log,
+    const String & changelogs_detached_dir,
+    uint64_t startup_read_max_streams,
+    const std::vector<DiskPtr> & old_disks,
+    const DiskPtr & main_disk,
+    const DiskPtr & latest_disk)
+{
+    /// Inventory every distinct configured disk without reading contents or mutating storage.
+    std::vector<DiskInventory> inventories;
+    /// Disks added later take precedence.
+    size_t next_precedence = 0;
+    const auto add_disk = [&](const DiskPtr & candidate)
+    {
+        const size_t precedence = next_precedence;
+        ++next_precedence;
+        auto it = std::ranges::find(inventories, candidate, &DiskInventory::disk);
+        if (it == inventories.end())
+            inventories.push_back({.disk = candidate, .precedence = precedence, .files = {}, .markers = {}});
+        else
+            it->precedence = std::max(it->precedence, precedence);
+    };
+    for (const auto & old_disk : old_disks)
+        add_disk(old_disk);
+    add_disk(main_disk);
+    add_disk(latest_disk);
+
+    const auto inventory_disk = [&](DiskInventory & inventory)
+    {
+        LOG_TRACE(log, "Inventorying changelog disk {}", inventory.disk->getName());
+        for (auto it = inventory.disk->iterateDirectory(""); it->isValid(); it->next())
+        {
+            const auto & name = it->name();
+            if (name == changelogs_detached_dir)
+                continue;
+            /// `ChangelogPrefiller` relies on this rule: its spare file is `tmp_zero_filled_changelog.bin`, which no changelog has the
+            /// name `zero_filled_changelog.bin` for, so a spare that a crash left is removed as an orphan marker. Do not change it without it.
+            if (name.starts_with(tmp_keeper_file_prefix))
+            {
+                /// A disk can hold snapshots too. The snapshot recovery handles their markers, and it keeps the marker
+                /// of a retained snapshot recovery copy, which must not be removed here as an orphan.
+                if (std::string_view(name).substr(tmp_keeper_file_prefix.size()).starts_with("snapshot_"))
+                    continue;
+                LOG_TRACE(log, "Found changelog move marker {} on disk {}", it->path(), inventory.disk->getName());
+                inventory.markers.emplace_back(name.substr(tmp_keeper_file_prefix.size()), it->path());
+                continue;
+            }
+            if (!name.starts_with(DEFAULT_PREFIX))
+            {
+                LOG_WARNING(log, "Unknown file found in log directory: {}", name);
+                continue;
+            }
+            auto description = Changelog::getChangelogFileDescription(it->path());
+            description->disk = inventory.disk;
+            LOG_TRACE(log, "Found changelog {} on disk {}", description->path, inventory.disk->getName());
+            inventory.files.push_back(std::move(description));
+        }
+    };
+
+    if (inventories.size() == 1)
+    {
+        inventory_disk(inventories.front());
+    }
+    else
+    {
+        const size_t pool_size = std::min<size_t>(startup_read_max_streams, inventories.size() - 1);
+        ThreadPool pool(
+            CurrentMetrics::KeeperChangelogStartupReadThreads,
+            CurrentMetrics::KeeperChangelogStartupReadThreadsActive,
+            CurrentMetrics::KeeperChangelogStartupReadThreadsScheduled,
+            pool_size,
+            /*max_free_threads_*/ 0,
+            /*queue_size_*/ 0);
+        for (auto & inventory : inventories | std::views::drop(1))
+            pool.scheduleOrThrowOnError([&inventory, &inventory_disk] { inventory_disk(inventory); });
+        inventory_disk(inventories.front());
+        pool.wait();
+    }
+
+    return inventories;
+}
+
+/// Pair changelog files with their move markers and group same-start-index candidates; markers left
+/// over after pairing are orphaned.
+std::pair<std::map<uint64_t, std::vector<ChangelogRecoveryCandidate>>, std::vector<std::pair<DiskPtr, String>>> groupRecoveryCandidates(
+    std::vector<DiskInventory> inventories)
+{
+    /// Group changelog files based on the starting index
+    std::map<uint64_t, std::vector<ChangelogRecoveryCandidate>> groups;
+    std::vector<std::pair<DiskPtr, String>> orphan_markers;
+    for (auto & inventory : inventories)
+    {
+        std::unordered_map<String, String> markers;
+        for (auto & [target_name, marker_path] : inventory.markers)
+            markers.emplace(target_name, marker_path);
+
+        for (auto & description : inventory.files)
+        {
+            ChangelogRecoveryCandidate candidate{
+                .description = description,
+                .precedence = inventory.precedence,
+                .marker = std::nullopt};
+            const String basename = fs::path(description->path).filename();
+            if (auto marker_it = markers.find(basename); marker_it != markers.end())
+            {
+                candidate.marker = ChangelogRecoveryMarker{.disk = inventory.disk, .path = marker_it->second};
+                markers.erase(marker_it);
+            }
+            groups[description->from_log_index].push_back(std::move(candidate));
+        }
+        for (auto & [name, marker_path] : markers)
+            orphan_markers.emplace_back(inventory.disk, marker_path);
+    }
+
+    return {std::move(groups), std::move(orphan_markers)};
+}
+
+/// Resolve one starting-index group down to a single candidate, validating move markers and disk
+/// precedence; `duplicates` collects the losing copies to keep as recovery backups. Returns nullptr if
+/// every candidate in the group was removed.
+ChangelogFileDescriptionPtr selectRecoveryCandidate(
+    const LoggerPtr & log, std::vector<ChangelogRecoveryCandidate> & candidates, std::vector<ChangelogFileDescriptionPtr> & duplicates)
+{
+    /// Disk precedence decides. Copies on one disk are ordered by the file size, then by the end index and the path, so
+    /// the choice does not depend on the directory order. Keeper only appends to an existing changelog file and never
+    /// truncates it, also in `writeAt`: a torn copy is smaller than its source, and a copy that an older version
+    /// appended to is larger. Limit: an older version can rewrite a torn changelog in place at its first index (it
+    /// reopens it with `WriteMode::Rewrite`), and then nothing on disk tells the copies apart.
+    const auto selection_key = [](const ChangelogRecoveryCandidate & candidate)
+    {
+        return std::tuple{
+            candidate.precedence, candidate.file_size, candidate.description->to_log_index, candidate.description->path};
+    };
+
+    /// Classify every candidate before removing anything, so the decision does not depend on the order of the candidates.
+    for (auto & candidate : candidates)
+    {
+        candidate.file_size = candidate.description->disk->getFileSize(candidate.description->path);
+        if (!candidate.marker)
+            continue;
+
+        const auto marker = readKeeperMoveMarker(candidate.marker->disk, candidate.marker->path);
+        if (!marker)
+        {
+            switch (marker.error())
+            {
+                case KeeperMoveMarkerParseError::UnknownVersion:
+                    /// Only a newer server writes other marker versions, so this can only happen after a downgrade.
+                    candidate.has_unknown_marker_version = true;
+                    continue;
+                case KeeperMoveMarkerParseError::LegacyEmpty:
+                    /// Only older versions write an empty marker for a changelog: their move created it
+                    /// before the copy and removed it after the copy, so the copy may be incomplete.
+                    /// Treat it as malformed, i.e. as a mismatch below.
+                    [[fallthrough]];
+                case KeeperMoveMarkerParseError::Malformed:
+                    break; /// handled as a mismatch below
+            }
+        }
+        else if (candidate.file_size == marker->size
+            && computeKeeperFileDigest(candidate.description->disk, candidate.description->path) == *marker)
+        {
+            LOG_TRACE(
+                log,
+                "Changelog {} on disk {} matches move marker {}, removing the marker",
+                candidate.description->path,
+                candidate.description->disk->getName(),
+                candidate.marker->path);
+            keepKeeperFileAndRemoveMoveMarker(
+                candidate.description->disk, candidate.description->path, candidate.marker->disk, candidate.marker->path);
+            candidate.marker.reset();
+            continue;
+        }
+
+        candidate.has_mismatched_marker = true;
+    }
+
+    /// A copy with a mismatched marker is the destination of an interrupted move, and the source of that move is
+    /// another candidate. Remove the copy only if such a candidate exists. Otherwise nothing proves which copy is
+    /// complete: keep all of them, without their markers, and select one by disk precedence below.
+    const bool has_replacement = std::ranges::any_of(candidates, [](const auto & candidate) { return !candidate.has_mismatched_marker; });
+    for (auto it = candidates.begin(); it != candidates.end();)
+    {
+        if (!it->has_mismatched_marker)
+        {
+            ++it;
+            continue;
+        }
+
+        if (!has_replacement)
+        {
+            LOG_WARNING(
+                log,
+                "Changelog {} on disk {} does not match move marker {}, and no other copy replaces it; removing the marker and "
+                "keeping the changelog as a recovery candidate",
+                it->description->path,
+                it->description->disk->getName(),
+                it->marker->path);
+            keepKeeperFileAndRemoveMoveMarker(
+                it->description->disk, it->description->path, it->marker->disk, it->marker->path);
+            it->marker.reset();
+            it->has_mismatched_marker = false;
+            ++it;
+            continue;
+        }
+
+        LOG_TRACE(
+            log,
+            "Changelog {} on disk {} does not match move marker {}, removing the changelog and marker",
+            it->description->path,
+            it->description->disk->getName(),
+            it->marker->path);
+        removeKeeperFileIfExists(it->description->disk, it->description->path);
+        removeKeeperFileIfExists(it->marker->disk, it->marker->path);
+        it = candidates.erase(it);
+    }
+
+    if (candidates.empty())
+        return nullptr;
+
+    /// This can only happen after a downgrade (a newer server wrote the markers).
+    /// Keep the highest-precedence copy instead of dropping the last one.
+    if (std::ranges::all_of(candidates, &ChangelogRecoveryCandidate::has_unknown_marker_version))
+    {
+        const auto fallback = std::ranges::max_element(candidates, {}, selection_key);
+        LOG_WARNING(
+            log,
+            "All changelog recovery candidates for index {} have an unknown marker version; removing marker {} and using {} on disk {}",
+            fallback->description->from_log_index,
+            fallback->marker->path,
+            fallback->description->path,
+            fallback->description->disk->getName());
+        removeKeeperFileIfExists(fallback->marker->disk, fallback->marker->path);
+        fallback->marker.reset();
+        fallback->has_unknown_marker_version = false;
+    }
+
+    std::erase_if(candidates, [&](const auto & candidate)
+    {
+        if (!candidate.has_unknown_marker_version)
+            return false;
+
+        LOG_WARNING(
+            log,
+            "Keeping changelog {} and unknown-version marker {} on disk {} as a recovery copy; excluding it from replay selection",
+            candidate.description->path,
+            candidate.marker->path,
+            candidate.description->disk->getName());
+        candidate.description->recovery_marker_path = candidate.marker->path;
+        duplicates.push_back(candidate.description);
+        return true;
+    });
+
+    const auto selected = std::ranges::max_element(candidates, {}, selection_key);
+    for (const auto & candidate : candidates)
+    {
+        if (&candidate != &*selected)
+        {
+            LOG_WARNING(
+                log,
+                "Keeping duplicate changelog {} on disk {} as a recovery copy; using {} on disk {}",
+                candidate.description->path,
+                candidate.description->disk->getName(),
+                selected->description->path,
+                selected->description->disk->getName());
+            duplicates.push_back(candidate.description);
+        }
+    }
+    LOG_TRACE(
+        log,
+        "Using changelog {} from disk {}",
+        selected->description->path,
+        selected->description->disk->getName());
+    return selected->description;
+}
+
+/// One entry per recovered start index: the changelog to use and the duplicate copies kept as
+/// recovery copies (empty for a single copy).
+struct RecoveredChangelog
+{
+    uint64_t index = 0;
+    ChangelogFileDescriptionPtr changelog;
+    std::vector<ChangelogFileDescriptionPtr> duplicates;
+};
+
+/// Use a single copy without a move marker directly, and resolve the other groups in a thread pool.
+std::vector<RecoveredChangelog> resolveRecoveryGroups(
+    const LoggerPtr & log, std::map<uint64_t, std::vector<ChangelogRecoveryCandidate>> groups, uint64_t startup_read_max_streams)
+{
+    std::vector<RecoveredChangelog> recovered;
+
+    /// Process independent logical groups concurrently. Markers are resolved before disk precedence.
+    std::vector<std::pair<uint64_t, std::vector<ChangelogRecoveryCandidate> *>> unresolved_groups;
+    for (auto & [index, candidates] : groups)
+    {
+        if (candidates.size() == 1 && !candidates.front().marker)
+        {
+            const auto & candidate = candidates.front();
+            LOG_TRACE(log, "Using changelog {} from disk {}", candidate.description->path, candidate.description->disk->getName());
+            recovered.push_back({.index = index, .changelog = candidate.description, .duplicates = {}});
+        }
+        else
+            unresolved_groups.emplace_back(index, &candidates);
+    }
+
+    /// Reserve the unresolved slots up front so the thread pool below can write into `recovered`
+    /// without triggering a reallocation.
+    const size_t first_unresolved = recovered.size();
+    recovered.resize(first_unresolved + unresolved_groups.size());
+    for (size_t i = 0; i < unresolved_groups.size(); ++i)
+        recovered[first_unresolved + i].index = unresolved_groups[i].first;
+
+    if (!unresolved_groups.empty())
+    {
+        const size_t pool_size = std::min<size_t>(startup_read_max_streams, unresolved_groups.size());
+        ThreadPool pool(
+            CurrentMetrics::KeeperChangelogStartupReadThreads,
+            CurrentMetrics::KeeperChangelogStartupReadThreadsActive,
+            CurrentMetrics::KeeperChangelogStartupReadThreadsScheduled,
+            pool_size,
+            /*max_free_threads_*/ 0,
+            /*queue_size_*/ 0);
+        for (size_t group_index = 0; group_index < unresolved_groups.size(); ++group_index)
+        {
+            pool.scheduleOrThrowOnError(
+                [&, group_index]
+                {
+                    auto & entry = recovered[first_unresolved + group_index];
+                    entry.changelog = selectRecoveryCandidate(log, *unresolved_groups[group_index].second, entry.duplicates);
+                });
+        }
+        pool.wait();
+    }
+
+    /// `selectRecoveryCandidate` returns nullptr only when it removed every candidate in the group,
+    /// before any duplicate could have been recorded.
+    std::erase_if(recovered, [](const auto & entry) { return !entry.changelog; });
+    return recovered;
+}
+
+void removeOrphanMarkers(const LoggerPtr & log, const std::vector<std::pair<DiskPtr, String>> & orphan_markers)
+{
+    for (const auto & marker : orphan_markers)
+    {
+        LOG_TRACE(log, "Removing orphaned changelog move marker {} from disk {}", marker.second, marker.first->getName());
+        removeKeeperFileIfExists(marker.first, marker.second);
+    }
+}
+
+}
 
 Changelog::Changelog(
-    LoggerPtr log_, LogFileSettings log_file_settings, FlushSettings flush_settings_, ReadAheadSettings readahead_settings_, KeeperContextPtr keeper_context_)
+    LoggerPtr log_,
+    LogFileSettings log_file_settings,
+    FlushSettings flush_settings_,
+    ReadAheadSettings readahead_settings_,
+    KeeperContextPtr keeper_context_)
     : changelogs_detached_dir("detached")
     , rotate_interval(log_file_settings.rotate_interval)
     , compress_logs(log_file_settings.compress_logs)
@@ -4018,89 +4540,18 @@ Changelog::Changelog(
                 latest_log_disk->getName());
         }
 
-        /// Load all files on changelog disks
-
-        std::unordered_set<DiskPtr> read_disks;
-
-        const auto load_from_disk = [&](const auto & disk)
-        {
-            if (read_disks.contains(disk))
-                return;
-
-            LOG_TRACE(log, "Reading from disk {}", disk->getName());
-            std::unordered_map<std::string, std::string> incomplete_files;
-
-            const auto clean_incomplete_file = [&](const auto & file_path)
-            {
-                if (auto incomplete_it = incomplete_files.find(fs::path(file_path).filename()); incomplete_it != incomplete_files.end())
-                {
-                    LOG_TRACE(log, "Removing {} from {}", file_path, disk->getName());
-                    disk->removeFile(file_path);
-                    disk->removeFile(incomplete_it->second);
-                    incomplete_files.erase(incomplete_it);
-                    return true;
-                }
-
-                return false;
-            };
-
-            std::vector<std::string> changelog_files;
-            for (auto it = disk->iterateDirectory(""); it->isValid(); it->next())
-            {
-                const auto & file_name = it->name();
-                if (file_name == changelogs_detached_dir)
-                    continue;
-
-                /// `ChangelogPrefiller` relies on this rule: its spare file is `tmp_zero_filled_changelog.bin`, which no changelog has the
-                /// name `zero_filled_changelog.bin` for, so a spare that a crash left is removed below. Do not change it without it.
-                if (file_name.starts_with(tmp_keeper_file_prefix))
-                {
-                    incomplete_files.emplace(file_name.substr(tmp_keeper_file_prefix.size()), it->path());
-                    continue;
-                }
-
-                if (file_name.starts_with(DEFAULT_PREFIX))
-                {
-                    if (!clean_incomplete_file(it->path()))
-                        changelog_files.push_back(it->path());
-                }
-                else
-                {
-                    LOG_WARNING(log, "Unknown file found in log directory: {}", file_name);
-                }
-            }
-
-            for (const auto & changelog_file : changelog_files)
-            {
-                if (clean_incomplete_file(fs::path(changelog_file).filename()))
-                    continue;
-
-                auto file_description = getChangelogFileDescription(changelog_file);
-                file_description->disk = disk;
-
-                LOG_TRACE(log, "Found {} on {}", changelog_file, disk->getName());
-                auto [changelog_it, inserted] = existing_changelogs.insert_or_assign(file_description->from_log_index, std::move(file_description));
-
-                if (!inserted)
-                    LOG_WARNING(log, "Found duplicate entries for {}, will use the entry from {}", changelog_it->second->path, disk->getName());
-            }
-
-            for (const auto & [name, path] : incomplete_files)
-                disk->removeFile(path);
-
-            read_disks.insert(disk);
-        };
-
-        /// Load all files from old disks
-        for (const auto & disk : keeper_context->getOldLogDisks())
-            load_from_disk(disk);
-
         auto disk = getDisk();
-        load_from_disk(disk);
+        auto inventories = inventoryDisks(
+            log, changelogs_detached_dir, startup_read_max_streams, keeper_context->getOldLogDisks(), disk, getLatestLogDisk());
+        auto [groups, orphan_markers] = groupRecoveryCandidates(std::move(inventories));
 
-        auto latest_log_disk = getLatestLogDisk();
-        if (disk != latest_log_disk)
-            load_from_disk(latest_log_disk);
+        for (auto & entry : resolveRecoveryGroups(log, std::move(groups), startup_read_max_streams))
+        {
+            existing_changelogs.emplace(entry.index, entry.changelog);
+            if (!entry.duplicates.empty())
+                retained_duplicate_changelogs.emplace(entry.index, std::move(entry.duplicates));
+        }
+        removeOrphanMarkers(log, orphan_markers);
 
         if (existing_changelogs.empty())
             LOG_WARNING(log, "No logs exists in {}. It's Ok if it's the first run of clickhouse-keeper.", disk->getPath());
@@ -4213,7 +4664,7 @@ void Changelog::readChangelogAndInitWriterSerialLocked(
             {
                 /// If the gap is before the last committed log index, we can remove the logs before the gap
                 /// because they are already present in the existing snapshot
-                if (changelog_description.from_log_index <= last_commited_log_index)
+                if (isChangelogGapCoveredBySnapshot(changelog_description.from_log_index, last_commited_log_index))
                 {
                     LOG_INFO(
                         log,
@@ -4288,7 +4739,11 @@ void Changelog::readChangelogAndInitWriterSerialLocked(
             .error = last_log_read_result->error,
             .compressed_log = last_log_read_result->compressed_log};
 
-    finalizeChangelogsAfterRead(last_commited_log_index, remove_logs_before_index, last_log_read_outcome, last_log_is_not_complete);
+    finalizeChangelogsAfterRead(
+        last_commited_log_index,
+        remove_logs_before_index,
+        last_log_read_outcome,
+        last_log_is_not_complete);
 }
 
 bool Changelog::truncateZeroTail(ChangelogFileDescription & description, uint64_t valid_end)
@@ -4351,6 +4806,68 @@ void Changelog::finalizeChangelogsAfterRead(
     if (remove_logs_before_index)
         removeAllLogFilesBefore(remove_logs_before_index);
 
+    const auto disk = getDisk();
+    const auto latest_log_disk = getLatestLogDisk();
+
+    /// Changelogs whose startup move left an unpublished copy on `disk` that could not be removed.
+    /// The failure is kept on the changelog, so the move is not retried during this startup.
+    std::mutex unresolved_moves_mutex;
+    std::unordered_set<const ChangelogFileDescription *> unresolved_moves;
+
+    /// Move a changelog to `disk` at startup. A failed move is logged, and the changelog stays where it is.
+    /// Returns a recovery copy for the source when the move published the changelog on `disk` but could
+    /// not remove the source. The caller must register it in `retained_duplicate_changelogs`, so that
+    /// `writeAt` retires it with its range: otherwise a rewrite that supersedes the range would remove
+    /// only the registered changelog, and restart would replay the obsolete entries of the surviving
+    /// source.
+    const auto move_to_disk_at_startup = [&](const ChangelogFileDescriptionPtr & description) -> ChangelogFileDescriptionPtr
+    {
+        const auto source_disk = description->disk;
+        const auto source_path = description->path;
+        const auto move_result = moveChangelogBetweenDisks(source_disk, description, disk, source_path, keeper_context);
+        if (move_result)
+            return nullptr;
+
+        if (move_result.error() == KeeperMoveError::DestinationPublishedSourceRemovalFailed)
+        {
+            LOG_WARNING(
+                log,
+                "Changelog {} was moved to disk {} at startup, but its source remained on disk {}; retiring it as a "
+                "recovery copy",
+                source_path,
+                disk->getName(),
+                source_disk->getName());
+            return makeLeftoverSourceCopy(*description, source_disk, source_path);
+        }
+
+        /// As in the background moves, the unpublished destination must not survive: it may
+        /// be complete and match its move marker, so it would resurrect the range on restart
+        /// after `writeAt` rewrites or supersedes it. If it cannot be removed, the failure is
+        /// kept on the changelog, and a `writeAt` that would touch the range fails, which terminates Keeper.
+        if (description->withReadLock([&] { return description->disk != disk; }))
+        {
+            try
+            {
+                LOG_WARNING(
+                    log,
+                    "Removing unpublished copy {} of changelog {} from disk {} after a failed move at startup",
+                    source_path,
+                    description->getPathSafe(),
+                    disk->getName());
+                /// A leftover move marker without its destination is an orphan that startup removes.
+                removeKeeperFileIfExists(disk, source_path);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Failed to remove unpublished copy {} of changelog", source_path));
+                description->setMoveError(std::current_exception());
+                std::lock_guard lock(unresolved_moves_mutex);
+                unresolved_moves.insert(description.get());
+            }
+        }
+        return nullptr;
+    };
+
     /// Zero bytes after the last record are the clean end of a file, but nothing may be written after them: the writer
     /// opens an existing file with `O_APPEND`, and the records would land behind the zeros, where the next read stops.
     /// So cut the zeros off, and make that durable, before the writer is initialized or any file is moved.
@@ -4372,14 +4889,15 @@ void Changelog::finalizeChangelogsAfterRead(
             last_log_read_outcome->error = true;
     }
 
-    const auto move_from_latest_logs_disks = [&](auto & description)
+    const auto move_from_latest_logs_disks = [&](uint64_t start_index, auto & description)
     {
         /// check if we need to move completed log to another disk
-        auto latest_log_disk = getLatestLogDisk();
-        auto disk = getDisk();
-
-        if (latest_log_disk != disk && latest_log_disk == description->disk)
-            moveChangelogBetweenDisks(latest_log_disk, description, disk, description->path, keeper_context);
+        if (latest_log_disk != disk && latest_log_disk == description->disk
+            && !isOccupiedByRetainedCopy(start_index, disk, description->path))
+        {
+            if (auto leftover_source = move_to_disk_at_startup(description))
+                retained_duplicate_changelogs[start_index].push_back(std::move(leftover_source));
+        }
     };
 
     /// With prefill, the start waits once, for a bounded time, for the first spare, before it decides what to do with the last file:
@@ -4391,7 +4909,7 @@ void Changelog::finalizeChangelogsAfterRead(
     if (!last_log_read_outcome || entry_storage.empty()) /// We just may have no logs (only snapshot or nothing)
     {
         /// Just to be sure they don't exist
-        removeAllLogs();
+        removeAllLogs(/*remove_recovery_copies=*/false);
         max_log_id.store(last_commited_log_index, std::memory_order_relaxed);
     }
     else if (max_log_id.load(std::memory_order_relaxed) < last_commited_log_index) /// If we have more fresh snapshot than our logs
@@ -4402,7 +4920,7 @@ void Changelog::finalizeChangelogsAfterRead(
             max_log_id.load(std::memory_order_relaxed),
             last_commited_log_index);
 
-        removeAllLogs();
+        removeAllLogs(/*remove_recovery_copies=*/true);
         max_log_id.store(last_commited_log_index, std::memory_order_relaxed);
     }
     else if (last_log_is_not_complete) /// if it's complete just start new one
@@ -4439,7 +4957,7 @@ void Changelog::finalizeChangelogsAfterRead(
             remove_invalid_logs();
             entry_storage.cleanAfter(last_log_read_outcome->last_read_index);
             description->broken_at_end = true;
-            move_from_latest_logs_disks(description);
+            move_from_latest_logs_disks(last_log_read_outcome->log_start_index, description);
         }
         /// don't mix compressed and uncompressed writes
         else if (compress_logs == last_log_read_outcome->compressed_log)
@@ -4473,7 +4991,31 @@ void Changelog::finalizeChangelogsAfterRead(
         /// As above: the files after the last file that the read used are removed (see `removeAllLogsAfter`), a file that stayed
         /// would be reused by `rotate` at the next index
         removeAllLogsAfter(last_log_read_outcome->log_start_index);
-        move_from_latest_logs_disks(existing_changelogs.at(last_log_read_outcome->log_start_index));
+        move_from_latest_logs_disks(
+            last_log_read_outcome->log_start_index, existing_changelogs.at(last_log_read_outcome->log_start_index));
+    }
+
+    /// Changelogs that start after the last read index have no readable entries: for example, an
+    /// empty changelog after the changelog the writer resumed, or one at the first index to write.
+    /// The writer reaches their first index sooner or later: at startup below, or by a rotation,
+    /// which can happen at any index when `max_size` is set. `rotate` would then reuse the existing
+    /// description and rewrite the changelog in place, on a disk that may be neither the latest log
+    /// disk nor one where `sync` makes the entries durable. Detach them so that the writer always
+    /// creates its changelog on the latest log disk. Their recovery copies are retained until the
+    /// writer appends: see `removeRetainedChangelogCopiesSupersededByWriter`.
+    for (auto itr = existing_changelogs.upper_bound(max_log_id.load(std::memory_order_relaxed)); itr != existing_changelogs.end();)
+    {
+        const auto current = itr;
+        ++itr;
+        if (current->second->disk == latest_log_disk)
+            continue;
+
+        LOG_INFO(
+            log,
+            "Changelog {} on disk {} has no entries to read and the writer would reach its first index, detaching it",
+            current->second->path,
+            current->second->disk->getName());
+        removeExistingLogs(current, itr, /*remove_recovery_copies=*/false);
     }
 
     /// Start new log if we don't initialize writer from previous log. All logs can be "complete".
@@ -4482,19 +5024,63 @@ void Changelog::finalizeChangelogsAfterRead(
 
     /// Move files to correct disks
     auto latest_start_index = current_writer->getStartIndex();
-    auto latest_log_disk = getLatestLogDisk();
-    auto disk = getDisk();
+    const auto last_index_to_place = max_log_id.load(std::memory_order_relaxed);
+    std::vector<ChangelogFileDescriptionPtr> placement_moves;
     for (const auto & [start_index, description] : existing_changelogs)
     {
-        /// latest log should already be on latest_log_disk
-        if (start_index == latest_start_index)
+        /// The changelogs that start after the last read index and survived the cleanup above are on
+        /// the latest log disk, and a later rotation can reuse them in place. They must stay there:
+        /// `rotate` refuses to rewrite a changelog on another disk.
+        if (start_index > last_index_to_place)
         {
             chassert(description->disk == latest_log_disk);
             continue;
         }
 
-        if (description->disk != disk)
-            moveChangelogBetweenDisks(description->disk, description, disk, description->path, keeper_context);
+        /// The active log stays on the disk where the writer opened it.
+        /// A move to latest_log_disk can fail during initialization.
+        if (start_index == latest_start_index)
+        {
+            chassert(description == current_writer->getCurrentFileDescription());
+            continue;
+        }
+
+        if (description->disk != disk && !unresolved_moves.contains(description.get())
+            && !isOccupiedByRetainedCopy(start_index, disk, description->path))
+            placement_moves.push_back(description);
+    }
+    if (!placement_moves.empty())
+    {
+        /// Sources that a move published to `disk` but could not remove. They are registered as recovery
+        /// copies after the pool finishes.
+        std::mutex leftover_sources_mutex;
+        std::vector<ChangelogFileDescriptionPtr> leftover_sources;
+        ThreadPool pool(
+            CurrentMetrics::KeeperChangelogStartupReadThreads,
+            CurrentMetrics::KeeperChangelogStartupReadThreadsActive,
+            CurrentMetrics::KeeperChangelogStartupReadThreadsScheduled,
+            std::min<uint64_t>(startup_read_max_streams, placement_moves.size()),
+            /*max_free_threads_*/ 0,
+            /*queue_size_*/ 0);
+        for (const auto & description : placement_moves)
+        {
+            pool.scheduleOrThrowOnError(
+                [&, description]
+                {
+                    if (auto copy = move_to_disk_at_startup(description))
+                    {
+                        std::lock_guard lock(leftover_sources_mutex);
+                        leftover_sources.push_back(std::move(copy));
+                    }
+                });
+        }
+        pool.wait();
+
+        for (auto & copy : leftover_sources)
+        {
+            const auto from_log_index = copy->from_log_index;
+            retained_duplicate_changelogs[from_log_index].push_back(std::move(copy));
+        }
     }
 }
 
@@ -4567,7 +5153,10 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
             .compressed_log = stitch_state.last_log_read_result->compressed_log};
 
     finalizeChangelogsAfterRead(
-        last_commited_log_index, stitch_state.remove_logs_before_index, last_log_read_outcome, stitch_state.last_log_is_not_complete);
+        last_commited_log_index,
+        stitch_state.remove_logs_before_index,
+        last_log_read_outcome,
+        stitch_state.last_log_is_not_complete);
 
     /// (5) seed the cache with the last live entry (skipped in unlimited mode). Reads max_log_id,
     /// not stitch_state.last_read_index, since finalizeChangelogsAfterRead may have trimmed it.
@@ -4591,12 +5180,46 @@ void Changelog::initWriter(ChangelogFileDescriptionPtr description)
 
     LOG_TRACE(log, "Continue to write into {}", description->path);
 
+    prepareChangelogForAppend(description);
+    current_writer->setFile(std::move(description), WriteMode::Append);
+}
+
+void Changelog::prepareChangelogForAppend(const ChangelogFileDescriptionPtr & description)
+{
+    /// The sources that background moves of the changelog could not remove are stale copies of its range,
+    /// retired with the other copies below.
+    auto leftover_move_sources = description->withWriteLock([&] { return std::exchange(description->leftover_move_sources, {}); });
+    for (auto & [source_disk, source_path] : leftover_move_sources)
+        retained_duplicate_changelogs[description->from_log_index].push_back(
+            makeLeftoverSourceCopy(*description, std::move(source_disk), std::move(source_path)));
+
     auto log_disk = description->disk;
     auto latest_log_disk = getLatestLogDisk();
     if (log_disk != latest_log_disk)
-        moveChangelogBetweenDisks(log_disk, description, latest_log_disk, description->path, keeper_context);
+    {
+        /// The move keeps the path and overwrites whatever is at it on the latest disk. A recovery copy
+        /// that startup retained there was never compared with this changelog and can be the only
+        /// complete copy of the range, so it is archived first.
+        detachRetainedChangelogCopyAt(description->from_log_index, latest_log_disk, description->path);
 
-    current_writer->setFile(std::move(description), WriteMode::Append);
+        if (auto leftover_source = moveChangelogBetweenDisksForAppend(log_disk, description, latest_log_disk, keeper_context))
+        {
+            LOG_WARNING(
+                log,
+                "Changelog {} was moved to disk {}, but its source remained on disk {}; retiring it as a recovery copy",
+                description->path,
+                latest_log_disk->getName(),
+                leftover_source->first->getName());
+            retained_duplicate_changelogs[description->from_log_index].push_back(
+                makeLeftoverSourceCopy(*description, std::move(leftover_source->first), std::move(leftover_source->second)));
+        }
+    }
+
+    /// The registered changelog is now at its final location, so a retained recovery copy that a move
+    /// landed on is recognized as the registered file itself. Every other copy of the range becomes
+    /// stale once entries are appended or rewritten: a rotation can rename the appended changelog, and
+    /// on restart a stale copy under the old name would then win and lose entries or leave a gap.
+    removeRetainedChangelogCopies(description->from_log_index, *description);
 }
 
 namespace
@@ -4627,65 +5250,16 @@ DiskPtr Changelog::getLatestLogDisk() const
     return keeper_context->getLatestLogDisk();
 }
 
-void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
+void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end, bool remove_recovery_copies)
 {
-    auto disk = getDisk();
-
-    const auto timestamp_folder = (fs::path(changelogs_detached_dir) / getCurrentTimestampFolder()).generic_string();
-
     for (auto itr = begin; itr != end;)
     {
+        const uint64_t from_log_index = itr->first;
         auto & changelog_description = itr->second;
 
-        if (!disk->existsDirectory(timestamp_folder))
-        {
-            LOG_WARNING(log, "Moving broken logs to {}", timestamp_folder);
-            disk->createDirectories(timestamp_folder);
-        }
-
-        LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
-        /// A copy, not a reference: moving between disks updates the path in the description.
-        const std::filesystem::path source_path = changelog_description->path;
-
-        /// The same changelog can be detached more than once in the same second (e.g. after quick restarts),
-        /// so pick a path that is not taken yet. Keep the file name intact (put the copy into a numbered
-        /// subfolder instead of appending a suffix), so the log index range and the compression method
-        /// can still be inferred from the name by `getChangelogFileDescription` and `ChangelogReader`.
-        auto new_path = fs::path(timestamp_folder) / source_path.filename();
-        for (size_t attempt = 1; disk->existsFile(new_path.generic_string()); ++attempt)
-            new_path = fs::path(timestamp_folder) / std::to_string(attempt) / source_path.filename();
-        if (!disk->existsDirectory(new_path.parent_path().generic_string()))
-            disk->createDirectories(new_path.parent_path().generic_string());
-
-        auto changelog_disk = changelog_description->disk;
-
-        bool move_between_disks = changelog_disk != disk;
-        if (!move_between_disks)
-        {
-            try
-            {
-                disk->moveFile(source_path.generic_string(), new_path.generic_string());
-            }
-            catch (const DB::Exception & e)
-            {
-                if (e.code() != DB::ErrorCodes::NOT_IMPLEMENTED)
-                    throw;
-                move_between_disks = true;
-            }
-        }
-
-        if (move_between_disks)
-            moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
-
-        /// Keep the changelog registered if it was not detached, otherwise a stale file could be replayed after restart.
-        if (changelog_disk->existsFile(source_path.generic_string()))
-            throw Exception(
-                ErrorCodes::CANNOT_OPEN_FILE,
-                "Failed to detach changelog {} from disk {} to {}",
-                source_path.generic_string(),
-                changelog_disk->getName(),
-                new_path.generic_string());
-
+        detachChangelogFile(*changelog_description);
+        if (remove_recovery_copies)
+            removeRetainedChangelogCopies(from_log_index, *changelog_description);
         itr = existing_changelogs.erase(itr);
     }
 }
@@ -4698,6 +5272,8 @@ void Changelog::removeAllLogsAfter(uint64_t remove_after_log_start_index)
 
     LOG_WARNING(log, "Removing changelogs after the last changelog that the read used");
 
+    /// This runs at startup: the recovery copies of the removed ranges are kept until the writer
+    /// appends, see `removeRetainedChangelogCopiesSupersededByWriter`.
     for (auto itr = start_to_remove_from_itr; itr != existing_changelogs.end();)
     {
         const auto & description = itr->second;
@@ -4710,13 +5286,13 @@ void Changelog::removeAllLogsAfter(uint64_t remove_after_log_start_index)
         else if (file_disk->getFileSize(description->path) == 0)
         {
             LOG_INFO(log, "Removing the empty changelog {}", description->path);
-            file_disk->removeFile(description->path);
+            removeKeeperFileIfExists(file_disk, description->path);
             itr = existing_changelogs.erase(itr);
         }
         else
         {
             auto next = std::next(itr);
-            removeExistingLogs(itr, next);
+            removeExistingLogs(itr, next, /*remove_recovery_copies=*/false);
             itr = next;
         }
     }
@@ -4730,13 +5306,13 @@ void Changelog::removeAllLogFilesBefore(uint64_t remove_before_log_start_index)
 
     /// Remove all changelogs that come before the specified index
     LOG_WARNING(log, "Removing changelogs that go before specified changelog entry");
-    removeExistingLogs(existing_changelogs.begin(), end_to_remove_to_itr);
+    removeExistingLogs(existing_changelogs.begin(), end_to_remove_to_itr, /*remove_recovery_copies=*/true);
 }
 
-void Changelog::removeAllLogs()
+void Changelog::removeAllLogs(bool remove_recovery_copies)
 {
     LOG_WARNING(log, "Removing all changelogs");
-    removeExistingLogs(existing_changelogs.begin(), existing_changelogs.end());
+    removeExistingLogs(existing_changelogs.begin(), existing_changelogs.end(), remove_recovery_copies);
     entry_storage.clear();
 }
 
@@ -4898,6 +5474,28 @@ void Changelog::writeThread()
                     continue;
                 }
 
+                /// Startup keeps the recovery copies of the range of a new writer, and of the ranges it
+                /// detached, as long as nothing is written. Once the writer appends, they are stale: a
+                /// rotation can rename the active changelog, and on restart a stale copy under the old
+                /// name would win and lose entries, or a copy of a detached range would be the only
+                /// changelog of that range and replay its obsolete entries over the appended ones.
+                if (!retained_duplicate_changelogs.empty())
+                {
+                    try
+                    {
+                        removeRetainedChangelogCopiesSupersededByWriter();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(log, "Failed to remove retained recovery copies of the active changelog, failing the append");
+                        batch_append_ok = false;
+                        /// The entry is not written: record it as the first unwritten one, as a failed `appendRecord`
+                        /// does, so that no later flush reports it durable and no later append leaves a gap before it.
+                        first_unwritten_index = append_log->index;
+                        continue;
+                    }
+                }
+
                 batch_append_ok = current_writer->appendRecord(buildRecord(append_log->index, append_log->log_entry));
                 if (batch_append_ok)
                     first_unwritten_index.reset();
@@ -4929,6 +5527,25 @@ void Changelog::appendEntry(uint64_t index, const LogEntryPtr & log_entry)
 
     if (!write_operations.push(AppendLog{index, log_entry}))
         LOG_WARNING(log, "Changelog is shut down");
+}
+
+void Changelog::waitSupersededChangelogRemovals(const std::vector<ChangelogFileOperationPtr> & removes, uint64_t index)
+{
+    for (const auto & op : removes)
+    {
+        op->done.wait(false);
+        if (auto error = op->getError())
+        {
+            tryLogException(
+                std::move(error),
+                log,
+                fmt::format(
+                    "Failed to remove a superseded changelog while rewriting at index {}. Terminating to avoid an inconsistent changelog state",
+                    index),
+                LogsLevel::fatal);
+            std::terminate();
+        }
+    }
 }
 
 void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
@@ -4971,49 +5588,50 @@ void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
                 description = std::prev(index_changelog)->second;
 
             description->waitAllAsyncOperations();
+            /// The rewrite supersedes every later changelog, which is removed below. Removal unlinks only
+            /// the registered file: a copy left on another disk by a failed move of a superseded changelog
+            /// would resurrect its obsolete entries on restart. Wait for the moves of the superseded
+            /// changelogs, and fail the rewrite before modifying anything if one of them left such a copy.
+            for (auto itr = existing_changelogs.upper_bound(index); itr != existing_changelogs.end(); ++itr)
+                itr->second->waitAllAsyncOperations();
+
             /// Append only to a file that is not broken at end (the records would land after its garbage, where the next start
             /// does not read them). The writer keeps the encoding of the file, so a file of the other encoding than `compress_logs`
             /// is appended in its own encoding, and the next rotation starts a file in the encoding of the setting. Otherwise
             /// write a new file that starts at `index`.
             if (description->broken_at_end)
             {
-                LOG_INFO(log, "Cannot write into {} because it has broken changelog at end, rotating", description->path);
-
-                /// The file starts at `index`, so the rewrite replaces all of it. Remove it, durably, before `rotate` makes a file
-                /// with the same start index: then `rotate` makes a new description (on the latest log disk, with the encoding of
-                /// the setting), an async removal cannot delete the new file of the same path, and a start after a crash does not
-                /// find two files with the same start index (it keeps only one of them).
-                if (index_changelog->first == index)
+                if (description->from_log_index == index)
                 {
-                    const auto remove_operation = removeChangelogAsync(description);
-                    existing_changelogs.erase(index_changelog);
-                    remove_operation->done.wait(false);
-                    if (auto error = remove_operation->getError())
-                    {
-                        tryLogException(
-                            std::move(error),
-                            log,
-                            fmt::format(
-                                "Failed to remove changelog {} that is rewritten from index {}. Terminating to avoid an inconsistent "
-                                "changelog state",
-                                description->path,
-                                index),
-                            LogsLevel::fatal);
-                        std::terminate();
-                    }
-                    syncParentDirectory(description->disk, description->path);
+                    /// The rewrite supersedes the whole broken changelog. Remove it with its recovery copies
+                    /// before starting the new changelog: otherwise the new changelog would collide with it
+                    /// in `existing_changelogs`, and the writer would rewrite the broken file in place, on
+                    /// a disk that may be neither the latest log disk nor one where `sync` is durable.
+                    /// Wait under `writer_mutex`: the new changelog can reuse the path of the removed one.
+                    LOG_INFO(log, "Removing changelog {} with broken end because it is rewritten from its start", description->path);
+                    auto removes = removeChangelogAndRecoveryCopiesAsync(index, description);
+                    existing_changelogs.erase(index);
+                    waitSupersededChangelogRemovals(removes, index);
                 }
-
+                else
+                {
+                    /// The new changelog starting at `index` supersedes the retained copies from `index`
+                    /// on, and the selected changelog wins over them for the entries before it.
+                    removeRetainedChangelogCopies(description->from_log_index, *description);
+                    LOG_INFO(log, "Cannot write into {} because it has broken changelog at end, rotating", description->path);
+                }
+                /// The active changelog starts after `index`, so it is removed below. Do not finalize and
+                /// move it to the log disk: a failed move could leave a copy that the removal does not know.
+                current_writer->getCurrentFileDescription()->marked_as_deleted = true;
                 current_writer->rotate(index);
             }
             else
             {
-                auto log_disk = description->disk;
-                auto latest_log_disk = getLatestLogDisk();
-                if (log_disk != latest_log_disk)
-                    moveChangelogBetweenDisks(log_disk, description, latest_log_disk, description->path, keeper_context);
+                prepareChangelogForAppend(description);
 
                 LOG_INFO(log, "Writing into {}", description->path);
+                /// See above: the active changelog is removed below, so it must not be moved.
+                current_writer->getCurrentFileDescription()->marked_as_deleted = true;
                 current_writer->setFile(std::move(description), WriteMode::Append);
             }
 
@@ -5021,28 +5639,22 @@ void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
             auto to_remove_itr = existing_changelogs.upper_bound(index);
             for (auto itr = to_remove_itr; itr != existing_changelogs.end();)
             {
-                pending_superseded_removes.push_back(removeChangelogAsync(itr->second));
+                auto pending_removes = removeChangelogAndRecoveryCopiesAsync(itr->first, itr->second);
+                pending_superseded_removes.insert(
+                    pending_superseded_removes.end(),
+                    std::make_move_iterator(pending_removes.begin()),
+                    std::make_move_iterator(pending_removes.end()));
                 itr = existing_changelogs.erase(itr);
             }
+        }
+        else
+        {
+            removeRetainedChangelogCopies(current_writer->getStartIndex(), *current_writer->getCurrentFileDescription());
         }
     }
 
     /// Append the rewrite only after superseded changelog files are gone.
-    for (const auto & op : pending_superseded_removes)
-    {
-        op->done.wait(false);
-        if (auto error = op->getError())
-        {
-            tryLogException(
-                std::move(error),
-                log,
-                fmt::format(
-                    "Failed to remove a superseded changelog while rewriting at index {}. Terminating to avoid an inconsistent changelog state",
-                    index),
-                LogsLevel::fatal);
-            std::terminate();
-        }
-    }
+    waitSupersededChangelogRemovals(pending_superseded_removes, index);
 
     /// Remove redundant logs from memory
     /// Everything >= index must be removed
@@ -5096,7 +5708,7 @@ void Changelog::compact(uint64_t up_to_log_index)
             }
 
             LOG_INFO(log, "Removing changelog {} because of compaction", path);
-            removeChangelogAsync(itr->second);
+            removeChangelogAndRecoveryCopiesAsync(itr->first, itr->second);
             changelog_description.marked_as_deleted = true;
 
             itr = existing_changelogs.erase(itr);
@@ -5127,12 +5739,25 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
     flush();
 
     {
+        /// The removal below unlinks only the registered changelog and its retained recovery copies. A failed move of
+        /// a changelog can leave a complete copy on the destination disk that matches its move marker, if removing
+        /// that copy failed too: the copy would survive the discard, and restart would replay its discarded entries
+        /// above the installed snapshot. Wait for the moves, and fail the discard before modifying anything if one of
+        /// them left such a copy, as `writeAt` does. The changelog on disk is then unchanged, so restart sees the
+        /// conflict with the snapshot again.
+        std::lock_guard lock(writer_mutex);
+        for (const auto & [_, changelog_description] : existing_changelogs)
+            changelog_description->waitAllAsyncOperations();
+    }
+
+    {
         std::lock_guard lock{durable_idx_mutex};
         ++durable_idx_epoch;
         last_durable_idx = std::min(last_durable_idx, last_log_index);
     }
 
-    std::vector<ChangelogFileDescriptionPtr> changelogs_to_remove;
+    /// A file to remove, and for a retained recovery copy, the registered changelog of its range (see `RemoveChangelog`).
+    std::vector<std::pair<ChangelogFileDescriptionPtr, ChangelogFileDescriptionPtr>> changelogs_to_remove;
 
     {
         std::lock_guard lock(writer_mutex);
@@ -5142,21 +5767,57 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
             last_log_index + 1,
             max_log_id.load(std::memory_order_relaxed));
 
-        for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend(); ++it)
+        /// The retained recovery copies are discarded with the registered changelogs: a copy left alone would be
+        /// the only changelog of its range on restart, and replay the discarded entries above the installed snapshot.
+        /// This includes the copies of the ranges that startup detached, which have no registered changelog.
+        VectorWithMemoryTracking<uint64_t> ranges;
+        ranges.reserve(existing_changelogs.size() + retained_duplicate_changelogs.size());
+        for (const auto & [from_log_index, _] : existing_changelogs)
+            ranges.push_back(from_log_index);
+        for (const auto & [from_log_index, _] : retained_duplicate_changelogs)
+            ranges.push_back(from_log_index);
+        std::ranges::sort(ranges, std::greater<>());
+        ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+
+        /// A copy of a range that is not registered cannot alias the file of the writer: the name of a changelog
+        /// contains its first index.
+        const auto writer_description = current_writer->getCurrentFileDescription();
+        for (const auto from_log_index : ranges)
         {
-            it->second->marked_as_deleted = true;
-            changelogs_to_remove.push_back(it->second);
+            const auto registered_it = existing_changelogs.find(from_log_index);
+            const auto registered = registered_it != existing_changelogs.end() ? registered_it->second : nullptr;
+
+            /// The recovery copies of a range go before its registered changelog, see `removeChangelogAndRecoveryCopiesAsync`.
+            if (auto duplicate_it = retained_duplicate_changelogs.find(from_log_index); duplicate_it != retained_duplicate_changelogs.end())
+            {
+                for (auto & duplicate : duplicate_it->second)
+                    changelogs_to_remove.emplace_back(std::move(duplicate), registered ? registered : writer_description);
+            }
+
+            if (registered)
+            {
+                registered->marked_as_deleted = true;
+                changelogs_to_remove.emplace_back(registered, nullptr);
+            }
         }
+        retained_duplicate_changelogs.clear();
         existing_changelogs.clear();
         max_log_id.store(last_log_index, std::memory_order_relaxed);
     }
 
     /// Newest first, each removal durable before the next one, so an interrupted discard leaves a prefix of the log.
     /// The new changelog can have the same path as a removed one.
-    for (const auto & changelog_description : changelogs_to_remove)
+    for (const auto & [changelog_description, registered] : changelogs_to_remove)
     {
-        LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
-        auto op = removeChangelogAsync(changelog_description);
+        if (registered)
+            LOG_INFO(
+                log,
+                "Removing retained recovery copy {} on disk {} because all logs are discarded",
+                changelog_description->path,
+                changelog_description->disk->getName());
+        else
+            LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
+        auto op = removeChangelogAsync(changelog_description, registered);
         op->done.wait(false);
         if (auto error = op->getError())
         {
@@ -5170,7 +5831,7 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
             std::terminate();
         }
 
-        if (force_sync)
+        if (force_sync && !registered)
             changelog_description->withReadLock([&] { syncParentDirectory(changelog_description->disk, changelog_description->path); });
     }
 
@@ -5439,31 +6100,54 @@ void Changelog::backgroundChangelogOperationsThread()
     ChangelogFileOperationPtr changelog_operation;
     while (changelog_operation_queue.pop(changelog_operation))
     {
-        if (std::holds_alternative<RemoveChangelog>(changelog_operation->operation))
+        if (const auto * remove_operation = std::get_if<RemoveChangelog>(&changelog_operation->operation))
         {
             chassert(changelog_operation->changelog);
             auto & changelog = *changelog_operation->changelog; /// mutable: we set removed_from_disk
-            changelog.withWriteLock(
-                [&]
-                {
-                    changelog.removed_from_disk = true; /// set BEFORE removeFile
-                    FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_removed_from_disk_set);
-                    try
+            /// Operations run in queue order, so none of the moves of the registered changelog is pending
+            /// (its removal runs after the removal of its recovery copies).
+            std::vector<ChangelogFileDescriptionPtr> leftover_sources;
+            try
+            {
+                changelog.withWriteLock(
+                    [&]
                     {
-                        changelog.disk->removeFile(changelog.path);
-                        LOG_INFO(log, "Removed changelog {} because of compaction.", changelog.path);
-                    }
-                    catch (Exception & e)
-                    {
-                        LOG_WARNING(log, "Failed to remove changelog {} in compaction, error message: {}", changelog.path, e.message());
-                        changelog_operation->setError(std::current_exception());
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException(log);
-                        changelog_operation->setError(std::current_exception());
-                    }
-                });
+                        changelog.removed_from_disk = true; /// set BEFORE removeFile
+                        FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_removed_from_disk_set);
+                        if (remove_operation->registered)
+                        {
+                            retireRetainedChangelogCopy(changelog, *remove_operation->registered);
+                        }
+                        else
+                        {
+                            changelog.disk->removeFile(changelog.path);
+                            LOG_INFO(log, "Removed changelog {} because of compaction.", changelog.path);
+                            for (auto & [source_disk, source_path] : changelog.leftover_move_sources)
+                                leftover_sources.push_back(makeLeftoverSourceCopy(changelog, std::move(source_disk), std::move(source_path)));
+                            changelog.leftover_move_sources.clear();
+                        }
+                        /// `writeAt` waits for these removals before appending the rewrite, so they must
+                        /// be durable: otherwise a removed suffix or recovery copy on a disk other than
+                        /// the one the rewrite is synchronized on can reappear after a power loss, and
+                        /// restart would replay it after the rewritten range. A failure is reported
+                        /// as a failure of the removal.
+                        syncKeeperParentDirectory(changelog.disk, changelog.path);
+                    });
+
+                /// The registered changelog is not locked here, because the rule takes its lock.
+                for (const auto & leftover_source : leftover_sources)
+                    retireRetainedChangelogCopy(*leftover_source, changelog);
+            }
+            catch (Exception & e)
+            {
+                LOG_WARNING(log, "Failed to remove changelog {} in compaction, error message: {}", changelog.path, e.message());
+                changelog_operation->setError(std::current_exception());
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log);
+                changelog_operation->setError(std::current_exception());
+            }
         }
         else if (auto * move_operation = std::get_if<MoveChangelog>(&changelog_operation->operation))
         {
@@ -5482,7 +6166,10 @@ void Changelog::backgroundChangelogOperationsThread()
                             }
                             catch (...)
                             {
+                                /// The file keeps its old name and the description keeps the old path, which is a
+                                /// valid state, so the failure is only logged.
                                 tryLogCurrentException(log, fmt::format("File rename failed on disk {}", changelog->disk->getName()));
+                                return;
                             }
                             changelog->path = std::move(move_operation->new_path);
                         });
@@ -5490,7 +6177,46 @@ void Changelog::backgroundChangelogOperationsThread()
             }
             else
             {
-                moveChangelogBetweenDisks(changelog->disk, changelog, move_operation->new_disk, move_operation->new_path, keeper_context);
+                try
+                {
+                    const auto source_disk = changelog->disk;
+                    const auto source_path = changelog->getPathSafe();
+                    /// A failed move is logged, and the changelog stays where it is.
+                    const auto move_result
+                        = moveChangelogBetweenDisks(source_disk, changelog, move_operation->new_disk, move_operation->new_path, keeper_context);
+                    /// Unless the destination was published, it must not survive: it may be complete and
+                    /// match its move marker, and the changelog that stays at the source can be rewritten
+                    /// by `writeAt` before the next move, so restart would select the stale destination
+                    /// and restore the overwritten entries. `writeAt` waits for this operation before
+                    /// appending to the changelog, and a failure to remove the destination is reported
+                    /// to it as a failure of the move, which is kept on the changelog. `writeAt` then
+                    /// fails, and Keeper terminates.
+                    if (!move_result && move_result.error() == KeeperMoveError::DestinationPublishedSourceRemovalFailed)
+                    {
+                        /// The changelog is at the destination now, and the source is a stale copy of its range
+                        /// that the removal of the range, or an append to the range, retires. The removal of
+                        /// the range runs in this thread after this operation, so it cannot miss the source.
+                        changelog->withWriteLock([&] { changelog->leftover_move_sources.emplace_back(source_disk, source_path); });
+                    }
+                    else if (!move_result && changelog->withReadLock([&] { return changelog->disk != move_operation->new_disk; }))
+                    {
+                        LOG_WARNING(
+                            log,
+                            "Removing unpublished copy {} of changelog {} from disk {} after a failed move",
+                            move_operation->new_path,
+                            changelog->getPathSafe(),
+                            move_operation->new_disk->getName());
+                        /// A leftover move marker without its destination is an orphan that startup removes.
+                        removeKeeperFileIfExists(move_operation->new_disk, move_operation->new_path);
+                    }
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, fmt::format("Failed to move changelog {}", changelog->getPathSafe()));
+                    changelog_operation->setError(std::current_exception());
+                    /// The operation may expire before `writeAt` waits for it, so keep the error on the changelog.
+                    changelog->setMoveError(std::current_exception());
+                }
             }
         }
         else
@@ -5515,11 +6241,224 @@ void Changelog::modifyChangelogAsync(ChangelogFileOperationPtr changelog_operati
     changelog_operation->changelog->file_operations.push_back(changelog_operation);
 }
 
-ChangelogFileOperationPtr Changelog::removeChangelogAsync(ChangelogFileDescriptionPtr changelog)
+ChangelogFileOperationPtr Changelog::removeChangelogAsync(ChangelogFileDescriptionPtr changelog, ChangelogFileDescriptionPtr registered)
 {
-    auto operation = std::make_shared<ChangelogFileOperation>(std::move(changelog), RemoveChangelog{});
+    auto operation = std::make_shared<ChangelogFileOperation>(std::move(changelog), RemoveChangelog{.registered = std::move(registered)});
     modifyChangelogAsync(operation);
     return operation;
+}
+
+std::vector<ChangelogFileOperationPtr> Changelog::removeChangelogAndRecoveryCopiesAsync(
+    uint64_t from_log_index, ChangelogFileDescriptionPtr changelog)
+{
+    std::vector<ChangelogFileOperationPtr> operations;
+
+    /// The recovery copies go first. If Keeper stops between the removals, the registered changelog is left, which
+    /// startup selected before: a copy left alone would be the only changelog of the range on restart, and replay
+    /// its obsolete entries although the rewrite that superseded them was never appended.
+    if (auto duplicate_it = retained_duplicate_changelogs.find(from_log_index); duplicate_it != retained_duplicate_changelogs.end())
+    {
+        operations.reserve(duplicate_it->second.size() + 1);
+        for (auto & duplicate : duplicate_it->second)
+            operations.push_back(removeChangelogAsync(std::move(duplicate), changelog));
+        retained_duplicate_changelogs.erase(duplicate_it);
+    }
+
+    operations.push_back(removeChangelogAsync(changelog));
+    return operations;
+}
+
+void Changelog::removeRetainedChangelogCopies(uint64_t from_log_index, ChangelogFileDescription & registered)
+{
+    auto duplicate_it = retained_duplicate_changelogs.find(from_log_index);
+    if (duplicate_it == retained_duplicate_changelogs.end())
+        return;
+
+    for (const auto & duplicate : duplicate_it->second)
+        retireRetainedChangelogCopy(*duplicate, registered);
+    retained_duplicate_changelogs.erase(duplicate_it);
+}
+
+void Changelog::retireRetainedChangelogCopy(ChangelogFileDescription & copy, ChangelogFileDescription & registered)
+{
+    /// A move of the registered changelog can land on the path of a recovery copy. Then the copy
+    /// is the registered file itself, which stays where it is if moving it away failed.
+    if (aliasesChangelog(copy, registered))
+        return;
+
+    LOG_INFO(
+        log,
+        "Removing retained recovery copy {} on disk {} for changelog range starting at {}",
+        copy.path,
+        copy.disk->getName(),
+        copy.from_log_index);
+    /// The source of a move that published its destination was validated against it, so it holds
+    /// nothing that the registered changelog lacks. Any other copy was only inventoried at startup,
+    /// where the registered changelog was selected by disk precedence without comparing contents:
+    /// the copy can hold entries that the registered changelog lacks, so it is detached, not removed.
+    if (copy.may_be_absent)
+        removeKeeperFileIfExists(copy.disk, copy.path);
+    else
+        detachChangelogFile(copy);
+    if (copy.recovery_marker_path)
+        removeKeeperFileIfExists(copy.disk, *copy.recovery_marker_path);
+}
+
+void Changelog::detachChangelogFile(ChangelogFileDescription & copy)
+{
+    const auto & disk = copy.disk;
+
+    /// A previous call renamed the copy but failed to synchronize the rename. The copy is absent from
+    /// its path, which does not prove that it stays absent after a power loss, so retry the
+    /// synchronization instead of forgetting the copy.
+    if (copy.unsynchronized_detached_path)
+    {
+        synchronizeDetachedChangelogCopy(copy);
+        return;
+    }
+
+    if (!disk->existsFile(copy.path))
+        return;
+
+    /// The copy stays on its own disk: the startup scan skips the detached directory of every disk.
+    const auto detached_folder = fs::path(changelogs_detached_dir) / getCurrentTimestampFolder();
+    disk->createDirectories(detached_folder.generic_string());
+
+    /// Copies of one range on different disks have the same name, and so does the registered changelog
+    /// if it is detached too, so the name alone is not unique. Keep the file name intact (put the copy
+    /// into a numbered subfolder instead of appending a suffix), so the log index range and the
+    /// compression method can still be inferred from the name by `getChangelogFileDescription` and
+    /// `ChangelogReader`.
+    const auto file_name = fs::path(copy.path).filename();
+    auto detached_path = (detached_folder / file_name).generic_string();
+    for (size_t attempt = 1; disk->existsFile(detached_path); ++attempt)
+        detached_path = (detached_folder / std::to_string(attempt) / file_name).generic_string();
+    disk->createDirectories(fs::path(detached_path).parent_path().generic_string());
+
+    LOG_WARNING(log, "Detaching changelog {} on disk {} to {}", copy.path, disk->getName(), detached_path);
+
+    try
+    {
+        disk->moveFile(copy.path, detached_path);
+    }
+    catch (const DB::Exception & e)
+    {
+        if (e.code() != DB::ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+
+        /// The disk cannot rename a file, so copy it and remove the source. The copy must not stay at
+        /// its path, where restart would find it, so every failure is an error.
+        const auto move_result
+            = moveFileBetweenDisks(disk, copy.path, disk, detached_path, [] { return true; }, log, keeper_context);
+        if (!move_result)
+            throw Exception(
+                ErrorCodes::SYSTEM_ERROR,
+                "Cannot detach changelog {} on disk {} to {}: the move stopped at stage {}",
+                copy.path,
+                disk->getName(),
+                detached_path,
+                magic_enum::enum_name(move_result.error()));
+        return;
+    }
+
+    copy.unsynchronized_detached_path = std::move(detached_path);
+    synchronizeDetachedChangelogCopy(copy);
+}
+
+void Changelog::synchronizeDetachedChangelogCopy(ChangelogFileDescription & copy)
+{
+    chassert(copy.unsynchronized_detached_path);
+    /// Synchronizing a directory does not make its own entry in its parent durable, so every directory
+    /// on the way to the archived copy is synchronized: the timestamp directory that holds the copy,
+    /// the detached directory that links the timestamp directory, and the changelog directory, which
+    /// links the detached directory and no longer links the copy. The removal of the copy from its
+    /// path comes last: it must not become durable before the archived copy is reachable.
+    /// The copy can be in a numbered subfolder of the timestamp directory, see `detachChangelogFile`.
+    for (fs::path path = *copy.unsynchronized_detached_path; path.has_relative_path(); path = path.parent_path())
+        syncKeeperParentDirectory(copy.disk, path.generic_string());
+    syncKeeperParentDirectory(copy.disk, copy.path);
+    copy.unsynchronized_detached_path.reset();
+}
+
+void Changelog::detachRetainedChangelogCopyAt(uint64_t from_log_index, const DiskPtr & disk, const std::string & path)
+{
+    auto duplicate_it = retained_duplicate_changelogs.find(from_log_index);
+    if (duplicate_it == retained_duplicate_changelogs.end())
+        return;
+
+    auto & copies = duplicate_it->second;
+    for (auto copy_it = copies.begin(); copy_it != copies.end();)
+    {
+        auto & copy = **copy_it;
+        /// The leftover source of a move was validated against the destination of that move, so it
+        /// holds nothing that the registered changelog lacks.
+        if (copy.may_be_absent || copy.disk != disk || copy.path != path)
+        {
+            ++copy_it;
+            continue;
+        }
+
+        /// If this throws, the copy stays registered, and its location is not written to.
+        detachChangelogFile(copy);
+        if (copy.recovery_marker_path)
+            removeKeeperFileIfExists(copy.disk, *copy.recovery_marker_path);
+        copy_it = copies.erase(copy_it);
+    }
+
+    if (copies.empty())
+        retained_duplicate_changelogs.erase(duplicate_it);
+}
+
+void Changelog::removeRetainedChangelogCopiesSupersededByWriter()
+{
+    const auto writer_start_index = current_writer->getStartIndex();
+
+    /// The write thread calls this for every append, so skip the scan if nothing changed since the last one.
+    if (retained_copies_checked_for_writer_start == writer_start_index
+        && retained_copies_checked_count == retained_duplicate_changelogs.size())
+        return;
+
+    /// The writer supersedes its own range and every range after it. A range that is not registered
+    /// was detached at startup: its retained copies are the only changelogs of that range, so restart
+    /// would replay them whatever the range is, for example over the entries the writer appends past
+    /// its first index. The copies of a registered range before the writer stay with that range.
+    std::vector<uint64_t> superseded_ranges;
+    for (const auto & [from_log_index, copies] : retained_duplicate_changelogs)
+    {
+        if (from_log_index >= writer_start_index || !existing_changelogs.contains(from_log_index))
+            superseded_ranges.push_back(from_log_index);
+    }
+
+    for (const auto from_log_index : superseded_ranges)
+    {
+        /// A copy of a range that is not registered cannot be the file of the writer: the name of a
+        /// changelog contains its first index.
+        const auto registered = existing_changelogs.find(from_log_index);
+        removeRetainedChangelogCopies(
+            from_log_index, registered != existing_changelogs.end() ? *registered->second : *current_writer->getCurrentFileDescription());
+    }
+
+    retained_copies_checked_for_writer_start = writer_start_index;
+    retained_copies_checked_count = retained_duplicate_changelogs.size();
+}
+
+bool Changelog::isOccupiedByRetainedCopy(uint64_t from_log_index, const DiskPtr & disk, const std::string & path) const
+{
+    auto duplicate_it = retained_duplicate_changelogs.find(from_log_index);
+    if (duplicate_it == retained_duplicate_changelogs.end())
+        return false;
+
+    /// Recovery copies are never moved, so their location can be read without the lock.
+    const bool occupied = std::ranges::any_of(
+        duplicate_it->second, [&](const auto & duplicate) { return duplicate->disk == disk && duplicate->path == path; });
+    if (occupied)
+        LOG_INFO(
+            log,
+            "Not moving changelog range starting at {} to disk {} because its retained recovery copy occupies {} there",
+            from_log_index,
+            disk->getName(),
+            path);
+    return occupied;
 }
 
 void Changelog::moveChangelogAsync(ChangelogFileDescriptionPtr changelog, std::string new_path, DiskPtr new_disk)

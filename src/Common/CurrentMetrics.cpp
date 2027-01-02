@@ -348,6 +348,9 @@
     M(KeeperChangelogStartupReadThreads, "Number of threads in the threadpool for Keeper changelog parallel startup reads.") \
     M(KeeperChangelogStartupReadThreadsActive, "Number of active threads in the threadpool for Keeper changelog parallel startup reads.") \
     M(KeeperChangelogStartupReadThreadsScheduled, "Number of queued or active jobs in the threadpool for Keeper changelog parallel startup reads.") \
+    M(KeeperSnapshotRecoveryThreads, "Number of threads used for Keeper snapshot startup recovery.") \
+    M(KeeperSnapshotRecoveryThreadsActive, "Number of active threads used for Keeper snapshot startup recovery.") \
+    M(KeeperSnapshotRecoveryThreadsScheduled, "Number of queued or active Keeper snapshot startup recovery jobs.") \
     M(KeeperSnapshotLoadThreads, "Number of threads in the threadpool for loading a Keeper snapshot.") \
     M(KeeperSnapshotLoadThreadsActive, "Number of threads in the threadpool for loading a Keeper snapshot running a task.") \
     M(KeeperSnapshotLoadThreadsScheduled, "Number of queued or active jobs in the threadpool for loading a Keeper snapshot.") \
