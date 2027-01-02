@@ -143,14 +143,12 @@ namespace JSONUtils
         return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size);
     }
 
-    /// For `skipRowForJSONEachRowImpl` inside a row (`balance` > 0): passes the whole 64-byte blocks left in the buffer and updates
-    /// `quotes` and `balance` as its loop does. Returns true if the row ends, `in` is after the end then.
+    /// Requires `balance` > 0. Returns true if the row ends in these blocks, with `in` right after its end.
     template <const char opening_bracket, const char closing_bracket>
     static bool skipBlocksOfRow(ReadBuffer & in, bool & quotes, Int64 & balance)
     {
         char * pos = in.position();
         const char * const end = in.buffer().end();
-        /// All ones if the block starts inside a string.
         UInt64 starts_in_string = quotes ? ~UInt64{0} : 0;
         UInt64 prev_escaped = 0;
 
@@ -164,7 +162,7 @@ namespace JSONUtils
 
             if (!(backslashes | quote_bytes | openings | closings))
             {
-                /// A long string or a run of numbers: the search of the next symbol in the loop passes it faster.
+                /// `find_first_symbols` in the caller passes a long run without special symbols faster.
                 pos += 64;
                 prev_escaped = 0;
                 break;
@@ -197,7 +195,7 @@ namespace JSONUtils
             starts_in_string = static_cast<UInt64>(static_cast<Int64>(in_string) >> 63);
         }
 
-        /// If the last byte is a backslash, the loop handles it with the byte it escapes, which can be in the next buffer.
+        /// A trailing backslash is left to the caller: the byte it escapes can be in the next buffer.
         in.position() = pos - prev_escaped;
         quotes = starts_in_string != 0;
         return false;
@@ -214,7 +212,6 @@ namespace JSONUtils
         bool quotes = false;
         const size_t row_start = in.count();
 
-        /// The usual first byte of a row: no search for it.
         if (!in.eof() && *in.position() == opening_bracket)
         {
             ++in.position();
@@ -223,7 +220,6 @@ namespace JSONUtils
 
         while (!in.eof())
         {
-            /// Not for a short row: the masks would be mostly of the next rows.
             if (quotes && balance > 0 && in.count() - row_start >= min_row_bytes_for_blocks
                 && skipBlocksOfRow<opening_bracket, closing_bracket>(in, quotes, balance))
                 return;

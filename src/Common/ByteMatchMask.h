@@ -48,12 +48,9 @@ inline ALWAYS_INLINE UInt64 prefixXor(UInt64 x)
     return x;
 }
 
-/** The bytes of a 64-byte block that are escaped by a backslash: those preceded by a run of backslashes of odd length.
-  * They are found for the whole block at once by the method of simdjson:
-  * adding the mask of the starts of the runs to the mask of backslashes carries a bit through every run,
-  * and the parity of the position where the carry stops, relative to the parity of the start, tells the length.
-  * `prev_escaped` is 1 if the first byte of the block is escaped by the last one of the previous block. It is set for the next block.
-  */
+/// The escaped bytes of a block: those preceded by a run of backslashes of odd length. By the method of simdjson, adding the mask
+/// of the starts of the runs to the mask of backslashes carries a bit through every run, and the parity of the position where it stops,
+/// relative to the parity of the start, tells the length. `prev_escaped` is 1 if the previous block escapes the first byte of this one.
 inline ALWAYS_INLINE UInt64 escapedBytesMask(UInt64 backslashes, UInt64 & prev_escaped)
 {
     backslashes &= ~prev_escaped;
