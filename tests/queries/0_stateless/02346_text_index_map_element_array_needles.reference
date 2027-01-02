@@ -1,0 +1,45 @@
+-- ngrams
+1	1	1	1	1
+[1]
+[1]
+[1]
+-- the index is used
+1
+1
+-- LowCardinality
+[1]
+-- splitByString
+[1]
+[3]
+[]
+-- splitByString with positions
+[1]
+-- postprocessor
+[1]
+-- preprocessor: neither the value nor the tokens of an array are preprocessed
+[1]
+[1]
+-- a missing key reads the default value, which the index does not store
+[1]
+[1]
+[1]
+[1]
+-- Nullable
+[]
+-- indexes on mapKeys and mapValues
+[1]
+[1]
+[]
+[]
+-- an array of tokens is left to an index on the map element itself
+array	[1,2]
+array	[1,2]
+array	[1,2]
+array	[1]
+array	[1,2]
+array	[1,2]
+array	[1]
+array	[1,3]
+-- an index on the map element that cannot answer the call does not disable the one on mapValues
+[1,2]
+[1,2]

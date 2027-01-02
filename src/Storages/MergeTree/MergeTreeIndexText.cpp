@@ -3211,10 +3211,17 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
+    auto has_own_text_index = [metadata = metadata_snapshot](const String & column_name)
+    {
+        return std::ranges::any_of(metadata->getSecondaryIndices(), [&](const auto & other)
+            { return other.type == TEXT_INDEX_NAME && (other.sample_block.has(column_name)
+                || getNormalizedIndexColumnName(other, MergeTreeIndexTextPreprocessor(nullptr, other)) == column_name); });
+    };
+
     return std::make_shared<MergeTreeIndexConditionText>(
         predicate, context, index.sample_block, normalized_index_column_name, tokenizer.get(),
         preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
-        automaton_budget);
+        std::move(has_own_text_index), automaton_budget);
 }
 
 DataTypePtr MergeTreeIndexText::getNestedDataType(const DataTypePtr & data_type)

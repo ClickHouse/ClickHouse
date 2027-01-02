@@ -318,6 +318,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     bool has_positions_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
     JSONIndexArgumentTypes json_argument_types_,
+    std::function<bool(const String &)> has_own_text_index_,
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
     , header(index_sample_block)
@@ -325,6 +326,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
+    , has_own_text_index(std::move(has_own_text_index_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(preprocessor_)
@@ -1722,14 +1724,15 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
     bool candidate_for_exact_mode = true;
     bool is_map_element_value = false;
-    /// The plan does not preprocess a map element, so a preprocessor index does not look up a default needle:
-    /// the atom only keeps the rewrite.
+    /// The plan does not preprocess a map element, so a preprocessor index looks up neither a default needle
+    /// nor an array of tokens: the atom only keeps the rewrite.
     bool rewrite_only = false;
     if (traverseMapElementValueNode(condition_node ? *condition_node : function_node, index_column_node, value_field))
     {
         has_index_column = true;
         is_map_element_value = true;
-        rewrite_only = has_preprocessor && isDefaultValue(value_field.safeGet<String>(), header);
+        rewrite_only = has_preprocessor
+            && (value_field.getType() == Field::Types::Array || isDefaultValue(value_field.safeGet<String>(), header));
 
         /// If we use index on `mapValues(m)` for `func(m['key'], 'value')`, we can use direct read only as a hint
         /// because we have to match the specific key to the value and therefore execute a real filter.
@@ -2059,6 +2062,13 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 direct_read_mode = TextIndexDirectReadMode::Exact;
         };
 
+        if (rewrite_only)
+        {
+            out.function = RPNElement::FUNCTION_UNKNOWN;
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, {}));
+            return true;
+        }
+
         /// An Array phrase carries the tokens verbatim: neither the tokenizer nor the preprocessor applies.
         if (value_field.getType() == Field::Types::Array)
         {
@@ -2078,22 +2088,18 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             exact_if_single_token(phrase_tokens);
 
+            const bool keeps_absent_key_rows = is_map_element_value && absentMapValueMatches(function_name, phrase_tokens);
+            const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
+
             if (use_positions)
             {
-                out.function = RPNElement::FUNCTION_HAS_PHRASE;
-                out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, direct_read_mode, std::move(phrase_tokens)));
+                out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_PHRASE;
+                out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, read_mode, std::move(phrase_tokens)));
                 return true;
             }
 
-            out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, tokenizer->compactTokens(phrase_tokens)));
-            return true;
-        }
-
-        if (rewrite_only)
-        {
-            out.function = RPNElement::FUNCTION_UNKNOWN;
-            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, {}));
+            out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ALL_TOKENS;
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, read_mode, tokenizer->compactTokens(phrase_tokens)));
             return true;
         }
 
@@ -2451,26 +2457,52 @@ static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, cons
     return true;
 }
 
-/// Whether the predicate of the sub-DAG may be true on the default value of its single input column,
+/// The result of the predicate `node` (null if unknown) on the default value of the single input column of the sub-DAG,
 /// i.e. for a row with a missing map key or JSON path. Unknown if the predicate throws on the default value,
 /// e.g. `toUInt64(m['key'])` on an empty string, as in `filterResultForNotMatchedRows` for JOIN.
-static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
+static ColumnPtr evaluateSubDAGOnDefaultValue(const ActionsDAG & subdag, const ActionsDAG::Node & node)
 {
     const auto * input = subdag.getInputs().front();
     ActionsDAG::IntermediateExecutionResult default_input;
     default_input.emplace(input, ColumnWithTypeAndName(input->result_type->createColumnConstWithDefaultValue(1), input->result_type, input->result_name));
 
-    ColumnsWithTypeAndName result;
     try
     {
-        result = ActionsDAG::evaluatePartialResult(default_input, subdag.getOutputs(), /*input_rows_count=*/ 1);
+        return ActionsDAG::evaluatePartialResult(default_input, {&node}, /*input_rows_count=*/ 1).front().column;
     }
     catch (const Exception &)
     {
-        return true;
+        return nullptr;
     }
+}
 
-    return !result.front().column || result.front().column->getBool(0);
+/// Checks the text-search functions inside as well: an index on the values can rewrite them to false, which makes `NOT f` true.
+static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
+{
+    auto nodes = subdag.getOutputs();
+    for (const auto & node : subdag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+            && MergeTreeIndexConditionText::needApplyPreprocessor(node.function_base->getName()))
+            nodes.push_back(&node);
+
+    return std::ranges::any_of(nodes, [&](const auto * node)
+    {
+        auto result = evaluateSubDAGOnDefaultValue(subdag, *node);
+        return !result || result->getBool(0);
+    });
+}
+
+std::optional<Field> MergeTreeIndexConditionText::evaluateOnDefaultValue(const ActionsDAG::Node & node) const
+{
+    auto subdag = ActionsDAG::cloneSubDAG({&node}, true);
+    if (subdag.getRequiredColumns().size() != 1 || !prepareSetsForDefaultValueEvaluation(subdag, getContext()))
+        return std::nullopt;
+
+    auto result = evaluateSubDAGOnDefaultValue(subdag, *subdag.getOutputs().front());
+    if (!result)
+        return std::nullopt;
+
+    return (*result)[0];
 }
 
 bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const
@@ -2818,12 +2850,13 @@ bool MergeTreeIndexConditionText::traverseMapElementValueNode(
     /// for functions like `func(arrayElement(m, 'const_key'), ...)`.
     /// If index can be used, than we can analyze the index as for scalar string column
     /// because `arrayElement(m, 'const_key')` projects Array(String) to String.
-    if (const_value.getType() != Field::Types::String)
+    const auto function_name = function_node.getFunctionName();
+    const bool is_rewritten_token_search = function_name == "hasAnyTokens" || function_name == "hasAllTokens" || function_name == "hasPhrase";
+    const bool is_token_array = is_rewritten_token_search && const_value.getType() == Field::Types::Array;
+    if (const_value.getType() != Field::Types::String && !is_token_array)
         return false;
 
     /// A default needle can match a row without the key; absentMapValueMatches keeps such rows.
-    const auto function_name = function_node.getFunctionName();
-    const bool is_rewritten_token_search = function_name == "hasAnyTokens" || function_name == "hasAllTokens" || function_name == "hasPhrase";
     if (!is_rewritten_token_search && isDefaultValue(const_value.safeGet<String>(), header))
         return false;
 
@@ -2832,7 +2865,7 @@ bool MergeTreeIndexConditionText::traverseMapElementValueNode(
 
     /// The plan applies the index tokenizer and postprocessor to these only when the index takes them.
     if (is_rewritten_token_search || function_name == "hasToken")
-        return true;
+        return !is_token_array || !has_own_text_index(index_column_node.getColumnName());
 
     /// A map element reads the value type's default for a key the map does not hold, while the index
     /// stores terms only for the elements it does hold.

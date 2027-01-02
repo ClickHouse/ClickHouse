@@ -180,6 +180,7 @@ public:
         bool has_positions_,
         IsShadowingColumn is_column_shadowing_map_subcolumn_,
         JSONIndexArgumentTypes json_argument_types_,
+        std::function<bool(const String &)> has_own_text_index_,
         TextIndexAutomatonBudgetPtr automaton_budget_ = nullptr);
 
     ~MergeTreeIndexConditionText() override = default;
@@ -213,6 +214,8 @@ public:
     /// Returns the name of the virtual column that replaces the function node of the query,
     /// or nothing if the query is not one of this condition or cannot be read directly.
     [[nodiscard]] std::optional<String> tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const;
+    /// The value of the node on the default value of its single input (a missing map key or JSON path), or nothing if unknown.
+    [[nodiscard]] std::optional<Field> evaluateOnDefaultValue(const ActionsDAG::Node & node) const;
 
     [[nodiscard]] TextIndexTokensCachePtr tokensCache() const { return tokens_cache; }
     [[nodiscard]] TextIndexHeaderCachePtr headerCache() const { return header_cache; }
@@ -372,6 +375,8 @@ private:
     std::optional<size_t> indexed_fixed_string_size;
     std::optional<String> normalized_index_column_name;
     IsShadowingColumn is_column_shadowing_map_subcolumn;
+    /// Whether the table has a text index on the expression with this name.
+    std::function<bool(const String &)> has_own_text_index;
     /// A private clone of the index tokenizer when it is stateful, so concurrent conditions do not
     /// share mutable parsing state; null otherwise.
     std::shared_ptr<const ITokenizer> owned_tokenizer;

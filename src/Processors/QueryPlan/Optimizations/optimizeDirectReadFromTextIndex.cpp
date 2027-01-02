@@ -21,6 +21,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/PreparedSets.h>
@@ -543,7 +544,8 @@ public:
         const auto * filter_node = filter_column_name.empty() ? nullptr : &actions_dag.findInOutputs(filter_column_name);
 
         /// Copy pointers to nodes to avoid the modification of nodes in the dag while iterating over them.
-        auto nodes_ptrs = actions_dag.getNodesPointers();
+        ActionsDAG::NodeRawConstPtrs nodes_ptrs;
+        visitNodesPostOrder(actions_dag.getNodesPointers(), [&](const ActionsDAG::Node * node) { nodes_ptrs.push_back(node); });
 
         for (const auto * node : nodes_ptrs)
         {
@@ -553,7 +555,12 @@ public:
         }
 
         if (replacements.empty())
+        {
+            if (actions_dag.getNodes().size() != nodes_ptrs.size())
+                actions_dag.removeUnusedActions(original_inputs);
+
             return std::nullopt;
+        }
 
         for (auto & output : actions_dag.outputs)
         {
@@ -606,6 +613,7 @@ private:
     {
         String index_name;
         const TextIndexReadInfo * info = nullptr;
+        TextSearchQueryPtr search_query;
         /// The virtual column replacing the function. An empty name means the inject-only rewrite (no direct read).
         IndexReadTask::Column virtual_column;
         bool haystack_is_index_expression = false;
@@ -618,6 +626,7 @@ private:
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
+    NodesReplacementMap rewritten_functions;
     /// `ActionsDAG::mergeNodes` matches nodes by name, and a column or an alias of the query may be named e.g. `lower(s)` or `1`.
     String transform_suffix = "__index_transform";
     /// Numbers of the haystacks, because different haystacks may have the same name.
@@ -659,13 +668,17 @@ private:
 
             /// The search query is built from the canonicalized subtree, but the rewrites below apply to
             /// the original node, so check that node as well.
-            if (!text_index_condition.canAnswerFunctionNode(function_node))
+            const auto function_name = function_node.function_base->getName();
+            const bool can_answer = text_index_condition.canAnswerFunctionNode(function_node);
+            const bool ignores_tokenizer_argument = MergeTreeIndexConditionText::needApplyTokenizer(function_name) && search_query->getFunctionName() != function_name;
+            if (!can_answer && !ignores_tokenizer_argument)
                 continue;
 
             SelectedCondition condition
             {
                 .index_name = index_name,
                 .info = &info,
+                .search_query = search_query,
                 .virtual_column = {},
                 .haystack_is_index_expression = !canonical_node.children.empty() && text_index_condition.isIndexExpression(*canonical_node.children.front()),
             };
@@ -673,6 +686,7 @@ private:
             /// Use direct read only when enabled and the entry is direct-read-eligible (has `index`). Otherwise, or if
             /// the query has no virtual column, just inject the tokenizer/preprocessor/postprocessor, same as None mode.
             if (direct_read_from_text_index
+                && can_answer
                 && info.index
                 && !drops_nullable
                 && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
@@ -712,7 +726,15 @@ private:
         const ActionsDAG::Node * node = &function_node;
 
         if (need_transform_function)
+        {
             node = processTextIndexFunction(*node, selected_conditions, context);
+            if (node != &function_node)
+            {
+                rewritten_functions[&function_node] = node;
+                /// `replaceNodes` must not rewrite the arguments of a rewritten function.
+                rewritten_functions[node] = node;
+            }
+        }
 
         if (direct_read_from_text_index)
             node = replaceFunctionsToVirtualColumns(*node, std::move(selected_conditions), context);
@@ -743,7 +765,25 @@ private:
         const VectorWithMemoryTracking<SelectedCondition> & selected_conditions,
         const ContextPtr & context)
     {
-        if (selected_conditions.size() != 1 || function_node.children.size() < 2 || function_node.children.size() > 3)
+        if (function_node.children.size() < 2 || function_node.children.size() > 3)
+            return &function_node;
+
+        auto function_name = function_node.function_base->getName();
+
+        /// A `mapContainsKey` or `JSONPathExists` query comes from an index on the keys or paths: its transforms do not apply to the value.
+        const SelectedCondition * condition = nullptr;
+        for (const auto & selected_condition : selected_conditions)
+        {
+            if (selected_condition.search_query->getFunctionName() != function_name)
+                continue;
+
+            if (condition)
+                return &function_node;
+
+            condition = &selected_condition;
+        }
+
+        if (!condition)
             return &function_node;
 
         auto new_children = function_node.children;
@@ -759,13 +799,11 @@ private:
         Field needles_field = (*arg_needles->column)[0];
         DataTypePtr needles_type = arg_needles->result_type;
 
-        const auto & condition = selected_conditions.front();
-        const auto & condition_text = typeid_cast<MergeTreeIndexConditionText &>(*condition.info->condition);
+        const auto & condition_text = typeid_cast<MergeTreeIndexConditionText &>(*condition->info->condition);
         auto preprocessor = condition_text.getPreprocessor();
         auto postprocessor = condition_text.getPostprocessor();
         const bool has_postprocessor = postprocessor && postprocessor->hasActions();
         const auto * tokenizer = condition_text.getTokenizer();
-        auto function_name = function_node.function_base->getName();
 
         /// All three transforms follow the index definition, so they apply to every occurrence of the function.
         const bool apply_preprocessor = MergeTreeIndexConditionText::needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();
@@ -780,7 +818,7 @@ private:
 
         if (apply_preprocessor)
         {
-            if (condition.haystack_is_index_expression)
+            if (condition->haystack_is_index_expression)
             {
                 /// Keep a `CAST` that drops `Nullable` under the preprocessor, so that the predicate still throws on NULL.
                 new_children[0] = unwrapLosslessConversion(arg_haystack, /*allow_drop_nullable=*/ false);
@@ -963,6 +1001,15 @@ private:
         if (!new_function_node->result_type->equals(*function_node.result_type))
             new_function_node = &actions_dag.addCast(*new_function_node, function_node.result_type, "", context);
 
+        /// An index on the keys or paths skips granules and adds hints assuming that this predicate and the ones enclosing it
+        /// are false for a missing key or path, so the rewrite must not change the value there.
+        if (selected_conditions.size() > 1)
+        {
+            auto default_value = condition_text.evaluateOnDefaultValue(function_node);
+            if (!default_value || default_value != condition_text.evaluateOnDefaultValue(*new_function_node))
+                return &function_node;
+        }
+
         return &actions_dag.addAlias(*new_function_node, function_node.result_name);
     }
 
@@ -1072,7 +1119,7 @@ private:
             }
 
             if (!has_exact_search)
-                children.push_back(&function_node);
+                children.push_back(replaceNodes(actions_dag, &function_node, rewritten_functions));
 
             result_node = &actions_dag.addFunction(function_builder, children, "");
         }
