@@ -121,6 +121,16 @@ FROM
 )
 SETTINGS optimize_aggregators_of_group_by_keys = 0, optimize_injective_functions_in_group_by = 0, log_comment = '06426 fixed';
 
+-- With a `count` every row is compared on its own.
+SELECT count(), sum(c), sum(a), sum(b)
+FROM
+(
+    WITH intDiv(number, 128) AS id
+    SELECT id AS k, count() AS c, max(toNullable(id)) AS a, max(toNullable(id % 7)) AS b
+    FROM numbers(606208) GROUP BY k
+)
+SETTINGS optimize_aggregators_of_group_by_keys = 0, optimize_injective_functions_in_group_by = 0, log_comment = '06426 counted';
+
 -- The runs start after the thread bypassed its table, and two windows of them start a new one.
 SELECT count(), sum(a), sum(b)
 FROM

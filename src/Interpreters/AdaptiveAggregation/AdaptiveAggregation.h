@@ -38,12 +38,13 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// some tables freeze the others. A table that reaches no bound is small and keeps learning, like a
 /// small baseline table.
 ///
-/// When a useful table stops getting hits and combining misses leaves too many records, a thread
-/// can keep the table for the merge and start learning in a new one on the next block.
-/// While bypassing lookups, the thread watches for a partition receiving at least a quarter of
-/// the records or for keys repeating across partitions. It checks the next window and retries
-/// combining misses when possible before starting a new table. When that table freezes, the
-/// thread probes it as usual.
+/// When a useful table stops getting hits and combining misses leaves too many records or takes
+/// more comparisons than new groups would cost, a thread can keep the table for the merge and
+/// start learning in a new one on the next block. While bypassing lookups, the thread watches
+/// for a partition receiving at least a quarter of the records, for keys repeating across
+/// partitions or for long runs of a key. It checks the next window and retries combining misses
+/// when possible before starting a new table. When that table freezes, the thread probes it as
+/// usual.
 ///
 /// If the thread keeps its table and the staged stream repeats the same keys over and over, it
 /// can thaw the table and return to the baseline path. A key's first staged record is the price

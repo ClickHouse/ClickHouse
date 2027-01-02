@@ -31,6 +31,8 @@
             if(drive % 100 = 0, day_of_drive % 8, 0), 0
         FROM numbers_mt(80000000)
     </fill_query>
+    <!-- One merged part on both servers: the background merges stop at a different point on each. -->
+    <fill_query>OPTIMIZE TABLE adaptive_long_runs FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
     <query>SELECT serial_number, max(a), max(b), max(c), max(d), max(e) FROM adaptive_long_runs GROUP BY serial_number FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS adaptive_long_runs</drop_query>

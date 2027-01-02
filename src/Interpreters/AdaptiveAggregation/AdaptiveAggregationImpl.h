@@ -526,7 +526,7 @@ struct AdaptiveAggregationProducer
         /// Thawing also weighs the cost of these records and estimates how often their keys repeat
         /// from a sparse sample of distinct hashes (see `Aggregator::adaptiveStagingRepeats`).
         size_t rows = 0;
-        /// The rows that missed the table, combined or not. Only a row selection counts them.
+        /// The rows that missed the table, combined or not.
         size_t missed_rows = 0;
         size_t staged_records = 0;
         size_t staged_bytes = 0;
