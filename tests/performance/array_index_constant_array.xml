@@ -1,0 +1,14 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <optimize_rewrite_has_to_in>0</optimize_rewrite_has_to_in>
+    </settings>
+
+    <query>SELECT count() FROM numbers(4000000) WHERE indexOf(range(0, 700, 7), number % 1000) > 0</query>
+    <query>SELECT count() FROM numbers(4000000) WHERE countEqual(range(0, 700, 7), number % 1000) > 0</query>
+    <query>SELECT count() FROM numbers(4000000) WHERE has(arrayMap(x -> x * 7., range(100)), toFloat64(number % 1000))</query>
+    <query>SELECT count() FROM numbers(2000000) WHERE indexOf(arrayMap(x -> toString(x * 7), range(100)), toString(number % 1000)) > 0</query>
+    <query>SELECT count() FROM numbers(40000000) WHERE indexOf([1, 5, 9, 13, 17, 21, 25, 29, 33, 37], number % 100) > 0</query>
+    <!-- One row per block, found at the first element. -->
+    <query>SELECT count() FROM numbers(10000) WHERE indexOf(range(10000), number % 1) > 0 SETTINGS max_block_size = 1</query>
+</test>
