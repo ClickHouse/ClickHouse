@@ -7,6 +7,9 @@
 #include <Common/TargetSpecific.h>
 #include <base/sanitizer_defs.h>
 
+#include <bit>
+#include <cstring>
+
 namespace DB
 {
 
@@ -175,5 +178,198 @@ DECLARE_DEFAULT_CODE(
         }
     })
 // clang-format on
+
+namespace QBitUntranspose
+{
+
+using Bytes [[gnu::vector_size(16)]] = uint8_t;
+
+/// 16 words of type T.
+template <typename T> struct WordsOf;
+template <> struct WordsOf<uint8_t> { using Type [[gnu::vector_size(16)]] = uint8_t; };
+template <> struct WordsOf<UInt16> { using Type [[gnu::vector_size(32)]] = UInt16; };
+template <> struct WordsOf<UInt32> { using Type [[gnu::vector_size(64)]] = UInt32; };
+template <> struct WordsOf<UInt64> { using Type [[gnu::vector_size(128)]] = UInt64; };
+
+/// Transposes the 8 x 8 bit matrix of every byte lane: if `x[r]` holds plane `7 - r`, bit `7 - j` of `x[i]` becomes bit `i` of plane `j`.
+ALWAYS_INLINE inline void transposeBitMatrices(Bytes * x)
+{
+    const Bytes low_nibbles = Bytes{} + static_cast<uint8_t>(0x0F);
+    const Bytes low_pairs = Bytes{} + static_cast<uint8_t>(0x33);
+    const Bytes low_bits = Bytes{} + static_cast<uint8_t>(0x55);
+    for (size_t r = 0; r < 4; ++r)
+    {
+        const Bytes a = x[r];
+        const Bytes b = x[r + 4];
+        x[r] = (a & low_nibbles) | (b << 4);
+        x[r + 4] = (a >> 4) | (b & ~low_nibbles);
+    }
+    for (size_t r : {0, 1, 4, 5})
+    {
+        const Bytes a = x[r];
+        const Bytes b = x[r + 2];
+        x[r] = (a & low_pairs) | ((b << 2) & ~low_pairs);
+        x[r + 2] = ((a >> 2) & low_pairs) | (b & ~low_pairs);
+    }
+    for (size_t r : {0, 2, 4, 6})
+    {
+        const Bytes a = x[r];
+        const Bytes b = x[r + 1];
+        x[r] = (a & low_bits) | ((b << 1) & ~low_bits);
+        x[r + 1] = ((a >> 1) & low_bits) | (b & ~low_bits);
+    }
+}
+
+/// Byte `8 * m + i` of `out` (8 vectors, 128 bytes) is byte `m` of `x[i]`.
+ALWAYS_INLINE inline void interleaveBytes(const Bytes * x, Bytes * out)
+{
+    using Pairs [[gnu::vector_size(16)]] = UInt16;
+    using Quads [[gnu::vector_size(16)]] = UInt32;
+
+    Bytes pairs[8];
+    for (size_t k = 0; k < 4; ++k)
+    {
+        pairs[2 * k] = __builtin_shufflevector(x[2 * k], x[2 * k + 1], 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+        pairs[2 * k + 1] = __builtin_shufflevector(x[2 * k], x[2 * k + 1], 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
+    }
+    for (size_t half = 0; half < 2; ++half)
+    {
+        Pairs quads[4];
+        for (size_t k = 0; k < 2; ++k)
+        {
+            const auto a = std::bit_cast<Pairs>(pairs[4 * k + half]);
+            const auto b = std::bit_cast<Pairs>(pairs[4 * k + 2 + half]);
+            quads[2 * k] = __builtin_shufflevector(a, b, 0, 8, 1, 9, 2, 10, 3, 11);
+            quads[2 * k + 1] = __builtin_shufflevector(a, b, 4, 12, 5, 13, 6, 14, 7, 15);
+        }
+        for (size_t q = 0; q < 2; ++q)
+        {
+            const auto a = std::bit_cast<Quads>(quads[q]);
+            const auto b = std::bit_cast<Quads>(quads[2 + q]);
+            out[4 * half + 2 * q] = std::bit_cast<Bytes>(Quads(__builtin_shufflevector(a, b, 0, 4, 1, 5)));
+            out[4 * half + 2 * q + 1] = std::bit_cast<Bytes>(Quads(__builtin_shufflevector(a, b, 2, 6, 3, 7)));
+        }
+    }
+}
+
+/// The cost of transposing a batch of 8 planes of a 16-byte chunk, in plane bytes of the per-plane kernel.
+template <typename T>
+constexpr size_t batch_cost = 12 + 4 * sizeof(T);
+
+/// Lane `b` is byte `b` of the chunk; a partial chunk clears the lanes from `count` on.
+template <bool full>
+ALWAYS_INLINE inline Bytes loadChunk(const UInt8 * src, size_t count)
+{
+    static constexpr uint8_t lane_masks[32] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    Bytes x;
+    memcpy(&x, src, sizeof(x));
+    if constexpr (!full)
+    {
+        Bytes mask;
+        memcpy(&mask, lane_masks + 16 - count, sizeof(mask));
+        x &= mask;
+    }
+    return x;
+}
+
+/// Untransposes the groups of 8 dimensions [begin, begin + count) of one row; a full chunk is 16 groups.
+template <typename T, bool full>
+ALWAYS_INLINE inline void untransposeChunk(
+    const UInt8 * const * planes, size_t offset, size_t precision, size_t bytes, size_t begin, size_t count, T * __restrict dst)
+{
+    using Words = typename WordsOf<T>::Type;
+    using Lanes = bool __attribute__((ext_vector_type(16)));
+    static_assert(sizeof(Lanes) == sizeof(uint16_t));
+    constexpr size_t word_bytes = sizeof(T);
+    const size_t batches = (precision + 7) / 8;
+    /// Byte `b` of a plane holds group `bytes - 1 - b`.
+    const size_t first_byte = bytes - begin - count;
+
+    /// The per-plane kernel skips zero bytes, so it is faster on a chunk with few nonzero byte lanes (a sparse vector).
+    Bytes any{};
+    for (size_t plane = 0; plane < precision; ++plane)
+        any |= loadChunk<full>(planes[plane] + offset + first_byte, count);
+    uint32_t lanes = std::bit_cast<uint16_t>(__builtin_convertvector(any, Lanes));
+    if (2 * static_cast<size_t>(std::popcount(lanes)) * precision < batch_cost<T> * batches)
+    {
+        memset(dst + 8 * begin, 0, 8 * count * sizeof(T));
+        for (; lanes; lanes &= lanes - 1)
+        {
+            /// A bitcast of `Lanes` puts lane 0 in the most significant bit on a big-endian machine.
+            const auto zeros = static_cast<size_t>(std::countr_zero(lanes));
+            const size_t b = std::endian::native == std::endian::little ? zeros : 15 - zeros;
+            T * out = dst + 8 * (begin + count - 1 - b);
+            for (size_t plane = 0; plane < precision; ++plane)
+            {
+                const T bit_mask = static_cast<T>(T(1) << (8 * word_bytes - 1 - plane));
+                TargetSpecific::Default::untransposeBitPlaneImpl<T>(planes[plane] + offset + first_byte + b, out, 8, bit_mask);
+            }
+        }
+        return;
+    }
+
+    const size_t skip = 16 - count;
+    for (size_t batch = 0; batch < batches; ++batch)
+    {
+        Bytes x[8];
+        for (size_t r = 0; r < 8; ++r)
+        {
+            const size_t plane = batch * 8 + 7 - r;
+            x[r] = plane < precision ? loadChunk<full>(planes[plane] + offset + first_byte, count) : Bytes{};
+        }
+        /// Lane `m` holds group `begin + m - skip`; the lanes below `skip` of a partial chunk are padding.
+        for (auto & v : x)
+            v = __builtin_shufflevector(v, v, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+        transposeBitMatrices(x);
+        Bytes interleaved[8];
+        interleaveBytes(x, interleaved);
+        /// Batch 0 holds the most significant planes.
+        const unsigned shift = static_cast<unsigned>(8 * (word_bytes - 1 - batch));
+        /// Vector `o` holds lanes `2 * o` and `2 * o + 1`.
+        for (size_t o = skip / 2; o < 8; ++o)
+        {
+            Words v = __builtin_convertvector(interleaved[o], Words) << shift;
+            if (2 * o + 1 == skip)
+            {
+                /// Only the second lane of this vector, group `begin`, is in the chunk.
+                using HalfWords [[gnu::vector_size(sizeof(Words) / 2)]] = T;
+                HalfWords h;
+                memcpy(&h, reinterpret_cast<const char *>(&v) + sizeof(h), sizeof(h));
+                T * out = dst + 8 * begin;
+                if (batch != 0)
+                {
+                    HalfWords prev;
+                    memcpy(&prev, out, sizeof(prev));
+                    h |= prev;
+                }
+                memcpy(out, &h, sizeof(h));
+                continue;
+            }
+            T * out = dst + 8 * (begin + 2 * o - skip);
+            if (batch != 0)
+            {
+                Words prev;
+                memcpy(&prev, out, sizeof(prev));
+                v |= prev;
+            }
+            memcpy(out, &v, sizeof(v));
+        }
+    }
+}
+
+}
+
+/// Same result as clearing `dst` and calling `untransposeBitPlaneImpl` for each of the `precision` planes.
+/// `planes[j] + offset` is the row's `stride_len / 8` bytes of plane `j`; up to 15 bytes past them are read (`PaddedPODArray` padding).
+template <typename T>
+void untransposeBitPlanes(const UInt8 * const * planes, size_t offset, size_t precision, T * __restrict dst, size_t stride_len)
+{
+    const size_t bytes = stride_len / 8;
+    size_t begin = 0;
+    for (; begin + 16 <= bytes; begin += 16)
+        QBitUntranspose::untransposeChunk<T, true>(planes, offset, precision, bytes, begin, 16, dst);
+    if (begin < bytes)
+        QBitUntranspose::untransposeChunk<T, false>(planes, offset, precision, bytes, begin, bytes - begin, dst);
+}
 
 }
