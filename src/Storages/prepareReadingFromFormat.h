@@ -62,7 +62,7 @@ namespace DB
         void serialize(QueryPlanStepSerialization & ctx) const;
         static ReadFromFormatInfo deserialize(QueryPlanStepDeserialization & ctx);
 
-        /// The list of hive partition columns. It shall be read from the path regardless if it is present in the file
+        /// The list of hive partition columns and their requested subcolumns. It shall be read from the path regardless if it is present in the file
         NamesAndTypesList hive_partition_columns_to_read_from_file_path;
         /// True if `format_header` has a hive partition column. Its values in the file are not the values
         /// of the column, so filters and the top-K threshold must not be pushed into the format.
