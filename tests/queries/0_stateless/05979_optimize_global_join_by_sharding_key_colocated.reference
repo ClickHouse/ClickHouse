@@ -1,0 +1,31 @@
+shards_populated	1	1	1	1
+direct_sharding_exact_equivalence
+480	66960	381600	19408560
+480	66960	381600	19408560
+hash_sharding_exact_equivalence
+300	22350	67050
+300	22350	67050
+implicit_timezone_datetime_preserved
+1796126400
+1796126400
+implicit_timezone_source_to_date_and_string
+2026-11-30	20787	2026-11-30 16:00:00.123
+2026-11-30	20787	2026-11-30 16:00:00.123
+2026-11-30	20787	2026-11-30 16:00:00.123
+2026-11-30	20787	2026-11-30 16:00:00.123
+dynamic_implicit_timezone_to_date
+1	2026-11-30
+2	2026-11-30
+1	2026-11-30
+2	2026-11-30
+cast_column_explicit_initiator_timezone
+2026-11-30	2026-12-01 09:00:00.123	2026-11-30	['2026-11-30']
+dynamic_identity_preserves_implicit_datetime_type_name
+1	SimpleAggregateFunction(any, DateTime)	2026-12-01 00:00:00
+2	SimpleAggregateFunction(any, DateTime)	2026-12-01 00:00:00
+1	SimpleAggregateFunction(any, DateTime)	2026-12-01 00:00:00
+2	SimpleAggregateFunction(any, DateTime)	2026-12-01 00:00:00
+SimpleAggregateFunction(any, DateTime)	2026-12-01 00:00:00
+access_and_row_policy_guards
+480
+480

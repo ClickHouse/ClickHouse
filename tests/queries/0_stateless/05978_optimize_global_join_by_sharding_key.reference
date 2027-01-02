@@ -1,0 +1,34 @@
+default_disabled_enforces_transfer_limit
+direct_sharding_key_localized
+300	2458500
+300	2458500
+hash_sharding_key_localized
+300	2458500
+string_hash_sharding_key_localized
+160	18960
+negative_guards_keep_global_materialization
+serialize_query_plan_preserves_context_cast
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+0.0.0.0
+local_shard_prefer_localhost_preserves_context_cast
+0	0.0.0.0
+1	1.2.3.4
+0	0.0.0.0
+1	1.2.3.4
+non_key_declared_type_conversion_preserved
+5
+5
+empty_remote_db_resolves_on_shard
+7
+7
+query_log_check
+300
+600
+1	1
+1
