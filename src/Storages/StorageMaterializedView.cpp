@@ -1,5 +1,7 @@
 #include <thread>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageAlias.h>
+#include <Common/CurrentThread.h>
 
 #include <Storages/ColumnDefault.h>
 #include <Storages/MaterializedView/RefreshTask.h>
@@ -1473,16 +1475,41 @@ bool StorageMaterializedView::canCreateOrDropOtherTables() const
     return refresher && refresher->canCreateOrDropOtherTables();
 }
 
+StoragePtr StorageMaterializedView::bindAliasTargetToViewContext(StoragePtr target, bool throw_if_denied) const
+{
+    /// An `Alias` looks its own target up on behalf of the caller, and a database that creates its tables on demand
+    /// (`URL`, `Filesystem`, `S3`, ...) checks the caller's grants on the data source in that lookup. Most methods that
+    /// this view forwards to its target take no context, and the target of a view with `SQL SECURITY DEFINER` or `NONE`
+    /// is read with the context of the view, not the invoker's. So the target of the alias is resolved once, here, with
+    /// the context of the view, and each forwarded method (capability probes, metadata, the processing stage, the read)
+    /// acts for the same identity.
+    const auto * alias = target ? target->as<StorageAlias>() : nullptr;
+    if (!alias)
+        return target;
+
+    auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
+        return target;
+
+    const auto metadata = IStorage::getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+    if (!metadata->sql_security_type || *metadata->sql_security_type == SQLSecurityType::INVOKER)
+        return target;
+
+    auto bound = alias->bindTarget(metadata->getSQLSecurityOverriddenContext(query_context), throw_if_denied);
+    /// The target of the alias does not exist, or the view may not resolve it: a method that uses it reports that.
+    return bound ? bound : target;
+}
+
 StoragePtr StorageMaterializedView::getTargetTable() const
 {
     checkStackSize();
-    return DatabaseCatalog::instance().getTable(getTargetTableId(), getContext());
+    return bindAliasTargetToViewContext(DatabaseCatalog::instance().getTable(getTargetTableId(), getContext()), /*throw_if_denied=*/ true);
 }
 
 StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
-    return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+    return bindAliasTargetToViewContext(DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext()), /*throw_if_denied=*/ false);
 }
 
 Strings StorageMaterializedView::getDataPaths() const

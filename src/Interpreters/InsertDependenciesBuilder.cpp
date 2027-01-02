@@ -1803,8 +1803,12 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
         storage->updateExternalDynamicMetadataIfExists(insert_contexts.at(parent));
 
     auto * materialized_view = dynamic_cast<StorageMaterializedView *>(storage.get());
+    /// The metadata of the target of a view is taken with the context that writes into it, see `writer_context` below:
+    /// a table that resolves another table on behalf of the caller (an `Alias` over a `URL` database, ...) describes
+    /// the table that the view writes into, not the one the user of the insert is allowed to see.
+    const ContextPtr & metadata_context = current != init_table_id && isView(parent) ? insert_contexts.at(parent) : init_context;
     /// The override of a materialized view also looks up its target, with no access check, only to copy its virtual columns.
-    auto metadata = materialized_view ? storage->IStorage::getInMemoryMetadataPtr(init_context, false) : storage->getInMemoryMetadataPtr(init_context, false);
+    auto metadata = materialized_view ? storage->IStorage::getInMemoryMetadataPtr(metadata_context, false) : storage->getInMemoryMetadataPtr(metadata_context, false);
 
     if (materialized_view && current != init_table_id)
     {

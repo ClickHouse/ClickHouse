@@ -116,6 +116,7 @@ public:
 
     bool canCreateOrDropOtherTables() const;
 
+    /// A target that is an `Alias` is bound to the context of the view, see `bindAliasTargetToViewContext`.
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
 
@@ -178,6 +179,7 @@ public:
     bool isAppendRefreshStrategy() const { return isRefreshable() && fixed_uuid; }
 
 private:
+    StoragePtr bindAliasTargetToViewContext(StoragePtr target, bool throw_if_denied) const;
     mutable std::mutex target_table_id_mutex;
     /// Will be initialized in constructor
     StorageID target_table_id = StorageID::createEmpty();

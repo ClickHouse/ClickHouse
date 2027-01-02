@@ -971,8 +971,10 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     if (getEffectiveRowPolicyFilter(*this, context))
         return true;
 
+    /// The body is planned with the context of the view, so its table is looked up with it as well: a lookup that checks
+    /// the grants on a data source (an `Overlay` over `URL`, ...) must use the grants of the definer, not the invoker's.
     const auto & inner_query = metadata.getSelectQuery().inner_query;
-    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, context);
+    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, view_context);
     if (!storage || !storage->isMergeTree())
         return true;
 
@@ -983,7 +985,7 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     /// A transparent view is inlined into the invoker's plan, so `EXPLAIN` shows its expressions.
     /// Only a projection of stored columns reveals nothing beyond what the view returns: any other expression
     /// (including an `ALIAS` column of the table, which `*` may expand to) can carry constants such as keys.
-    const auto storage_metadata = storage->getInMemoryMetadataPtr(context, false);
+    const auto storage_metadata = storage->getInMemoryMetadataPtr(view_context, false);
     const auto & columns = storage_metadata->getColumns();
     for (const auto & expr : select.select()->children)
     {
@@ -1036,7 +1038,7 @@ StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & s
         return nullptr;
     }
     const auto & inner_query = snapshot->metadata->getSelectQuery().inner_query;
-    auto underlying = tryGetTrivialViewUnderlyingStorage(inner_query, context);
+    auto underlying = tryGetTrivialViewUnderlyingStorage(inner_query, snapshot->metadata->getSQLSecurityOverriddenContext(context));
     if (!underlying || !typeid_cast<const StorageDistributed *>(underlying.get()))
     {
         return nullptr;
