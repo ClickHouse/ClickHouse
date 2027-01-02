@@ -35,22 +35,22 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('http_requests', {'job': 'db', 'instance': 'host2'}, [(toDateTime64(100, 3), 3), (toDateTime64(110, 3), 4)]);
 
 SELECT 'prometheusQuery, instant vector:';
-SELECT toTypeName(tags), tags, tags['job'], value FROM prometheusQuery(ts, 'http_requests', 110) ORDER BY tags;
-SELECT toTypeName(tags), tags, value FROM prometheusQuery(ts, 'sum by (job) (http_requests)', 110) ORDER BY tags;
+SELECT toTypeName(tags), tags, tags['job'], value FROM prometheusQuery(ts, 'http_requests', time = 110) ORDER BY tags;
+SELECT toTypeName(tags), tags, value FROM prometheusQuery(ts, 'sum by (job) (http_requests)', time = 110) ORDER BY tags;
 
 SELECT 'prometheusQuery, no tags:';
-SELECT toTypeName(tags), tags, value FROM prometheusQuery(ts, 'sum(http_requests)', 110);
-SELECT toTypeName(tags), tags, value FROM prometheusQuery(ts, 'vector(7)', 110);
+SELECT toTypeName(tags), tags, value FROM prometheusQuery(ts, 'sum(http_requests)', time = 110);
+SELECT toTypeName(tags), tags, value FROM prometheusQuery(ts, 'vector(7)', time = 110);
 
 SELECT 'prometheusQuery, range vector:';
-SELECT toTypeName(tags), tags, tags['instance'], arrayMap(x -> x.2, samples) FROM prometheusQuery(ts, 'http_requests[1m]', 110) ORDER BY tags;
+SELECT toTypeName(tags), tags, tags['instance'], arrayMap(x -> x.2, samples) FROM prometheusQuery(ts, 'http_requests[1m]', time = 110) ORDER BY tags;
 
 SELECT 'prometheusQueryRange:';
-SELECT toTypeName(tags), tags, arrayMap(x -> x.2, samples) FROM prometheusQueryRange(ts, 'http_requests', 100, 110, 10) ORDER BY tags;
-SELECT toTypeName(tags), tags, arrayMap(x -> x.2, samples) FROM prometheusQueryRange(ts, 'vector(7)', 100, 110, 10);
+SELECT toTypeName(tags), tags, arrayMap(x -> x.2, samples) FROM prometheusQuery(ts, 'http_requests', start_time = 100, end_time = 110, step = 10) ORDER BY tags;
+SELECT toTypeName(tags), tags, arrayMap(x -> x.2, samples) FROM prometheusQuery(ts, 'vector(7)', start_time = 100, end_time = 110, step = 10);
 
 SELECT 'filter by tags:';
-SELECT value FROM prometheusQuery(ts, 'http_requests', 110) WHERE tags['job'] = 'db';
-SELECT value FROM prometheusQuery(ts, 'http_requests', 110) WHERE tags = map('__name__', 'http_requests', 'instance', 'host1', 'job', 'api');
+SELECT value FROM prometheusQuery(ts, 'http_requests', time = 110) WHERE tags['job'] = 'db';
+SELECT value FROM prometheusQuery(ts, 'http_requests', time = 110) WHERE tags = map('__name__', 'http_requests', 'instance', 'host1', 'job', 'api');
 
 DROP TABLE ts;

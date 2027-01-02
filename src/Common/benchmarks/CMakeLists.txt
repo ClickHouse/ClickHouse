@@ -40,3 +40,7 @@ clickhouse_add_microbenchmark(benchmark_thread_pool
 clickhouse_add_microbenchmark(benchmark_time_shared_scheduler
     SOURCES time_shared_scheduler.cpp
     LIBRARIES dbms)
+
+clickhouse_add_microbenchmark(benchmark_memory_tracker
+    SOURCES memory_tracker.cpp
+    LIBRARIES dbms)
