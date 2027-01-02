@@ -409,6 +409,43 @@ bool TracingContext::parseTraceparentHeader(std::string_view traceparent, String
     return true;
 }
 
+String TracingContext::composeTracestateHeader() const
+{
+    std::string_view value = tracestate;
+    if (value.contains('\r') || value.contains('\n'))
+        return {};
+
+    if (value.size() <= MAX_PROPAGATED_TRACESTATE_SIZE)
+        return tracestate;
+
+    static constexpr size_t max_member_size = 128;
+    String result;
+    while (!value.empty())
+    {
+        size_t comma = value.find(',');
+        std::string_view member = value.substr(0, comma);
+        value = comma == std::string_view::npos ? std::string_view{} : value.substr(comma + 1);
+
+        /// Optional whitespace around list members.
+        while (!member.empty() && (member.front() == ' ' || member.front() == '\t'))
+            member.remove_prefix(1);
+        while (!member.empty() && (member.back() == ' ' || member.back() == '\t'))
+            member.remove_suffix(1);
+
+        if (member.empty() || member.size() > max_member_size)
+            continue;
+
+        size_t new_size = result.size() + (result.empty() ? 0 : 1) + member.size();
+        if (new_size > MAX_PROPAGATED_TRACESTATE_SIZE)
+            break;
+
+        if (!result.empty())
+            result += ',';
+        result += member;
+    }
+    return result;
+}
+
 String TracingContext::composeTraceparentHeader() const
 {
     // This span is a parent for its children, so we specify this span_id as a

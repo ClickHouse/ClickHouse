@@ -1,6 +1,7 @@
 #include <Poco/Timespan.h>
 #include <Poco/Net/NetException.h>
 #include <Common/NetException.h>
+#include <Common/OpenTelemetryTraceContext.h>
 #include <Common/config_version.h>
 #include "config.h"
 
@@ -123,6 +124,38 @@ bool isS3WrongSigningRegionBadRequest(int status_code, const Poco::Net::HTTPMess
     if (!response.has("x-amz-bucket-region"))
         return false;
     return !response.get("x-amz-bucket-region").empty();
+}
+
+namespace
+{
+
+void addOpenTelemetryTraceContextHeaders(Poco::Net::HTTPRequest & request)
+{
+    const auto & current_trace_context = OpenTelemetry::CurrentContext();
+    if (!current_trace_context.isTraceEnabled())
+        return;
+
+    /// Trace propagation is optional: a header forbidden by `http_forbid_headers` is not sent, the request still is.
+    const auto global_context = Context::getGlobalContextInstance();
+    const auto is_forbidden = [&](const String & name)
+    {
+        return global_context && global_context->getHTTPHeaderFilter().isForbidden(name);
+    };
+
+    if (is_forbidden("traceparent"))
+        request.erase("traceparent");
+    else
+        request.set("traceparent", current_trace_context.composeTraceparentHeader());
+
+    /// Client-provided tracestate may be kept for internal span logging even if it is not safe
+    /// as an HTTP header, and it is bounded so that it cannot exceed the header size limit of the storage.
+    const auto tracestate = current_trace_context.composeTracestateHeader();
+    if (!tracestate.empty() && !is_forbidden("tracestate"))
+        request.set("tracestate", tracestate);
+    else
+        request.erase("tracestate");
+}
+
 }
 
 String httpResponseCodeToString(Aws::Http::HttpResponseCode response_code)
@@ -763,6 +796,7 @@ void PocoHTTPClient::makeRequestInternalImpl(
                     poco_request.set(boost::algorithm::to_lower_copy(header.name), String(header.value));
                 }
             }
+            addOpenTelemetryTraceContextHeaders(poco_request);
 
             if (http_header_filter)
             {
