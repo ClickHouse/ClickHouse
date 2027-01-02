@@ -3,6 +3,8 @@
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnDecimal.h>
+#include <Common/CacheLine.h>
+#include <Common/HashTable/Prefetching.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <IO/ReadHelpers.h>
@@ -362,6 +364,98 @@ public:
 };
 
 static_assert(sizeof(SingleValueDataString) == SingleValueDataBase::MAX_STORAGE_SIZE, "Incorrect size of SingleValueDataString struct");
+
+/// Prefetches the cache lines that `[begin, begin + size)` intersects, at most `max_lines` of them.
+ALWAYS_INLINE inline void prefetchLines(const void * begin, size_t size, size_t max_lines)
+{
+    if (size == 0 || max_lines == 0)
+        return;
+    const uintptr_t first = reinterpret_cast<uintptr_t>(begin) / CH_CACHE_LINE_SIZE;
+    const uintptr_t last_in_range = (reinterpret_cast<uintptr_t>(begin) + size - 1) / CH_CACHE_LINE_SIZE;
+    const uintptr_t last = first + std::min<uintptr_t>(last_in_range - first, max_lines - 1);
+    for (uintptr_t line = first; line <= last; ++line)
+        prefetchAddress(reinterpret_cast<const void *>(line * CH_CACHE_LINE_SIZE));
+}
+
+/// Inserts the results of `places` into `to` and, if `destroy` is set, destroys the states as `insertResultIntoBatch` does.
+/// A state is prefetched first, and the value that it keeps elsewhere once the state has arrived.
+template <typename Data, bool destroy, typename Function, typename GetValueOutsideState>
+void insertResultsWithPrefetch(
+    const Function & function,
+    size_t row_begin,
+    size_t row_end,
+    const AggregateDataPtr * places,
+    size_t place_offset,
+    IColumn & to,
+    Arena * arena,
+    GetValueOutsideState && get_value_outside_state)
+{
+    static constexpr size_t state_prefetch_distance = 32;
+    static constexpr size_t value_prefetch_distance = 16;
+    static constexpr size_t max_state_lines = sizeof(Data) / CH_CACHE_LINE_SIZE + 2;
+    static constexpr size_t max_value_lines = 4;
+
+    size_t i = row_begin;
+    try
+    {
+        for (; i < row_end; ++i)
+        {
+            if (i + state_prefetch_distance < row_end)
+                prefetchLines(places[i + state_prefetch_distance] + place_offset, sizeof(Data), max_state_lines);
+            if (i + value_prefetch_distance < row_end)
+            {
+                const std::string_view value = get_value_outside_state(places[i + value_prefetch_distance] + place_offset);
+                prefetchLines(value.data(), value.size(), max_value_lines);
+            }
+            function.insertResultInto(places[i] + place_offset, to, arena);
+            if constexpr (destroy)
+                function.destroyUpToState(places[i] + place_offset);
+        }
+    }
+    catch (...)
+    {
+        if constexpr (destroy)
+            for (; i < row_end; ++i)
+                function.destroy(places[i] + place_offset);
+        throw;
+    }
+}
+
+/// The helper of the functions whose state is one `SingleValueDataString`.
+template <typename Derived>
+class SingleStringDataHelper : public IAggregateFunctionDataHelper<SingleValueDataString, Derived>
+{
+private:
+    using Base = IAggregateFunctionDataHelper<SingleValueDataString, Derived>;
+
+    template <bool destroy>
+    void insertResults(
+        size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const
+    {
+        insertResultsWithPrefetch<SingleValueDataString, destroy>(
+            static_cast<const Derived &>(*this), row_begin, row_end, places, place_offset, to, arena,
+            [](ConstAggregateDataPtr place) { return Base::data(place).getValueOutsideState(); });
+    }
+
+public:
+    using Base::Base;
+
+    void insertResultIntoBatch(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const override
+    {
+        insertResults<true>(row_begin, row_end, places, place_offset, to, arena);
+    }
+
+    void insertResultIntoBatchWithoutDestroying(
+        size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const override
+    {
+        insertResults<false>(row_begin, row_end, places, place_offset, to, arena);
+    }
+};
+
+template <typename Data, typename Derived>
+using SingleValueDataHelper = std::conditional_t<
+    std::is_same_v<Data, SingleValueDataString>, SingleStringDataHelper<Derived>, IAggregateFunctionDataHelper<Data, Derived>>;
 
 /// For any other value types.
 struct SingleValueDataGeneric final : public SingleValueDataBase
