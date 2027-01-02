@@ -192,7 +192,7 @@ Workloads are stored on disk in [`workload_path`](/reference/settings/server-set
 ## Example {#example}
 
 ```sql title="Query"
-CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE cpu (CONSUME CPU);
 CREATE WORKLOAD all SETTINGS max_concurrent_threads = 16;
 CREATE WORKLOAD production IN all SETTINGS weight = 3;
 CREATE WORKLOAD development IN all;

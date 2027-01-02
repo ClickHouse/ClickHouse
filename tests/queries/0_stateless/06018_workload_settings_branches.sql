@@ -1,6 +1,6 @@
 -- Tags: no-parallel
--- Tag no-parallel: CREATE RESOURCE claims the system-global MASTER THREAD, WORKER THREAD, QUERY and
---   MEMORY RESERVATION roles; only one resource per role may exist server-wide.
+-- Tag no-parallel: CREATE RESOURCE claims the system-global CPU, QUERY and MEMORY RESERVATION roles;
+--   only one resource per role may exist server-wide.
 --
 -- How workload settings are resolved: docs/concepts/features/configuration/server-config/workload-scheduling.mdx
 --   - the setting list under "To customize workload the following settings could be used",
@@ -11,7 +11,7 @@
 -- and the shape of the tree above it does not matter.
 
 CREATE RESOURCE 06018_io (WRITE DISK 06018_disk);
-CREATE RESOURCE 06018_cpu (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE 06018_cpu (CONSUME CPU);
 CREATE RESOURCE 06018_q (QUERY);
 CREATE RESOURCE 06018_mem (MEMORY RESERVATION);
 CREATE WORKLOAD 06018_all;

@@ -156,7 +156,7 @@ def test_pool_admission_parks_cpu_lease(tables):
     with ThreadPoolExecutor(max_workers=2) as executor:
         try:
             expected = node.query(c_query)
-            node.query("CREATE RESOURCE pool_admission_cpu (MASTER THREAD, WORKER THREAD)")
+            node.query("CREATE RESOURCE pool_admission_cpu (CONSUME CPU)")
             node.query("CREATE WORKLOAD pool_admission_w1 SETTINGS max_concurrent_threads = 1")
 
             node.query(f"SYSTEM ENABLE FAILPOINT {FAILPOINT}")

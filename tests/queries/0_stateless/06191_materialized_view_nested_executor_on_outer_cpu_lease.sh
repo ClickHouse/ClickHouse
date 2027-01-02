@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
-# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+# no-parallel: the server allows only one CPU resource at a time
 
 # A materialized view runs its SELECT over every inserted block in a nested pipeline executor, on a thread of the
 # insert's executor, which already runs on a CPU lease. The nested executor must not take a CPU slot of its own:
@@ -19,7 +19,6 @@ cleanup()
     $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id LIKE '${CLICKHOUSE_DATABASE}_insert_%' FORMAT Null" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS ${WORKLOAD}" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}" 2>/dev/null
-    $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}_worker" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -29,17 +28,18 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE dst (k UInt64, h UInt64) ENGINE = MergeTree ORDER BY k;
     CREATE MATERIALIZED VIEW mv TO dst AS SELECT k % 10 AS k, sum(cityHash64(repeat(s, 30))) AS h FROM src GROUP BY k;
 
-    DROP RESOURCE IF EXISTS ${RESOURCE}_worker;
-    CREATE OR REPLACE RESOURCE ${RESOURCE} (MASTER THREAD, WORKER THREAD);
+    CREATE OR REPLACE RESOURCE ${RESOURCE} (CONSUME CPU);
     CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
 "
 
 SETTINGS="SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = 1, max_insert_threads = 1,
     use_async_executor_for_materialized_views = 0, max_block_size = 1000000, min_insert_block_size_rows = 1000000"
 
+# The client parses the data of the asynchronous INSERT. Randomized parallel parsing with tiny chunks
+# (`min_chunk_bytes_for_parallel_parsing = 1024`) makes it slower than the timeout under sanitizers.
 insert()
 {
-    timeout 60 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_insert_$1" -q "$2" \
+    timeout 60 $CLICKHOUSE_CLIENT --input_format_parallel_parsing 0 --query_id "${CLICKHOUSE_DATABASE}_insert_$1" -q "$2" \
         || echo "The query has failed or has not finished"
 }
 
@@ -58,17 +58,4 @@ inserts()
     $CLICKHOUSE_CLIENT -q "SELECT count() FROM src; SELECT uniqExact(k) FROM dst"
 }
 
-echo "A lease that can be parked"
-inserts parkable
-
-# Separate resources for the master thread and for the worker threads make the leases not parkable.
-$CLICKHOUSE_CLIENT -m -q "
-    DROP WORKLOAD ${WORKLOAD};
-    DROP RESOURCE ${RESOURCE};
-    CREATE RESOURCE ${RESOURCE} (MASTER THREAD);
-    CREATE RESOURCE ${RESOURCE}_worker (WORKER THREAD);
-    CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
-"
-
-echo "A lease that cannot be parked"
-inserts not_parkable
+inserts one_slot

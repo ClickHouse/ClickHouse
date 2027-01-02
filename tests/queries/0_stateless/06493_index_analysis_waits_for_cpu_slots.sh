@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-parallel, no-fasttest, no-parallel-replicas
-# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time, and the failpoint is global
+# no-parallel: the server allows only one CPU resource at a time, and the failpoint is global
 # no-fasttest: uses a failpoint
 # no-parallel-replicas: every replica analyzes the table, and together they need more slots than the workload has
 
@@ -33,7 +33,7 @@ $CLICKHOUSE_CLIENT -m -q "
     INSERT INTO t SETTINGS async_insert = 0 VALUES (3);
     INSERT INTO t SETTINGS async_insert = 0 VALUES (4);
 
-    CREATE OR REPLACE RESOURCE ${RESOURCE} (MASTER THREAD, WORKER THREAD);
+    CREATE OR REPLACE RESOURCE ${RESOURCE} (CONSUME CPU);
     CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
 "
 

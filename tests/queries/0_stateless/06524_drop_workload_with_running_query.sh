@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
-# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+# no-parallel: the server allows only one CONSUME CPU resource at a time
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -24,7 +24,7 @@ function cleanup()
 }
 trap cleanup EXIT
 
-run "CREATE RESOURCE $resource (MASTER THREAD, WORKER THREAD)"
+run "CREATE RESOURCE $resource (CONSUME CPU)"
 
 for _ in {1..10}; do
     run "CREATE WORKLOAD $workload SETTINGS max_concurrent_threads = 100"
