@@ -59,14 +59,16 @@ bool areJSONSubcolumnTypesCompatible(const DataTypeObject & lhs, const DataTypeO
                 return false;
         }
 
-        for (const auto & path : rhs.getPathsToSkip())
+        const auto & lhs_paths_to_skip = *lhs.getPathsToSkip();
+        const auto & rhs_paths_to_skip = *rhs.getPathsToSkip();
+        for (const auto & path : rhs_paths_to_skip.getPaths())
         {
-            if (!lhs.getPathsToSkip().contains(path))
+            if (!lhs_paths_to_skip.getPaths().contains(path))
                 return false;
         }
 
-        const auto & lhs_regexps = lhs.getPathRegexpsToSkip();
-        for (const auto & regexp : rhs.getPathRegexpsToSkip())
+        const auto & lhs_regexps = lhs_paths_to_skip.getRegexps();
+        for (const auto & regexp : rhs_paths_to_skip.getRegexps())
         {
             if (std::find(lhs_regexps.begin(), lhs_regexps.end(), regexp) == lhs_regexps.end())
                 return false;
@@ -85,7 +87,7 @@ bool areJSONSubcolumnTypesCompatible(const DataTypeObject & lhs, const DataTypeO
             return false;
     }
 
-    return lhs.getPathsToSkip() == rhs.getPathsToSkip() && lhs.getPathRegexpsToSkip() == rhs.getPathRegexpsToSkip();
+    return *lhs.getPathsToSkip() == *rhs.getPathsToSkip();
 }
 
 bool areDynamicSubcolumnTypesCompatibleImpl(const IDataType & lhs, const IDataType & rhs, bool for_read)
@@ -157,7 +159,9 @@ bool areDynamicSubcolumnTypesCompatibleImpl(const IDataType & lhs, const IDataTy
         if (!rhs_tuple)
             return false;
 
-        if (lhs_tuple->getElementNames() != rhs_tuple->getElementNames())
+        /// An unnamed `Tuple(UInt8)` gets the automatic element name `1`, so it has the same element names as
+        /// ``Tuple(`1` UInt8)``, but it is another type (e.g. it is serialized to `JSON` as an array, not an object).
+        if (lhs_tuple->hasExplicitNames() != rhs_tuple->hasExplicitNames() || lhs_tuple->getElementNames() != rhs_tuple->getElementNames())
             return false;
 
         const auto & lhs_elements = lhs_tuple->getElements();
@@ -221,7 +225,10 @@ bool dynamicStorageTypesHaveCompatibleIdentity(const IDataType & existing_type, 
     if (const auto * existing_tuple = typeid_cast<const DataTypeTuple *>(&existing_type))
     {
         const auto * inserted_tuple = typeid_cast<const DataTypeTuple *>(&inserted_type);
-        if (!inserted_tuple || existing_tuple->getElementNames() != inserted_tuple->getElementNames())
+        /// See the comment in `areDynamicSubcolumnTypesCompatibleImpl`: an unnamed and a named `Tuple` differ even
+        /// with the same element names.
+        if (!inserted_tuple || existing_tuple->hasExplicitNames() != inserted_tuple->hasExplicitNames()
+            || existing_tuple->getElementNames() != inserted_tuple->getElementNames())
             return false;
 
         const auto & existing_elements = existing_tuple->getElements();
