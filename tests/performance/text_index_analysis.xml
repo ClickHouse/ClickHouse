@@ -30,5 +30,7 @@
   <query>SELECT count() FROM t_text_index_analysis WHERE hasAllTokens(s, 'medium789 rare123456')</query>
   <query>SELECT count() FROM t_text_index_analysis WHERE hasAnyTokens(s, 'medium789 rare123456')</query>
 
+  <query>SELECT count() FROM t_text_index_analysis WHERE hasAllTokens(s, 'common') AND NOT hasAllTokens(s, 'rare123456')</query>
+
   <drop_query>DROP TABLE IF EXISTS t_text_index_analysis</drop_query>
 </test>

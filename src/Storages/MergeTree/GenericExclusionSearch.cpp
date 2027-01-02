@@ -10,12 +10,6 @@
 namespace DB
 {
 
-namespace
-{
-
-/// Appends a range to a left-to-right sequence of accepted ranges, merging it into the last range
-/// when the gap between them is at most `max_gap` marks. The caller guarantees that `range` starts
-/// at or after the end of the last appended range.
 void appendWithMaxGap(MarkRanges & ranges, MarkRange range, size_t max_gap)
 {
     /// The left-to-right order is what makes the unsigned gap subtraction below safe.
@@ -26,6 +20,9 @@ void appendWithMaxGap(MarkRanges & ranges, MarkRange range, size_t max_gap)
     else
         ranges.back().end = range.end;
 }
+
+namespace
+{
 
 /// The size of the subranges a range is split into; the leftmost subrange may be smaller.
 size_t splitStep(const MarkRange & range, size_t coarse_index_granularity)
