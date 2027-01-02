@@ -20,11 +20,20 @@ SYSTEM REFRESH VIEW mv_refresh;
 SYSTEM WAIT VIEW mv_refresh;
 SELECT * FROM mv_refresh;
 
+-- A `TO` table keeps its definition too.
+CREATE TABLE target (k UInt64 NOT NULL) ENGINE = MergeTree ORDER BY tuple();
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE MATERIALIZED VIEW mv_to REFRESH EVERY 1 YEAR TO target
+    DEFINER = CURRENT_USER SQL SECURITY DEFINER EMPTY AS SELECT k FROM values('k UInt64 NOT NULL', 1);
+SYSTEM REFRESH VIEW mv_to;
+SYSTEM WAIT VIEW mv_to;
+
 SELECT v.name, c.name, c.type
 FROM system.tables AS v INNER JOIN system.columns AS c ON c.database = v.database AND c.table = v.target_table
 WHERE v.database = currentDatabase() AND v.engine = 'MaterializedView'
 ORDER BY v.name, c.position;
 
+DROP TABLE mv_to;
+DROP TABLE target;
 DROP TABLE mv_refresh;
 DROP TABLE mv_columns;
 DROP TABLE mv_select;
