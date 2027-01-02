@@ -12,6 +12,7 @@
 #include <Processors/Formats/Impl/Parquet/Prefetcher.h>
 #include <Processors/Formats/Impl/Parquet/ReadCommon.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
+#include <Processors/Formats/Impl/Parquet/parquetBloomFilterHash.h>
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Common/StringValueFilter.h>
@@ -239,6 +240,8 @@ struct Reader
         VectorWithMemoryTracking<UInt64> bloom_filter_hashes;
         /// Number of condition atoms that probe this column's dictionary filter in one row group evaluation.
         size_t hash_filter_atoms = 0;
+        /// The values of all query constants hashed for this column, if they are few and the column holds integers.
+        std::optional<ParquetIntegers> integer_constants;
 
         PrimitiveColumnInfo() = default;
         PrimitiveColumnInfo(PrimitiveColumnInfo &&) = default;

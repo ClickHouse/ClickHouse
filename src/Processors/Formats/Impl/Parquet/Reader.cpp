@@ -2144,12 +2144,27 @@ void Reader::prepareBloomFilterCondition()
 
         bf_eligible_columns[column_info.idx_in_output_block].emplace(primitive_idx, &getSchemaElement(file_metadata(), column_info));
         dict_filter_eligible_columns[column_info.idx_in_output_block] = any_row_group_dict_eligible;
+        if (any_row_group_dict_eligible && WhichDataType(column_info.decoded_type).isNativeInteger())
+            primitive_columns[primitive_idx].integer_constants.emplace();
         any_column_eligible_for_bf = true;
     }
 
     if (any_column_eligible_for_bf)
     {
         bool any_column_uses_bf = false;
+
+        static constexpr size_t max_integer_constants = 256;
+        auto add_integer_constant = [&](PrimitiveColumnInfo & column_info, const parq::SchemaElement & schema_element, const Field & f)
+        {
+            auto & constants = column_info.integer_constants;
+            if (!constants)
+                return;
+            const auto value = parquetTryGetInteger(f, schema_element);
+            if (value)
+                constants->insert(*value);
+            if (!value || constants->size() > max_integer_constants)
+                constants.reset();
+        };
 
         auto hash_one = [&](size_t column_idx, const Field & f) -> std::optional<uint64_t>
         {
@@ -2165,6 +2180,7 @@ void Reader::prepareBloomFilterCondition()
             column_info.use_bloom_filter = true;
             ++column_info.hash_filter_atoms;
             column_info.bloom_filter_hashes.push_back(*hash);
+            add_integer_constant(column_info, *schema_element, f);
             any_column_uses_bf = true;
             return hash;
         };
@@ -2200,6 +2216,13 @@ void Reader::prepareBloomFilterCondition()
             PrimitiveColumnInfo & column_info = primitive_columns[primitive_idx];
             column_info.use_bloom_filter = true;
             ++column_info.hash_filter_atoms;
+            /// The set is hashed once per query, but its values are collected for every file.
+            if (column->size() > max_integer_constants)
+                column_info.integer_constants.reset();
+            const auto * nullable_values = checkAndGetColumn<ColumnNullable>(column.get());
+            const IColumn & values = nullable_values ? nullable_values->getNestedColumn() : *column;
+            for (size_t i = 0; i < values.size() && column_info.integer_constants; ++i)
+                add_integer_constant(column_info, *schema_element, values[i]);
             if (!exceeds_bloom_filter_cap)
                 /// Register the hashes for bloom-filter prefetching. For an over-cap set we skip this:
                 /// the hashes are still returned (and reach the exact dictionary filter via the
@@ -3358,6 +3381,10 @@ static std::optional<DictionaryValueHashes> hashDictionaryValues(
             + sizeof(UInt32);   /// identity `indexes`
     }
     size_t estimated_value_set_bytes = count * per_value_bytes + materialized_payload_bytes;
+    /// Only the hashes of the query constants are looked up, so if these are known, the other values need no hash.
+    const bool hash_only_constants = column_info.integer_constants && column.dictionary.mode == Dictionary::Mode::FixedSize;
+    if (hash_only_constants)
+        estimated_value_set_bytes = column_info.integer_constants->size() * sizeof(UInt64);
     /// Reserve the peak footprint before allocating anything. If it does not fit, skip pruning.
     if (!reservation.tryReserve(estimated_value_set_bytes))
         return std::nullopt;
@@ -3370,7 +3397,11 @@ static std::optional<DictionaryValueHashes> hashDictionaryValues(
     /// Hash the dictionary values the same way query constants are hashed (see prepareBloomFilterCondition).
     const parq::SchemaElement & schema_element = getSchemaElement(file_metadata, column_info);
     std::optional<VectorWithMemoryTracking<uint64_t>> hashes;
-    if (column.dictionary.mode == Dictionary::Mode::Column)
+    if (hash_only_constants)
+    {
+        hashes = parquetHashIntegersFoundIn(column.dictionary.data, *column_info.decoded_type, schema_element, *column_info.integer_constants);
+    }
+    else if (column.dictionary.mode == Dictionary::Mode::Column)
     {
         /// The values already exist as a decoded column (built from `column_info.decoded_type`, same
         /// as `values` below), so hash it in place instead of materializing an identical second copy.
@@ -3437,7 +3468,7 @@ static std::optional<DictionaryValueHashes> hashDictionaryValues(
     /// is kept in a separate field precisely so that nothing is appended here, which would grow the
     /// vector geometrically past the reservation (and, for a dictionary whose reservation is nothing
     /// but the vector - the `Mode::Column` path - past the whole budget).
-    chassert(value_hashes.hashes.size() == count);
+    chassert(hash_only_constants || value_hashes.hashes.size() == count);
     size_t persistent_bytes = value_hashes.hashes.capacity() * sizeof(UInt64);
     if (persistent_bytes > estimated_value_set_bytes)
     {

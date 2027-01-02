@@ -10,13 +10,18 @@
 # watermark would keep pruning; if it regresses to an overestimate (say, back to the hash-table
 # model this replaced, ~4 cells per value plus the vector), the looser watermark would stop
 # pruning. Either flip changes `rows_read` and fails this test.
+# The queries test 301 constants (one present value plus absent ones): for up to 256 only the dictionary
+# values equal to a constant are hashed, which the "same watermark" lines check under a budget that the
+# hashes of all the values do not fit.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
 DATA_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
+ABSENT=$(seq -s ', ' 1000001 1000300)
 NULLS_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_nulls.parquet"
+WIDE_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_wide.parquet"
 
 # 2 row groups of 16384 rows. Every row has a distinct Int32 `category`, so each row group's
 # dictionary holds 16384 entries and its value set reserves a 128 KiB hash vector.
@@ -28,11 +33,17 @@ ${CLICKHOUSE_CLIENT} --query="
     select number as n, toInt32(intDiv(number, 16384) * 100000 + (number % 16384)) as category
     from numbers(32768)
     settings output_format_parquet_row_group_size = 16384, output_format_parquet_max_dictionary_size = 100000000, engine_file_truncate_on_insert = 1, max_block_size = 1000000;
+
+    insert into function file('${WIDE_FILE}', Parquet)
+    select toUInt64(18446744073709551615 - intDiv(number, 16384) * 100000 - (number % 16384)) as wide
+    from numbers(32768)
+    settings output_format_parquet_row_group_size = 16384, output_format_parquet_max_dictionary_size = 100000000, engine_file_truncate_on_insert = 1, max_block_size = 1000000;
 "
 
 # Isolate the dictionary filter and keep it always applicable. The watermark is budgeted per reader
-# stream, so pin the parsing parallelism to keep the per-reader share deterministic.
-CH="${CLICKHOUSE_CLIENT} --input_format_parquet_filter_push_down=0 --input_format_parquet_page_filter_push_down=0 --input_format_parquet_bloom_filter_push_down=0 --optimize_move_to_prewhere=0 --use_cache_for_count_from_files=0 --input_format_parquet_dictionary_filter_push_down=100000000 --max_threads=1 --max_parsing_threads=1"
+# stream, so pin the parsing parallelism to keep the per-reader share deterministic. The query condition
+# cache would prune the row groups of a repeated predicate whatever the budget is.
+CH="${CLICKHOUSE_CLIENT} --input_format_parquet_filter_push_down=0 --input_format_parquet_page_filter_push_down=0 --input_format_parquet_bloom_filter_push_down=0 --optimize_move_to_prewhere=0 --use_cache_for_count_from_files=0 --use_query_condition_cache=0 --input_format_parquet_dictionary_filter_push_down=100000000 --max_threads=1 --max_parsing_threads=1"
 
 run() {
     local watermark="$1"
@@ -43,16 +54,29 @@ run() {
 }
 
 echo "generous memory budget: the dictionary filter prunes row group 1, only 16384 rows are read"
-run 4000000000 "select count() from file('${DATA_FILE}', Parquet) where category = 5"
+run 4000000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, ${ABSENT})"
 
 echo "watermark that affords the hash vectors: the dictionary filter still prunes, only 16384 rows are read"
-run 6000000 "select count() from file('${DATA_FILE}', Parquet) where category = 5"
+run 6000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, ${ABSENT})"
 
 echo "watermark just below what the value set needs: pruning must be skipped, all 32768 rows are read"
+run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, ${ABSENT})"
+
+echo "same watermark, one constant: only its hash is kept, only 16384 rows are read"
 run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category = 5"
 
+echo "same watermark, 41 constants: only their hashes are kept, only 16384 rows are read"
+run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, $(seq -s ', ' 1000001 1000040))"
+
+echo "same watermark, two conditions of 151 constants, 201 distinct: only their hashes are kept, only 16384 rows are read"
+run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, $(seq -s ', ' 1000001 1000150)) and category in (5, $(seq -s ', ' 1000051 1000200))"
+
+echo "same for a UInt64 column with values above 2^63: one constant prunes, 301 constants do not"
+run 4000000 "select count() from file('${WIDE_FILE}', Parquet) where wide = 18446744073709551610"
+run 4000000 "select count() from file('${WIDE_FILE}', Parquet) where wide in (18446744073709551610, ${ABSENT})"
+
 echo "extreme memory budget (1 byte): pruning is skipped, result is still correct"
-run 1 "select count() from file('${DATA_FILE}', Parquet) where category = 5"
+run 1 "select count() from file('${DATA_FILE}', Parquet) where category in (5, ${ABSENT})"
 
 echo "results are identical regardless of the memory budget"
 diff \
@@ -78,10 +102,10 @@ ${CLICKHOUSE_CLIENT} --query="
 "
 
 echo "null_as_default: querying the default value reads the row group with nulls (256 matches) and prunes the null-free one"
-run 4000000000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category = 0" --input_format_null_as_default=1
+run 4000000000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category in (0, ${ABSENT})" --input_format_null_as_default=1
 
 echo "null_as_default: a value only in row group 1 prunes row group 0 despite its default-extended value set"
-run 4000000000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category = 100005" --input_format_null_as_default=1
+run 4000000000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category in (100005, ${ABSENT})" --input_format_null_as_default=1
 
 # The nullable file gets the same both-sides watermark check as the non-null one above, so the
 # accounting of the nullable path (where the value set is extended with the default value hash) is
@@ -92,10 +116,10 @@ run 4000000000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, ca
 # vector, so appending would not change the behavior here. It is pinned by a `chassert` in
 # `hashDictionaryValues` instead, which every debug and sanitizer build checks on this very query.
 echo "null_as_default, watermark that affords the hash vectors: the null-free row group is still pruned"
-run 1100000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category = 0" --input_format_null_as_default=1
+run 1100000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category in (0, ${ABSENT})" --input_format_null_as_default=1
 
 echo "null_as_default, watermark just below what the value set needs: pruning is skipped, all 8704 rows are read"
-run 975000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category = 0" --input_format_null_as_default=1
+run 975000 "select count() from file('${NULLS_FILE}', Parquet, 'n UInt64, category Int32') where category in (0, ${ABSENT})" --input_format_null_as_default=1
 
 echo "null_as_default results are identical regardless of the memory budget"
 diff \
