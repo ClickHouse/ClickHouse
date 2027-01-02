@@ -982,9 +982,13 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
             query_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
             refresh_context->setSetting(name, Field(UInt64{1}));
         }
-        /// Applied to the columns when the target was created. It also affects the query of the view (table function structures).
-        query_settings.emplace_back("data_type_default_nullable", refresh_context->getSettingsRef().get("data_type_default_nullable"));
-        refresh_context->setSetting("data_type_default_nullable", Field(UInt64{0}));
+        /// The stored columns of the target are final, so the CREATE must not apply these settings to them again.
+        /// They also affect the query of the view (table function structures).
+        for (const auto * name : {"data_type_default_nullable", "flatten_nested"})
+        {
+            query_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
+            refresh_context->setSetting(name, Field(UInt64{0}));
+        }
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
