@@ -1,3 +1,4 @@
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Access/DefinerDependencies.h>
@@ -16,6 +17,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/ExternalLoaderDictionaryStorageConfigRepository.h>
 #include <Common/Config/ConfigHelper.h>
+#include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -40,6 +42,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool dictionary_validate_primary_key_type;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ServerSetting
@@ -58,12 +61,44 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_SETTING;
 }
 
 namespace
 {
     /// Makes the check that a loader name is free and the registration of the dictionary under it one step.
     std::mutex dictionary_names_mutex;
+
+    void checkDictionarySettingNames(const StorageFactory::Arguments & args)
+    {
+        const auto * dict_settings = args.query.dictionary ? args.query.dictionary->dict_settings : nullptr;
+        if (!dict_settings)
+            return;
+
+        const auto local_context = args.getLocalContext();
+        if (isReplayedTableDefinition(args.mode, args.query, local_context))
+            return;
+
+        /// Loading the dictionary ignores an unknown name, so nothing after this reports it.
+        const auto & access_control = local_context->getAccessControl();
+        const bool throw_on_unknown = local_context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+        for (const auto & change : dict_settings->changes)
+        {
+            if (change.name == "profile" || access_control.isSettingNameAllowed(change.name))
+                continue;
+
+            if (throw_on_unknown)
+                throw Exception(
+                    ErrorCodes::UNKNOWN_SETTING,
+                    "Unknown setting '{}' for dictionary {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                    change.name, args.table_id.getNameForLogs());
+
+            LOG_WARNING(
+                getLogger("StorageDictionary"),
+                "Ignoring unknown setting '{}' for dictionary {}, because `throw_on_unknown_storage_setting` is disabled",
+                change.name, args.table_id.getNameForLogs());
+        }
+    }
 
     void checkNamesAndTypesCompatibleWithDictionary(const String & dictionary_name, const ColumnsDescription & columns, const DictionaryStructure & dictionary_structure)
     {
@@ -471,6 +506,8 @@ void registerStorageDictionary(StorageFactory & factory)
 
         if (query.is_dictionary)
         {
+            checkDictionarySettingNames(args);
+
             auto dictionary_id = args.table_id;
             auto & external_dictionaries_loader = local_context->getExternalDictionariesLoader();
             std::unique_lock dictionary_names_lock(dictionary_names_mutex);
