@@ -82,6 +82,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterInsertQuery.h>
+#include <Interpreters/LineageLog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterExplainQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -3646,6 +3647,8 @@ static BlockIO executeQueryImpl(
         std::shared_ptr<const EnabledQuota> quota;
         std::unique_ptr<IInterpreter> interpreter;
 
+        std::shared_ptr<LineageLog> lineage_log;
+        std::shared_ptr<LineageLogElement> lineage;
         bool async_insert = false;
         auto * queue = context->tryGetAsynchronousInsertQueue();
         auto logger = getLogger("executeQuery");
@@ -4018,6 +4021,23 @@ static BlockIO executeQueryImpl(
                         span = std::make_unique<OpenTelemetry::SpanHolder>(class_name + "::execute()");
                     }
 
+                    if (insert_query && !internal && !flags.background && !insert_query->async_insert_flush
+                        && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+                    {
+                        if (auto * insert = typeid_cast<InterpreterInsertQuery *>(interpreter.get()))
+                        {
+                            lineage_log = context->getLineageLog();
+                            if (lineage_log)
+                            {
+                                lineage = std::make_shared<LineageLogElement>();
+                                lineage->run_id = UUIDHelpers::generateV4();
+                                lineage->query_id = context->getCurrentQueryId();
+                                lineage->normalized_query_hash = normalized_query_hash;
+                                insert->setLineageLogElement(lineage);
+                            }
+                        }
+                    }
+
                     res = interpreter->execute();
                     /// If it is a non-internal SELECT query, and active (write) use of the query cache is enabled, then add a processor on
                     /// top of the pipeline which stores the result in the query cache.
@@ -4257,6 +4277,33 @@ static BlockIO executeQueryImpl(
             res.finalize_query_pipeline = std::move(finish_callback_finalize_pipeline);
             res.finish_callbacks.push_back(std::move(finish_callback));
             res.exception_callbacks.push_back(std::move(exception_callback));
+
+            /// The preceding finish callback commits the implicit transaction. An unsupported
+            /// execution path leaves the output empty and must not emit a partial event.
+            if (lineage && !lineage->outputs.empty())
+            {
+                res.finish_callbacks.emplace_back([lineage_log, lineage](const auto &, auto finish_time)
+                {
+                    lineage_log->add([&](LineageLogElement & event)
+                    {
+                        event = *lineage;
+                        event.event_time = finish_time;
+                    });
+                });
+                res.exception_callbacks.emplace_back([lineage_log, lineage](bool, const QueryPipeline &)
+                {
+                    lineage_log->add([&](LineageLogElement & event)
+                    {
+                        event = *lineage;
+                        event.event_time = std::chrono::system_clock::now();
+                        event.event_type = LineageLogElement::EventType::Fail;
+                        event.exception_code = getCurrentExceptionCode();
+                        event.exception = getCurrentExceptionMessage(false);
+                        maskSecretsInText(event.exception);
+                        maskCredentialsInText(event.exception);
+                    });
+                });
+            }
 
             /// A query cancelled by its client without an exception (e.g. a cancelled Arrow Flight poll) reaches
             /// neither of the callbacks above, but what it has done until then is charged all the same.

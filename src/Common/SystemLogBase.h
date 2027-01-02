@@ -26,6 +26,7 @@
     M(QueryLogElement) \
     M(QueryThreadLogElement) \
     M(QueryViewsLogElement) \
+    M(LineageLogElement) \
     M(SessionLogElement) \
     M(TraceLogElement) \
     M(TransactionsInfoLogElement) \

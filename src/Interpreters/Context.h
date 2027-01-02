@@ -167,6 +167,7 @@ using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
+class LineageLog;
 class QueryLog;
 class QueryMetricLog;
 class QueryThreadLog;
@@ -2166,6 +2167,7 @@ public:
     bool hasTraceCollector() const;
 
     /// Nullptr if the query log is not ready for this moment.
+    std::shared_ptr<LineageLog> getLineageLog() const;
     std::shared_ptr<QueryLog> getQueryLog() const;
     std::shared_ptr<QueryThreadLog> getQueryThreadLog() const;
     std::shared_ptr<QueryViewsLog> getQueryViewsLog() const;

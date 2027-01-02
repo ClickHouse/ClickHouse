@@ -32,6 +32,7 @@
     M(ObjectStorageQueueLog, azure_queue_log,      DB::SYSTEM_LOG_DOCUMENTATION_AZURE_QUEUE_LOG) \
     M(AsynchronousMetricLog, asynchronous_metric_log, DB::SYSTEM_LOG_DOCUMENTATION_ASYNCHRONOUS_METRIC_LOG) \
     M(OpenTelemetrySpanLog,  opentelemetry_span_log, DB::SYSTEM_LOG_DOCUMENTATION_OPENTELEMETRY_SPAN_LOG) \
+    M(LineageLog,            lineage_log,          DB::SYSTEM_LOG_DOCUMENTATION_LINEAGE_LOG) \
     M(QueryViewsLog,         query_views_log,      DB::SYSTEM_LOG_DOCUMENTATION_QUERY_VIEWS_LOG) \
     M(ZooKeeperLog,          zookeeper_log,        DB::SYSTEM_LOG_DOCUMENTATION_ZOOKEEPER_LOG) \
     M(SessionLog,            session_log,          DB::SYSTEM_LOG_DOCUMENTATION_SESSION_LOG) \
@@ -756,6 +757,22 @@ attribute.values: []
 
 .see_also
 - [OpenTelemetry](/guides/oss/deployment-and-scaling/monitoring/opentelemetry)
+)DOCS_MD";
+
+inline constexpr char SYSTEM_LOG_DOCUMENTATION_LINEAGE_LOG[] = R"DOCS_MD(
+.description
+Records table-level lineage for initial synchronous `INSERT` queries on local tables.
+Each supported execution produces one terminal event. `inputs` lists the distinct tables read by the
+`SELECT`, and `outputs` identifies the insert destination. An insert of literal values has no inputs.
+A table can appear on both sides. A `FAIL` event describes the attempted write and does not guarantee rollback.
+
+Enable the log by adding a `lineage_log` section to the server configuration.
+Collection is independent of `log_queries`. Use `SYSTEM FLUSH LOGS lineage_log` to make buffered events visible.
+An external collector can use `run_id` and `normalized_query_hash` to identify OpenLineage runs and jobs.
+
+The log excludes asynchronous and distributed execution, temporary tables, table functions,
+and internal writes such as materialized view pushes. Queries that fail before pipeline construction
+or are cancelled without an exception produce no event.
 )DOCS_MD";
 
 inline constexpr char SYSTEM_LOG_DOCUMENTATION_QUERY_VIEWS_LOG[] = R"DOCS_MD(

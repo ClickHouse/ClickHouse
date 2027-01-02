@@ -15,6 +15,7 @@ namespace DB
 class Chain;
 class ReadBuffer;
 class InsertDependenciesBuilder;
+struct LineageLogElement;
 
 class ParallelReplicasReadingCoordinator;
 using ParallelReplicasReadingCoordinatorPtr = std::shared_ptr<ParallelReplicasReadingCoordinator>;
@@ -49,6 +50,8 @@ public:
       * Or nothing if the request INSERT SELECT (self-sufficient query - does not accept the input data, does not return the result).
       */
     BlockIO execute() override;
+
+    void setLineageLogElement(std::shared_ptr<LineageLogElement> element) { lineage = std::move(element); }
 
     [[nodiscard]] StorageID getDatabaseTable() const;
 
@@ -128,6 +131,7 @@ public:
         ProcessorPtr * returning_output = nullptr);
 
 private:
+    std::shared_ptr<LineageLogElement> lineage;
     static Block getSampleBlock(
         const Names & names,
         const StoragePtr & table,

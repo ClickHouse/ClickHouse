@@ -1,5 +1,10 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterInsertQuery.h>
+#include <Interpreters/LineageLog.h>
+#include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/TableNode.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/capInsertBlockSizeBytesToMemoryLimit.h>
 #include <Core/ProtocolDefines.h>
 #include <Interpreters/ClientInfo.h>
@@ -722,6 +727,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// before that decision is made; see `AsyncInsertQueueTransform`.
     if (add_async_insert_queue_transform)
     {
+        lineage.reset();
+
         /// Only callers that hand the destination lock over may ask for this route.
         chassert(destination_lock);
 
@@ -927,6 +934,48 @@ bool InterpreterInsertQuery::queryHasOrderByAll(const ASTPtr & select)
     return false;
 }
 
+namespace
+{
+
+/// Collect logical tables before planning replaces them with physical read steps.
+/// Walking the entire tree also includes subqueries in expressions.
+class LineageInputsVisitor : public InDepthQueryTreeVisitor<LineageInputsVisitor, true>
+{
+public:
+    SetWithMemoryTracking<std::pair<String, String>> inputs;
+    bool supported = true;
+
+    bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child)
+    {
+        return supported && visited.insert(child.get()).second;
+    }
+
+    void visitImpl(const QueryTreeNodePtr & node)
+    {
+        /// Scalar subqueries can already be folded into constants during analysis.
+        if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
+        {
+            if (needChildVisit(node, constant->getSourceExpression()))
+                visit(constant->getSourceExpression());
+        }
+        else if (const auto * table = node->as<TableNode>())
+        {
+            const auto & id = table->getStorageID();
+            if (table->isTemporaryTable() || table->getStorage()->isRemote())
+                supported = false;
+            else if (id.database_name != DatabaseCatalog::SYSTEM_DATABASE || id.table_name != "one")
+                inputs.emplace(id.database_name, id.table_name);
+        }
+        else if (node->getNodeType() == QueryTreeNodeType::TABLE_FUNCTION)
+            supported = false;
+    }
+
+private:
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+};
+
+}
+
 QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     ASTInsertQuery & query, StoragePtr table, bool add_async_insert_queue_transform, TableLockHolder & destination_lock)
 {
@@ -939,6 +988,19 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved)
             .secondaryQueryRoot(is_secondary_query_root);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
+
+        if (lineage)
+        {
+            LineageInputsVisitor visitor;
+            visitor.visit(interpreter_select_analyzer.getQueryTree());
+            if (!visitor.supported)
+                lineage.reset();
+            else
+            {
+                for (const auto & [database, name] : visitor.inputs)
+                    lineage->inputs.emplace_back(Tuple{database, name});
+            }
+        }
 
         /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
         /// of the table without sorting, its blocks are already sorted and form parts that do not overlap by the sorting key.
@@ -1887,6 +1949,9 @@ BlockIO InterpreterInsertQuery::execute()
                     res.pipeline = std::move(*pipeline);
             }
 
+            if (res.pipeline.initialized())
+                lineage.reset();
+
             query.select = std::move(saved_select);
         }
         if (!res.pipeline.initialized())
@@ -1936,6 +2001,9 @@ BlockIO InterpreterInsertQuery::execute()
     {
         res.pipeline = buildInsertPipeline(query, table);
     }
+
+    if (lineage && !query.table_function && !table->isRemote() && query.table_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+        lineage->outputs.emplace_back(Tuple{query.table_id.database_name, query.table_id.table_name});
 
     res.pipeline.addStorageHolder(table);
 
