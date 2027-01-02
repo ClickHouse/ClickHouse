@@ -41,6 +41,8 @@ DROP TABLE t_lwu_subcolumns;
 -- by a patch part in the old type.
 SET apply_patch_parts = 1;
 SET apply_mutations_on_fly = 0;
+-- The rows that the part does not store follow the new DEFAULT here, see `06581_frozen_column_defaults_patch_parts` for the frozen one.
+SET freeze_column_defaults_on_alter = 0;
 
 DROP TABLE IF EXISTS t_lwu_subcolumns_arr;
 DROP TABLE IF EXISTS t_lwu_subcolumns_arr_wide;
