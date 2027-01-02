@@ -70,3 +70,32 @@ CREATE TABLE t_key_expression (k String, v UInt64, INDEX idx_k lower(k) TYPE set
 INSERT INTO t_key_expression VALUES ('A', 1);
 SELECT k, v FROM t_key_expression FINAL WHERE lower(k) = 'a' SETTINGS force_data_skipping_indices = 'idx_k';
 DROP TABLE t_key_expression;
+
+-- An index over a subcolumn of a kept column is still used.
+DROP TABLE IF EXISTS t_sum_tuple_key;
+CREATE TABLE t_sum_tuple_key (k Tuple(a UInt64, b UInt64), v UInt64, INDEX idx k.a TYPE minmax GRANULARITY 1) ENGINE = SummingMergeTree(v) ORDER BY k;
+SYSTEM STOP MERGES t_sum_tuple_key;
+INSERT INTO t_sum_tuple_key VALUES ((1, 2), 1);
+INSERT INTO t_sum_tuple_key VALUES ((1, 2), 1);
+SELECT k, v FROM t_sum_tuple_key FINAL WHERE k.a = 1 SETTINGS force_data_skipping_indices = 'idx';
+DROP TABLE t_sum_tuple_key;
+
+-- With `allow_tuple_element_aggregation = 0` `AggregatingMergeTree` copies a tuple unchanged, whatever its elements are.
+DROP TABLE IF EXISTS t_agg_tuple_plain;
+CREATE TABLE t_agg_tuple_plain (k UInt64, p Tuple(a SimpleAggregateFunction(sum, UInt64)), INDEX idx_p toString(p) TYPE minmax GRANULARITY 1)
+ENGINE = AggregatingMergeTree ORDER BY k SETTINGS allow_tuple_element_aggregation = 0;
+INSERT INTO t_agg_tuple_plain VALUES (1, tuple(1));
+SELECT k, p FROM t_agg_tuple_plain FINAL WHERE toString(p) = '(1)' SETTINGS force_data_skipping_indices = 'idx_p';
+DROP TABLE t_agg_tuple_plain;
+
+-- With `allow_tuple_element_aggregation = 1` it aggregates the tuple elements, except the elements of the sorting key.
+DROP TABLE IF EXISTS t_agg_tuple_elements;
+CREATE TABLE t_agg_tuple_elements (metrics Tuple(id UInt64, v SimpleAggregateFunction(sum, UInt64)),
+    INDEX idx_id metrics.id TYPE minmax GRANULARITY 1, INDEX idx_v metrics.v TYPE minmax GRANULARITY 1)
+ENGINE = AggregatingMergeTree ORDER BY metrics.id SETTINGS allow_tuple_element_aggregation = 1;
+SYSTEM STOP MERGES t_agg_tuple_elements;
+INSERT INTO t_agg_tuple_elements VALUES ((1, 1));
+INSERT INTO t_agg_tuple_elements VALUES ((1, 1));
+SELECT metrics FROM t_agg_tuple_elements FINAL WHERE metrics.id = 1 SETTINGS force_data_skipping_indices = 'idx_id';
+SELECT metrics FROM t_agg_tuple_elements FINAL WHERE metrics.v = 2;
+DROP TABLE t_agg_tuple_elements;

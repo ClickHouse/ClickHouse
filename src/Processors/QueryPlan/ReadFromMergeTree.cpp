@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
@@ -4140,7 +4141,9 @@ bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const To
 ///   and sorting keys;
 /// - `AggregatingSortedAlgorithm` does not aggregate the columns of non-aggregate types and the columns that are
 ///   themselves elements of the sorting key, but it does aggregate a column that is only an input of a key expression,
-///   such as `v` of `ORDER BY intDiv(v, 100)`, or of the partition key.
+///   such as `v` of `ORDER BY intDiv(v, 100)`, or of the partition key. It checks only the type of a column itself, not of
+///   its elements, except that `allow_tuple_element_aggregation` splits the tuples into their elements first; then a tuple
+///   (or a tuple element that is a tuple) is kept if all of its elements are.
 static std::optional<NameSet> columnsKeptByFinal(const MergeTreeData::MergingParams & merging_params, const StorageInMemoryMetadata & metadata)
 {
     using Mode = MergeTreeData::MergingParams::Mode;
@@ -4158,16 +4161,35 @@ static std::optional<NameSet> columnsKeptByFinal(const MergeTreeData::MergingPar
     {
         const Names sorting_key_columns = metadata.getSortingKeyColumns();
         const NameSet sorting_key_names(sorting_key_columns.begin(), sorting_key_columns.end());
-        for (const auto & column : metadata.getColumns().getAllPhysical())
+
+        /// Adds the kept columns among `name` and its flattened elements, returns whether all of them are kept.
+        std::function<bool(const String &, const DataTypePtr &)> add_kept = [&](const String & name, const DataTypePtr & type)
         {
-            bool is_aggregated = anyInTypeTree(*column.type, [](const IDataType & type)
+            if (merging_params.allow_tuple_element_aggregation)
             {
-                return typeid_cast<const DataTypeAggregateFunction *>(&type)
-                    || dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName());
-            });
-            if (!is_aggregated || sorting_key_names.contains(column.name))
-                result.insert(column.name);
-        }
+                if (const auto * tuple = Nested::tryGetFlattenableTuple(type))
+                {
+                    bool all_kept = true;
+                    const auto & element_types = tuple->getElements();
+                    const auto & element_names = tuple->getElementNames();
+                    for (size_t i = 0; i < element_types.size(); ++i)
+                        all_kept &= add_kept(Nested::concatenateName(name, element_names[i]), element_types[i]);
+                    if (all_kept)
+                        result.insert(name);
+                    return all_kept;
+                }
+            }
+
+            bool is_aggregated = typeid_cast<const DataTypeAggregateFunction *>(type.get())
+                || dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName());
+            bool kept = !is_aggregated || sorting_key_names.contains(name);
+            if (kept)
+                result.insert(name);
+            return kept;
+        };
+
+        for (const auto & column : metadata.getColumns().getAllPhysical())
+            add_kept(column.name, column.type);
         return result;
     }
 
@@ -4257,8 +4279,19 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (is_final && columns_kept_by_final && settings[Setting::use_skip_indexes_if_final_exact_mode])
         {
             /// The source columns of the index expression, not its output names: an index over `lower(k)` is as safe as one over `k`.
+            /// A subcolumn, such as `k.a` of a tuple `k` or `k.size0` of an array `k`, is kept with its storage column.
+            const auto & table_columns = metadata_snapshot->getColumns();
+            auto is_kept = [&](const String & column_name)
+            {
+                if (columns_kept_by_final->contains(column_name))
+                    return true;
+                if (table_columns.hasPhysical(column_name))
+                    return false;
+                auto subcolumn = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+                return subcolumn && subcolumn->isSubcolumn() && columns_kept_by_final->contains(subcolumn->getNameInStorage());
+            };
             const auto index_columns = index.expression->getRequiredColumns();
-            if (!std::all_of(index_columns.begin(), index_columns.end(), [&](const auto & c) { return columns_kept_by_final->contains(c); }))
+            if (!std::all_of(index_columns.begin(), index_columns.end(), is_kept))
             {
                 indexes.final_rejected_skip_indexes = true;
                 continue;
