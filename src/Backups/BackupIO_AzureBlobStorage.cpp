@@ -223,7 +223,8 @@ void BackupReaderAzureBlobStorage::copyFileToDisk(const String & path_in_backup,
         && destination_data_source_description.is_encrypted == encrypted_in_backup)
     {
         LOG_TRACE(log, "Copying {} from AzureBlobStorage to disk {}", path_in_backup, destination_disk->getName());
-        auto write_blob_function = [&](const Strings & dst_blob_path, WriteMode mode, const std::optional<ObjectAttributes> &) -> size_t
+        auto write_blob_function = [&](
+            const Strings & dst_blob_path, WriteMode mode, const std::optional<ObjectAttributes> &, const ObjectStoragePtr &) -> size_t
         {
             /// Object storage always uses mode `Rewrite` because it simulates append using metadata and different files.
             if (dst_blob_path.size() != 2 || mode != WriteMode::Rewrite)
@@ -380,9 +381,7 @@ bool BackupWriterAzureBlobStorage::copyFileFromBlobPath(
     /// `copyAzureBlobStorageFile` only for logging), so the type and the namespace are checked on the object
     /// storage whose client the copy uses: a reload can replace the client, or switch the local location of the
     /// disk, between two separate reads. The account is checked earlier by the caller and can still change in between.
-    auto src_object_storage = src_disk->getObjectStorage();
-    while (auto inner = src_object_storage->getUnderlying())
-        src_object_storage = std::move(inner);
+    auto src_object_storage = getInnermostObjectStorage(src_disk->getObjectStorage());
     const auto * azure_object_storage = typeid_cast<const AzureObjectStorage *>(src_object_storage.get());
     if (!azure_object_storage)
         return false;
