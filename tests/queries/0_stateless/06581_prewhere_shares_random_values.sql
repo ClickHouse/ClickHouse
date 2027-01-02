@@ -65,13 +65,14 @@ SELECT 'remote, window', countIf(x % 2 != 1), sum(c) > 0 FROM (SELECT rand() AS 
 SELECT 'remote and local, window', countIf(x % 2 != 1), sum(c) > 0 FROM (SELECT rand() AS x, count() OVER () AS c FROM remote('127.0.0.{1,2}', currentDatabase(), t) PREWHERE x % 2 = 1) SETTINGS prefer_localhost_replica = 1;
 
 -- The value is not taken from PREWHERE in the queries below.
+-- `rand` can return 0 too, so a few zeros are not an error.
 
 -- The value would be 0, because a Distributed table under Merge returns only its own columns.
-SELECT 'Merge over Distributed, JOIN', countIf(x = 0), count() > 0 FROM (SELECT rand(m.number) AS x FROM t_merge_distributed AS m INNER JOIN j ON m.number = j.k PREWHERE x % 2 = 1);
+SELECT 'Merge over Distributed, JOIN', countIf(x = 0) > 10, count() > 0 FROM (SELECT rand(m.number) AS x FROM t_merge_distributed AS m INNER JOIN j ON m.number = j.k PREWHERE x % 2 = 1);
 
 -- The value would be 0 or NULL for the rows of `j` without a match.
-SELECT 'RIGHT JOIN', countIf(x = 0), count() FROM (SELECT rand() AS x FROM t RIGHT JOIN j ON t.number = j.k PREWHERE x % 2 = 1) SETTINGS join_use_nulls = 0;
-SELECT 'RIGHT JOIN, NULL', countIf(x = 0), count() FROM (SELECT rand() AS x FROM t RIGHT JOIN j ON t.number = j.k PREWHERE x % 2 = 1) SETTINGS join_use_nulls = 1;
+SELECT 'RIGHT JOIN', countIf(x = 0) > 10, count() FROM (SELECT rand() AS x FROM t RIGHT JOIN j ON t.number = j.k PREWHERE x % 2 = 1) SETTINGS join_use_nulls = 0;
+SELECT 'RIGHT JOIN, NULL', countIf(x = 0) > 10, count() FROM (SELECT rand() AS x FROM t RIGHT JOIN j ON t.number = j.k PREWHERE x % 2 = 1) SETTINGS join_use_nulls = 1;
 
 -- The key of the right side would depend on both sides, which ASOF JOIN does not support.
 SELECT 'JOIN ON, function without columns', sum(x) > 0, count() > 0 FROM (SELECT rand() AS x FROM t ASOF INNER JOIN j ON t.number = j.k + rand() % 1 AND t.number >= j.k PREWHERE x % 2 = 1);
