@@ -258,12 +258,16 @@ struct UserMetadataItem
 struct StripeStatistics
 {
     VectorWithMemoryTracking<ColumnStatistics> col_stats;
+
+    void parse(std::string_view data, size_t max_columns);
 };
 
 struct Metadata
 {
     VectorWithMemoryTracking<StripeStatistics> stripe_stats;
 
+    /// Finds the statistics of the stripes in the message without parsing them: their offsets and sizes in `data`.
+    static VectorWithMemoryTracking<std::pair<size_t, size_t>> findStripeStatistics(std::string_view data, size_t max_stripes);
     void parse(std::string_view data, size_t max_stripes, size_t max_columns);
     [[nodiscard]] std::string serialize() const;
 };
