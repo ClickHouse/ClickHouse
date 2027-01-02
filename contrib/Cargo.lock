@@ -4716,7 +4716,7 @@ dependencies = [
 
 [[package]]
 name = "tensor-engine"
-version = "0.3.0"
+version = "0.7.0"
 dependencies = [
  "tensor-engine-core",
  "tensor-engine-cpu",
@@ -4727,18 +4727,18 @@ dependencies = [
 
 [[package]]
 name = "tensor-engine-core"
-version = "0.3.0"
+version = "0.7.0"
 
 [[package]]
 name = "tensor-engine-cpu"
-version = "0.3.0"
+version = "0.7.0"
 dependencies = [
  "tensor-engine-core",
 ]
 
 [[package]]
 name = "tensor-engine-cuda"
-version = "0.3.0"
+version = "0.7.0"
 dependencies = [
  "cudarc",
  "tensor-engine-core",
@@ -4748,14 +4748,14 @@ dependencies = [
 
 [[package]]
 name = "tensor-engine-ir"
-version = "0.3.0"
+version = "0.7.0"
 dependencies = [
  "tensor-engine-core",
 ]
 
 [[package]]
 name = "tensor-engine-runtime"
-version = "0.3.0"
+version = "0.7.0"
 dependencies = [
  "rayon-core",
  "tensor-engine-core",
