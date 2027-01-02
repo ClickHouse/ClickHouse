@@ -1,0 +1,11 @@
+--- filtered grant without grant option
+1
+0
+0
+0
+--- filtered grant with grant option
+1
+0
+1
+--- after revoke
+0
