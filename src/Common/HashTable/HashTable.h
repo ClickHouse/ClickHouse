@@ -290,6 +290,8 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculation
 
     UInt8 size_degree = initial_size_degree;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
+
+protected:
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     static constexpr size_t max_size_degree = 23;
 
@@ -355,7 +357,7 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   *
   * With `RobinHoodMode::OnMemoryPressure` the hash table stays out of the Robin Hood mode until a `HashTableGrowthBudget`
   * says that the next growth would cost too much memory. Then it switches in place, at any size where the Robin Hood mode
-  * holds more elements. `halveInRobinHoodMode` also moves it into the Robin Hood mode.
+  * holds more elements. `resizeWithMaxFill` can also move it into the Robin Hood mode.
   *
   * The memory layout is the same in both modes, and switching happens in place, without growing the buffer.
   * Hash tables check the mode only if the grower has the `isRobinHood` method (see `GrowerWithRobinHood`),
@@ -383,6 +385,8 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     /// See `onCellsShifted`. It is at most `shifted_cells_debt_limit`.
     UInt32 shifted_cells_debt = 0;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
+
+protected:
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
 
@@ -416,6 +420,10 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     }
 
 public:
+    /// The smallest buffer that `setBufSize` puts in the Robin Hood mode with `RobinHoodMode::Always`, and the load factor of that mode.
+    static constexpr size_t robin_hood_min_buffer_size = 1ULL << (robin_hood_size_degree + 1);
+    static constexpr size_t robin_hood_max_fill_percent = robin_hood_max_load_factor_percent;
+
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
     [[nodiscard]] bool isRobinHood() const { return robin_hood; }
 
@@ -464,18 +472,8 @@ public:
         return true;
     }
 
-    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing outside the mode
-    /// `OnMemoryPressure`, in the Robin Hood mode, at the initial size, or if `num_elems` do not fit half the cells.
-    bool halveInRobinHoodMode(size_t num_elems)
-    {
-        if (robin_hood_mode != RobinHoodMode::OnMemoryPressure || robin_hood || size_degree <= initial_size_degree)
-            return false;
-        const UInt8 half_size_degree = static_cast<UInt8>(size_degree - 1);
-        if (num_elems > maxFill(half_size_degree, true))
-            return false;
-        setSizeDegree(half_size_degree, true);
-        return true;
-    }
+    /// Switches to the Robin Hood mode without changing the size. The hash table must order its chains next.
+    void switchToRobinHood() { setSizeDegree(size_degree, true); }
 
     void increaseSizeDegree(UInt8 delta)
     {
@@ -1003,6 +1001,11 @@ protected:
         {
             new_grower.setBufSize(for_buf_size);
             if (new_grower.bufSize() <= old_size)
+                return;
+        }
+        else if constexpr (requires { new_grower.tryIncreaseSize(); })
+        {
+            if (!new_grower.tryIncreaseSize())
                 return;
         }
         else
@@ -1971,44 +1974,6 @@ public:
         return grower.bufSize() * sizeof(Cell);
     }
 
-    /// The bytes that `halveInRobinHoodMode` would free now, 0 if it would not change the hash table.
-    [[nodiscard]] size_t bytesFreedByHalving() const
-    requires GrowerWithRobinHood<Grower>
-    {
-        Grower half = grower;
-        return half.halveInRobinHoodMode(m_size) ? getBufferSizeInBytes() - half.bufSize() * sizeof(Cell) : 0;
-    }
-
-    /// Rebuilds the hash table in the Robin Hood mode in half the cells, if its elements fit there, and returns the bytes freed.
-    /// The new buffer is allocated before the old one is touched, so an exception leaves the hash table as it was.
-    size_t halveInRobinHoodMode()
-    requires GrowerWithRobinHood<Grower>
-    {
-        Grower half = grower;
-        if (!half.halveInRobinHoodMode(m_size))
-            return 0;
-
-        Cell * const old_buf = buf;
-        const size_t old_cells = grower.bufSize();
-        const size_t old_bytes = getBufferSizeInBytes();
-        Cell * const new_buf = reinterpret_cast<Cell *>(Allocator::alloc(allocCheckOverflow(half.bufSize())));
-        for (size_t i = 0; i < old_cells; ++i)
-        {
-            if (old_buf[i].isZero(*this))
-                continue;
-            size_t place_value = half.place(old_buf[i].getHash(*this));
-            while (!new_buf[place_value].isZero(*this))
-                place_value = half.next(place_value);
-            memcpy(static_cast<void *>(&new_buf[place_value]), static_cast<const void *>(&old_buf[i]), sizeof(Cell));
-        }
-
-        Allocator::free(old_buf, old_bytes);
-        buf = new_buf;
-        grower = half;
-        orderCollisionResolutionChains();
-        return old_bytes - getBufferSizeInBytes();
-    }
-
     /// Estimates the additional memory charged while inserting this many new keys. Each resize charges
     /// its replacement before releasing the old buffer's accounting, even when allocation grows in place.
     /// Capacity gained by preceding resizes remains charged throughout subsequent resizes.
@@ -2042,6 +2007,26 @@ public:
             buffer_bytes = next_bytes;
         }
         return peak_extra_bytes;
+    }
+
+    /// For a grower that keeps state of its own, see `JoinHashTableGrower`.
+    Grower & getGrower() noexcept { return grower; }
+
+    /// Grows the buffer to `buf_size` cells, a power of two, if it has fewer, and switches it to the Robin Hood mode if
+    /// `robin_hood`. Then lets the table fill up to `max_fill_percent` of its cells before an insert grows it. The calling
+    /// thread zeroes the new cells.
+    void resizeWithMaxFill(size_t buf_size, size_t max_fill_percent, bool robin_hood)
+    {
+        resize(0, buf_size);
+        if constexpr (GrowerWithRobinHood<Grower>)
+        {
+            if (robin_hood && !grower.isRobinHood())
+            {
+                grower.switchToRobinHood();
+                orderCollisionResolutionChains();
+            }
+        }
+        grower.setMaxFill(grower.bufSize() * max_fill_percent / 100);
     }
 
     [[nodiscard]] size_t getBufferSizeInCells() const

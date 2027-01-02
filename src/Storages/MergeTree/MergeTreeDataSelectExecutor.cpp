@@ -150,6 +150,7 @@ namespace Setting
     extern const SettingsBool vector_search_with_rescoring;
     extern const SettingsBool use_skip_indexes_for_top_k;
     extern const SettingsBool use_statistics_for_part_pruning;
+    extern const SettingsUInt64 min_marks_per_part_to_load_statistics;
     extern const SettingsBool use_partition_minmax_for_primary_key_pruning;
     extern const SettingsUInt64 max_rows_to_read_leaf;
     extern const SettingsOverflowMode read_overflow_mode_leaf;
@@ -1261,6 +1262,110 @@ std::expected<void, PreformattedMessage> MergeTreeDataSelectExecutor::canUseInde
 }
 
 
+namespace
+{
+
+VectorWithMemoryTracking<std::pair<String, DataTypePtr>> getRequiredColumnTypesForStatistics(
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & required_columns)
+{
+    VectorWithMemoryTracking<std::pair<String, DataTypePtr>> result;
+    result.reserve(required_columns.size());
+    const auto & metadata_columns = metadata_snapshot->getColumns();
+    for (const auto & column_name : required_columns)
+    {
+        auto metadata_column = metadata_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+        result.emplace_back(column_name, metadata_column ? metadata_column->type : nullptr);
+    }
+    return result;
+}
+
+bool partCanMatchStatistics(
+    const IMergeTreeDataPart & part,
+    StatisticsPartPruner & statistics_pruner,
+    const ColumnsDescription & metadata_columns,
+    const VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & required_column_types,
+    const EstimatesPtr & estimates,
+    LoggerPtr log)
+{
+    /// The statistics describe the values as they are stored in the part. When the part stores a
+    /// column with a type different from the current metadata, a read converts the values to the
+    /// current type (`IMergeTreeReader::performRequiredConversions`), so the statistics do not
+    /// describe what the query sees, unless the conversion keeps the representation (e.g. an
+    /// extended `Enum`). This happens independently of the mutations snapshot: e.g. with
+    /// `apply_mutations_on_fly = 0` the pending `MODIFY COLUMN` is not in the snapshot, and after
+    /// `KILL MUTATION` it is gone, while the conversion on read still happens.
+    /// Only the required columns are checked: the estimates hold every column of the part.
+    /// The estimates are shared with other callers, so they are copied only when a column has to be removed.
+    std::optional<Estimates> filtered_estimates;
+    for (const auto & [column_name, metadata_type] : required_column_types)
+    {
+        if (!estimates->contains(column_name))
+            continue;
+
+        /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+        auto part_column = part.tryGetColumnForTable(column_name, metadata_columns);
+        if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
+        {
+            if (!filtered_estimates)
+                filtered_estimates.emplace(*estimates);
+            filtered_estimates->erase(column_name);
+        }
+    }
+    const Estimates & part_estimates = filtered_estimates ? *filtered_estimates : *estimates;
+
+    if (!statistics_pruner.checkPartCanMatch(part_estimates).can_be_true)
+    {
+        LOG_TRACE(log, "Part {} pruned by statistics", part.name);
+        return false;
+    }
+    return true;
+}
+
+}
+
+bool MergeTreeDataSelectExecutor::canUseStatisticsForPartPruning(
+    const MergeTreeData & data,
+    const SelectQueryInfo & query_info,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::use_statistics_for_part_pruning]
+        && !query_info.isFinal()
+        && !(mutations_snapshot && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
+        && !data.hasEnabledMaskingPolicies(context)
+        && !query_info.row_level_filter
+        && !getEffectiveRowPolicyFilter(data, context);
+}
+
+bool MergeTreeDataSelectExecutor::canPartMatchFilterByStatistics(
+    const MergeTreeData::DataPartPtr & part,
+    size_t num_marks,
+    const StorageMetadataPtr & metadata_snapshot,
+    const ActionsDAG::Node & filter_node,
+    const ContextPtr & context,
+    LoggerPtr log)
+{
+    if (!part || part->isProjectionPart())
+        return true;
+
+    StatisticsPartPruner statistics_pruner(metadata_snapshot, filter_node, context);
+    if (statistics_pruner.isUseless())
+        return true;
+
+    const NameSet required_columns = statistics_pruner.getRequiredColumns();
+    EstimatesPtr estimates = part->tryGetEstimatesFromMemory();
+    if (!estimates && num_marks >= context->getSettingsRef()[Setting::min_marks_per_part_to_load_statistics])
+        estimates = part->getEstimates();
+
+    if (!estimates)
+        return true;
+
+    return partCanMatchStatistics(
+        *part, statistics_pruner, metadata_snapshot->getColumns(),
+        getRequiredColumnTypesForStatistics(metadata_snapshot, required_columns), estimates, log);
+}
+
 RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     const RangesInDataParts & parts,
     const StorageMetadataPtr & metadata_snapshot,
@@ -1299,15 +1404,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     ///    which is reported to the client, reveals the values of the hidden rows. The policy is
     ///    either pushed into this read (possibly from a wrapper such as `Alias`) or belongs to
     ///    this table and is applied above the read (e.g. for a child of `Merge`).
-    if (!settings[Setting::use_statistics_for_part_pruning]
-        || query_info.isFinal()
-        || (mutations_snapshot && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
-        || (!parts.empty() && parts.front().data_part->storage.hasEnabledMaskingPolicies(context))
-        || query_info.row_level_filter
-        || (!parts.empty() && getEffectiveRowPolicyFilter(parts.front().data_part->storage, context)))
-    {
+    if (parts.empty() || !canUseStatisticsForPartPruning(parts.front().data_part->storage, query_info, mutations_snapshot, context))
         return parts;
-    }
 
     if (!query_info.filter_actions_dag)
         return parts;
@@ -1319,53 +1417,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         return parts;
 
     const NameSet required_columns = statistics_pruner.getRequiredColumns();
-
-    /// The current types of the required columns, resolved once for all parts (`nullptr` if absent).
-    std::vector<std::pair<String, DataTypePtr>> required_column_types;
-    required_column_types.reserve(required_columns.size());
-    const auto & metadata_columns = metadata_snapshot->getColumns();
-    for (const auto & column_name : required_columns)
-    {
-        auto metadata_column = metadata_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-        required_column_types.emplace_back(column_name, metadata_column ? metadata_column->type : nullptr);
-    }
-
-    /// Whether the part can match the filter by its estimates.
-    auto part_can_match = [&](const RangesInDataPart & part, const EstimatesPtr & estimates)
-    {
-        /// The statistics describe the values as they are stored in the part. When the part stores a
-        /// column with a type different from the current metadata, a read converts the values to the
-        /// current type (`IMergeTreeReader::performRequiredConversions`), so the statistics do not
-        /// describe what the query sees, unless the conversion keeps the representation (e.g. an
-        /// extended `Enum`). This happens independently of the mutations snapshot: e.g. with
-        /// `apply_mutations_on_fly = 0` the pending `MODIFY COLUMN` is not in the snapshot, and after
-        /// `KILL MUTATION` it is gone, while the conversion on read still happens.
-        /// Only the required columns are checked: the estimates hold every column of the part.
-        /// The estimates are shared with other callers, so they are copied only when a column has to be removed.
-        std::optional<Estimates> filtered_estimates;
-        for (const auto & [column_name, metadata_type] : required_column_types)
-        {
-            if (!estimates->contains(column_name))
-                continue;
-
-            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
-            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
-            if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
-            {
-                if (!filtered_estimates)
-                    filtered_estimates.emplace(*estimates);
-                filtered_estimates->erase(column_name);
-            }
-        }
-        const Estimates & part_estimates = filtered_estimates ? *filtered_estimates : *estimates;
-
-        if (!statistics_pruner.checkPartCanMatch(part_estimates).can_be_true)
-        {
-            LOG_TRACE(log, "Part {} pruned by statistics", part.data_part->name);
-            return false;
-        }
-        return true;
-    };
+    const auto required_column_types = getRequiredColumnTypesForStatistics(metadata_snapshot, required_columns);
 
     /// Statistics that are already in memory cost nothing, so the parts with them are always pruned.
     /// Only the parts whose statistics would be loaded count for the size of the read.
@@ -1387,7 +1439,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         else if (auto estimates = parts[i].data_part->tryGetEstimatesFromMemory())
         {
             decided_without_loading[i] = true;
-            can_match_without_loading[i] = part_can_match(parts[i], estimates);
+            can_match_without_loading[i] = partCanMatchStatistics(
+                *parts[i].data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, estimates, log);
         }
         else
             parts_to_load_statistics.push_back(parts[i]);
@@ -1436,7 +1489,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             {
                 /// Release the estimates of the part once it is decided, unless the part keeps them memoized.
                 auto estimates = std::move(parts_estimates[part_index]);
-                can_match = part_can_match(part, estimates);
+                can_match = partCanMatchStatistics(
+                    *part.data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, estimates, log);
             }
 
             if (can_match)
@@ -4071,6 +4125,16 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     /// We need to sort the result ranges ascendingly
                     auto rows = vector_search_results.rows;
                     std::sort(rows.begin(), rows.end());
+
+                    /// The row numbers are read from the index file, so they can be anything if the file is damaged.
+                    const size_t first_mark = index_mark * skip_index_granularity;
+                    const size_t rows_in_index_granule = index_granularity.getRowsCountInRange(
+                        first_mark, std::min<size_t>(marks_count, first_mark + skip_index_granularity));
+                    if (!rows.empty() && rows.back() >= rows_in_index_granule)
+                        throw Exception(
+                            ErrorCodes::INCORRECT_DATA,
+                            "Vector similarity index {} returned row {}, but its granule has {} rows. Please drop the index and create it again.",
+                            backQuote(index_helper->index.name), rows.back(), rows_in_index_granule);
 #ifndef NDEBUG
                     /// Duplicates should in theory not be possible but better be safe than sorry ...
                     const bool has_duplicates = std::adjacent_find(rows.begin(), rows.end()) != rows.end();
