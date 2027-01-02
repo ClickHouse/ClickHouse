@@ -8177,7 +8177,7 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// The range analysis has not run yet. Bound the number of marks to read by the primary key, to not
     /// load statistics for a read that is cheaper than loading them.
     res.use_statistics = !MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
-        res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log,
+        res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), getContext(), log,
         indexes->primary_key_probe_cache.get());
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics

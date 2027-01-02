@@ -356,6 +356,12 @@ public:
     /// Removes a pipeline to the QueryStatus
     void removePipelineExecutor(IExecutor * e);
 
+    bool hasPipelineExecutors() const
+    {
+        std::lock_guard lock(executors_mutex);
+        return !executors.empty();
+    }
+
     /// Checks the query time limits (cancelled or timeout)
     bool checkTimeLimit();
     /// Same as checkTimeLimit but with `mode` instead of the query's `timeout_overflow_mode`

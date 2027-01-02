@@ -131,7 +131,8 @@ public:
         const Settings & settings,
         LoggerPtr log,
         bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        QueryStatus * query_status = nullptr,
+        const std::function<void()> & update_client = {});
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -152,7 +153,8 @@ public:
         const Settings & settings,
         LoggerPtr log,
         bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        QueryStatus * query_status = nullptr,
+        const std::function<void()> & update_client = {});
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -165,7 +167,8 @@ public:
         const Settings & settings,
         LoggerPtr log,
         bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        QueryStatus * query_status = nullptr,
+        const std::function<void()> & update_client = {});
 
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
@@ -225,7 +228,8 @@ private:
         const KeyCondition & key_condition,
         const Settings & settings,
         LoggerPtr log,
-        QueryStatus * query_status);
+        QueryStatus * query_status,
+        const std::function<void()> & update_client);
 
     struct PartFilterCounters
     {
@@ -303,7 +307,7 @@ public:
         const StorageMetadataPtr & metadata_snapshot,
         const ConditionTemplate<KeyCondition>::Ptr & key_condition,
         size_t limit,
-        const Settings & settings,
+        const ContextPtr & context,
         LoggerPtr log,
         PrimaryKeyProbeCache * probe_cache = nullptr);
 
@@ -457,6 +461,8 @@ public:
         UncompressedCache * uncompressed_cache = nullptr;
         VectorSimilarityIndexCache * vector_similarity_index_cache = nullptr;
         QueryStatusPtr query_status;
+        /// Sends the progress to the client and reads a cancel from it. Can be empty, can throw, is called from several threads.
+        std::function<void()> update_client;
     };
 
     /// References into the caller's per-part state.

@@ -875,6 +875,9 @@ void TCPHandler::runImpl()
                             /// now rather than at the next interactive-delay tick, so the announcement is not
                             /// written into a socket nobody reads.
                             receivePacketsExpectCancel(*query_state, /* force= */ true);
+                            /// The `Cancel` may have been read already, while the query was planned.
+                            if (query_state->stop_read_return_partial_result)
+                                processCancel(*query_state);
                             checkIfQueryCanceled(*query_state);
 
                             try

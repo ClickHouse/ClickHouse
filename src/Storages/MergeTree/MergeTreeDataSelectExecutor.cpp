@@ -73,6 +73,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Common/FailPoint.h>
 #include <Common/ServerOwnedMemory.h>
@@ -122,6 +123,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool per_part_index_stats;
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsString force_data_skipping_indexes;
@@ -430,13 +432,34 @@ std::vector<std::optional<size_t>> MergeTreeDataSelectExecutor::buildPrimaryKeyT
     return mapping;
 }
 
+/// Returns a function that sends the progress to the client and reads a cancel from it, at most once per `interactive_delay`.
+static std::function<void()> getUpdateClientCallback(const ContextPtr & context)
+{
+    /// While no pipeline of the query runs, nothing else sends the progress to the client and reads a cancel from it.
+    const auto query_status = context->getProcessListElementSafe();
+    if (!query_status || query_status->hasPipelineExecutors() || !context->hasQueryContext())
+        return {};
+
+    auto cancel_callback = context->getQueryContext()->getInteractiveCancelCallback();
+    if (!cancel_callback)
+        return {};
+
+    return [watch = std::make_shared<AtomicStopwatch>(), callback = std::move(cancel_callback),
+            interval = static_cast<double>(context->getSettingsRef()[Setting::interactive_delay].value) / 1e6]
+    {
+        if (auto lock = watch->compareAndRestartDeferred(interval))
+            callback();
+    };
+}
+
 size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     const RangesInDataParts & parts,
     const StorageMetadataPtr & metadata_snapshot,
     const KeyCondition & key_condition,
     const Settings & settings,
     LoggerPtr log,
-    QueryStatus * query_status)
+    QueryStatus * query_status,
+    const std::function<void()> & update_client)
 {
     size_t rows_count = 0;
 
@@ -450,9 +473,14 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
 
     for (const auto & part : parts)
     {
+        if (query_status)
+            query_status->checkTimeLimit();
+        if (update_client)
+            update_client();
+
         MarkRanges part_ranges = markRangesFromPKRange(
             part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log,
-            /*stop_at_first_match=*/false, query_status);
+            /*stop_at_first_match=*/false, query_status, update_client);
         for (const auto & range : part_ranges)
             rows_count += part.data_part->index_granularity->getRowsCountInRange(range);
     }
@@ -474,7 +502,7 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
     const StorageMetadataPtr & metadata_snapshot,
     const ConditionTemplate<KeyCondition>::Ptr & key_condition,
     size_t limit,
-    const Settings & settings,
+    const ContextPtr & context,
     LoggerPtr log,
     PrimaryKeyProbeCache * probe_cache)
 {
@@ -486,6 +514,10 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
 
     if (!metadata_snapshot->hasPrimaryKey() || !key_condition || key_condition->generateUnsubstituted().alwaysUnknownOrTrue())
         return false;
+
+    const auto & settings = context->getSettingsRef();
+    const auto query_status = context->getProcessListElementSafe();
+    const auto update_client = getUpdateClientCallback(context);
 
     const size_t key_condition_transformations = probe_cache ? key_condition->getNumTransformations() : 0;
 
@@ -555,6 +587,11 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
     {
         try
         {
+            if (query_status)
+                query_status->checkTimeLimit();
+            if (update_client)
+                update_client();
+
             part_marks[part_index] = probe_part(parts[part_index]);
         }
         catch (...)
@@ -677,7 +714,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
         size_t approx_total_rows = 0;
         if (relative_sample_size > 1 || relative_sample_offset > 1)
             approx_total_rows = getApproximateTotalRowsToRead(
-                parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log, context->getProcessListElementSafe().get());
+                parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log, context->getProcessListElementSafe().get(),
+                getUpdateClientCallback(context));
 
         if (relative_sample_size > 1)
         {
@@ -1444,7 +1482,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         min_marks_per_part_to_load_statistics, parts_to_load_statistics.size());
 
     const bool load_statistics = !hasFewerMarksToReadThan(
-        parts_to_load_statistics, metadata_snapshot, key_condition, min_marks_to_load_statistics, settings, log, probe_cache);
+        parts_to_load_statistics, metadata_snapshot, key_condition, min_marks_to_load_statistics, context, log, probe_cache);
 
     if (!load_statistics)
         LOG_TRACE(log, "Not pruning {} parts without statistics in memory, because fewer than {} marks are left to read in them by the primary key",
@@ -1723,7 +1761,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             params.settings,
             log,
             params.stop_at_first_match,
-            params.query_status.get());
+            params.query_status.get(),
+            params.update_client);
 
         stats.primary_key.search_algorithm.store(ranges.ranges.search_algorithm, std::memory_order_relaxed);
         stats.primary_key.granules_dropped.fetch_add(total_marks_count - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -2019,6 +2058,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         auto vector_similarity_index_cache = context->getVectorSimilarityIndexCache();
 
         auto query_status = context->getProcessListElement();
+        const auto update_client = getUpdateClientCallback(context);
 
         // These limits are checked per part so that we can fail very quickly
         // if we hit row limits on large datasets. Row counts use an atomic
@@ -2059,6 +2099,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             .uncompressed_cache = uncompressed_cache.get(),
             .vector_similarity_index_cache = vector_similarity_index_cache.get(),
             .query_status = query_status,
+            .update_client = update_client,
         };
         const size_t num_indexes = skip_indexes.useful_indices.size();
 
@@ -2068,6 +2109,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
             if (query_status)
                 query_status->checkTimeLimit();
+            if (update_client)
+                update_client();
 
             auto & ranges = parts_with_ranges[part_index];
             const LoadedMergeTreeDataPartInfoForReader part_info(ranges.data_part, /*alter_conversions_=*/ nullptr);
@@ -2982,7 +3025,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const Settings & settings,
     LoggerPtr log,
     bool stop_at_first_match,
-    QueryStatus * query_status)
+    QueryStatus * query_status,
+    const std::function<void()> & update_client)
 {
     return markRangesFromPKRange(
         part_with_ranges.data_part,
@@ -2997,7 +3041,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         settings,
         log,
         stop_at_first_match,
-        query_status);
+        query_status,
+        update_client);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -3013,7 +3058,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const Settings & settings,
     LoggerPtr log,
     bool stop_at_first_match,
-    QueryStatus * query_status)
+    QueryStatus * query_status,
+    const std::function<void()> & update_client)
 {
     return markRangesFromPKRange(
         LoadedMergeTreeDataPartInfoForReader(part, /*alter_conversions_=*/ nullptr),
@@ -3028,7 +3074,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         settings,
         log,
         stop_at_first_match,
-        query_status);
+        query_status,
+        update_client);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -3044,7 +3091,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const Settings & settings,
     LoggerPtr log,
     bool stop_at_first_match,
-    QueryStatus * query_status)
+    QueryStatus * query_status,
+    const std::function<void()> & update_client)
 {
     MarkRanges res;
 
@@ -3565,11 +3613,16 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             {
                 const bool need_time_limit_check = query_status->isKilled() || probes % probes_per_time_limit_check == 0;
                 ++probes;
-                if (need_time_limit_check && !query_status->checkTimeLimit())
+                if (need_time_limit_check)
                 {
-                    /// The range is not evaluated: the search accepts it whole and not as an exact range.
-                    deadline_reached = true;
-                    return BoolMask(true, true);
+                    if (!query_status->checkTimeLimit())
+                    {
+                        /// The range is not evaluated: the search accepts it whole and not as an exact range.
+                        deadline_reached = true;
+                        return BoolMask(true, true);
+                    }
+                    if (update_client)
+                        update_client();
                 }
             }
             return check_in_range(mark_range, BoolMask());
