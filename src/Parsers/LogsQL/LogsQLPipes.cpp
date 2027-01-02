@@ -1394,9 +1394,12 @@ void LogsQLParser::parsePipeSplit(Layer & layer)
         target = parseFieldName();
     }
 
-    /// The result is a JSON array of strings, as in VictoriaLogs.
-    ASTPtr expression = makeASTFunction("toJSONString",
-        makeASTFunction("splitByString", makeStringLiteral(separator), stringValueExpr(source)));
+    /// With an empty separator VictoriaLogs splits by Unicode code point, while `splitByString` splits by byte.
+    ASTPtr value = stringValueExpr(source);
+    ASTPtr parts = separator.empty()
+        ? makeASTFunction("ngrams", value, makeUInt64Literal(1))
+        : makeASTFunction("splitByString", makeStringLiteral(separator), value);
+    ASTPtr expression = makeASTFunction("toJSONString", parts);
 
     if (columnName(target) == columnName(source))
         applyColumnReplacement(layer, columnName(target), expression);
