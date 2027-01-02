@@ -12,6 +12,7 @@ namespace DB
 
 struct AdaptiveAggregationProducer;
 struct AdaptiveRowSelection;
+struct AggregationSettings;
 
 /// Combines the misses of all producers after each has combined runs and tried its partition tails.
 /// One sample estimates how often a shared lookup would save a record and whether to divide the
@@ -24,7 +25,7 @@ struct AdaptiveRowSelection;
 class AdaptiveSharedCombiner
 {
 public:
-    AdaptiveSharedCombiner(size_t producers_, size_t spill_threshold);
+    AdaptiveSharedCombiner(size_t producers_, const AggregationSettings & settings);
     ~AdaptiveSharedCombiner();
 
     /// Each retained record can supply the count of one slot. A table can retire during the write,
@@ -91,6 +92,7 @@ private:
 
     const size_t producers;
     const size_t spill_share;
+    const bool enabled;
     SharedMutex mutex;
     std::unique_ptr<Generation> state;
     UInt64 generation = 0;

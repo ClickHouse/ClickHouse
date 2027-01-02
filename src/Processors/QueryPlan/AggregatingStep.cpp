@@ -79,6 +79,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows_across_threads;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
@@ -1593,6 +1594,10 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
         settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows]
             = aggregation_settings.adaptive_aggregator_combine_rows;
 
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS_ACROSS_THREADS)
+        settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows_across_threads]
+            = aggregation_settings.adaptive_aggregator_combine_rows_across_threads;
+
     settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker] = aggregation_settings.use_aggregation_memory_tracker;
 
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
@@ -1938,6 +1943,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         .adaptive_aggregator_disable_thaw = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         .adaptive_aggregator_combine_rows = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
+        .adaptive_aggregator_combine_rows_across_threads
+            = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows_across_threads],
         .use_aggregation_memory_tracker = ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
         .tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk(),
     };

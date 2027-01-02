@@ -35,6 +35,7 @@
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKPruning.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKThreshold.h>
 #include <Interpreters/AdaptiveAggregation/TopK/BucketTopK.h>
+#include <Interpreters/AggregationSettings.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 namespace DB
@@ -210,15 +211,15 @@ struct AdaptiveAggregationSession
         size_t producers_,
         AdaptivePartitionLayout layout_,
         const TemporaryDataOnDiskScopePtr & tmp_data,
-        size_t max_bytes_before_external_group_by,
+        const AggregationSettings & settings,
         const BucketTopK & top_k,
         bool starts_thawed_)
         : producers(producers_)
-        , combiner(producers_, max_bytes_before_external_group_by)
+        , combiner(producers_, settings)
         , layout(layout_)
         , starts_thawed(starts_thawed_)
         , top_k_pruning(top_k.prunes() ? std::make_unique<AdaptiveTopKPruning>(top_k.bound()) : nullptr)
-        , spill_streams(layout_.numPartitions(), tmp_data, max_bytes_before_external_group_by)
+        , spill_streams(layout_.numPartitions(), tmp_data, settings.max_bytes_before_external_group_by)
     {
     }
 

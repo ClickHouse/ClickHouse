@@ -30,6 +30,7 @@ extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
 extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
 extern const SettingsBool adaptive_aggregator_disable_thaw;
 extern const SettingsBool adaptive_aggregator_combine_rows;
+extern const SettingsBool adaptive_aggregator_combine_rows_across_threads;
 extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
 extern const SettingsBool use_aggregation_memory_tracker;
 extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
@@ -288,6 +289,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             .adaptive_aggregator_freeze_threshold_bytes = settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
             .adaptive_aggregator_disable_thaw = settings[Setting::adaptive_aggregator_disable_thaw],
             .adaptive_aggregator_combine_rows = settings[Setting::adaptive_aggregator_combine_rows],
+            .adaptive_aggregator_combine_rows_across_threads = settings[Setting::adaptive_aggregator_combine_rows_across_threads],
             .use_aggregation_memory_tracker = settings[Setting::use_aggregation_memory_tracker],
             .max_threads = settings[Setting::max_threads],
         };

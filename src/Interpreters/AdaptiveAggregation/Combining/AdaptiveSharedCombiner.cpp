@@ -17,6 +17,7 @@
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveGroupRanks.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveSharedTable.h>
 #include <Interpreters/AggregationCommon.h>
+#include <Interpreters/AggregationSettings.h>
 
 namespace ProfileEvents
 {
@@ -547,8 +548,10 @@ struct AdaptiveSharedCombiner::Generation
     bool changing = false;
 };
 
-AdaptiveSharedCombiner::AdaptiveSharedCombiner(size_t producers_, size_t spill_threshold)
-    : producers(producers_), spill_share(spill_threshold / producers)
+AdaptiveSharedCombiner::AdaptiveSharedCombiner(size_t producers_, const AggregationSettings & settings)
+    : producers(producers_)
+    , spill_share(settings.max_bytes_before_external_group_by / producers)
+    , enabled(producers > 1 && settings.adaptive_aggregator_combine_rows_across_threads)
 {
 }
 
@@ -563,7 +566,7 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::combine(
 AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
     AdaptiveAggregationProducer & producer, size_t width, const AdaptiveRowSelection * selection, bool simple_count, DirectInput direct)
 {
-    if (producers == 1)
+    if (!enabled)
         return Result::Skipped;
 
     const auto shape = tableLayout(width, selection, simple_count);

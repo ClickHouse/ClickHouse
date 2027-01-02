@@ -237,7 +237,7 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
         producers,
         AdaptivePartitionLayout::forProducers(producers, params.settings.max_bytes_before_external_group_by, params.adaptiveMayRelearn()),
         tmp_data,
-        params.settings.max_bytes_before_external_group_by,
+        params.settings,
         params.bucket_top_k,
         starts_thawed);
 }
