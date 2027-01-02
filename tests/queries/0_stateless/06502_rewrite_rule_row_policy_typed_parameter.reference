@@ -1,0 +1,9 @@
+rewritten
+rewritten
+rewritten
+0
+1
+CREATE USER rr_06502_u HOST ANY
+SHOW GRANTS FOR ALL
+CreateUserQuery
+ShowGrantsQuery

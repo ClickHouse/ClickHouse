@@ -1,4 +1,5 @@
 #include <Access/Common/AccessRightsElement.h>
+#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
@@ -36,6 +37,47 @@ namespace
         else
             ostr << backQuoteIfNeed(name.toString());
     }
+}
+
+void ASTRolesOrUsersSet::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
+{
+    IAST::updateTreeHashImpl(hash_state, ignore_aliases);
+    /// Fold the semantic fields kept outside `children`. See the header comment. Each field is
+    /// produced by the formatter, so it survives the format -> parse round-trip that the debug-build
+    /// AST consistency check requires.
+    /// The formatter writes an empty set as `NONE` and nothing else, and with `ALL` it writes neither the names nor
+    /// `CURRENT_USER`. Fold only what it writes, otherwise `ALL, CURRENT_USER` would not survive the round-trip.
+    const bool is_empty = empty();
+    hash_state.update(is_empty);
+    if (is_empty)
+        return;
+
+    /// `id_mode` switches the names between bare names and `ID('uuid')`. The parser takes it from
+    /// the statement it parses, so it is the same after the round-trip.
+    hash_state.update(id_mode);
+
+    /// `formatNameOrID` writes a plain name with `backQuoteIfNeed`, so `'u'` (a string literal) is
+    /// parsed back as `u` (an identifier): fold the names as they are formatted, not their subtrees.
+    /// An absent list and an empty one are formatted the same way.
+    auto update_hash_with_names = [&](const ASTUserNamesWithHostPtr & list)
+    {
+        const size_t size = list ? list->size() : 0;
+        hash_state.update(size);
+        if (!size)
+            return;
+        for (const auto & name : *list)
+            name->as<const ASTUserNameWithHost &>().updateTreeHashOfFormattedName(hash_state, ignore_aliases);
+    };
+
+    hash_state.update(all);
+    if (!all)
+    {
+        hash_state.update(current_user);
+        update_hash_with_names(names);
+    }
+
+    hash_state.update(except_current_user);
+    update_hash_with_names(except_names);
 }
 
 void ASTRolesOrUsersSet::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const

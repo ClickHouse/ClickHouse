@@ -2,6 +2,7 @@
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/FieldFromAST.h>
+#include <Parsers/forEachNonChildSemanticAST.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/ParserQuery.h>
@@ -31,9 +32,15 @@ public:
         else
         {
             /// Row policy filters and masking policy expressions are the children of these queries,
-            /// see `ASTCreateRowPolicyQuery::filters`.
+            /// see `ASTCreateRowPolicyQuery::filters`. They are deferred: skip them when asked to.
             if (!include_deferred_expressions && (ast->as<ASTCreateRowPolicyQuery>() || ast->as<ASTCreateMaskingPolicyQuery>()))
                 return;
+
+            /// Some AST classes keep semantic subtrees outside `children`, e.g. the role names of
+            /// `CREATE USER u DEFAULT ROLE a, b`, so a placeholder there would otherwise go undiscovered and
+            /// never be requested from or sent by the client. The walk shares the carrier list with the
+            /// substitution and the rewrite-rule matcher, see `forEachNonChildSemanticAST`.
+            forEachNonChildSemanticAST(*ast, [&](const ASTPtr & member) { visit(member); });
 
             for (const auto & child : ast->children)
                 visit(child);
