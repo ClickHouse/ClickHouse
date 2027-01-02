@@ -49,7 +49,9 @@ enum class VirtualsMaterializationPlace : UInt8
 {
     Reader = 1,
     Plan = 2,
-    All = Reader | Plan,
+    /// The input format reads it from the file, see `FormatFactory::registerVirtualColumns`.
+    Format = 4,
+    All = Reader | Plan | Format,
 };
 
 struct GetColumnsOptions

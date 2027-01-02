@@ -478,6 +478,7 @@ VirtualColumnsDescription StorageObjectStorage::createVirtualColumns(
 {
     auto virtual_columns_desc = VirtualColumnUtils::getVirtualsForFileLikeStorage(
         columns,
+        configuration->format,
         context,
         format_settings,
         configuration->partition_strategy_type,
@@ -784,6 +785,7 @@ void StorageObjectStorage::updateExternalDynamicMetadataIfExists(ContextPtr quer
 
     auto metadata_with_virtuals = new_metadata.withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
         new_metadata.columns,
+        configuration->format,
         query_context,
         format_settings,
         configuration->partition_strategy_type));
@@ -1002,7 +1004,7 @@ void StorageObjectStorage::read(
             {
                 if (auto rebuilt = configuration->buildStorageMetadataFromState(*state, local_context))
                     pinned = rebuilt->withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
-                        rebuilt->columns, local_context, format_settings, configuration->partition_strategy_type));
+                        rebuilt->columns, configuration->format, local_context, format_settings, configuration->partition_strategy_type));
             }
 
             storage_snapshot = std::make_shared<StorageSnapshot>(

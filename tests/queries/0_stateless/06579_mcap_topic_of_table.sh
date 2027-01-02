@@ -20,9 +20,9 @@ SELECT count(), uniqExact(topic) FROM all_topics;
 SELECT count(), any(topic), sum(message.x) FROM pose;
 
 SELECT '=== another topic in the query ===';
-SELECT count(data) FROM all_topics SETTINGS input_format_mcap_topic = '/pose'; -- { serverError BAD_ARGUMENTS }
-SELECT count(data) FROM pose SETTINGS input_format_mcap_topic = '/imu'; -- { serverError BAD_ARGUMENTS }
-SELECT count(data) FROM pose SETTINGS input_format_mcap_topic = '/pose';
+SELECT count(_data) FROM all_topics SETTINGS input_format_mcap_topic = '/pose'; -- { serverError BAD_ARGUMENTS }
+SELECT count(_data) FROM pose SETTINGS input_format_mcap_topic = '/imu'; -- { serverError BAD_ARGUMENTS }
+SELECT count(_data) FROM pose SETTINGS input_format_mcap_topic = '/pose';
 
 SELECT '=== the number of rows is in the cache ===';
 SELECT count() FROM all_topics;
@@ -31,9 +31,9 @@ SELECT count() FROM pose;
 SELECT count() FROM pose SETTINGS input_format_mcap_topic = '/pose';
 
 SELECT '=== a table and a table function in one query ===';
-SELECT (SELECT count(data) FROM all_topics), (SELECT count(data) FROM file('$TMP_FILE', MCAP) SETTINGS input_format_mcap_topic = '/imu');
-SELECT count() FROM all_topics AS l JOIN (SELECT log_time, data FROM file('$TMP_FILE', MCAP) SETTINGS input_format_mcap_topic = '/imu') AS r USING (log_time);
+SELECT (SELECT count(_data) FROM all_topics), (SELECT count(_data) FROM file('$TMP_FILE', MCAP) SETTINGS input_format_mcap_topic = '/imu');
+SELECT count() FROM all_topics AS l JOIN (SELECT log_time, _data FROM file('$TMP_FILE', MCAP) SETTINGS input_format_mcap_topic = '/imu') AS r USING (log_time);
 SET input_format_mcap_topic = '/imu';
-SELECT count(data) FROM file('$TMP_FILE', MCAP);
-SELECT count(data) FROM all_topics SETTINGS input_format_mcap_topic = '';
+SELECT count(_data) FROM file('$TMP_FILE', MCAP);
+SELECT count(_data) FROM all_topics SETTINGS input_format_mcap_topic = '';
 "

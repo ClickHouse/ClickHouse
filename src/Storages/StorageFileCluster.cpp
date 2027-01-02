@@ -91,7 +91,7 @@ StorageFileCluster::StorageFileCluster(
         context);
 
     storage_metadata.setConstraints(constraints_);
-    storage_metadata.setVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(storage_metadata.columns, context));
+    storage_metadata.setVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(storage_metadata.columns, format_name, context));
     setInMemoryMetadata(storage_metadata);
 }
 

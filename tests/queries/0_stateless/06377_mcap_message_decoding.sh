@@ -33,7 +33,7 @@ SELECT '=== encodings, the last five are not decoded ===';
 SELECT topic, message_encoding, message, message IS NULL FROM file('$TMP_DIR/messages/encodings.mcap', MCAP) ORDER BY log_time;
 
 SELECT '=== a message that ends in the middle of a value ===';
-SELECT topic, length(data) FROM file('$TMP_DIR/messages/damaged_message.mcap', MCAP);
+SELECT topic, length(_data) FROM file('$TMP_DIR/messages/damaged_message.mcap', MCAP);
 SELECT message FROM file('$TMP_DIR/messages/damaged_message.mcap', MCAP); -- { serverError INCORRECT_DATA }"
 $CLICKHOUSE_LOCAL -q "SELECT message FROM file('$TMP_DIR/messages/damaged_message.mcap', MCAP)" 2>&1 \
     | grep -o -m1 "Damaged CDR message: a value of 8 bytes is needed at 12, but the message has 17 bytes: While decoding a message of the topic '/damaged' with the schema 'test_msgs/msg/Plain'"

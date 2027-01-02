@@ -28,17 +28,17 @@ upload long "$TMP_DIR/valid/long.mcap"
 
 echo "=== all the messages, a part of them, the messages of a topic ==="
 $CLICKHOUSE_CLIENT --session_timezone UTC --max_threads 1 --max_parsing_threads 4 -q "
-SELECT count(), sum(cityHash64(topic, log_time, sequence, data)) FROM $(s3_file zstd);
-SELECT count(), sum(length(data)), min(log_time), max(log_time) FROM $(s3_file long);
-SELECT count(data), min(log_time), max(log_time) FROM $(s3_file long) WHERE log_time BETWEEN '2026-01-01 00:00:00.000000100' AND '2026-01-01 00:00:00.000000900' SETTINGS log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_part', enable_parallel_replicas = 0;
+SELECT count(), sum(cityHash64(topic, log_time, sequence, _data)) FROM $(s3_file zstd);
+SELECT count(), sum(length(_data)), min(log_time), max(log_time) FROM $(s3_file long);
+SELECT count(_data), min(log_time), max(log_time) FROM $(s3_file long) WHERE log_time BETWEEN '2026-01-01 00:00:00.000000100' AND '2026-01-01 00:00:00.000000900' SETTINGS log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_part', enable_parallel_replicas = 0;
 SELECT sum(message.x), sum(message.z) FROM $(s3_file zstd) SETTINGS input_format_mcap_topic = '/pose';
 SELECT count(), max(sequence) FROM s3(s3_conn, filename = '${CLICKHOUSE_TEST_UNIQUE_NAME}_zstd.mcap', format = 'MCAP', structure = 'sequence UInt32') WHERE sequence > 5 SETTINGS log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_small', enable_parallel_replicas = 0"
 
 echo "=== a table takes the topic only from its definition ==="
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE pose ENGINE = S3(s3_conn, filename = '${CLICKHOUSE_TEST_UNIQUE_NAME}_zstd.mcap', format = 'MCAP') SETTINGS input_format_mcap_topic = '/pose';
-SELECT count(data), any(topic) FROM pose;
-SELECT count(data) FROM pose SETTINGS input_format_mcap_topic = '/imu'; -- { serverError BAD_ARGUMENTS }
+SELECT count(_data), any(topic) FROM pose;
+SELECT count(_data) FROM pose SETTINGS input_format_mcap_topic = '/imu'; -- { serverError BAD_ARGUMENTS }
 DROP TABLE pose"
 
 $CLICKHOUSE_CLIENT -q "

@@ -15,9 +15,9 @@ function check()
     local source="file('$1', MCAP)"
     local condition=$2
     echo "--- $condition ---"
-    # `data` forces a read of the chunks, the message indexes do not have it.
+    # `_data` forces a read of the chunks, the message indexes do not have it.
     $CLICKHOUSE_LOCAL --session_timezone UTC -q "
-        SELECT groupArray((topic, toUnixTimestamp64Nano(log_time) - 1767225600000000000)) FROM (SELECT topic, log_time FROM $source WHERE ($condition) AND NOT ignore(data) ORDER BY log_time) FORMAT TSV;
+        SELECT groupArray((topic, toUnixTimestamp64Nano(log_time) - 1767225600000000000)) FROM (SELECT topic, log_time FROM $source WHERE ($condition) AND NOT ignore(_data) ORDER BY log_time) FORMAT TSV;
         SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV;
         CREATE TABLE messages ENGINE = Memory AS SELECT * EXCEPT message FROM $source;
         SELECT groupArray((topic, toUnixTimestamp64Nano(log_time) - 1767225600000000000)) FROM (SELECT topic, log_time FROM messages WHERE $condition ORDER BY log_time) FORMAT TSV"
@@ -62,7 +62,7 @@ check "$TMP_DIR/messages/around_chunks.mcap" "topic = '/camera'"
 
 echo "=== another type of the column: the condition on the time does not skip chunks ==="
 $CLICKHOUSE_LOCAL -q "
-    SELECT count() FROM file('$FILE', MCAP, 'topic String, log_time DateTime64(3, \'UTC\'), data String') WHERE topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' AND NOT ignore(data);
+    SELECT count() FROM file('$FILE', MCAP, 'topic String, log_time DateTime64(3, \'UTC\'), _data String') WHERE topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' AND NOT ignore(_data);
     SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events"
 
 echo "=== an input without seek ==="

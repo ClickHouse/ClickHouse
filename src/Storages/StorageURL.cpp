@@ -688,6 +688,7 @@ IStorageURLBase::IStorageURLBase(
 
     auto virtual_columns_desc = VirtualColumnUtils::getVirtualsForFileLikeStorage(
         storage_metadata.columns,
+        format_name,
         context_,
         format_settings,
         PartitionStrategyFactory::StrategyType::NONE,

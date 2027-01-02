@@ -53,7 +53,7 @@ public:
 
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override
     {
-        return VirtualColumnUtils::getVirtualNamesForFileLikeStorage();
+        return VirtualColumnUtils::getVirtualNamesForFileLikeStorage(configuration->format);
     }
 
     virtual void parseArgumentsImpl(ASTs & args, const ContextPtr & context)

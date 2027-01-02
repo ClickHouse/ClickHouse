@@ -302,7 +302,8 @@ NamesAndTypesList MCAPSchemaReader::readSchema()
 
     NamesAndTypesList res;
     for (const auto & column : getMCAPColumns())
-        res.emplace_back(column.name, message_type && column.name == getMCAPColumn(MCAPColumn::Message).name ? message_type : column.type);
+        if (column.name != getMCAPColumn(MCAPColumn::Data).name)
+            res.emplace_back(column.name, message_type && column.name == getMCAPColumn(MCAPColumn::Message).name ? message_type : column.type);
     return res;
 }
 
@@ -335,6 +336,7 @@ void registerInputFormatMCAP(FormatFactory & factory)
         });
     factory.markFormatSupportsSubsetOfColumns("MCAP");
     factory.markFormatSupportsTupleElements("MCAP");
+    factory.registerVirtualColumns("MCAP", {getMCAPColumn(MCAPColumn::Data)});
 
     factory.setDocumentation("MCAP", Documentation{
         .description = R"DOCS_MD(
@@ -521,8 +523,8 @@ FROM file('*.mcap', MCAP)
 SETTINGS input_format_mcap_topic = '/imu/data'
 ```
 
-To load whole messages, use `SELECT * EXCEPT data`. The column `data` has the same
-messages again, as bytes, and makes the table about twice as large.
+To load whole messages, use `SELECT *`. Messages that are [not decoded](#encodings)
+have only their bytes, so add the column `_data` for them.
 
 A table over the files themselves, for example with the engine `S3`, takes the
 settings of the format only from its `CREATE TABLE` query:
@@ -600,7 +602,7 @@ FORMAT RawBLOB
 SETTINGS input_format_mcap_topic = '/gt_box/hdr_front/image_raw/compressed'
 ```
 
-The column `data` is not the image: it is the whole message, with a header
+The column `_data` is not the image: it is the whole message, with a header
 before the image.
 
 ### Read the points of a lidar {#read-lidar-points}
@@ -701,10 +703,10 @@ the table.
 | `publish_time` | `DateTime64(9)` | Time when the message was published. It is equal to `log_time` if the writer does not know it |
 | `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
 | `message` | `Tuple` or `Nullable(JSON)` | Decoded message, see [One topic or many topics](#one-topic-or-many-topics). With the type `String` in the structure of the table function, it is the JSON object as text |
-| `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
+| `message_encoding` | `LowCardinality(String)` | Encoding of the message, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
 | `schema_name` | `LowCardinality(String)` | Type of the message, for example `sensor_msgs/msg/Image`. Empty if there is no schema |
 | `channel_id` | `UInt16` | Identifier of the channel in the file. A *channel* is a topic with one encoding and one schema. A file can have several channels with the same topic |
-| `data` | `String` | Bytes of the message as they are in the file |
+| `_data` | `String` | Bytes of the message as they are in the file. It is a virtual column: `SELECT *` does not return it |
 
 The text of the schemas and the metadata of the channels are in the
 [MCAPMetadata](/reference/formats/MCAPMetadata) format.

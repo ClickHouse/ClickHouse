@@ -1603,6 +1603,20 @@ bool FormatFactory::checkIfFormatSupportsTupleElements(const String & name, cons
     return getCreators(name).supports_tuple_elements || checkIfFormatSupportsPrewhere(name, context, format_settings_);
 }
 
+void FormatFactory::registerVirtualColumns(const String & name, NamesAndTypesList virtual_columns)
+{
+    auto & target = getOrCreateCreators(name).virtual_columns;
+    if (!target.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Virtual columns of format {} are already registered", name);
+    target = std::move(virtual_columns);
+}
+
+NamesAndTypesList FormatFactory::getVirtualColumns(const String & name) const
+{
+    const auto it = dict.find(boost::to_lower_copy(name));
+    return it == dict.end() ? NamesAndTypesList{} : it->second.virtual_columns;
+}
+
 void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)
 {
     auto & target = getOrCreateCreators(name).num_rows_depend_on_column_names_checker;

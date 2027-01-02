@@ -19,7 +19,7 @@ SELECT '=== the type without Nullable ===';
 SELECT toTypeName(message) FROM file('$DATA_DIR/ros2.mcap', MCAP) LIMIT 1 SETTINGS input_format_mcap_topic = '/sample', schema_inference_make_columns_nullable = 0;
 
 SELECT '=== a few fields, a field of the elements of an array, the other columns ===';
-SELECT topic, log_time, sequence, message.last, message.header.stamp, message.points.x, length(data)
+SELECT topic, log_time, sequence, message.last, message.header.stamp, message.points.x, length(_data)
 FROM file('$DATA_DIR/ros2.mcap', MCAP) ORDER BY sequence SETTINGS input_format_mcap_topic = '/sample';
 
 SELECT '=== conditions on the fields of a message, JSON messages ===';

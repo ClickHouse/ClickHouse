@@ -126,15 +126,17 @@ auto extractSingleValueFromBlock(const Block & block, const String & name)
     return res;
 }
 
-NameSet getVirtualNamesForFileLikeStorage();
+/// Without `format_name` only the columns that the storage itself fills.
+NameSet getVirtualNamesForFileLikeStorage(const String & format_name = "");
 VirtualColumnsDescription getVirtualsForFileLikeStorage(
     ColumnsDescription & storage_columns,
+    const String & format_name,
     ContextPtr context,
     const std::optional<FormatSettings> & format_settings,
     std::optional<PartitionStrategyFactory::StrategyType> partition_strategy = std::nullopt,
     const std::string & path = "");
 /// The overloads without format settings exist so that this header does not need the definition of FormatSettings.
-VirtualColumnsDescription getVirtualsForFileLikeStorage(ColumnsDescription & storage_columns, ContextPtr context);
+VirtualColumnsDescription getVirtualsForFileLikeStorage(ColumnsDescription & storage_columns, const String & format_name, ContextPtr context);
 
 std::optional<ActionsDAG> createPathAndFileFilterDAG(
     const ActionsDAG::Node * predicate,

@@ -205,6 +205,7 @@ StorageObjectStorageCluster::StorageObjectStorageCluster(
     metadata.setConstraints(constraints_);
     metadata.setVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
         metadata.columns,
+        configuration->format,
         context_,
         /* format_settings */std::nullopt,
         configuration->partition_strategy_type,
@@ -634,6 +635,7 @@ void StorageObjectStorageCluster::updateExternalDynamicMetadataIfExists(ContextP
 
     setInMemoryMetadata(new_metadata.withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
         new_metadata.columns,
+        configuration->format,
         query_context,
         /* format_settings */ std::nullopt,
         configuration->partition_strategy_type)));

@@ -9,7 +9,7 @@ TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
 mkdir -p "$TMP_DIR"
 
-ROW="cityHash64(topic, log_time, publish_time, sequence, data)"
+ROW="cityHash64(topic, log_time, publish_time, sequence, _data)"
 
 function error()
 {
@@ -32,7 +32,7 @@ function check()
     echo "$1 cut at $2: $count rows, $([ "$rows" == "$first_rows" ] && echo "the first rows of the file" || echo "$rows instead of $first_rows")"
     echo "  count: $($CLICKHOUSE_LOCAL --input_format_mcap_allow_truncated_file 1 -q "SELECT count() FROM file('$cut', MCAP) FORMAT TSV")"
     echo "  with a condition: $($CLICKHOUSE_LOCAL --input_format_mcap_allow_truncated_file 1 -q "SELECT count() FROM file('$cut', MCAP) WHERE log_time >= '2026-01-01 00:00:00' AND topic != '' FORMAT TSV SETTINGS session_timezone = 'UTC'")"
-    echo "  without the setting: $(error "SELECT sum(length(data)) FROM file('$cut', MCAP)"), $(error "SELECT count() FROM file('$cut', MCAP)")"
+    echo "  without the setting: $(error "SELECT sum(length(_data)) FROM file('$cut', MCAP)"), $(error "SELECT count() FROM file('$cut', MCAP)")"
 }
 
 echo "=== a file that ends inside a chunk, after a chunk, inside the summary section and inside the last magic bytes ==="

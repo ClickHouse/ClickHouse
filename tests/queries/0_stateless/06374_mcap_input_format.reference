@@ -7,7 +7,6 @@ message	Nullable(JSON)
 message_encoding	LowCardinality(String)
 schema_name	LowCardinality(String)
 channel_id	UInt16
-data	String
 --- a message of each channel ---
 Row 1:
 ──────
@@ -22,7 +21,7 @@ message:          {
 message_encoding: json
 schema_name:      Imu
 channel_id:       1
-data:             {"x": 0.0, "y": 0}
+bytes:            {"x": 0.0, "y": 0}
 
 Row 2:
 ──────
@@ -38,7 +37,7 @@ message:          {
 message_encoding: cdr
 schema_name:      geometry_msgs/msg/Point
 channel_id:       2
-data:             00010000000000000000F03F000000000000E03F000000000000F0BF
+bytes:            00010000000000000000F03F000000000000E03F000000000000F0BF
 
 Row 3:
 ──────
@@ -52,7 +51,7 @@ message:          {
 message_encoding: json
 schema_name:      
 channel_id:       3
-data:             {"msg": "step 2"}
+bytes:            {"msg": "step 2"}
 --- every kind of file has the same messages ---
 zstd: 30	6443208911449487509
 lz4: 30	6443208911449487509

@@ -15,7 +15,7 @@ SELECT '=== a bad schema does not stop the other topics ===';
 SELECT topic, message FROM file('$FILE', MCAP) WHERE topic != '/empty_elements' ORDER BY log_time;
 
 SELECT '=== the messages of a bad schema have the type JSON also with the setting ===';
-SELECT toTypeName(message), message, length(data) FROM file('$FILE', MCAP) SETTINGS input_format_mcap_topic = '/no_definition';
+SELECT toTypeName(message), message, length(_data) FROM file('$FILE', MCAP) SETTINGS input_format_mcap_topic = '/no_definition';
 SELECT toTypeName(message), message FROM file('$FILE', MCAP) SETTINGS input_format_mcap_topic = '/repeated_definition';
 
 SELECT '=== an array whose elements take no bytes ===';

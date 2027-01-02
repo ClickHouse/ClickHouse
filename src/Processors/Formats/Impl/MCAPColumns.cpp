@@ -45,7 +45,7 @@ const NamesAndTypes & getMCAPColumns()
         set(MCAPColumn::MessageEncoding, "message_encoding", low_cardinality_string);
         set(MCAPColumn::SchemaName, "schema_name", low_cardinality_string);
         set(MCAPColumn::ChannelId, "channel_id", make_intrusive<DataTypeUInt16>());
-        set(MCAPColumn::Data, "data", string);
+        set(MCAPColumn::Data, "_data", string);
         return res;
     }();
     return columns;

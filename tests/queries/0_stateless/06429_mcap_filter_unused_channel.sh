@@ -14,9 +14,9 @@ FILE="$TMP_DIR/messages/unused_channel.mcap"
 for allow_seeks in 1 0; do
     echo "=== a channel without messages, input_format_allow_seeks = $allow_seeks ==="
     $CLICKHOUSE_LOCAL --input_format_allow_seeks "$allow_seeks" -q "
-        SELECT count(data) FROM file('$FILE', MCAP) WHERE throwIf(topic = '/unused') = 0;
-        SELECT count(data) FROM file('$FILE', MCAP) WHERE topic LIKE '/%' AND throwIf(topic = '/unused') = 0"
+        SELECT count(_data) FROM file('$FILE', MCAP) WHERE throwIf(topic = '/unused') = 0;
+        SELECT count(_data) FROM file('$FILE', MCAP) WHERE topic LIKE '/%' AND throwIf(topic = '/unused') = 0"
 done
 
 echo "=== the channel of a message ==="
-$CLICKHOUSE_LOCAL -q "SELECT count(data) FROM file('$FILE', MCAP) WHERE throwIf(topic = '/used') = 0 -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }"
+$CLICKHOUSE_LOCAL -q "SELECT count(_data) FROM file('$FILE', MCAP) WHERE throwIf(topic = '/used') = 0 -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }"

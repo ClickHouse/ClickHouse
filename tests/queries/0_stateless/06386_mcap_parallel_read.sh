@@ -15,10 +15,10 @@ for settings in "--max_parsing_threads 1" "--max_parsing_threads 4" "--max_parsi
     echo "=== $settings ==="
     # shellcheck disable=SC2086
     $CLICKHOUSE_LOCAL --session_timezone UTC --max_threads 1 $settings -q "
-        SELECT count(), sum(length(data)), cityHash64(groupArray((topic, log_time))) FROM file('$LONG_FILE', MCAP);
-        SELECT count(), min(log_time), max(log_time) FROM (SELECT log_time, data FROM file('$LONG_FILE', MCAP) LIMIT 300) WHERE NOT ignore(data);
+        SELECT count(), sum(length(_data)), cityHash64(groupArray((topic, log_time))) FROM file('$LONG_FILE', MCAP);
+        SELECT count(), min(log_time), max(log_time) FROM (SELECT log_time, _data FROM file('$LONG_FILE', MCAP) LIMIT 300) WHERE NOT ignore(_data);
         SELECT count(), cityHash64(groupArray((topic, log_time))) FROM file('$LONG_FILE', MCAP);
-        SELECT groupArray(toUnixTimestamp64Milli(log_time) - 1767225600000) FROM file('$DATA_DIR/cli_lz4.mcap', MCAP) WHERE NOT ignore(data);
+        SELECT groupArray(toUnixTimestamp64Milli(log_time) - 1767225600000) FROM file('$DATA_DIR/cli_lz4.mcap', MCAP) WHERE NOT ignore(_data);
         SELECT groupArray(sequence) FROM file('$TMP_DIR/messages/around_chunks.mcap', MCAP)"
     # shellcheck disable=SC2086
     $CLICKHOUSE_LOCAL --session_timezone UTC --max_threads 1 $settings -q "
@@ -36,6 +36,6 @@ offset=$($CLICKHOUSE_LOCAL -q "SELECT chunks[5000].offset + 50 FROM file('$LONG_
 printf '\377\377\377\377\377\377\377\377' | dd of="$LONG_FILE" bs=1 seek="$offset" conv=notrunc status=none
 OPTIONS="--max_threads 1 --max_parsing_threads 4 --input_format_mcap_prefer_block_bytes 1000"
 # shellcheck disable=SC2086
-$CLICKHOUSE_LOCAL $OPTIONS -q "SELECT sum(length(data)) FROM file('$LONG_FILE', MCAP)" 2>&1 | grep -o -m1 'INCORRECT_DATA'
+$CLICKHOUSE_LOCAL $OPTIONS -q "SELECT sum(length(_data)) FROM file('$LONG_FILE', MCAP)" 2>&1 | grep -o -m1 'INCORRECT_DATA'
 # shellcheck disable=SC2086
-$CLICKHOUSE_LOCAL $OPTIONS -q "SELECT count() FROM (SELECT data FROM file('$LONG_FILE', MCAP) LIMIT 200) WHERE NOT ignore(data)"
+$CLICKHOUSE_LOCAL $OPTIONS -q "SELECT count() FROM (SELECT _data FROM file('$LONG_FILE', MCAP) LIMIT 200) WHERE NOT ignore(_data)"

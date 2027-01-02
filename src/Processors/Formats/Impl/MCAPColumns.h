@@ -20,6 +20,7 @@ enum class MCAPColumn : UInt8
     MessageEncoding,
     SchemaName,
     ChannelId,
+    /// A virtual column.
     Data,
 };
 

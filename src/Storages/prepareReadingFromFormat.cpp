@@ -206,7 +206,9 @@ ReadFromFormatInfo prepareReadingFromFormat(
         info.source_header.insert({requested_virtual_column.type->createColumn(), requested_virtual_column.type, requested_virtual_column.name});
 
     /// Set requested columns that should be read from data.
-    info.requested_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), columns_to_read);
+    info.requested_columns = storage_snapshot->getColumnsByNames(
+        GetColumnsOptions(GetColumnsOptions::All).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Format),
+        columns_to_read);
 
     if (supports_subset_of_columns)
     {

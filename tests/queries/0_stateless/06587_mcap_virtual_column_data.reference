@@ -1,0 +1,27 @@
+=== a file ===
+{"x": 0.0, "y": 0}
+/log	{"msg": "step 23"}	zstd.mcap
+30	652
+['topic','log_time','publish_time','sequence','message','message_encoding','schema_name','channel_id']
+/log	{"msg": "step 2"}
+30	652
+10	195
+=== the other sources ===
+recording
+30	652
+/log	{"msg": "step 23"}
+s3
+30	652
+/log	{"msg": "step 23"}
+s3Cluster
+30	652
+/log	{"msg": "step 23"}
+url
+30	652
+/log	{"msg": "step 23"}
+urlCluster
+30	652
+/log	{"msg": "step 23"}
+fileCluster
+30	652
+/log	{"msg": "step 23"}
