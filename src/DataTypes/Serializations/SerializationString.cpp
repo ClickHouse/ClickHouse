@@ -223,6 +223,7 @@ static NO_INLINE void deserializeBinaryImpl(ColumnString::Chars & data, ColumnSt
 try
 {
     size_t offset = data.size();
+    size_t next_probe = 0;
     /// Avoiding calling resize in a loop improves the performance.
     data.resize(std::max(data.capacity(), static_cast<size_t>(4096)));
 
@@ -230,6 +231,107 @@ try
     {
         if (istr.eof())
             break;
+
+        if (i >= next_probe && istr.available() >= 17 && data.size() - offset >= 16)
+        {
+            char * pos = istr.position();
+            auto * chars = data.data();
+            const auto old_count = offsets.size();
+
+            /// Each iteration reads one length and copies 16 bytes, but advances by at most 16.
+            size_t cap = std::min({(istr.available() - 1) / 16, (data.size() - offset) / 16, limit - i, size_t{4096}});
+            /// `deserializeBinaryBulk` reserved space for all rows. Make the batch writable before
+            /// filling it, then shrink to the actual count before reading the next long string.
+            offsets.resize_assume_reserved(old_count + cap);
+            auto * ends = offsets.data() + old_count;
+            size_t n = 0;
+            size_t previous = 16;
+            size_t changes = 0;
+            size_t before_previous = 16;
+            size_t mismatches = 0;
+
+            enum class Mode
+            {
+                Probe,
+                Predict,
+                Direct
+            };
+            auto decode = [&]<Mode mode>(size_t end)
+            {
+                while (n < end)
+                {
+                    const auto tag = static_cast<UInt8>(*pos);
+                    if (tag >= 16)
+                        break;
+
+                    size_t step = tag;
+                    if constexpr (mode == Mode::Probe)
+                    {
+                        mismatches += before_previous != tag;
+                        before_previous = previous;
+                        changes += previous != tag;
+                        previous = tag;
+                    }
+                    else if constexpr (mode == Mode::Predict)
+                    {
+                        /// Each jump-table target supplies its own step. Keep LLVM from
+                        /// replacing the dispatch with the just-loaded length.
+                        switch (tag)
+                        {
+                            case  0: step =  0; asm volatile("" : "+r"(step) : "i"(0)); break;
+                            case  1: step =  1; asm volatile("" : "+r"(step) : "i"(1)); break;
+                            case  2: step =  2; asm volatile("" : "+r"(step) : "i"(2)); break;
+                            case  3: step =  3; asm volatile("" : "+r"(step) : "i"(3)); break;
+                            case  4: step =  4; asm volatile("" : "+r"(step) : "i"(4)); break;
+                            case  5: step =  5; asm volatile("" : "+r"(step) : "i"(5)); break;
+                            case  6: step =  6; asm volatile("" : "+r"(step) : "i"(6)); break;
+                            case  7: step =  7; asm volatile("" : "+r"(step) : "i"(7)); break;
+                            case  8: step =  8; asm volatile("" : "+r"(step) : "i"(8)); break;
+                            case  9: step =  9; asm volatile("" : "+r"(step) : "i"(9)); break;
+                            case 10: step = 10; asm volatile("" : "+r"(step) : "i"(10)); break;
+                            case 11: step = 11; asm volatile("" : "+r"(step) : "i"(11)); break;
+                            case 12: step = 12; asm volatile("" : "+r"(step) : "i"(12)); break;
+                            case 13: step = 13; asm volatile("" : "+r"(step) : "i"(13)); break;
+                            case 14: step = 14; asm volatile("" : "+r"(step) : "i"(14)); break;
+                            case 15: step = 15; asm volatile("" : "+r"(step) : "i"(15)); break;
+                        }
+                    }
+
+                    __builtin_memcpy(chars + offset, pos + 1, 16);
+                    pos += 1 + step;
+                    offset += step;
+                    ends[n++] = offset;
+                }
+            };
+
+            /// Count changes while decoding, without revisiting input. The sentinels add one to
+            /// the one-step count and two to the two-step count. Allow one further mismatch for either pattern.
+            /// Re-evaluate sooner when predicting: a wrong prediction on irregular data is expensive.
+            const size_t probe = std::min<size_t>(cap, 32);
+            decode.template operator()<Mode::Probe>(probe);
+            if (n == probe && n < cap)
+            {
+                if (changes <= 2 || mismatches <= 3)
+                {
+                    cap = std::min<size_t>(cap, 1024);
+                    decode.template operator()<Mode::Predict>(cap);
+                }
+                else
+                    decode.template operator()<Mode::Direct>(cap);
+            }
+
+            /// Give the ordinary reader a run when the first row is outside the predictor's domain.
+            if (n == 0)
+                next_probe = i + 128;
+            istr.position() = pos;
+            offsets.resize_assume_reserved(old_count + n);
+            i += n;
+            if (n == cap)
+            {
+                --i;
+                continue;
+            }
+        }
 
         UInt64 size = 0;
         readVarUInt(size, istr);
