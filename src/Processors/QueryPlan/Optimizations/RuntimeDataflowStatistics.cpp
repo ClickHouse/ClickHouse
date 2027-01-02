@@ -39,16 +39,16 @@ std::optional<RuntimeDataflowStatisticsCache::Entry> RuntimeDataflowStatisticsCa
     return std::nullopt;
 }
 
-std::optional<RuntimeDataflowStatisticsCache::Boundary> RuntimeDataflowStatisticsCache::getBoundary(UInt64 root_key) const
+std::optional<RuntimeDataflowStatisticsCache::Boundaries> RuntimeDataflowStatisticsCache::getBoundaries(UInt64 root_key) const
 {
-    if (const auto boundary = boundary_cache->get(root_key))
-        return *boundary;
+    if (const auto boundaries = boundary_cache->get(root_key))
+        return *boundaries;
     return std::nullopt;
 }
 
-void RuntimeDataflowStatisticsCache::setBoundary(UInt64 root_key, Boundary boundary)
+void RuntimeDataflowStatisticsCache::setBoundaries(UInt64 root_key, Boundaries boundaries)
 {
-    boundary_cache->set(root_key, std::make_shared<Boundary>(boundary));
+    boundary_cache->set(root_key, std::make_shared<Boundaries>(std::move(boundaries)));
 }
 
 std::shared_ptr<const RuntimeDataflowStatisticsCache::UndecidedQuery> RuntimeDataflowStatisticsCache::getUndecided(UInt64 root_key) const
@@ -123,6 +123,17 @@ void RuntimeDataflowStatisticsBlock::countAndFreeReadRanges(size_t growth)
     sweeping_read_ranges.store(false, std::memory_order_relaxed);
 }
 
+RuntimeDataflowStatisticsCollectionOutcome::~RuntimeDataflowStatisticsCollectionOutcome()
+{
+    if (!undecided_query_key)
+        return;
+    auto & dataflow_cache = getRuntimeDataflowStatisticsCache();
+    if (failed)
+        dataflow_cache.setUndecided(undecided_query_key, ProfileEvents::AutoParallelReplicasNoStatistics);
+    else
+        dataflow_cache.forgetUndecided(undecided_query_key);
+}
+
 RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()
 {
     auto & dataflow_cache = getRuntimeDataflowStatisticsCache();
@@ -130,8 +141,8 @@ RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()
     if (unsupported_case)
     {
         LOG_DEBUG(getLogger("RuntimeDataflowStatisticsCacheUpdater"), "Unsupported case encountered, skipping statistics update.");
-        if (undecided_query_key)
-            dataflow_cache.setUndecided(undecided_query_key, ProfileEvents::AutoParallelReplicasNoStatistics);
+        if (collection_outcome)
+            collection_outcome->failed = true;
         return;
     }
 
@@ -176,14 +187,12 @@ RuntimeDataflowStatisticsBlock::~RuntimeDataflowStatisticsBlock()
         /// The zeros are not stored: the statistics key ignores the values of string constants, so another query could
         /// decide from them. But the plan is deferred, so that it is not built again on every execution.
         LOG_DEBUG(getLogger("RuntimeDataflowStatisticsCacheUpdater"), "No statistics collected, skipping statistics update.");
-        if (undecided_query_key)
-            dataflow_cache.setUndecided(undecided_query_key, ProfileEvents::AutoParallelReplicasNoStatistics);
+        if (collection_outcome)
+            collection_outcome->failed = true;
         return;
     }
 
     dataflow_cache.update(cache_key, res);
-    if (undecided_query_key)
-        dataflow_cache.forgetUndecided(undecided_query_key);
 }
 
 /// Tries to estimate compressed size of a column by serializing a sample of it.

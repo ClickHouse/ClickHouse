@@ -44,7 +44,11 @@ TEST(RuntimeDataflowStatisticsUndecided, FailedCollectionIsRememberedUntilOneSuc
     const UInt64 statistics_key = freshKey();
     auto & cache = getRuntimeDataflowStatisticsCache();
     {
-        RuntimeDataflowStatisticsBlock failed(statistics_key, /*total_rows_to_read_=*/100, /*max_counted_ranges_=*/0, undecided_query_key);
+        RuntimeDataflowStatisticsBlock failed(
+            statistics_key,
+            /*total_rows_to_read_=*/100,
+            /*max_counted_ranges_=*/0,
+            std::make_shared<RuntimeDataflowStatisticsCollectionOutcome>(undecided_query_key));
         failed.unsupported_case = true;
     }
     const auto undecided = cache.getUndecided(undecided_query_key);
@@ -52,9 +56,41 @@ TEST(RuntimeDataflowStatisticsUndecided, FailedCollectionIsRememberedUntilOneSuc
     EXPECT_EQ(undecided->outcome_event, ProfileEvents::AutoParallelReplicasNoStatistics);
 
     {
-        RuntimeDataflowStatisticsBlock succeeded(statistics_key, /*total_rows_to_read_=*/100, /*max_counted_ranges_=*/0, undecided_query_key);
+        RuntimeDataflowStatisticsBlock succeeded(
+            statistics_key,
+            /*total_rows_to_read_=*/100,
+            /*max_counted_ranges_=*/0,
+            std::make_shared<RuntimeDataflowStatisticsCollectionOutcome>(undecided_query_key));
         measureSomething(succeeded);
     }
     EXPECT_TRUE(cache.getStats(statistics_key));
     EXPECT_EQ(cache.getUndecided(undecided_query_key), nullptr);
+}
+
+/// An execution collects into a block for each part of the plan that parallel replicas distribute, and the blocks share
+/// the outcome. A block that succeeds does not erase the record of one that failed, whichever is gone first.
+TEST(RuntimeDataflowStatisticsUndecided, FailureInOneBlockOfSeveralIsRemembered)
+{
+    auto & cache = getRuntimeDataflowStatisticsCache();
+    for (const bool failed_is_gone_first : {true, false})
+    {
+        const UInt64 undecided_query_key = freshKey();
+        auto outcome = std::make_shared<RuntimeDataflowStatisticsCollectionOutcome>(undecided_query_key);
+        auto failed = std::make_unique<RuntimeDataflowStatisticsBlock>(
+            freshKey(), /*total_rows_to_read_=*/100, /*max_counted_ranges_=*/0, outcome);
+        failed->unsupported_case = true;
+        auto succeeded = std::make_unique<RuntimeDataflowStatisticsBlock>(
+            freshKey(), /*total_rows_to_read_=*/100, /*max_counted_ranges_=*/0, outcome);
+        measureSomething(*succeeded);
+        outcome.reset();
+
+        (failed_is_gone_first ? failed : succeeded).reset();
+        /// Nothing is recorded while a block is still collecting.
+        EXPECT_EQ(cache.getUndecided(undecided_query_key), nullptr);
+        (failed_is_gone_first ? succeeded : failed).reset();
+
+        const auto undecided = cache.getUndecided(undecided_query_key);
+        ASSERT_NE(undecided, nullptr);
+        EXPECT_EQ(undecided->outcome_event, ProfileEvents::AutoParallelReplicasNoStatistics);
+    }
 }

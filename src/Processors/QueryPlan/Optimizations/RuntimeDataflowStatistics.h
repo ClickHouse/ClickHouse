@@ -66,11 +66,14 @@ public:
         UInt64 coordinated_read_hash = 0;
     };
 
+    /// One for each part of the plan that parallel replicas distribute.
+    using Boundaries = VectorWithMemoryTracking<Boundary>;
+
     /// `root_key` combines the single-replica plan's root hash with the settings that can move the boundary
     /// without changing that plan.
-    [[nodiscard]] std::optional<Boundary> getBoundary(UInt64 root_key) const;
+    [[nodiscard]] std::optional<Boundaries> getBoundaries(UInt64 root_key) const;
 
-    void setBoundary(UInt64 root_key, Boundary boundary);
+    void setBoundaries(UInt64 root_key, Boundaries boundaries);
 
     /// The last build of the plan with parallel replicas for a plan ended without a decision, so that the next
     /// executions can skip building it. It is not a verdict: nothing proves the outcome permanent, so a number of
@@ -102,7 +105,7 @@ public:
     void clear();
 
 private:
-    using BoundaryCache = DB::CacheBase<UInt64, Boundary>;
+    using BoundaryCache = DB::CacheBase<UInt64, Boundaries>;
 
     using UndecidedQueryCache = DB::CacheBase<UInt64, UndecidedQuery>;
 
@@ -113,8 +116,22 @@ private:
 
 RuntimeDataflowStatisticsCache & getRuntimeDataflowStatisticsCache();
 
-/// One execution's dataflow statistics, the single cache entry its updaters fill. Every updater of the
-/// execution shares it, and it writes the entry when the last of them is gone.
+/// Whether one execution collected its statistics. It collects them in one block for each part of the plan that
+/// parallel replicas distribute, and the blocks share this. When the last of them is gone, a collection that failed in
+/// any of them is recorded with `RuntimeDataflowStatisticsCache::setUndecided` under `undecided_query_key`, and one
+/// that succeeded in all of them forgets that record. A zero key records nothing.
+struct RuntimeDataflowStatisticsCollectionOutcome
+{
+    explicit RuntimeDataflowStatisticsCollectionOutcome(UInt64 undecided_query_key_) : undecided_query_key(undecided_query_key_) { }
+
+    ~RuntimeDataflowStatisticsCollectionOutcome();
+
+    const UInt64 undecided_query_key = 0;
+    std::atomic_bool failed{false};
+};
+
+/// One execution's dataflow statistics of one part of the plan that parallel replicas distribute, the single cache
+/// entry its updaters fill. Every updater of that part shares it, and it writes the entry when the last of them is gone.
 struct RuntimeDataflowStatisticsBlock
 {
     struct Statistics
@@ -136,14 +153,16 @@ struct RuntimeDataflowStatisticsBlock
         MaxOutputType = 3,
     };
 
-    /// `undecided_query_key`, when not zero, is the key `RuntimeDataflowStatisticsCache::setUndecided` records under when a
-    /// step cannot collect, or when the collection measures nothing.
+    /// `collection_outcome`, when not null, is told when a step cannot collect, or when the collection measures nothing.
     RuntimeDataflowStatisticsBlock(
-        size_t cache_key_, size_t total_rows_to_read_, size_t max_counted_ranges_, UInt64 undecided_query_key_ = 0)
+        size_t cache_key_,
+        size_t total_rows_to_read_,
+        size_t max_counted_ranges_,
+        std::shared_ptr<RuntimeDataflowStatisticsCollectionOutcome> collection_outcome_ = nullptr)
         : cache_key(cache_key_)
         , total_rows_to_read(total_rows_to_read_)
         , max_counted_ranges(max_counted_ranges_)
-        , undecided_query_key(undecided_query_key_)
+        , collection_outcome(std::move(collection_outcome_))
     {
         if (cache_key == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cache key for RuntimeDataflowStatisticsBlock cannot be zero");
@@ -158,7 +177,7 @@ struct RuntimeDataflowStatisticsBlock
     const size_t total_rows_to_read = 0;
     /// See `ReadRangesRegistry`. 0 is no limit.
     const size_t max_counted_ranges = 0;
-    const UInt64 undecided_query_key = 0;
+    const std::shared_ptr<RuntimeDataflowStatisticsCollectionOutcome> collection_outcome;
 
     std::atomic_bool unsupported_case{false};
 
