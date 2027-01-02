@@ -1,0 +1,64 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: the other replicas do not have the `Remote` database of the targets
+
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
+
+CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
+CREATE TABLE {CLICKHOUSE_DATABASE_2:Identifier}.target (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE source (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE other (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+INSERT INTO {CLICKHOUSE_DATABASE_2:Identifier}.target VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO other VALUES (2, 'b'), (3, 'c'), (4, 'd');
+
+-- A `Remote` database creates a new table object on every lookup. Both shards are this server, so every row is read twice.
+-- Another test may scan `system.tables` at the same time, and the scan looks up every table that this database shows.
+-- Because the first shard is local, a table dropped in between is skipped without a message to the client.
+-- The wrappers are not in the database that it shows, because they would make it refer to itself.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Remote('127.0.0.{1,2}', {CLICKHOUSE_DATABASE_2:String}, 'default', '');
+
+CREATE MATERIALIZED VIEW mv TO {CLICKHOUSE_DATABASE_1:Identifier}.target (x UInt64, s String) AS SELECT x, s FROM source;
+CREATE MATERIALIZED VIEW refreshable_mv REFRESH EVERY 1 YEAR APPEND TO {CLICKHOUSE_DATABASE_1:Identifier}.target (x UInt64, s String) EMPTY AS SELECT x, s FROM source;
+CREATE TABLE alias_table ENGINE = Alias({CLICKHOUSE_DATABASE_1:String}, 'target');
+-- The type of `x` differs from the target, so the read converts it and logs a warning.
+SET send_logs_level = 'error';
+CREATE TABLE buffer_table (x UInt32, s String) ENGINE = Buffer({CLICKHOUSE_DATABASE_1:String}, 'target', 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+CREATE TABLE merge_table (x UInt64, s String) ENGINE = Merge({CLICKHOUSE_DATABASE_1:String}, '^target$');
+CREATE VIEW view_over_alias AS SELECT x, s FROM alias_table;
+CREATE MATERIALIZED VIEW mv_over_alias TO alias_table (x UInt64, s String) AS SELECT x, s FROM source;
+-- A query parameter in the body would make this a parameterized view.
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE VIEW {CLICKHOUSE_DATABASE:Identifier}.plain_view AS SELECT x, s FROM target;
+USE {CLICKHOUSE_DATABASE:Identifier};
+
+{% for wrapper in ['mv', 'refreshable_mv', 'alias_table', 'buffer_table', 'merge_table', 'plain_view', 'view_over_alias', 'mv_over_alias'] -%}
+SELECT '-- {{ wrapper }}';
+SELECT count() FROM {{ wrapper }};
+{% endfor -%}
+
+SELECT '-- IN and a serialized query plan';
+{% for wrapper in ['buffer_table', 'mv_over_alias'] -%}
+SELECT count() FROM other WHERE (x, s) IN {{ wrapper }};
+SELECT count() FROM remote('127.0.0.2', currentDatabase(), '{{ wrapper }}') SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
+{% endfor -%}
+
+SELECT '-- EXPLAIN';
+SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT x FROM buffer_table WHERE s != 'a');
+
+SELECT '-- PREWHERE';
+{% for wrapper in ['merge_table', 'mv_over_alias'] -%}
+SELECT count(), sum(x) FROM {{ wrapper }} PREWHERE x > 1 WHERE s != 'b';
+{% endfor -%}
+
+SELECT '-- parallel replicas';
+-- The planner looks through these wrappers to check whether the read can use parallel replicas.
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_allow_view_over_mergetree = 1;
+SELECT count() FROM mv;
+SELECT count() FROM plain_view;
+SELECT count() FROM view_over_alias;
+
+DROP TABLE mv_over_alias, view_over_alias, plain_view, merge_table, buffer_table, alias_table, refreshable_mv, mv;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DROP TABLE source, other;
+DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier};

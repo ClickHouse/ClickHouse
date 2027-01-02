@@ -285,11 +285,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     {
         runSession(listeners, options);
     }
-    catch (const DB::Exception & e)
+    catch (const DB::Exception &) // NOLINT(bugprone-empty-catch)
     {
-        /// Malformed packets are rejected with exceptions, but an exception about a broken invariant is a finding.
-        if (e.code() == ErrorCodes::LOGICAL_ERROR)
-            exception = std::current_exception();
+        /// Ok: malformed packets are rejected with exceptions. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
     catch (const Poco::Exception &) // NOLINT(bugprone-empty-catch)
     {

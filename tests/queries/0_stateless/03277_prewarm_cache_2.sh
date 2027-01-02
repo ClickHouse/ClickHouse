@@ -2,6 +2,8 @@
 # Tags: no-parallel, no-random-merge-tree-settings, no-random-detach
 # no-random-detach: test checks cache state
 # add_minmax_index_for_numeric_columns=0: Would open more files
+# enable_parallel_replicas = 0 in the first SELECT: its remote replica can outlive the query
+# and load the primary indexes of the old parts after SYSTEM CLEAR PRIMARY INDEX CACHE
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -33,7 +35,8 @@ $CLICKHOUSE_CLIENT --query "
 
     SELECT metric, value FROM system.metrics WHERE metric IN ('PrimaryIndexCacheFiles', 'MarkCacheFiles') ORDER BY metric;
 
-    SELECT count() FROM t_prewarm_cache_rmt_1 WHERE a % 2 = 0 AND a >= 100 AND a < 2000 AND NOT ignore(a, b);
+    SELECT count() FROM t_prewarm_cache_rmt_1 WHERE a % 2 = 0 AND a >= 100 AND a < 2000 AND NOT ignore(a, b)
+    SETTINGS enable_parallel_replicas = 0;
 
     SELECT metric, value FROM system.metrics WHERE metric IN ('PrimaryIndexCacheFiles', 'MarkCacheFiles') ORDER BY metric;
 

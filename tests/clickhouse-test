@@ -5625,9 +5625,19 @@ def run_tests_array(
         # poisoned by a client killed mid-write, and every later client merging it crashes.
         os.environ["LLVM_PROFILE_FILE"] = os.devnull
     else:
-        os.environ["LLVM_PROFILE_FILE"] = (
-            f"clickhouse-client-proc{process_index}-%c%2m.profraw"
-        )
+        pool = f"clickhouse-client-proc{process_index}"
+        if args.llvm_coverage:
+            # `%c` protects only a profile that is already written in full, so create both
+            # files of the pool before a test can kill the client that would do it.
+            os.environ["LLVM_PROFILE_FILE"] = f"{pool}-%c%m.profraw"
+            subprocess.run(
+                [args.binary, "--version"], stdout=subprocess.DEVNULL, check=True
+            )
+            for first in glob.glob(f"{pool}-*_0.profraw"):
+                second = first.replace("_0.profraw", "_1.profraw")
+                if not os.path.exists(second):
+                    shutil.copyfile(first, second)
+        os.environ["LLVM_PROFILE_FILE"] = f"{pool}-%c%2m.profraw"
 
     OP_SQUARE_BRACKET = colored("[", args, attrs=["bold"])
     CL_SQUARE_BRACKET = colored("]", args, attrs=["bold"])

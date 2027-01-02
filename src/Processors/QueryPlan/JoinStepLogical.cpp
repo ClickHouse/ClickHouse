@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Functions/FunctionFactory.h>
@@ -2440,8 +2441,8 @@ static void constructBlockNestedLoopJoinStep(
         residual_filter_condition, nodes);
 }
 
-/// `INTERSECT` compares all columns, so a joined row has the same values on both sides. Outputs the probe side columns
-/// under the names of the build side ones, so nothing after the join changes.
+/// `INTERSECT` compares all columns, so a joined row has the same values on both sides, except for the sign of a float zero.
+/// Outputs the probe side columns, except for floats, under the names of the build side ones, so nothing after the join changes.
 static void outputFromProbe(
     const JoinOperator & join_operator, JoinExpressionActions & expression_actions, ActionsDAG::NodeRawConstPtrs & actions_after_join)
 {
@@ -2474,6 +2475,10 @@ static void outputFromProbe(
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "The output {} of the join that executes `INTERSECT` has no key with a probe side column of the same type",
                 output->result_name);
+
+        /// `-0.` matches `0.`, so only the build side row has the right sign of zero.
+        if (hasTypeThatCanContainFloat(output->result_type))
+            continue;
 
         const auto * from_probe = &dag->addAlias(*it->second, output->result_name);
         std::ranges::replace(dag->getOutputs(), output, from_probe);
