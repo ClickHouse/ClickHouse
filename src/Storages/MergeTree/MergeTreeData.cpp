@@ -11089,6 +11089,22 @@ void MergeTreeData::PartsTemporaryRename::tryRenameAll(const std::function<void(
             const auto & [_, old_dir, new_dir, disk] = old_and_new_names[i];
             if (old_dir.empty() || new_dir.empty())
                 throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Empty part name. Most likely it's a bug.");
+
+            /// Under `leader_election` the check of the epoch of the command (in `before_each_rename`) and the rename
+            /// are done under `takeover_publication_mutex`, as a publication of a part is: otherwise a takeover could
+            /// begin between them, and a command admitted in an earlier epoch would rename a directory in the new one.
+            /// It does not wait for the takeover, which may need the locks that the caller holds.
+            std::shared_lock<SharedMutex> publication_lock;
+            if (rollback_fence_epoch)
+            {
+                publication_lock = std::shared_lock(storage.takeover_publication_mutex, std::try_to_lock);
+                if (!publication_lock.owns_lock())
+                    throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                        "Cannot rename the directory {} in {}: this instance is taking over the leader lease, "
+                        "and the operation was admitted in an earlier leadership epoch",
+                        old_dir, source_dir);
+            }
+
             if (before_each_rename)
                 before_each_rename(i, old_dir);
             const auto full_path = fs::path(storage.relative_data_path) / source_dir;
@@ -11119,7 +11135,11 @@ void MergeTreeData::PartsTemporaryRename::rollBackAll()
         try
         {
             /// See `fenceRollbackByEpoch`. Checked before every rename: the lease can be lost in the middle.
-            if (rollback_fence_epoch && !storage.holdsLeaseOfEpoch(*rollback_fence_epoch))
+            /// The check and the rename are done under `takeover_publication_mutex` (see `tryRenameAll`).
+            std::shared_lock<SharedMutex> publication_lock;
+            if (rollback_fence_epoch)
+                publication_lock = std::shared_lock(storage.takeover_publication_mutex, std::try_to_lock);
+            if (rollback_fence_epoch && (!publication_lock.owns_lock() || !storage.holdsLeaseOfEpoch(*rollback_fence_epoch)))
             {
                 LOG_WARNING(storage.log,
                     "Leaving directory {} in {} under this name instead of renaming it back to {}: "
@@ -17449,7 +17469,10 @@ void MergeTreeData::Transaction::renameParts()
                 undoPublishedRenames();
                 throw;
             }
+        }
 
+        if (publish_fence_epoch || journal_published_renames)
+        {
             /// `getPartDirectory` is already relative to the table root and keeps the parent
             /// directory of a part staged from the detached namespace (`detached/attaching_…` for
             /// `ATTACH PARTITION`), which is exactly what `renameTo` expects. The journal entry is
