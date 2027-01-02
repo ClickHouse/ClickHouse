@@ -14,4 +14,7 @@ namespace DB
 void setReadOnlyIfHTTPMethodIdempotent(
     ContextMutablePtr context, const String & http_method, bool allow_mutating_idempotent_methods = false);
 
+/// POST, PUT, DELETE and QUERY: the methods whose request body the HTTP layer reads.
+bool isBodyCarryingHTTPMethod(const String & http_method);
+
 }

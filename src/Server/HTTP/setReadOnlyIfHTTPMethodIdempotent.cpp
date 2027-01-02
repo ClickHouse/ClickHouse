@@ -36,4 +36,10 @@ void setReadOnlyIfHTTPMethodIdempotent(ContextMutablePtr context, const String &
     }
 }
 
+bool isBodyCarryingHTTPMethod(const String & http_method)
+{
+    return http_method == HTTPServerRequest::HTTP_POST || http_method == HTTPServerRequest::HTTP_PUT
+        || http_method == HTTPServerRequest::HTTP_DELETE || http_method == HTTPServerRequest::HTTP_QUERY;
+}
+
 }

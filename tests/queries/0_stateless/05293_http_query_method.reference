@@ -1,0 +1,41 @@
+--- query in the body
+1
+2
+--- query split between the URL and the body
+3
+--- URL parameters and settings still apply
+4
+TOO_MANY_ROWS_OR_BYTES
+--- always readonly
+READONLY
+READONLY
+READONLY
+READONLY
+READONLY
+0
+--- SQL keywords as data are fine
+INSERT
+--- query_log records the method as QUERY
+QUERY
+--- external data (multipart)
+6
+--- sessions behave as with GET
+5
+READONLY
+READONLY
+--- no Content-Type header
+6
+--- body without Content-Length and not chunked
+411
+--- unknown path
+404
+--- SQL-defined handlers (CREATE HANDLER)
+42
+5
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+404
+10
+READONLY
+1
