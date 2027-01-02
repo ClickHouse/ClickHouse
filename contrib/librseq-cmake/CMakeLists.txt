@@ -21,8 +21,9 @@ if (USE_MUSL)
     # librseq headers use glibc's __GNUC_PREREQ from <features.h>, which musl does not
     # provide. Shadow <features.h> with a wrapper that adds it, as a PUBLIC include
     # directory so that every target using librseq headers (silk, examples) gets it too.
-    # SYSTEM, so the reserved-identifier macro it defines does not warn in user code.
-    target_include_directories (_librseq SYSTEM BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/musl")
+    # Not SYSTEM: musl's own include directories are -isystem, and only -I directories
+    # are searched before them (the wrapper marks itself as a system header).
+    target_include_directories (_librseq BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/musl")
 
     # In our static musl binaries, dlsym cannot resolve the libc rseq ABI symbols that
     # rseq_init looks up; redirect the lookup to weak link-time references (see the
