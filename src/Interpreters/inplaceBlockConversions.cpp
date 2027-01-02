@@ -43,6 +43,10 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
+#include <Analyzer/Identifier.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
@@ -837,30 +841,95 @@ static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Blo
     return name;
 }
 
+NameSet getColumnsRequiredByDefaultExpression(const ASTPtr & expression, const ContextPtr & context)
+{
+    NameSet result;
+    const auto & user_defined_functions = UserDefinedSQLFunctionFactory::instance();
+    if (!context || user_defined_functions.empty())
+    {
+        auto cloned = expression->clone();
+        RequiredSourceColumnsVisitor::Data data;
+        RequiredSourceColumnsVisitor(data).visit(cloned);
+        return data.requiredColumns();
+    }
+
+    /// A default of a table function structure may call a user-defined SQL function, which reads columns too. A call is
+    /// expanded in place, but a function passed by its bare name to a higher-order function, as in `arrayMap(f, arr)`, is
+    /// an identifier: the columns that its lambda reads are collected from the lambda itself.
+    NameSet visited_functions;
+    VectorWithMemoryTracking<ASTPtr> to_visit{expression};
+    while (!to_visit.empty())
+    {
+        auto expanded = to_visit.back()->clone();
+        to_visit.pop_back();
+        UserDefinedSQLFunctionVisitor::visit(expanded, context);
+
+        RequiredSourceColumnsVisitor::Data data;
+        RequiredSourceColumnsVisitor(data).visit(expanded);
+        for (const auto & required : data.requiredColumns())
+        {
+            /// The name may also be a column, keep it.
+            result.insert(required);
+            if (!visited_functions.insert(required).second)
+                continue;
+            if (auto create_function = user_defined_functions.tryGet(required))
+                if (const auto & lambda = create_function->as<const ASTCreateSQLFunctionQuery &>().function_core)
+                    to_visit.push_back(lambda);
+        }
+    }
+    return result;
+}
+
+Names getNestedMembersIfNestedName(const ColumnsDescription & columns, const String & name)
+{
+    if (columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+        return {name};
+
+    /// A `Nested` structure read as a whole, like `length(n)`, reads its members `n.*` of array types, as
+    /// `IdentifierResolver::tryResolveIdentifierAsNestedPrefix` resolves them: only for a name of one part.
+    Names result;
+    if (Identifier(name).getPartsSize() == 1)
+    {
+        const String prefix = name + ".";
+        for (const auto & column : columns)
+            if (column.name.starts_with(prefix) && typeid_cast<const DataTypeArray *>(column.type.get()))
+                result.push_back(column.name);
+    }
+    if (result.empty())
+        result.push_back(name);
+    return result;
+}
+
 NameSet getColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns)
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const ColumnDefaults & column_defaults,
+    const Block & available_columns,
+    const ContextPtr & context)
 {
     NameSet result;
     NameSet visited{column_name};
     VectorWithMemoryTracking<ASTPtr> expressions{column_defaults.at(column_name).expression};
     while (!expressions.empty())
     {
-        auto expression = expressions.back()->clone();
+        auto expression = expressions.back();
         expressions.pop_back();
 
-        RequiredSourceColumnsVisitor::Data data;
-        RequiredSourceColumnsVisitor(data).visit(expression);
-        for (const auto & required : data.requiredColumns())
+        for (const auto & required : getColumnsRequiredByDefaultExpression(expression, context))
         {
-            auto name = getColumnOfSubcolumn(columns, available_columns, required);
-            if (!visited.insert(name).second)
-                continue;
+            auto column = getColumnOfSubcolumn(columns, available_columns, required);
+            Names names = available_columns.has(column) ? Names{column} : getNestedMembersIfNestedName(columns, column);
+            for (const auto & name : names)
+            {
+                if (!visited.insert(name).second)
+                    continue;
 
-            result.insert(name);
-            if (available_columns.has(name))
-                continue;
-            if (auto it = column_defaults.find(name); it != column_defaults.end())
-                expressions.push_back(it->second.expression);
+                result.insert(name);
+                if (available_columns.has(name))
+                    continue;
+                if (auto it = column_defaults.find(name); it != column_defaults.end())
+                    expressions.push_back(it->second.expression);
+            }
         }
     }
     return result;

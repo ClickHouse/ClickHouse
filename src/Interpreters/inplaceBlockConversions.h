@@ -50,10 +50,21 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     bool null_as_default = false,
     const NameToNameMap & nested_sizes_sources = {});
 
-/// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
+/// Columns that a default expression requires, with the user-defined SQL functions it calls expanded if `context` is set.
+NameSet getColumnsRequiredByDefaultExpression(const ASTPtr & expression, const ContextPtr & context);
+
+/// The physical members `name.*` if `name` is not a column but the name of a `Nested` structure of `columns`, else `name`.
+Names getNestedMembersIfNestedName(const ColumnsDescription & columns, const String & name);
+
+/// Columns that the default of `column_name` reads: directly, through a subcolumn, through a `Nested` structure read as
+/// a whole, through a user-defined SQL function (if `context` is set), or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.
 NameSet getColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns);
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const ColumnDefaults & column_defaults,
+    const Block & available_columns,
+    const ContextPtr & context = nullptr);
 
 /// For each `Nested` structure with no member in `block`, the member of `required_columns` with a `DEFAULT` or
 /// `MATERIALIZED` expression whose array sizes its members without a default take. The source must not read the

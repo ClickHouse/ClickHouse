@@ -1051,7 +1051,10 @@ void StorageObjectStorage::read(
         supportsSubsetOfColumns(local_context),
         supports_tuple_elements,
         local_context,
-        PrepareReadingFromFormatHiveParams{ hive_columns->file_columns, hive_columns->hive_partition_columns_to_read_from_file_path.getNameToTypeMap() });
+        PrepareReadingFromFormatHiveParams{
+            hive_columns->file_columns,
+            hive_columns->hive_partition_columns_to_read_from_file_path.getNameToTypeMap(),
+            format_settings ? std::optional<bool>(format_settings->defaults_for_omitted_fields) : std::nullopt});
 
 
     if (query_info.prewhere_info)

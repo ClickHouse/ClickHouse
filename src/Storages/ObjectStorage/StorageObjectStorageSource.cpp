@@ -3527,9 +3527,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             builder.addSimpleTransform(
                 [&](const SharedHeader & header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(
+                    auto transform = std::make_shared<AddingDefaultsTransform>(
                         header, read_from_format_info.columns_description, *input_format, context_,
                         read_from_format_info.hive_partition_columns_read_by_defaults, hive_columns);
+                    transform->setColumnsReadOnlyByDefaults(read_from_format_info.columns_read_only_by_defaults);
+                    return transform;
                 });
         }
 

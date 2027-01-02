@@ -1094,6 +1094,7 @@ StorageURLSource::StorageURLSource(
     , storage_id(std::move(storage_id_))
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
+    , columns_read_only_by_defaults(info.columns_read_only_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
     , rows_to_read_counter(*this, std::move(rows_to_read_total_))
 {
@@ -1299,8 +1300,10 @@ StorageURLSource::StorageURLSource(
                     hive_partition_columns_read_by_defaults, curr_uri.getPath(), format_settings, getContext());
                 builder.addSimpleTransform([&](const SharedHeader & cur_header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(
+                    auto transform = std::make_shared<AddingDefaultsTransform>(
                         cur_header, columns_description, *input_format, getContext(), hive_partition_columns_read_by_defaults, hive_columns);
+                    transform->setColumnsReadOnlyByDefaults(columns_read_only_by_defaults);
+                    return transform;
                 });
             }
         }
@@ -2741,7 +2744,10 @@ void IStorageURLBase::read(
         local_context,
         supportsSubsetOfColumns(local_context),
         /*supports_tuple_elements=*/ supports_prewhere,
-        PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+        PrepareReadingFromFormatHiveParams{
+            file_columns,
+            hive_partition_columns_to_read_from_file_path.getNameToTypeMap(),
+            format_settings ? std::optional<bool>(format_settings->defaults_for_omitted_fields) : std::nullopt});
 
     if (query_info.prewhere_info)
         read_from_format_info = updateFormatPrewhereInfo(read_from_format_info, query_info.prewhere_info);
@@ -2950,7 +2956,10 @@ void StorageURLWithFailover::read(
         local_context,
         supportsSubsetOfColumns(local_context),
         /*supports_tuple_elements=*/ supports_prewhere,
-        PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+        PrepareReadingFromFormatHiveParams{
+            file_columns,
+            hive_partition_columns_to_read_from_file_path.getNameToTypeMap(),
+            format_settings ? std::optional<bool>(format_settings->defaults_for_omitted_fields) : std::nullopt});
 
     if (query_info.prewhere_info)
         read_from_format_info = updateFormatPrewhereInfo(read_from_format_info, query_info.prewhere_info);

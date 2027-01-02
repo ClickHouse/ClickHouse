@@ -206,6 +206,30 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
             columns_needing_defaults.emplace_back(col_name, column_idx);
     }
 
+    if (!columns_read_only_by_defaults.empty())
+    {
+        /// Keep a column read only by defaults if an evaluated default reads it, directly or through another such column.
+        UnorderedSetWithMemoryTracking<String> needed;
+        VectorWithMemoryTracking<String> to_visit;
+        UnorderedSetWithMemoryTracking<String> lazy_needing_defaults;
+        for (const auto & [col_name, col_idx] : columns_needing_defaults)
+        {
+            if (columns_read_only_by_defaults.contains(col_name))
+                lazy_needing_defaults.insert(col_name);
+            else if (needed.insert(col_name).second)
+                to_visit.push_back(col_name);
+        }
+        while (!to_visit.empty() && !lazy_needing_defaults.empty())
+        {
+            String col_name = std::move(to_visit.back());
+            to_visit.pop_back();
+            for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns, context))
+                if (lazy_needing_defaults.contains(read) && needed.insert(read).second)
+                    to_visit.push_back(read);
+        }
+        std::erase_if(columns_needing_defaults, [&](const auto & column) { return !needed.contains(column.first); });
+    }
+
     if (columns_needing_defaults.empty())
     {
         chunk.setColumns(res.getColumns(), num_rows);
@@ -227,7 +251,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
     {
         NameSet deps;
-        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
+        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns, context))
         {
             if (columns_needing_defaults_set.contains(read))
                 deps.insert(read);

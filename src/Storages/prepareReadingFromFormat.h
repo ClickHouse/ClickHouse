@@ -5,6 +5,8 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Interpreters/Context_fwd.h>
 
+#include <optional>
+
 namespace DB
 {
     struct QueryPlanStepSerialization;
@@ -53,6 +55,9 @@ namespace DB
         NameSet map_columns_read_by_values;
         /// Hive partition columns read by a `DEFAULT` of `columns_description`, given to `AddingDefaultsTransform`. Not serialized.
         NamesAndTypesList hive_partition_columns_read_by_defaults;
+        /// Columns of `format_header` that are not requested but read by the defaults of requested columns. Their own
+        /// defaults are evaluated only where needed, see `AddingDefaultsTransform::setColumnsReadOnlyByDefaults`. Not serialized.
+        NameSet columns_read_only_by_defaults;
 
         /// The serialization version of the enclosing step (`ctx.step_version`) since which `columns_added_after_format`
         /// is written. The step that serializes this structure (`ReadFromObjectStorage`) has to register this version in
@@ -130,6 +135,9 @@ namespace DB
         /// Columns which are read from path to data file.
         /// (Hive partition columns).
         UnorderedMapWithMemoryTracking<std::string, DataTypePtr> hive_partition_columns_to_read_from_file_path_map;
+        /// `input_format_defaults_for_omitted_fields` of the format settings of the table, if it has them.
+        /// Without defaults for omitted fields, the columns that the defaults read are not read.
+        std::optional<bool> defaults_for_omitted_fields;
     };
 
     /// Get all needed information for reading from data in some input format.
@@ -173,7 +181,7 @@ namespace DB
     /// appended to its source header, and the returned info describes the deferred columns alone
     /// (no virtual columns, no filters). Returns std::nullopt (leaving `info` untouched) if there
     /// is nothing to defer.
-    std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromFormatInfo & info, const NameSet & required_names);
+    std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromFormatInfo & info, const NameSet & required_names, const ContextPtr & context);
 
     /// Returns the serialization hints from the insertion table (if it's set in the Context).
     SerializationInfoByName getSerializationHintsForFileLikeStorage(const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context);

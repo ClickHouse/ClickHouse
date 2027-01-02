@@ -903,7 +903,10 @@ void StorageObjectStorageQueue::read(
         local_context,
         supportsSubsetOfColumns(local_context),
         /*supports_tuple_elements*/ false,
-        PrepareReadingFromFormatHiveParams{file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+        PrepareReadingFromFormatHiveParams{
+            file_columns,
+            hive_partition_columns_to_read_from_file_path.getNameToTypeMap(),
+            format_settings ? std::optional<bool>(format_settings->defaults_for_omitted_fields) : std::nullopt});
 
     auto reading = std::make_unique<ReadFromObjectStorageQueue>(
         column_names,
@@ -1257,9 +1260,10 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             queue_context,
             supportsSubsetOfColumns(queue_context),
             /*supports_tuple_elements*/ false,
-            PrepareReadingFromFormatHiveParams {file_columns,
-                hive_partition_columns_to_read_from_file_path.getNameToTypeMap()}
-        );
+            PrepareReadingFromFormatHiveParams{
+                file_columns,
+                hive_partition_columns_to_read_from_file_path.getNameToTypeMap(),
+                parsing_format_settings->defaults_for_omitted_fields});
 
         Pipes pipes;
         std::vector<std::shared_ptr<ObjectStorageQueueSource>> sources;

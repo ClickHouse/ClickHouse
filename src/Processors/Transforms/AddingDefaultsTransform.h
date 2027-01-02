@@ -36,6 +36,13 @@ public:
 
     String getName() const override { return "AddingDefaultsTransform"; }
 
+    /// Columns of the header that are read only because the defaults of other columns read them: the default of such a
+    /// column is evaluated only where another evaluated default reads the column.
+    void setColumnsReadOnlyByDefaults(NameSet columns_read_only_by_defaults_)
+    {
+        columns_read_only_by_defaults = std::move(columns_read_only_by_defaults_);
+    }
+
 protected:
     void onCancel() noexcept override;
 
@@ -49,6 +56,7 @@ private:
     GetExtraInputs get_extra_inputs;
     /// The header and the empty `extra_inputs_`.
     Block available_columns;
+    NameSet columns_read_only_by_defaults;
 
     /// The actions of the last chunk that built them, one per step, reused while the same columns need defaults: the
     /// only constants folded into them, `_dummy` and the Hive partition columns, are the same for every chunk. Actions
