@@ -1,0 +1,13 @@
+Self-joins on the key: 1 if the join is estimated with less than 1024 distinct values of the key, from its compressed size.
+All rows	1
+The rows with unique keys, selected by the primary key	0
+They join to	10000
+The keys of a GROUP BY joined with 5000 keys: the estimated rows of the inputs of the join.
+['100.00 thousand','5.00 thousand']
+The GROUP BY has	10001
+A foreign key joined with a unique key that has only a guess: the join is as large as the foreign key side.
+100.00 thousand
+It has	100000
+The same subqueries with the Cascades optimizer: 1 if they are estimated at thousands of groups rather than a few.
+GROUP BY	1
+DISTINCT	1

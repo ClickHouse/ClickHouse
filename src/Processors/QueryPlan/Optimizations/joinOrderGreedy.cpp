@@ -188,7 +188,9 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
                 if (!connected && best_plan)
                     continue;
 
-                auto selectivity = computeSelectivity(query_graph, dp_table, expression_selectivity, edges, left->relations, right->relations);
+                auto selectivity = computeSelectivity(
+                    query_graph, dp_table, expression_selectivity, edges,
+                    left->relations, right->relations, left->estimated_rows, right->estimated_rows);
                 auto current_cost = computeJoinCost(left, right, selectivity);
                 /// Only the choice of the pair uses the raised estimate, the plan keeps the cost all the algorithms share.
                 double comparison_cost = current_cost;

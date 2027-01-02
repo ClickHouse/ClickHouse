@@ -1,0 +1,12 @@
+A constant key: the number of distinct values that the self-join is estimated with.
+1
+Rows and distinct keys with the pending patch	100000	100000
+The key with the pending patch: no estimate from the size of the constant, the join is taken as a join with a unique key.
+100000
+Self-joins: 1 if the join is estimated with less than 1024 distinct values of the key, from its compressed size.
+The stored versions of the rows	1
+Rows and distinct keys with FINAL	100000	100000
+The last versions with FINAL	0
+All rows	1
+Rows and distinct keys after the DELETE	10000	10000
+The rows left by the DELETE	0
