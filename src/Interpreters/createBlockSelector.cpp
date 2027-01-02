@@ -36,18 +36,19 @@ IColumn::Selector createBlockSelector(
       */
     using UnsignedT = make_unsigned_t<T>;
 
+    /// libdivide support only UInt32 and UInt64.
+    /// A const column uses the same width, so that a negative key goes to the same shard as on insert.
+    using TUInt32Or64 = std::conditional_t<sizeof(UnsignedT) <= 4, UInt32, UInt64>;
+
     /// const columns contain only one value, therefore we do not need to read it at every iteration
     if (isColumnConst(column))
     {
         const auto data = assert_cast<const ColumnConst &>(column).getValue<T>();
-        const auto shard_num = slots[static_cast<UnsignedT>(data) % total_weight];
+        const auto shard_num = slots[static_cast<TUInt32Or64>(data) % total_weight];
         selector.assign(num_rows, shard_num);
     }
     else
     {
-        /// libdivide support only UInt32 and UInt64.
-        using TUInt32Or64 = std::conditional_t<sizeof(UnsignedT) <= 4, UInt32, UInt64>;
-
         libdivide::divider<TUInt32Or64> divider(static_cast<TUInt32Or64>(total_weight));
 
         const auto & data = typeid_cast<const ColumnVector<T> &>(column).getData();
