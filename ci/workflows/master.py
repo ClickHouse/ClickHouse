@@ -3,7 +3,6 @@ from praktika import Workflow
 from ci.defs.defs import (
     BASE_BRANCH,
     DOCKERS,
-    GH_AUTH_TRUSTED_LAMBDA_NAME,
     LOOM_SECRETS,
     SECRETS,
     ArtifactConfigs,
@@ -123,8 +122,10 @@ master_artifacts = [
 workflow = Workflow.Config(
     name="MasterCI",
     event=Workflow.Event.PUSH,
-    branches=[BASE_BRANCH],
-    engine=Workflow.Engine.GH_ACTIONS,
+    # The second branch is a throwaway test branch so the native-engine run can be
+    # exercised off master; remove it once the switch is validated.
+    branches=[BASE_BRANCH, "worktree-ci-master-native-engine"],
+    engine=Workflow.Engine.PRAKTIKA,
     jobs=[
         *master_build_jobs,
         JobConfigs.docker_server,
@@ -156,9 +157,10 @@ workflow = Workflow.Config(
     ],
     workflow_filter_hooks=[should_skip_job],
     post_hooks=[],
-    # merge_sync_pr.py needs a token with a broader permission scope - mint it
-    # from the dedicated lambda.
-    gh_auth_lambda_name=GH_AUTH_TRUSTED_LAMBDA_NAME,
+    # Use the default gh-token lambda (Settings.GH_AUTH_LAMBDA_NAME): the native
+    # engine's runner pools are only granted invoke on it, not on the trusted
+    # lambda. The trusted (broader-scope) token is only needed by merge_sync_pr.py
+    # to touch ClickHouse/clickhouse-private, which no-ops off real master.
 )
 
 WORKFLOWS = [

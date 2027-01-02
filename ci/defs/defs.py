@@ -50,6 +50,17 @@ class CIFiles:
 
 BASE_BRANCH = "master"
 
+
+def is_official_build_branch(branch: str) -> bool:
+    """Whether a build's artifacts and telemetry should be published for this
+    branch: `master` or a release branch (`<major>.<minor>`, e.g. `25.3`). These
+    are the only non-PR pushes that run the build jobs (master via `MasterCI`,
+    release branches via `release_branches.py`). Any other branch - a feature or
+    test branch temporarily added to a build workflow - must leave the build
+    post-hooks a no-op so it does not publish static binaries or build-profile
+    rows as if it were an official build."""
+    return branch == BASE_BRANCH or bool(re.fullmatch(r"\d+\.\d+", branch or ""))
+
 NIGHTLY_PERF_BATCH_JOBS = [f"{b}/4" for b in range(1, 5)]
 # {"<test>.xml": "N/4" | "<extra_job>" | "skip"}, see tests/performance/README.md. Balanced by the ARM wall times of 2026-10-22.
 NIGHTLY_PERF_PLACEMENT = {

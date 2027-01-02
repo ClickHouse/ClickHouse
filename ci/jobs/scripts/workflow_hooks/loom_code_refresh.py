@@ -1,10 +1,8 @@
 import json
-import os
 import signal
 import traceback
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 from praktika.info import Info
 
@@ -42,26 +40,19 @@ def refresh():
         )
         return
 
-    # Push event: ref names the branch; "after" is the push head
-    # (advisory - the merge queue batches 1..N PRs per push; loom
-    # ingests to the branch tip regardless).
-    branch = ""
-    expected_head = ""
-    event_path = os.getenv("GITHUB_EVENT_PATH", "")
-    if event_path and Path(event_path).is_file():
-        with open(event_path, encoding="utf-8") as f:
-            event = json.load(f)
-        expected_head = event.get("after", "")
-        ref = event.get("ref", "")
-        if ref.startswith("refs/heads/"):
-            branch = ref[len("refs/heads/") :]
+    # Push event: the pushed branch and its head. Read from Info so it works on
+    # both engines - GITHUB_REF_NAME/GITHUB_SHA on GitHub Actions, the serialized
+    # push context on the native Praktika engine (GITHUB_EVENT_PATH is
+    # GH-Actions-only). `expected_head` is advisory - the merge queue batches
+    # 1..N PRs per push; loom ingests to the branch tip regardless.
+    branch = info.git_branch
+    expected_head = info.sha
     if not branch:
         # Both consuming workflows are branch-only push workflows, so this is
-        # never an expected tag case: the payload was unreadable or the
-        # trigger drifted. Surface it, or the index goes stale in silence.
+        # never an expected tag case: the context was unreadable or the trigger
+        # drifted. Surface it, or the index goes stale in silence.
         info.add_workflow_warning(
-            "loom code.refresh: no pushed branch in GITHUB_EVENT_PATH"
-            f" [{event_path or 'unset'}] - skipped"
+            "loom code.refresh: no pushed branch (Info().git_branch empty) - skipped"
         )
         return
 

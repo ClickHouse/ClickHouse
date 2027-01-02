@@ -1,6 +1,11 @@
 import traceback
 
-from ci.defs.defs import BASE_BRANCH, S3_BUCKET_NAME, BuildTypes
+from ci.defs.defs import (
+    BASE_BRANCH,
+    S3_BUCKET_NAME,
+    BuildTypes,
+    is_official_build_branch,
+)
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.s3 import S3
@@ -44,7 +49,12 @@ METRICS_AGENT_BUILDS = (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE, BuildTyp
 def check():
     info = Info()
     Shell.check("find ./ci/tmp/build/programs -type f", verbose=True)
-    if not info.pr_number and not info.is_merge_queue_event and info.repo_name == "ClickHouse/ClickHouse":
+    if (
+        not info.pr_number
+        and not info.is_merge_queue_event
+        and info.repo_name == "ClickHouse/ClickHouse"
+        and is_official_build_branch(info.git_branch)
+    ):
         for build_type, locations in BUILD_TYPE_TO_STATIC_LOCATION.items():
             if f"({build_type})" in info.job_name:
                 print("Upload builds to static location")

@@ -20,8 +20,6 @@ from pathlib import Path
 from shlex import quote
 from threading import Thread
 
-import yaml
-
 from ci.defs.defs import (
     NIGHTLY_PERF_PLACEMENT,
     S3_REPORT_BUCKET_HTTP_ENDPOINT,
@@ -1058,6 +1056,11 @@ def write_ci_logs_sender_user(config_dir, binary):
     shared file would otherwise take the whole check down with it (the same
     reason the job strips new settings from `keeper_port.xml`).
     """
+    # Imported lazily so the module can be imported on hosts whose venv has no
+    # PyYAML (e.g. the native-engine perf CIDB-upload hook, which imports this
+    # module but never reaches this function).
+    import yaml
+
     known_settings = set(
         Shell.get_output(
             f'{local_command(binary)} --query "SELECT name FROM system.settings"', strict=True
@@ -4571,7 +4574,7 @@ def main():
     # attach all logs with errors
     Shell.check(f"rm -f {perf_wd}/logs.tar.zst")
     Shell.check(
-        f'cd {perf_wd} && find . -type f \( -name "*.log" -o -name "*.tsv" -o -name "*.txt" -o -name "*.rep" -o -name "*.svg" \) ! -path "*/db/*" !  -path "*/db0/*" ! -name "*-trace-log.tsv" -print0 | tar --null -T - -cf - | zstd -o ./logs.tar.zst',
+        rf'cd {perf_wd} && find . -type f \( -name "*.log" -o -name "*.tsv" -o -name "*.txt" -o -name "*.rep" -o -name "*.svg" \) ! -path "*/db/*" !  -path "*/db0/*" ! -name "*-trace-log.tsv" -print0 | tar --null -T - -cf - | zstd -o ./logs.tar.zst',
         verbose=True,
     )
     if Path(f"{perf_wd}/logs.tar.zst").is_file():

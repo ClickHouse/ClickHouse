@@ -65,10 +65,21 @@ SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
 # stays import-free (the controller reads it without praktika installed).
 RESULT_EXPORT = ["legacy_cidb"]
 
-GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token-min"
+GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token"
 GH_AUTH_LAMBDA_REGION: str = "us-east-1"
 
 INSTALL_PYTHON_REQS_FOR_NATIVE_JOBS = ""
+
+# Native-engine per-job GitHub check runs: post a per-job check-run ONLY for jobs
+# that fail; passing/skipped/queued/in-progress jobs post none. The full per-job
+# table still renders in the top-level workflow check. Cuts GitHub check-run API
+# calls sharply on our large CI (hundreds of jobs per run).
+JOB_CHECKS_MODE = "minimal"
+
+# Minimum gap between two PATCHes of the top-level workflow check. Raised from the
+# 20s default to coalesce top-level check updates and further cut GitHub API calls
+# on large runs; terminal transitions bypass it, so completion still lands promptly.
+TOP_CHECK_MIN_PATCH_INTERVAL_S = 60
 
 DISABLED_WORKFLOWS = [
     # ""
