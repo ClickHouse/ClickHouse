@@ -26,6 +26,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 
@@ -387,6 +388,8 @@ void MergeTreeData::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr query
 
 void StorageMergeTree::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::deleteByUniqueKey");
+
     assertNotReadonly();
     MergeTreeData::deleteByUniqueKey(query_ptr, query_context);
 }
