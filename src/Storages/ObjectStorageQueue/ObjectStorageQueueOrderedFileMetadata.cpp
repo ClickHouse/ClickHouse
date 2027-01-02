@@ -7,7 +7,10 @@
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
+#include <IO/ReadHelpers.h>
+#include <base/arithmeticOverflow.h>
 #include <Poco/JSON/Parser.h>
+#include <algorithm>
 #include <numeric>
 #include <set>
 
@@ -25,6 +28,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int METADATA_MISMATCH;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_ZOOKEEPER_ERROR;
 }
@@ -1128,6 +1132,147 @@ void ObjectStorageQueueOrderedFileMetadata::migrateToBuckets(
     }
 
     throw zkutil::KeeperMultiException(code, requests, responses);
+}
+
+bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
+    const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client,
+    const std::string & zk_path,
+    size_t buckets_num,
+    const std::string & table_metadata_str,
+    int32_t table_metadata_version,
+    std::optional<size_t> shards_num_from_definition,
+    bool strict,
+    const std::string & zookeeper_name_,
+    LoggerPtr log_)
+{
+    const bool use_buckets = DB::useBucketsForProcessing(buckets_num);
+    if (use_buckets && zk_client->exists(zkutil::joinZooKeeperPath(zk_path, "buckets")))
+        return true;
+
+    const std::string processed_path = getProcessedPathWithoutBucket(zk_path);
+    std::string processed_data;
+    Coordination::Stat processed_stat;
+    const bool processed_exists = zk_client->tryGet(processed_path, processed_data, &processed_stat);
+    if (!use_buckets && (!processed_exists || !processed_data.empty()))
+        return true;
+
+    Strings children;
+    zk_client->tryGetChildren(processed_path, children);
+
+    std::vector<UInt64> ids;
+    std::vector<std::string> id_paths;
+    for (const auto & child : children)
+    {
+        UInt64 id = 0;
+        if (tryParse(id, child) && toString(id) == child)
+        {
+            ids.push_back(id);
+            id_paths.push_back(zkutil::joinZooKeeperPath(processed_path, child));
+        }
+    }
+
+    if (ids.empty())
+    {
+        if (!processed_data.empty())
+        {
+            migrateToBuckets(zk_path, buckets_num, /* prev_value */ 0, zookeeper_name_);
+            return true;
+        }
+        /// Nothing is processed yet; `processed` stays, a server of a version before 24.6 creates its id pointers in it.
+    }
+
+    Coordination::Requests requests;
+    requests.push_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zk_path, "metadata"), table_metadata_version));
+    if (use_buckets)
+    {
+        for (const auto & path : getMetadataPaths(buckets_num))
+        {
+            const auto node_path = zkutil::joinZooKeeperPath(zk_path, path);
+            if (path.starts_with("buckets") || !zk_client->exists(node_path))
+                requests.push_back(zkutil::makeCreateRequest(node_path, "", zkutil::CreateMode::Persistent));
+        }
+    }
+
+    size_t ids_num = 0;
+    size_t pointers_num = 0;
+    if (!ids.empty())
+    {
+        /// A version before 24.6 had `s3queue_total_shards_num * s3queue_processing_threads_num` ids and created a
+        /// `processed/<id>` only once the id processed a file, so the shard count comes from the metadata it wrote (no
+        /// `buckets` key), else from the table it created.
+        Poco::JSON::Parser parser;
+        const auto json = parser.parse(table_metadata_str).extract<Poco::JSON::Object::Ptr>();
+        std::optional<size_t> shards_num_from_keeper;
+        if (!json->has("buckets") && json->has("s3queue_total_shards_num"))
+            shards_num_from_keeper = json->getValue<UInt64>("s3queue_total_shards_num");
+
+        const std::optional<size_t> shards_num = shards_num_from_keeper ? shards_num_from_keeper : shards_num_from_definition;
+        if (!shards_num || common::mulOverflow(*shards_num, buckets_num, ids_num) || ids_num <= *std::ranges::max_element(ids))
+        {
+            auto message = PreformattedMessage::create(
+                "Cannot migrate the Keeper state of the Ordered queue at {}, which a version before 24.6 kept per processing id "
+                "in `processed/<id>`, because the number of processing ids is unknown. Attach the table that a version before 24.6 "
+                "created on this `keeper_path`, or create the queue on a new `keeper_path` with `last_processed_path`",
+                zk_path);
+            if (strict)
+                throw Exception(std::move(message), ErrorCodes::METADATA_MISMATCH);
+            LOG_ERROR(log_, message);
+            return true;
+        }
+
+        auto id_nodes = zk_client->tryGet(id_paths);
+
+        /// A file of id `i` belongs to bucket `i % buckets_num`, so the files a bucket has processed are those up to the
+        /// smallest pointer of its `shards_num` ids, and none if one of its ids has processed nothing.
+        std::vector<size_t> pointers_in_bucket(buckets_num, 0);
+        std::vector<std::optional<size_t>> min_in_bucket(buckets_num);
+        std::vector<std::string> min_path_in_bucket(buckets_num);
+        for (size_t i = 0; i < ids.size(); ++i)
+        {
+            const auto & node = id_nodes[i];
+            if (node.error != Coordination::Error::ZOK && node.error != Coordination::Error::ZNONODE)
+                throw zkutil::KeeperException::fromPath(node.error, id_paths[i]);
+            if (node.error == Coordination::Error::ZNONODE || node.data.empty())
+                continue;
+
+            const size_t bucket = ids[i] % buckets_num;
+            auto file_path = NodeMetadata::fromString(node.data).file_path;
+            ++pointers_in_bucket[bucket];
+            if (!min_in_bucket[bucket] || file_path < min_path_in_bucket[bucket])
+            {
+                min_in_bucket[bucket] = i;
+                min_path_in_bucket[bucket] = std::move(file_path);
+            }
+        }
+
+        for (size_t bucket = 0; bucket < buckets_num; ++bucket)
+        {
+            if (pointers_in_bucket[bucket] != *shards_num)
+                continue;
+            const auto & pointer = id_nodes[*min_in_bucket[bucket]].data;
+            if (use_buckets)
+                requests.push_back(zkutil::makeCreateRequest(
+                    getProcessedPathWithBucket(zk_path, bucket), pointer, zkutil::CreateMode::Persistent));
+            else
+                requests.push_back(zkutil::makeSetRequest(processed_path, pointer, processed_stat.version));
+            ++pointers_num;
+        }
+    }
+
+    /// An existing empty `processed` is read as no pointer, so no file can be set processing; an empty `file_path` is
+    /// "nothing processed".
+    if (!use_buckets && pointers_num == 0)
+        requests.push_back(zkutil::makeSetRequest(processed_path, NodeMetadata{}.toString(), processed_stat.version));
+
+    Coordination::Responses responses;
+    const auto code = zk_client->tryMulti(requests, responses);
+    if (code == Coordination::Error::ZNODEEXISTS || code == Coordination::Error::ZBADVERSION)
+        return false;
+    zkutil::KeeperMultiException::check(code, requests, responses);
+
+    LOG_INFO(log_, "Migrated the pointers of {} processing ids to {} buckets, {} of the buckets got a pointer",
+             ids_num, buckets_num, pointers_num);
+    return true;
 }
 
 void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
