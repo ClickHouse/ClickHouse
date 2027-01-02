@@ -243,7 +243,7 @@ TEST(MergeTreeIndexConditionMinMaxDifferential, TypedBoundsMatchScalarRangeEvalu
                 SCOPED_TRACE(fmt::format("type={} operation={} bound={}", type_case.name, operation, bound));
                 auto shape = makeComparison(context, type_case.index_type, type_case.bound_type, bound, operation);
                 ActionsDAGWithInversionPushDown filter_dag(shape.predicate, context, true);
-                MergeTreeIndexConditionMinMax condition(index, filter_dag, context);
+                MergeTreeIndexConditionMinMax condition(index, /*alternative_key=*/ nullptr, filter_dag, context);
                 if (!type_case.expect_bulk_fast_path)
                 {
                     EXPECT_FALSE(condition.supportsBulkFiltering());
@@ -277,7 +277,7 @@ TEST(MergeTreeIndexConditionMinMaxDifferential, AllNaNGranuleMatchesScalar)
     auto bulk = makeBulkGranules(index, {{nan, nan}});
     auto shape = makeComparison(context, float64, float64, Float64(0), "greater");
     ActionsDAGWithInversionPushDown filter_dag(shape.predicate, context, true);
-    MergeTreeIndexConditionMinMax condition(index, filter_dag, context);
+    MergeTreeIndexConditionMinMax condition(index, /*alternative_key=*/ nullptr, filter_dag, context);
     ASSERT_TRUE(condition.supportsBulkFiltering());
 
     const auto actual = MergeTreeIndexConditionMinMaxTestAccess::bulk(condition, bulk);
@@ -296,7 +296,7 @@ TEST(MergeTreeIndexConditionMinMaxDifferential, MixedFiniteAndNaNGranuleMatchesS
     auto bulk = makeBulkGranules(index, {{min, max}});
     auto shape = makeComparison(context, float64, float64, Float64(0), "greater");
     ActionsDAGWithInversionPushDown filter_dag(shape.predicate, context, true);
-    MergeTreeIndexConditionMinMax condition(index, filter_dag, context);
+    MergeTreeIndexConditionMinMax condition(index, /*alternative_key=*/ nullptr, filter_dag, context);
     ASSERT_TRUE(condition.supportsBulkFiltering());
 
     const auto actual = MergeTreeIndexConditionMinMaxTestAccess::bulk(condition, bulk);
