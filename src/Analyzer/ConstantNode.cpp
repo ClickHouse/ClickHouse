@@ -550,18 +550,24 @@ void ConstantNode::convertToNullable()
 namespace
 {
 
-/// The explicit time zones of the `DateTime` and `DateTime64` types in `type`, in the order of the type tree, with an
-/// empty string for a type without one. Looks into the argument types of `AggregateFunction`, a leaf for `forEachInTypeTree`.
-std::vector<std::string_view> getExplicitTimeZones(const IDataType & type)
+/// What `equals` and `updateHash` ignore in `type`, in the order of the type tree: the explicit time zones of the `DateTime` and
+/// `DateTime64` types, with an empty string for a type without one, and the values of the parameters of `AggregateFunction`.
+/// Looks into the argument types of `AggregateFunction`, a leaf for `forEachInTypeTree`.
+std::vector<String> getIgnoredTypeDetails(const IDataType & type)
 {
-    std::vector<std::string_view> result;
+    std::vector<String> result;
     forEachInTypeTree(type, [&](const IDataType & t)
     {
         if (const auto * mixin = dynamic_cast<const TimezoneMixin *>(&t))
-            result.push_back(mixin->hasExplicitTimeZone() ? std::string_view(mixin->getTimeZone().getTimeZone()) : std::string_view());
+            result.push_back(mixin->hasExplicitTimeZone() ? mixin->getTimeZone().getTimeZone() : String());
         else if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&t))
+        {
+            /// As in the type name, so that a shard, which rebuilds the constant from that name, gets the same hash.
+            if (const auto parameters = aggregate_function_type->getParameters(); !parameters.empty())
+                result.push_back(DataTypeAggregateFunction::formatParameters(parameters));
             for (const auto & argument_type : aggregate_function_type->getArgumentsDataTypes())
-                std::ranges::copy(getExplicitTimeZones(*argument_type), std::back_inserter(result));
+                std::ranges::copy(getIgnoredTypeDetails(*argument_type), std::back_inserter(result));
+        }
     });
     return result;
 }
@@ -572,10 +578,9 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
 {
     const auto & rhs_typed = assert_cast<const ConstantNode &>(rhs);
 
-    /// `equals` ignores the time zone of `DateTime` and `DateTime64`.
     const auto type = getResultType();
     const auto rhs_type = rhs_typed.getResultType();
-    if (!type->equals(*rhs_type) || getExplicitTimeZones(*type) != getExplicitTimeZones(*rhs_type))
+    if (!type->equals(*rhs_type) || getIgnoredTypeDetails(*type) != getIgnoredTypeDetails(*rhs_type))
         return false;
 
     const auto values = tryGetDeferredValues();
@@ -627,17 +632,16 @@ void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
 
     type->updateHash(hash_state);
 
-    /// `updateHash` ignores the time zone of `DateTime` and `DateTime64`, but `isEqualImpl` tells apart constants
-    /// whose types differ only in an explicit time zone, so add the time zones for those types.
-    /// The other types keep exactly the previous hash: it is a part of the names of the sets (`__set_...`) and of
+    /// `isEqualImpl` tells apart constants whose types differ only in these details, so add them to the hash.
+    /// The types without them keep exactly the previous hash: it is a part of the names of the sets (`__set_...`) and of
     /// the expressions built over them, which a coordinator and a shard of different versions must agree on.
-    const auto time_zones = getExplicitTimeZones(*type);
-    if (std::ranges::any_of(time_zones, [](const auto & time_zone) { return !time_zone.empty(); }))
+    const auto details = getIgnoredTypeDetails(*type);
+    if (std::ranges::any_of(details, [](const auto & detail) { return !detail.empty(); }))
     {
-        for (const auto & time_zone : time_zones)
+        for (const auto & detail : details)
         {
-            hash_state.update(time_zone.size());
-            hash_state.update(time_zone);
+            hash_state.update(detail.size());
+            hash_state.update(detail);
         }
     }
 }

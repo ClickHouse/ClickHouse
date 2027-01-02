@@ -9247,14 +9247,16 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 if (inserted)
                     continue;
 
-                const auto & first_column = projection_columns[it->second];
                 const auto * first_constant = projection_nodes[it->second]->as<ConstantNode>();
                 const auto * current_constant = projection_nodes[i]->as<ConstantNode>();
 
                 bool need_rename = false;
                 if (first_constant && current_constant)
                 {
-                    need_rename = !projection_columns[i].type->equals(*first_column.type)
+                    /// `isEqual` ignores custom type names, such as `Bool`, and different aggregate function states inside `Dynamic`.
+                    /// The `Field` comparison ignores the sign of a zero.
+                    need_rename = !isSameType(*first_constant->getResultType(), *current_constant->getResultType())
+                        || !first_constant->isEqual(*current_constant, IQueryTreeNode::CompareOptions{.compare_aliases = false})
                         || first_constant->getValue() != current_constant->getValue();
                 }
                 else if (projection_nodes[it->second]->getNodeType() != QueryTreeNodeType::COLUMN
