@@ -448,6 +448,14 @@ public:
         /// described at `undoPublishedRenames`.
         void setPublishFenceEpoch(UInt64 admission_epoch) { publish_fence_epoch = admission_epoch; }
 
+        /// For a table without `leader_election`: `renameParts` records the parts that it publishes in the undo
+        /// journal as well, so that the rollback of the transaction (`rollbackPartsToTemporaryState`, or the
+        /// destructor after a failure of `commit`) renames them back to their temporary directories. For a batch
+        /// command that removes the parts from the working set on a failure instead of leaving them `Outdated`:
+        /// without it, a part published before a failure in the middle of the batch would stay under its
+        /// persistent name on the disk and be loaded after a restart.
+        void setJournalPublishedRenames() { journal_published_renames = true; }
+
         /// Under `leader_election`: the parts that this transaction publishes are made of the parts that they
         /// replace, by a merge or a mutation. The publish of such a part is never taken back, also when the part
         /// is empty: see `undoPublishedRenames`.
@@ -558,6 +566,9 @@ public:
         /// Set by `setPublishFenceEpoch` under `leader_election`; empty otherwise.
         std::optional<UInt64> publish_fence_epoch;
 
+        /// Set by `setJournalPublishedRenames`.
+        bool journal_published_renames = false;
+
         /// Set by `validateCommitPreconditions`: the commit-time leadership checks have already
         /// been made by the caller, so `commit` must not repeat them.
         bool commit_preconditions_validated = false;
@@ -576,7 +587,7 @@ public:
         /// Parts published by `renameParts`, with the temporary directory each of them came
         /// from, kept until `commit` so that an abort after a fully-published batch (see
         /// `undoPublishedRenames`) can still rename them back. Only tracked when the publish
-        /// fence is armed.
+        /// fence is armed, or after `setJournalPublishedRenames`.
         std::vector<std::pair<MutableDataPartPtr, String>> published_parts_pending_commit;
 
         /// Set when the parts that are still in `published_parts_pending_commit` have to stay under
@@ -650,6 +661,8 @@ public:
         /// Renames part from old_name to new_name.
         /// `before_each_rename`, when set, is called immediately before each rename; an exception
         /// thrown from it stops the batch, and only the directories renamed so far are rolled back.
+        /// After `fenceRollbackByEpoch`, the call of `before_each_rename` and the rename are done under the shared
+        /// `takeover_publication_mutex`, so a check of the epoch in it stays valid until the rename is done.
         void tryRenameAll(const std::function<void(size_t index, const String & old_dir)> & before_each_rename = {});
 
         /// Under `leader_election` the directories are on a storage shared with other servers, and the rollback
