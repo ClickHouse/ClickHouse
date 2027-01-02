@@ -53,6 +53,28 @@ GTEST_TEST(NestedUtils, collect)
     ASSERT_EQ(Nested::collect(source_columns).toString(), columns_with_nested.toString());
 }
 
+/// The converted entries keep the type objects of the source entries: nothing is rebuilt from the `Nested` type,
+/// whose serialization tree has an entry per element.
+GTEST_TEST(NestedUtils, convertToSubcolumnsKeepsTypesOfEntries)
+{
+    NamesAndTypesList source_columns;
+    for (size_t i = 0; i < 10; ++i)
+        source_columns.emplace_back("n.c" + std::to_string(i), DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt32>()));
+
+    const auto converted_columns = Nested::convertToSubcolumns(source_columns);
+    ASSERT_EQ(converted_columns.size(), source_columns.size());
+
+    auto source = source_columns.begin();
+    for (const auto & converted : converted_columns)
+    {
+        EXPECT_EQ(converted.name, source->name);
+        EXPECT_EQ(converted.getNameInStorage(), "n");
+        EXPECT_EQ(converted.type.get(), source->type.get());
+        EXPECT_TRUE(converted.type->equals(*converted.getTypeInStorage()->getSubcolumnType(converted.getSubcolumnName())));
+        ++source;
+    }
+}
+
 /// Schema planning and data extraction must give a tuple subcolumn the same nullable type,
 /// including when the parent column has no rows. `allow_nullable_tuple_in_extracted_subcolumns` is
 /// read from the global context, so the test needs one; its shipped default is what is asserted.
