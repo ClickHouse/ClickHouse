@@ -622,8 +622,10 @@ void DistributedSink::writeSync(const Block & block)
         /// Deferred initialization. Only for sync insertion.
         initWritingJobs(block_to_send, start, end);
 
-        size_t jobs_count = random_shard_insert ? 1 : (remote_jobs_count + local_jobs_count);
-        size_t max_threads = std::min<size_t>(settings[Setting::max_distributed_connections], jobs_count);
+        /// A random insert writes one shard per block, but `onFinish` can enqueue every replica
+        /// before `waitForPool` parks the caller's CPU slot. Leave room for all of them.
+        const size_t jobs_count = remote_jobs_count + local_jobs_count;
+        const size_t max_threads = random_shard_insert ? 1 : std::min<size_t>(settings[Setting::max_distributed_connections], jobs_count);
         pool.emplace(
             CurrentMetrics::DistributedInsertThreads,
             CurrentMetrics::DistributedInsertThreadsActive,

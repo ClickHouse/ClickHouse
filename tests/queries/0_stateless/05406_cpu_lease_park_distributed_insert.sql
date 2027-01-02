@@ -60,6 +60,16 @@ SETTINGS workload = '05406_wl', max_threads = 1, max_insert_threads = 1, use_con
 SELECT count() FROM t_heavy;
 SELECT count() FROM t_local;
 
+-- Finishing a random-shard insert can require both shards even though each block uses only one.
+CREATE TABLE t_random AS t_local ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), t_local);
+INSERT INTO t_random SELECT number FROM numbers(1000000)
+SETTINGS workload = '05406_wl', max_threads = 1, max_insert_threads = 1, use_concurrency_control = 1,
+    async_insert = 0, distributed_foreground_insert = 1, insert_distributed_one_random_shard = 1,
+    prefer_localhost_replica = 1, max_execution_time = 60, max_block_size = 16384,
+    min_insert_block_size_rows = 16384, min_insert_block_size_bytes = 0;
+SELECT count() FROM t_local;
+DROP TABLE t_random;
+
 SYSTEM FLUSH LOGS query_log;
 
 -- The waiting threads parked their CPU slots
