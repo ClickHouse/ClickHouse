@@ -1,6 +1,7 @@
 #include <Storages/BigQuery/BigQueryRowRestriction.h>
 
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -569,8 +570,8 @@ private:
         /// down, and integer keys for an integer column, which the set converts exactly or not at all.
         const DataTypePtr key_type = removeLowCardinalityAndNullable(set_types.front());
         const auto is_plain_integer = [](const DataTypePtr & type) { return isInteger(type) && !isBool(type); };
-        /// `Bool` is checked apart because it `equals` `UInt8`.
-        if (isBool(key_type) != isBool(column->cmp_type)
+        /// `Bool` and `SimpleAggregateFunction(f, Bool)` are checked apart because they `equals` `UInt8`.
+        if (isSimpleAggregateFunctionOfBool(*key_type) || isBool(key_type) != isBool(column->cmp_type)
             || (!key_type->equals(*column->cmp_type) && !(is_plain_integer(key_type) && is_plain_integer(column->cmp_type))))
             return {};
 
