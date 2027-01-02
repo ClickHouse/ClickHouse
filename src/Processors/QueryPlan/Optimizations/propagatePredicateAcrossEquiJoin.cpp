@@ -11,6 +11,8 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
 #include <optional>
@@ -60,12 +62,20 @@ VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getEquiJoinKey
     return pairs;
 }
 
+/// The copy prunes the read below the expression, so its functions run on fewer rows and on other blocks
+bool dependsOnReadRows(const ActionsDAG & dag)
+{
+    return isSensitiveToEvaluationCount(dag) || dag.hasBlockDependentFunctions();
+}
+
 /// Keep in sync with what `optimizePrimaryKeyConditionAndLimit` walks up through, or the copy never prunes
 bool isTransparentForPropagation(const IQueryPlanStep * step)
 {
     if (const auto * expr = typeid_cast<const ExpressionStep *>(step))
-        return !expr->getExpression().hasArrayJoin();
-    return typeid_cast<const FilterStep *>(step) != nullptr;
+        return !expr->getExpression().hasArrayJoin() && !dependsOnReadRows(expr->getExpression());
+    if (const auto * filter = typeid_cast<const FilterStep *>(step))
+        return !dependsOnReadRows(filter->getExpression());
+    return false;
 }
 
 /// Walk down transparent steps until `predicate` matches or the chain ends
@@ -104,16 +114,35 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
     if (!read)
         return {};
 
+    const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
+    /// The read's own filters also run only on the rows the copy keeps
+    if (const auto prewhere = source.getPrewhereInfo(); prewhere && dependsOnReadRows(prewhere->prewhere_actions))
+        return {};
+    if (const auto row_level_filter = source.getRowLevelFilter(); row_level_filter && dependsOnReadRows(row_level_filter->actions))
+        return {};
+
     if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(read->step.get()))
     {
         /// Without `use_primary_key` the copy would just be a full scan filter
         if (!merge_tree->getContext()->getSettingsRef()[Setting::use_primary_key])
             return {};
+        /// The reader would fill such a default, or apply a pending mutation or a masking policy, only on the rows the
+        /// primary key keeps
+        const auto mutations = merge_tree->getMutationsSnapshot();
+        if (hasStatefulDefaultOfMissingColumns(
+                *merge_tree, merge_tree->getParts(), merge_tree->requiredSourceColumns(), /*or_sensitive_to_evaluation_count=*/true)
+            || (mutations && mutations->hasDataMutations())
+            || merge_tree->getMergeTreeData().hasEnabledMaskingPolicies(merge_tree->getContext()))
+            return {};
+        /// An absolute `SAMPLE` size or offset becomes a fraction of the rows the primary key keeps
+        const auto & query_info = merge_tree->getQueryInfo();
+        const auto is_absolute = [](const auto & ratio) { return ratio && ratio->numerator > ratio->denominator; };
+        if (is_absolute(query_info.getSampleSizeRatio()) || is_absolute(query_info.getSampleOffsetRatio()))
+            return {};
         const auto & primary_key = merge_tree->getStorageMetadata()->getPrimaryKey();
         return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());
     }
 
-    const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
     const auto & header = *source.getOutputHeader();
     NameSet result;
     for (const auto & [_, target_column] : substitution)
@@ -257,6 +286,9 @@ size_t tryPropagateToSide(
     auto * target_root = join_node->children[target_idx];
     if (!source_filter)
         return 0;
+    /// The join's own expressions also run on the rows the copy leaves
+    if (dependsOnReadRows(typeid_cast<const JoinStepLogical &>(*join_node->step).getActionsDAG()))
+        return 0;
     const auto prunable_columns = getTargetPrunableColumns(target_root, substitution);
     if (prunable_columns.empty())
         return 0;
@@ -325,10 +357,11 @@ size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryP
 
     const auto & op = join->getJoinOperator();
     /// The copied atom is a function of the key alone, so it takes whole key groups: it cannot
-    /// change which row `Any` picks, nor whether `Semi` finds a match. `any_join_distinct_right_table_keys`
-    /// rewrites `ANY` into `Semi` / `RightAny`, so those shapes arrive here as well
+    /// change which row `Any` picks, whether `Semi` finds a match, nor which row `Asof` finds closest.
+    /// `any_join_distinct_right_table_keys` rewrites `ANY` into `Semi` / `RightAny`, so those shapes arrive here as well
     if (op.strictness != JoinStrictness::All && op.strictness != JoinStrictness::Any
-        && op.strictness != JoinStrictness::Semi && op.strictness != JoinStrictness::RightAny)
+        && op.strictness != JoinStrictness::Semi && op.strictness != JoinStrictness::RightAny
+        && op.strictness != JoinStrictness::Asof)
         return 0;
     if (op.kind == JoinKind::Full || op.kind == JoinKind::Paste)
         return 0;

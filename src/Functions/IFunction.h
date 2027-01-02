@@ -614,6 +614,8 @@ public:
 
     /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
     virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
+    /// See `IFunctionBase::hasObservableSideEffects`.
+    virtual bool hasObservableSideEffects() const { return false; }
 
     /// Override and return true if function could take different number of arguments.
     virtual bool isVariadic() const { return false; }
