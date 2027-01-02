@@ -454,3 +454,20 @@ def test_multiple_authentication_methods(started_cluster):
         )
         == "['2010-01-01 00:00:00','2099-01-01 00:00:00','1970-01-01 00:00:00']\n"
     )
+
+
+def test_xml_valid_until_reload_session_timezone(started_cluster):
+    # Deadlines from users.xml are resolved in the server time zone, not in the
+    # `session_timezone` of the query that happens to reload the configuration.
+    query = (
+        "SELECT name, arrayMap(x -> toString(x, 'UTC'), valid_until) FROM system.users "
+        "WHERE name IN ('xml_flat_valid', 'xml_per_method', 'xml_user_level_default') ORDER BY name"
+    )
+    expected = node.query(query)
+    assert "2099-01-01 00:00:00" in expected
+
+    node.query("SYSTEM RELOAD USERS", settings={"session_timezone": "Pacific/Honolulu"})
+    assert node.query(query) == expected
+
+    node.query("SYSTEM RELOAD USERS")
+    assert node.query(query) == expected
