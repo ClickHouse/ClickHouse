@@ -214,7 +214,10 @@ public:
                 String result = calculateActionNodeNameOutsideLambdas(node);
                 String result_in_lambdas = calculateInputNameInLambdas(result);
                 if (result_in_lambdas != result)
+                {
                     ++shadowed_columns_named;
+                    nodes_with_shadowed_columns.insert(node);
+                }
                 return result_in_lambdas;
             }
         }
@@ -1348,8 +1351,12 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto outer_lambda_node_name = lambda_node_name;
     if (!action_node_name_helper.hasShadowedColumns(node))
     {
-        lambda_node_name = calculateActionNodeName(node, *planner_context);
-        outer_lambda_node_name = lambda_node_name;
+        /// The names differ only if the visitor uses plain column names: a lambda is named after column identifiers.
+        if (!use_column_identifier_as_action_node_name)
+        {
+            lambda_node_name = calculateActionNodeName(node, *planner_context);
+            outer_lambda_node_name = lambda_node_name;
+        }
     }
     else if (actions_stack.size() > 1)
     {
@@ -1599,7 +1606,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
 
     /// The outermost scope has the node under the name it has outside of lambdas, see `outer_node_names`.
-    auto outer_function_node_name = actions_stack.size() > 1
+    auto outer_function_node_name = actions_stack.size() > 1 && action_node_name_helper.hasShadowedColumns(node)
         ? action_node_name_helper.calculateActionNodeNameOutsideLambdas(node)
         : function_node_name;
 
