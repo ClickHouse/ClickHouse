@@ -25,6 +25,8 @@ SET enable_group_by_top_k_dynamic_filtering = 1;
 SET use_top_k_dynamic_filtering = 1;
 SET use_top_k_dynamic_filtering_for_variable_length_types = 0;
 SET optimize_aggregation_in_order = 0;
+-- Counting by the primary index would answer the `count` queries without the heap.
+SET use_primary_key_for_group_by_count = 0;
 SET optimize_trivial_group_by_limit_query = 0;
 SET use_skip_indexes_on_data_read = 1;
 SET use_query_condition_cache = 0;

@@ -1,0 +1,26 @@
+<test>
+    <!-- `count` grouped by leading primary key columns, as in the first JSONBench query: the granules in which
+         the key prefix does not change are counted from the primary index, and only the others are read.
+         The last query groups by a column outside the key and is a control. -->
+
+    <create_query>
+        CREATE TABLE pk_group_by_count (kind LowCardinality(String), op LowCardinality(String), coll LowCardinality(String), id UInt64)
+        ENGINE = MergeTree ORDER BY (kind, op, coll, id)
+    </create_query>
+    <fill_query>
+        INSERT INTO pk_group_by_count
+        SELECT
+            multiIf(cityHash64(number, 1) % 100 &lt; 95, 'commit', cityHash64(number, 1) % 100 &lt; 98, 'identity', 'account'),
+            multiIf(cityHash64(number, 2) % 100 &lt; 80, 'create', cityHash64(number, 2) % 100 &lt; 90, 'update', 'delete'),
+            concat('collection_', toString(cityHash64(number, 3) % 20)),
+            intHash64(number)
+        FROM numbers_mt(50000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE pk_group_by_count FINAL</fill_query>
+
+    <query>SELECT coll, count() AS c FROM pk_group_by_count GROUP BY coll ORDER BY c DESC FORMAT Null</query>
+    <query>SELECT coll, count() AS c FROM pk_group_by_count WHERE kind = 'commit' AND op = 'create' GROUP BY coll ORDER BY c DESC FORMAT Null</query>
+    <query>SELECT id % 1000 AS b, count() FROM pk_group_by_count GROUP BY b FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS pk_group_by_count</drop_query>
+</test>
