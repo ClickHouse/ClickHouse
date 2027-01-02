@@ -199,6 +199,11 @@ private:
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
+    /// A subcolumn of the current type of a column that the part stores with another type (a pending
+    /// `MODIFY COLUMN`). The part's streams of that column can have the same names as the subcolumn's
+    /// streams, so the subcolumn is not read from them.
+    bool isSubcolumnOfConvertedColumn(const NameAndTypePair & name_and_type) const;
+
     /// The name of the stream of the part, or nothing if the part doesn't have it. A column read in place of one that
     /// a pending mutation drops has only the array sizes it shares with the columns of its `Nested` that stay: the
     /// other streams named after it are the dropped column's.
@@ -305,8 +310,8 @@ private:
     /// and both paths leave it null for `fillMissingColumns`.
     bool isColumnAbsentFromPart(size_t pos) const;
 
-    /// The column at `pos` is not read at all: dropped by a pending mutation, or an invalidated
-    /// system column. Both paths leave it null.
+    /// The column at `pos` is not read at all: dropped by a pending mutation, an invalidated system
+    /// column, or a subcolumn extracted from its converted column. Both paths leave it null.
     bool isColumnSkipped(size_t pos) const;
 
     /// The answers of the predicates above per result column, computed once by the constructor:
