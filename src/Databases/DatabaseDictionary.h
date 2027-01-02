@@ -36,6 +36,12 @@ public:
 
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr context, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
 
+    std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction &, const ContextPtr &) const override
+    {
+        /// tables are generated from dictionaries defined in other databases or in the server configuration.
+        return {};
+    }
+
     bool empty() const override;
 
     bool shouldBeEmptyOnDetach() const override { return false; }
