@@ -15,6 +15,7 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionLowCardinalityFastPath.h>
+#include <Functions/GatherUtils/GatherUtils.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/LowCardinalityExecutionHelpers.h>
 #include <Functions/like.h>
@@ -47,6 +48,109 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+
+/// For `Array(Tuple(key, value))`: the key or the value is `LowCardinality`, and neither of them has it nested deeper.
+bool isLowCardinalityOnlyInKeyOrValue(const DataTypePtr & nested_type)
+{
+    const auto & tuple_type = assert_cast<const DataTypeArray &>(*nested_type).getNestedType();
+    const auto & element_types = assert_cast<const DataTypeTuple &>(*tuple_type).getElements();
+
+    return std::ranges::any_of(element_types, [](const auto & type) { return type->lowCardinality(); })
+        && std::ranges::all_of(element_types, [](const auto & type) { return type->lowCardinality() || recursiveRemoveLowCardinality(type).get() == type.get(); });
+}
+
+/** `arrayConcat` for the nested columns of maps, `Array(Tuple(key, value))`, whose keys or values are `LowCardinality`.
+  *
+  * The dictionaries of all arguments are inserted into one dictionary, and the positions in it are concatenated instead of the values.
+  * It is much cheaper than to convert the arguments to full columns and to build a dictionary from every value of the result.
+  */
+ColumnPtr concatWithLowCardinality(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count)
+{
+    const auto & nested_type = assert_cast<const DataTypeArray &>(*result_type).getNestedType();
+    const auto & element_types = assert_cast<const DataTypeTuple &>(*nested_type).getElements();
+
+    struct Argument
+    {
+        ColumnPtr array_holder;
+        const ColumnArray & array;
+        bool is_const;
+    };
+
+    VectorWithMemoryTracking<Argument> arrays;
+    arrays.reserve(arguments.size());
+    for (const auto & argument : arguments)
+    {
+        ColumnPtr column = argument.type->equals(*result_type) ? argument.column : castColumn(argument, result_type);
+        const auto * column_const = typeid_cast<const ColumnConst *>(column.get());
+        if (column_const)
+            column = column_const->getDataColumnPtr();
+        arrays.push_back({column, assert_cast<const ColumnArray &>(*column), column_const != nullptr});
+    }
+
+    /// The keys and the values are concatenated separately.
+    Columns result_elements;
+    ColumnPtr result_offsets;
+    for (size_t element = 0; element < element_types.size(); ++element)
+    {
+        Columns elements;
+        elements.reserve(arrays.size());
+        for (const auto & argument : arrays)
+            elements.push_back(assert_cast<const ColumnTuple &>(argument.array.getData()).getColumnPtr(element));
+
+        /// The values of all arguments one after another.
+        MutableColumnPtr low_cardinality;
+        if (element_types[element]->lowCardinality())
+        {
+            low_cardinality = element_types[element]->createColumn();
+            auto & all_values = assert_cast<ColumnLowCardinality &>(*low_cardinality);
+            for (const auto & column : elements)
+            {
+                /// Only the values in use: after a filter the dictionary still has the values of the removed rows.
+                /// Functions run on the whole dictionary of the result, and could throw on a value that no row has.
+                auto encoded = assert_cast<const ColumnLowCardinality &>(*column).getMinimalDictionaryEncodedColumn(0, column->size());
+                all_values.insertRangeFromDictionaryEncodedColumn(*encoded.dictionary, *encoded.indexes);
+            }
+
+            size_t offset = 0;
+            for (auto & column : elements)
+            {
+                const size_t size = column->size();
+                column = all_values.getIndexes().cut(offset, size);
+                offset += size;
+            }
+        }
+
+        VectorWithMemoryTracking<std::unique_ptr<GatherUtils::IArraySource>> sources;
+        sources.reserve(arrays.size());
+        Columns element_arrays;
+        element_arrays.reserve(arrays.size());
+        for (size_t i = 0; i < arrays.size(); ++i)
+        {
+            element_arrays.push_back(ColumnArray::create(elements[i], arrays[i].array.getOffsetsPtr()));
+            sources.push_back(GatherUtils::createArraySource(
+                assert_cast<const ColumnArray &>(*element_arrays.back()), arrays[i].is_const, input_rows_count));
+        }
+
+        ColumnArray::Ptr result = GatherUtils::concat(sources);
+        if (low_cardinality)
+        {
+            const auto & dictionary = assert_cast<const ColumnLowCardinality &>(*low_cardinality).getDictionaryPtr();
+            result_elements.push_back(ColumnLowCardinality::create(dictionary, result->getDataPtr(), /*is_shared=*/ false));
+        }
+        else
+            result_elements.push_back(result->getDataPtr());
+
+        if (element == 0)
+            result_offsets = result->getOffsetsPtr();
+    }
+
+    return ColumnArray::create(ColumnTuple::create(result_elements), result_offsets);
+}
+
 }
 
 /** An adapter that allows to execute array* functions over Map types arguments.
@@ -240,12 +344,19 @@ private:
 
         if constexpr (preserve_nested_low_cardinality)
         {
+            const auto nested_result_type = Adapter::extractResultType(result_type);
+
+            if constexpr (std::is_same_v<Impl, FunctionArrayConcat>)
+            {
+                if (arguments.size() > 1 && input_rows_count != 0 && isLowCardinalityOnlyInKeyOrValue(nested_result_type))
+                    return Adapter::wrapColumn(concatWithLowCardinality(nested_arguments, nested_result_type, input_rows_count));
+            }
+
             /// We disabled the default LowCardinality implementation to keep the key/value types in
             /// the result type, so the framework no longer strips LowCardinality from the arguments.
             /// The nested `impl` (e.g. `arrayFilter`) operates on full columns and its lambda argument
             /// types were declared without LowCardinality, so we strip it here and restore it on the
             /// result to match the declared result type.
-            const auto nested_result_type = Adapter::extractResultType(result_type);
             const auto nested_result_type_no_lc = recursiveRemoveLowCardinality(nested_result_type);
 
             for (auto & argument : nested_arguments)
