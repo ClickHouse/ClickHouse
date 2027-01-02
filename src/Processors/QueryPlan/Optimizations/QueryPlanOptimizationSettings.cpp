@@ -107,6 +107,7 @@ namespace Setting
     extern const SettingsBool query_plan_push_down_limit_below_limit_by;
     extern const SettingsBool query_plan_top_k_through_join;
     extern const SettingsBool query_plan_top_k_through_array_join;
+    extern const SettingsBool query_plan_top_k_through_array_join_with_ties;
     extern const SettingsBool optimize_idempotent_and_involutive_functions;
     extern const SettingsBool optimize_min_max_from_files;
     extern const SettingsBoolForce query_plan_read_in_order_through_join;
@@ -318,6 +319,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     enable_group_by_top_k_dynamic_filtering = from[Setting::enable_group_by_top_k_dynamic_filtering];
     top_k_through_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_top_k_through_join];
     top_k_through_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_top_k_through_array_join];
+    top_k_through_array_join_with_ties = from[Setting::query_plan_top_k_through_array_join_with_ties];
     min_max_from_files = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_min_max_from_files];
 
     query_plan_optimize_join_order_limit = from[Setting::query_plan_optimize_join_order_limit];

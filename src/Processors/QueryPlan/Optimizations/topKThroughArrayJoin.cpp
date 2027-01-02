@@ -93,6 +93,7 @@ void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::No
 
 /// move the sort below `ARRAY JOIN` when no sort key is a joined column: an output row has the keys of its input row,
 /// so the top-n input rows give the top-n output rows if each of them gives at least one row
+/// for leading keys only, the sort stays and the input keeps its top-n by them with ties
 size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
     /// a sort that this function moved has `ARRAY JOIN` above it and the checked `LIMIT` higher up, so it can move again
@@ -144,15 +145,26 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
 
     /// a joined column keeps its name, so the input header alone does not tell that a key is joined
     const auto & array_join_input_header = array_join_step->getInputHeaders().front();
-    for (const auto & sort_column : description)
-        if (std::ranges::contains(array_join_columns, sort_column.column_name) || !array_join_input_header->has(sort_column.column_name))
-            return 0;
+    const auto prefix_end = std::ranges::find_if(description, [&](const auto & sort_column)
+    {
+        return std::ranges::contains(array_join_columns, sort_column.column_name) || !array_join_input_header->has(sort_column.column_name);
+    });
+    const bool with_ties = prefix_end != description.end();
+    description.erase(prefix_end, description.end());
+    if (description.empty() || (with_ties && !settings.top_k_through_array_join_with_ties))
+        return 0;
 
     const size_t n = limit_step ? limit_step->getLimitForSorting() : sort_step->getLimit();
     if (n == 0)
         return 0;
 
     QueryPlan::Node * array_join_input_node = array_join_node->children.front();
+
+    /// the limit with ties is below already
+    if (const auto * input_limit = typeid_cast<const LimitStep *>(array_join_input_node->step.get());
+        with_ties && input_limit && input_limit->getLimit() <= n)
+        return 0;
+
     if (shouldSkipTopKAboveMergeTreeInput(*array_join_input_node, *sort_step, description, n, settings))
         return 0;
 
@@ -163,15 +175,31 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
     auto moved_sort_step = std::make_unique<SortingStep>(
         array_join_input_node->step->getOutputHeader(),
         description,
-        n,
+        with_ties ? 0 : n,
         sort_step->getSettings());
     moved_sort_step->setStepDescription(*sort_step);
 
-    sort_node->step = std::move(moved_sort_step);
-    sort_node->children[0] = array_join_input_node;
-    array_join_node->children[0] = sort_node;
-    array_join_step->updateInputHeader(sort_node->step->getOutputHeader());
-    parent_node->children[0] = first_node_below_sort;
+    if (with_ties)
+    {
+        moved_sort_step->setLimitWithTies(n);
+        auto & tied_sort_node = nodes.emplace_back();
+        tied_sort_node.step = std::move(moved_sort_step);
+        tied_sort_node.children.push_back(array_join_input_node);
+
+        auto & tied_limit_node = nodes.emplace_back();
+        tied_limit_node.step = std::make_unique<LimitStep>(
+            tied_sort_node.step->getOutputHeader(), n, /*offset_=*/ 0, /*always_read_till_end_=*/ false, /*with_ties_=*/ true, description);
+        tied_limit_node.children.push_back(&tied_sort_node);
+        array_join_node->children[0] = &tied_limit_node;
+    }
+    else
+    {
+        sort_node->step = std::move(moved_sort_step);
+        sort_node->children[0] = array_join_input_node;
+        array_join_node->children[0] = sort_node;
+        parent_node->children[0] = first_node_below_sort;
+    }
+    array_join_step->updateInputHeader(array_join_node->children[0]->step->getOutputHeader());
 
     /// optimize again down to the node below the moved sort, so the emptiness filter merges before `tryOptimizeTopK`
     size_t depth = 1;

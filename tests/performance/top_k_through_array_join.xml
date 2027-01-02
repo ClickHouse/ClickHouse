@@ -60,6 +60,12 @@
         SETTINGS query_plan_top_k_through_array_join = {top_k} FORMAT Null
     </query>
 
+    <!-- the second key is the joined column: a limit with ties goes below -->
+    <query>
+        SELECT k, arr FROM topk_array_join ARRAY JOIN arr ORDER BY k DESC, arr LIMIT 10
+        SETTINGS query_plan_top_k_through_array_join = {top_k} FORMAT Null
+    </query>
+
     <!-- two ARRAY JOIN: the sort moves below both -->
     <query>
         SELECT k, x, y FROM topk_array_join ARRAY JOIN arr AS x ARRAY JOIN arr2 AS y ORDER BY k DESC LIMIT 10

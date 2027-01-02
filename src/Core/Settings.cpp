@@ -8973,6 +8973,7 @@ Possible values:
         {"26.5", false, true, "New setting to enable a query-plan-level optimization that pushes ORDER BY ... LIMIT n through a LEFT/RIGHT join when the sort key only references the preserved side."}) \
     DECLARE(Bool, query_plan_top_k_through_array_join, true, R"(
 Toggles a query-plan-level optimization which moves `ORDER BY ... LIMIT n` below an `ARRAY JOIN` when the sort key does not read a joined column. For an inner `ARRAY JOIN`, the optimization also adds a filter below the moved sort. This filter removes the rows whose arrays are all empty, because these rows give no output.
+If only a leading part of the sort key does not read a joined column, the sort stays above the `ARRAY JOIN`. See [query_plan_top_k_through_array_join_with_ties](#query_plan_top_k_through_array_join_with_ties).
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
 Possible values:
@@ -8981,6 +8982,10 @@ Possible values:
 - 1 - Enable
 )", 0, \
         {"26.11", false, true, "New setting to move bounded sorting below `ARRAY JOIN` when its keys do not depend on expanded columns."}) \
+    DECLARE(Bool, query_plan_top_k_through_array_join_with_ties, true, R"(
+Allows [query_plan_top_k_through_array_join](#query_plan_top_k_through_array_join) to push `ORDER BY <prefix> LIMIT n WITH TIES` below an `ARRAY JOIN`. This applies when only a leading part of the sort key does not read a joined column. The pushed sort keeps all the rows that tie with the `n`-th row. If many rows have equal values in that part, the query can be slower and use more memory than without this setting.
+)", 0, \
+        {"27.1", false, true, "New setting to push `ORDER BY ... LIMIT n WITH TIES` below an `ARRAY JOIN` by a leading part of the sort key."}) \
     DECLARE(Bool, query_plan_aggregation_bucket_top_k, true, R"(
 Enables top-K selection when a final aggregation feeds `ORDER BY` on an aggregate followed by `LIMIT n`. Each bucket can keep its best n groups during the final merge or conversion. With an `OFFSET`, the selection adds the offset to n.
 
