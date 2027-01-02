@@ -99,6 +99,7 @@ private:
                 {"uuid_col", DB::make_intrusive<DataTypeUUID>()},
                 {"lc_uuid_col", DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUUID>())},
                 {"arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt8>())},
+                {"float_col", DB::make_intrusive<DataTypeFloat64>()},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("table2"),
@@ -691,7 +692,7 @@ TEST(TransformQueryForExternalDatabase, Analyzer)
         R"(SELECT "column" FROM "test"."table")");
 
     check(state, 1, {"column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr"},
-        "SELECT * EXCEPT (is_value) FROM table WHERE (column) IN (1)",
+        "SELECT * EXCEPT (is_value, float_col) FROM table WHERE (column) IN (1)",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE ("column") IN (1))",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE "column" IN (1))");
 
@@ -968,6 +969,49 @@ TEST(TransformQueryForExternalDatabase, UUIDColumn)
     check(state, 1, {"uuid_col"},
           "SELECT uuid_col FROM table WHERE uuid_col = toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba0') AND uuid_col > toUUID('12345678-1234-1234-1234-123456789012')",
           R"(SELECT "uuid_col" FROM "test"."table" WHERE "uuid_col" = '61f0c404-5cb3-11e7-907b-a6006ad3dba0')");
+}
+
+TEST(TransformQueryForExternalDatabase, NegatedRangeComparisonWithNaNInPostgreSQL)
+{
+    const State & state = State::instance();
+    state.context->setSetting("external_table_strict_query", false);
+
+    /// PostgreSQL orders `NaN` above every other value, so `NaN > 1` is true there and false in ClickHouse. Under `NOT`
+    /// PostgreSQL would drop the `NaN` row that ClickHouse keeps, so such a comparison must stay local.
+    /// See https://github.com/ClickHouse/ClickHouse/issues/144938.
+    const auto check_postgresql = [&](const Names & columns, const std::string & query, const std::string & expected)
+    {
+        check(state, 1, columns, query, expected, "", LiteralEscapingStyle::PostgreSQL);
+    };
+
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col > 1)",
+        R"(SELECT "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col >= column)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col < 1 OR column = 5)",
+        R"(SELECT "column", "float_col" FROM "test"."table")");
+
+    /// In a conjunction only the negated range comparison stays local.
+    check_postgresql({"column", "float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col <= 1) AND column = 1",
+        R"(SELECT "column", "float_col" FROM "test"."table" WHERE "column" = 1)");
+
+    /// Without `NOT` PostgreSQL can only return more rows, which ClickHouse filters.
+    check_postgresql({"float_col"},
+        "SELECT float_col FROM table WHERE float_col > 1",
+        R"(SELECT "float_col" FROM "test"."table" WHERE "float_col" > 1)");
+    /// Without a floating-point column nothing changes.
+    check_postgresql({"column"},
+        "SELECT column FROM table WHERE NOT (column > 1)",
+        R"(SELECT "column" FROM "test"."table" WHERE NOT ("column" > 1))");
+
+    /// Other external databases have no such `NaN`, so there the comparison is always pushed down.
+    check(state, 1, {"float_col"},
+        "SELECT float_col FROM table WHERE NOT (float_col > 1)",
+        R"(SELECT "float_col" FROM "test"."table" WHERE NOT ("float_col" > 1))");
 }
 
 TEST(TransformQueryForExternalDatabase, ArrayLiteral)
