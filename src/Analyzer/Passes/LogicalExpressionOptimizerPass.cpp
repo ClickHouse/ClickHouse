@@ -704,11 +704,54 @@ struct ComparisonFilterInfo
 /// One `Field` type per expression, so that the lookups in the map, which is ordered by the type of `Field` first,
 /// agree with `accurateEquals` and `accurateLess`. A `Bool` column constant may be stored as `Types::Bool` (strict
 /// conversion) or as an integer `Field` (boundary folding). A `DateTime` literal stores unsigned seconds, while a `Date`
-/// converted to midnight gives signed seconds: every value of a type other than `UInt64` fits in `Int64`.
+/// converted to midnight gives signed seconds: every value of a type other than `UInt64` fits in `Int64`. The same holds
+/// for the elements of an `Array`, a `Tuple` or a `Map`, so the key is canonicalized recursively.
 static Field canonicalizeNotEqualsKey(const Field & value, const DataTypePtr & expr_type)
 {
+    const auto type = removeLowCardinalityAndNullable(expr_type);
+
+    if (value.getType() == Field::Types::Array)
+    {
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        {
+            Array result;
+            for (const auto & element : value.safeGet<Array>())
+                result.push_back(canonicalizeNotEqualsKey(element, array_type->getNestedType()));
+            return result;
+        }
+        return value;
+    }
+
+    if (value.getType() == Field::Types::Tuple)
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+        const auto & elements = value.safeGet<Tuple>();
+        if (!tuple_type || tuple_type->getElements().size() != elements.size())
+            return value;
+        Tuple result;
+        for (size_t i = 0; i < elements.size(); ++i)
+            result.push_back(canonicalizeNotEqualsKey(elements[i], tuple_type->getElement(i)));
+        return result;
+    }
+
+    if (value.getType() == Field::Types::Map)
+    {
+        const auto * map_type = typeid_cast<const DataTypeMap *>(type.get());
+        if (!map_type)
+            return value;
+        Map result;
+        for (const auto & key_value : value.safeGet<Map>())
+        {
+            const auto & pair = key_value.safeGet<Tuple>();
+            result.push_back(Tuple{
+                canonicalizeNotEqualsKey(pair.at(0), map_type->getKeyType()),
+                canonicalizeNotEqualsKey(pair.at(1), map_type->getValueType())});
+        }
+        return result;
+    }
+
     Field result = value.getType() == Field::Types::Bool ? Field(static_cast<UInt64>(value.safeGet<bool>())) : value;
-    if (result.getType() == Field::Types::UInt64 && !isUInt64(removeLowCardinalityAndNullable(expr_type))
+    if (result.getType() == Field::Types::UInt64 && !isUInt64(type)
         && result.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
         result = Field(static_cast<Int64>(result.safeGet<UInt64>()));
     return result;
@@ -809,6 +852,48 @@ static bool isConvertedTimePointComparedAsOriginal(const DataTypePtr & expr_type
     return true;
 }
 
+static bool isTemporalType(const DataTypePtr & type)
+{
+    const WhichDataType which(type);
+    return which.isDateOrDate32() || which.isDateTimeOrDateTime64() || which.isTime() || which.isTime64();
+}
+
+/// Whether an element of a composite constant (inside an `Array`, a `Tuple` or a `Map`) is a date or a time of another
+/// type than the matching element of the expression. The exact conversion of a composite constant converts its elements
+/// without their source types, so an `Array(Date)` converted to `Array(DateTime)` keeps the day numbers as if they were
+/// seconds, and the converted value does not stand for the constant. The scalars are checked by the callers, and a
+/// constant of another kind, such as a `String`, is parsed with the types of the expression.
+static bool hasTemporalElementOfOtherType(const DataTypePtr & expression_type, const DataTypePtr & constant_type, bool nested)
+{
+    const auto expression = removeLowCardinalityAndNullable(expression_type);
+    const auto constant = removeLowCardinalityAndNullable(constant_type);
+    if (const auto * expression_array = typeid_cast<const DataTypeArray *>(expression.get()))
+    {
+        const auto * constant_array = typeid_cast<const DataTypeArray *>(constant.get());
+        return constant_array && hasTemporalElementOfOtherType(expression_array->getNestedType(), constant_array->getNestedType(), true);
+    }
+    if (const auto * expression_map = typeid_cast<const DataTypeMap *>(expression.get()))
+    {
+        const auto * constant_map = typeid_cast<const DataTypeMap *>(constant.get());
+        return constant_map
+            && (hasTemporalElementOfOtherType(expression_map->getKeyType(), constant_map->getKeyType(), true)
+                || hasTemporalElementOfOtherType(expression_map->getValueType(), constant_map->getValueType(), true));
+    }
+    if (const auto * expression_tuple = typeid_cast<const DataTypeTuple *>(expression.get()))
+    {
+        const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant.get());
+        if (!constant_tuple)
+            return false;
+        if (constant_tuple->getElements().size() != expression_tuple->getElements().size())
+            return true;
+        for (size_t i = 0; i < expression_tuple->getElements().size(); ++i)
+            if (hasTemporalElementOfOtherType(expression_tuple->getElement(i), constant_tuple->getElement(i), true))
+                return true;
+        return false;
+    }
+    return nested && (isTemporalType(expression) || isTemporalType(constant)) && !expression->equals(*constant);
+}
+
 /// Try to convert a constant to the expression's (column) type using strict (lossless) conversion.
 /// Returns the converted Field if successful, or std::nullopt if the conversion is lossy or fails.
 static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant_node, const DataTypePtr & expr_type, const ContextPtr & context)
@@ -820,7 +905,7 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
 
     /// A `String` compared with a `FixedString` is padded with zero bytes, so `s = toFixedString('a', 2)` holds for both
     /// `'a'` and `'a\0'`: no converted value stands for the comparison (issue #116850).
-    if (!isConstantComparedInTypeOfExpression(expr_type, from_type))
+    if (!isConstantComparedInTypeOfExpression(expr_type, from_type) || hasTemporalElementOfOtherType(expr_type, from_type, false))
         return std::nullopt;
 
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
