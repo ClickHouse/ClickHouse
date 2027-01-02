@@ -36,14 +36,14 @@ void ensureReadFromTableStepRegistered()
 SharedHeader makeHeader()
 {
     return std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "value")});
+        ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "value")});
 }
 
 QueryPlan makeReadFromTablePlan(bool use_parallel_replicas, bool with_node_name_mapping = false)
 {
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> node_name_to_input_node_column;
     if (with_node_name_mapping)
-        node_name_to_input_node_column.emplace("__table1.value", ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeString>(), "value"));
+        node_name_to_input_node_column.emplace("__table1.value", ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeString>(), "value"));
 
     QueryPlan plan;
     plan.addStep(std::make_unique<ReadFromTableStep>(
