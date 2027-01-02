@@ -2850,6 +2850,7 @@ static BlockIO executeQueryImpl(
     ASTPtr & out_ast_for_fuzzer,
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
+    std::function<void(const Block &)> result_header_callback,
     QueryResultDetails & result_details)
 {
     if (flags.internal)
@@ -4181,7 +4182,8 @@ static BlockIO executeQueryImpl(
 
                 // InterpreterSelectQueryAnalyzer does not build QueryPlan in the constructor.
                 // We need to force to build it here to check if we need to ignore quota.
-                if (auto * interpreter_with_analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interpreter.get()))
+                auto * interpreter_with_analyzer = dynamic_cast<InterpreterSelectQueryAnalyzer *>(interpreter.get());
+                if (interpreter_with_analyzer)
                 {
                     interpreter_with_analyzer->getQueryPlan();
 
@@ -4228,6 +4230,10 @@ static BlockIO executeQueryImpl(
                 /// Invoke HTTP 100-Continue callback after quota checks are completed
                 if (http_continue_callback && !internal)
                     http_continue_callback();
+
+                /// The optimization of the plan, done below, can run subqueries to build the sets of `IN`.
+                if (result_header_callback && interpreter_with_analyzer)
+                    result_header_callback(*interpreter_with_analyzer->getQueryPlan().getCurrentHeader());
 
                 if (interpreter)
                 {
@@ -5122,7 +5128,7 @@ std::pair<ASTPtr, BlockIO> executeQuery(
     QueryResultDetails local_result_details;
     if (!result_details)
         result_details = &local_result_details;
-    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, ast_for_fuzzer, implicit_tcl_executor, {}, *result_details);
+    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, ast_for_fuzzer, implicit_tcl_executor, {}, {}, *result_details);
     if (const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
     {
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
@@ -5310,11 +5316,12 @@ struct FramingQueues
 /// HTTP, plus `send_logs_level` / `send_profile_events`. The queues are owned by `queues` here (the
 /// thread group keeps only a weak reference), so dropping one detaches it and stops the capture.
 ///
-/// This is idempotent and is called twice, because the settings that govern framing are only final
+/// This is idempotent and is called several times, because the settings that govern framing are only final
 /// after the query's own `SETTINGS` clause has been applied inside `executeQueryImpl`:
 ///  - before the query is interpreted, so the logs and profile events emitted during parsing,
 ///    planning and analysis are captured (matching the native protocol) when framing is requested
 ///    from the session or the URL;
+///  - before the plan of a `SELECT` is optimized, if the output format is created there;
 ///  - after `executeQueryImpl`, to reconcile the queues with the effective settings - so a framing
 ///    format (or `send_logs_level` / `send_profile_events`) enabled only by the query's `SETTINGS`
 ///    clause gets its queues, and the inverse override (framing or the queues disabled by the query)
@@ -5386,24 +5393,43 @@ void setFramingQueues(IFramingFormat & framing, const ContextMutablePtr & contex
             queues.profile_events_queue, getFQDNOrHostName(), context->getSettingsRef()[Setting::interactive_delay]);
 }
 
-/// The output format is created after the query is interpreted, but the contexts copied during
+/// The output format is usually created after the query is interpreted, but the contexts copied during
 /// interpretation (nested pipelines, sinks running their own `INSERT`) already hold the progress callback.
 /// The progress made before the format exists (scalar subqueries, the `INSERT` of `CREATE ... AS SELECT`,
 /// the inner query of `EXECUTE AS`) is kept and handed to the format once it is set.
+/// A format set before the execution waits for `interactive_delay` after the first progress:
+/// until the response is started, an error still gets its HTTP status.
 class OutputFormatForProgress
 {
 public:
-    void set(OutputFormatPtr format_)
+    void setBeforeExecution(OutputFormatPtr format_, std::function<void()> start_response_, UInt64 interactive_delay_us_)
     {
         std::lock_guard lock(mutex);
         format = std::move(format_);
-        if (format)
+        start_response = std::move(start_response_);
+        interactive_delay_us = interactive_delay_us_;
+    }
+
+    /// Returns whether the response was started.
+    bool finishPlanning()
+    {
+        std::lock_guard lock(mutex);
+        if (start_response)
         {
-            /// Replaces what the format took from the process list element at creation: the summary
-            /// got exactly the progress kept here, including the inner queries the element does not see.
-            format->setProgress(std::move(progress_before_format));
-            progress_before_format.reset();
+            start_response = {};
+            format.reset();
         }
+        return format != nullptr;
+    }
+
+    void set(OutputFormatPtr format_)
+    {
+        std::lock_guard lock(mutex);
+        if (format == format_)
+            return;
+        format = std::move(format_);
+        if (format)
+            giveKeptProgress();
     }
 
     void onProgress(const Progress & progress)
@@ -5411,7 +5437,14 @@ public:
         OutputFormatPtr current;
         {
             std::lock_guard lock(mutex);
-            if (!format)
+            if (!since_first_progress)
+                since_first_progress.emplace();
+            if (start_response && since_first_progress->elapsedMicroseconds() >= interactive_delay_us)
+            {
+                std::exchange(start_response, {})();
+                giveKeptProgress();
+            }
+            if (!format || start_response)
             {
                 progress_before_format.incrementPiecewiseAtomically(progress);
                 return;
@@ -5422,9 +5455,21 @@ public:
     }
 
 private:
+    void giveKeptProgress() TSA_REQUIRES(mutex)
+    {
+        /// Replaces what the format took from the process list element at creation: the summary
+        /// got exactly the progress kept here, including the inner queries the element does not see.
+        format->setProgress(std::move(progress_before_format));
+        progress_before_format.reset();
+    }
+
     std::mutex mutex;
-    OutputFormatPtr format;
-    Progress progress_before_format;
+    OutputFormatPtr format TSA_GUARDED_BY(mutex);
+    Progress progress_before_format TSA_GUARDED_BY(mutex);
+    /// Not empty while the format is known but the response is not started.
+    std::function<void()> start_response TSA_GUARDED_BY(mutex);
+    UInt64 interactive_delay_us TSA_GUARDED_BY(mutex) = 0;
+    std::optional<Stopwatch> since_first_progress TSA_GUARDED_BY(mutex);
 };
 
 }
@@ -5757,12 +5802,106 @@ void executeQuery(
         context->setProgressCallback(std::move(caller_progress_callback));
     });
 
+    auto create_output_format = [&](WriteBuffer & out_buf, const Block & header)
+    {
+        /// The header is passed so the framing can detect output formats that write parts of the
+        /// header verbatim (for example `SQLInsert` column names), which may not be valid UTF-8.
+        if (auto framing = createFramingFormatIfApplicable(
+                context, out_buf, format_name, output_format_settings, /*carries_no_payload=*/ false, header))
+        {
+            /// The framing format needs to know the boundaries between the formatted packets,
+            /// so parallel formatting is not applicable.
+            output_format = FormatFactory::instance().getOutputFormat(
+                format_name,
+                framing->getPayloadBuffer(),
+                materializeBlock(header),
+                context,
+                output_format_settings);
+
+            output_format->setFraming(framing);
+            setFramingQueues(*framing, context, framing_queues);
+
+            /// Finalize the framing format ourselves after the query-finish logging (below),
+            /// rather than letting the output format do it during pipeline execution, so the
+            /// trailing server logs (for example "Read N rows" and the peak memory usage) are
+            /// included in the stream, just like the native protocol does.
+            output_format->deferFramingFinalize();
+        }
+        else
+        {
+            output_format = FormatFactory::instance().getOutputFormatParallelIfPossible(
+                format_name,
+                out_buf,
+                materializeBlock(header),
+                context,
+                output_format_settings);
+        }
+
+        output_format->setAutoFlush();
+    };
+
+    auto set_format_in_result_details = [&]
+    {
+        String format_content_type = getContentTypeOfOutputFormat(format_name, context, output_format_settings);
+        if (output_format->getFraming())
+        {
+            /// The response has the content type of the framing format,
+            /// and the content type of the payload is told separately.
+            result_details.content_type = output_format->getFraming()->getContentType();
+            result_details.format_content_type = std::move(format_content_type);
+        }
+        else
+        {
+            result_details.content_type = std::move(format_content_type);
+        }
+        result_details.framed = output_format->getFraming() != nullptr;
+        result_details.format = format_name;
+    };
+
+    auto create_output_format_before_execution = [&](const Block & header)
+    {
+        /// A response to `HEAD` has no body to carry the progress or a later error.
+        const auto & client_info = context->getClientInfo();
+        if (client_info.interface != ClientInfo::Interface::HTTP || client_info.http_method == ClientInfo::HTTPMethod::HEAD)
+            return;
+
+        const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get());
+        if (ast_query_with_output && ast_query_with_output->out_file)
+            return;
+
+        const auto & settings = context->getSettingsRef();
+        format_name = resolveOutputFormatName(context, ast_query_with_output);
+        if (settings[Setting::framing_output_format] == FramingOutputFormat::None
+            && !FormatFactory::instance().checkIfOutputFormatWritesProgress(format_name))
+            return;
+
+        result_details.timezone = DateLUT::instance().getTimeZone();
+        syncFramingQueuesWithSettings(context, framing_queues);
+        create_output_format(ostr, header);
+
+        auto start_response = [&]
+        {
+            /// The query is parsed. The connection is kept alive only if nothing holds the request body.
+            istr.reset();
+            set_format_in_result_details();
+            if (auto set_result_details_copy = std::exchange(set_result_details, nullptr))
+                set_result_details_copy(result_details);
+        };
+        output_format_for_progress->setBeforeExecution(output_format, start_response, settings[Setting::interactive_delay]);
+    };
+
     try
     {
-        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details);
+        streams = executeQueryImpl(
+            begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor,
+            http_continue_callback, create_output_format_before_execution, result_details);
+        output_format_for_progress->finishPlanning();
     }
     catch (...)
     {
+        if (!output_format_for_progress->finishPlanning())
+            output_format.reset();
+
         /// No custom headers on an error before execution: clear them before they are sent below.
         result_details.additional_headers.clear();
 
@@ -5910,61 +6049,14 @@ void executeQuery(
                 result_details.out_file = out_file;
             }
 
-            const Block header = pipeline.getHeader();
-
-            /// The header is passed so the framing can detect output formats that write parts of the
-            /// header verbatim (for example `SQLInsert` column names), which may not be valid UTF-8.
-            if (auto framing = createFramingFormatIfApplicable(
-                    context, *out_buf, format_name, output_format_settings, /*carries_no_payload=*/ false, header))
-            {
-                /// The framing format needs to know the boundaries between the formatted packets,
-                /// so parallel formatting is not applicable.
-                output_format = FormatFactory::instance().getOutputFormat(
-                    format_name,
-                    framing->getPayloadBuffer(),
-                    materializeBlock(header),
-                    context,
-                    output_format_settings);
-
-                output_format->setFraming(framing);
-                setFramingQueues(*framing, context, framing_queues);
-
-                /// Finalize the framing format ourselves after the query-finish logging (below),
-                /// rather than letting the output format do it during pipeline execution, so the
-                /// trailing server logs (for example "Read N rows" and the peak memory usage) are
-                /// included in the stream, just like the native protocol does.
-                output_format->deferFramingFinalize();
-            }
-            else
-            {
-                output_format = FormatFactory::instance().getOutputFormatParallelIfPossible(
-                    format_name,
-                    *out_buf,
-                    materializeBlock(pipeline.getHeader()),
-                    context,
-                    output_format_settings);
-            }
-
-            output_format->setAutoFlush();
+            if (!output_format)
+                create_output_format(*out_buf, pipeline.getHeader());
 
             /// NOTE The progress callback takes shared ownership of 'out' until this function returns.
             output_format_for_progress->set(output_format);
             pipeline.setProgressCallback(context->getProgressCallback());
 
-            String format_content_type = getContentTypeOfOutputFormat(format_name, context, output_format_settings);
-            if (output_format->getFraming())
-            {
-                /// The response has the content type of the framing format,
-                /// and the content type of the payload is told separately.
-                result_details.content_type = output_format->getFraming()->getContentType();
-                result_details.format_content_type = std::move(format_content_type);
-            }
-            else
-            {
-                result_details.content_type = std::move(format_content_type);
-            }
-            result_details.framed = output_format->getFraming() != nullptr;
-            result_details.format = format_name;
+            set_format_in_result_details();
 
             pipeline.complete(output_format);
         }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/defines.h>
 #include <base/simd.h>
 #include <base/types.h>
 
@@ -33,6 +34,33 @@ inline UInt64 byteMatchMask64(const char * data, char byte)
     SIMD::load(bytes, data);
     return SIMD::bitMask<64>(SIMD::equal(bytes, UInt8x64{} + static_cast<uint8_t>(byte)));
 #endif
+}
+
+/// The bit `i` of the result is the XOR of the bits from 0 to `i` of `x`.
+inline ALWAYS_INLINE UInt64 prefixXor(UInt64 x)
+{
+    x ^= x << 1;
+    x ^= x << 2;
+    x ^= x << 4;
+    x ^= x << 8;
+    x ^= x << 16;
+    x ^= x << 32;
+    return x;
+}
+
+/// The escaped bytes of a block: those preceded by a run of backslashes of odd length. By the method of simdjson, adding the mask
+/// of the starts of the runs to the mask of backslashes carries a bit through every run, and the parity of the position where it stops,
+/// relative to the parity of the start, tells the length. `prev_escaped` is 1 if the previous block escapes the first byte of this one.
+inline ALWAYS_INLINE UInt64 escapedBytesMask(UInt64 backslashes, UInt64 & prev_escaped)
+{
+    backslashes &= ~prev_escaped;
+    const UInt64 follows_escape = (backslashes << 1) | prev_escaped;
+    const UInt64 even_bits = 0x5555555555555555ULL;
+    const UInt64 odd_sequence_starts = backslashes & ~even_bits & ~follows_escape;
+    UInt64 sequences_starting_on_even_bits = 0;
+    prev_escaped = __builtin_add_overflow(odd_sequence_starts, backslashes, &sequences_starting_on_even_bits);
+    const UInt64 invert_mask = sequences_starting_on_even_bits << 1;
+    return (even_bits ^ invert_mask) & follows_escape;
 }
 
 }

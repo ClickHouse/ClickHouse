@@ -1,12 +1,12 @@
 #include <Common/quoteString.h>
 #include <Parsers/updateTreeHashField.h>
 #include <Parsers/HiddenSecretsCollector.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
 #include <Common/SipHash.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Parsers/formatSettingName.h>
+#include <Parsers/formatSettingValue.h>
 
 namespace DB
 {
@@ -66,7 +66,7 @@ void ASTAlterNamedCollectionQuery::formatImpl(WriteBuffer & ostr, const IAST::Fo
 
             formatSettingName(change.name, ostr);
             if (settings.show_secrets)
-                ostr << " = " << applyVisitor(FieldVisitorToString(), change.value);
+                ostr << " = " << formatSettingValue(change.value);
             else
             {
                 ostr << " = " << HIDDEN_SECRET_LITERAL;
