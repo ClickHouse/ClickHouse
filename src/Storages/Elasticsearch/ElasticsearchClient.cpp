@@ -86,7 +86,6 @@ ElasticsearchClient::ElasticsearchClient(ElasticsearchSourceFilter source_filter
     {
         credentials.setUsername(config.user);
         credentials.setPassword(String(config.password));
-        context_->getHTTPHeaderFilter().checkBasicCredentials(credentials);
     }
     auth_headers = config.authorizationHeaders();
 
@@ -296,6 +295,7 @@ std::unique_ptr<ReadBuffer> ElasticsearchClient::sendRequest(
         .withSettings(request_read_settings)
         .withTimeouts(request_timeouts)
         .withHostFilter(&context->getRemoteHostFilter())
+        .withHeaderFilter(&context->getHTTPHeaderFilter())
         .withHeaders(headers)
         .withOutCallback(std::move(out_stream_callback))
         .create(credentials);

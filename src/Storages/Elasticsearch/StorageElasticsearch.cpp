@@ -437,6 +437,10 @@ void registerStorageElasticsearch(StorageFactory & factory)
             settings->loadFromQuery(*args.storage_def);
             settings->sanityCheck();
             auto configuration = ElasticsearchConfiguration::fromArguments(args.engine_args, args.getLocalContext(), &args.table_id);
+            /// Skipped for a stored definition so that a forbidden header does not block server startup;
+            /// requests still check it.
+            if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+                configuration.checkHeaders(args.getLocalContext());
             return std::make_shared<StorageElasticsearch>(
                 args.table_id, std::move(configuration), args.columns, args.constraints, args.comment, std::move(settings));
         },

@@ -16,6 +16,7 @@ node = cluster.add_instance(
     main_configs=["configs/named_collections.xml", "configs/http_forbid_headers.xml"],
     user_configs=["configs/users.xml"],
     with_elasticsearch=True,
+    stay_alive=True,
 )
 node_without_flag = cluster.add_instance(
     "node_without_flag",
@@ -719,12 +720,32 @@ def version_proxy_sorts():
     )
 
 
-def test_sort_depends_on_version():
+def start_version_proxy():
+    # The proxy keeps running for the rest of the module, so a second test reuses it.
+    running = node.exec_in_container(
+        ["curl", "-s", f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/sorts"], nothrow=True
+    )
+    if running.startswith("["):
+        return
     start_mock_servers(
         cluster,
         os.path.join(os.path.dirname(__file__), "mocks"),
         [("elasticsearch_version_proxy.py", "node", str(VERSION_PROXY_PORT))],
     )
+
+
+def version_proxy_authorization_requests(reset=False):
+    return int(
+        node.exec_in_container(
+            ["curl", "-sf"]
+            + (["-X", "POST"] if reset else [])
+            + [f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/authorization_requests"]
+        )
+    )
+
+
+def test_sort_depends_on_version():
+    start_version_proxy()
     create_index_with_documents("version_proxy", [{"id": i} for i in range(1000)])
 
     table_function = (
@@ -831,3 +852,78 @@ def test_basic_auth_with_forbidden_authorization():
             node.query("SYSTEM RELOAD CONFIG")
     finally:
         node.query("DROP TABLE IF EXISTS es_forbidden_authorization")
+
+
+@pytest.mark.parametrize("auth", ["api_key", "bearer_token"])
+def test_stored_table_with_forbidden_authorization_header(auth):
+    # `api_key` and `bearer_token` are sent in the `Authorization` header. A stored table must load
+    # when the header is forbidden later, and none of its requests may send it.
+    start_version_proxy()
+    set_version_proxy_root_reply({"version": "8.19.3"})
+    create_index_with_documents("forbidden_header", [{"id": 1}])
+    if auth == "api_key":
+        api_key = elasticsearch_request(
+            "POST", "/_security/api_key", json_body={"name": "clickhouse_forbidden_header"}
+        )["encoded"]
+        credentials = f"api_key = '{api_key}'"
+    else:
+        credentials = "bearer_token = 'probe'"
+    arguments = f"'http://127.0.0.1:{VERSION_PROXY_PORT}', 'forbidden_header', {credentials}"
+    tables = {
+        "es_forbidden_header_engine": f"ENGINE = Elasticsearch({arguments})",
+        "es_forbidden_header_function": f"AS elasticsearch({arguments})",
+    }
+    forbidden = 'HTTP header "Authorization" is forbidden'
+
+    def check_reads_refused():
+        for table in tables:
+            error = node.query_and_get_error(f"SELECT count() FROM {table}")
+            assert forbidden in error, (table, error)
+
+    for table, definition in tables.items():
+        node.query(f"DROP TABLE IF EXISTS {table}")
+        node.query(f"CREATE TABLE {table} {definition}")
+    try:
+        version_proxy_authorization_requests(reset=True)
+        for table in tables:
+            if auth == "api_key":
+                assert node.query(f"SELECT count() FROM {table}") == "1\n"
+            else:
+                assert "401" in node.query_and_get_error(f"SELECT count() FROM {table}")
+        assert version_proxy_authorization_requests() > 0
+
+        node.replace_in_config(FORBID_CONFIG, FORBID_PLACEHOLDER, FORBID_PLACEHOLDER + "<header>Authorization</header>")
+        node.query("SYSTEM RELOAD CONFIG")
+        try:
+            version_proxy_authorization_requests(reset=True)
+            check_reads_refused()
+
+            node.restart_clickhouse()
+            loaded = node.query(
+                "SELECT name FROM system.tables WHERE database = currentDatabase() "
+                "AND name LIKE 'es_forbidden_header_%' ORDER BY name"
+            )
+            assert loaded == "".join(f"{table}\n" for table in sorted(tables)), loaded
+            check_reads_refused()
+
+            for table in tables:
+                node.query(f"DETACH TABLE {table}")
+                node.query(f"ATTACH TABLE {table}")
+            check_reads_refused()
+
+            for definition in tables.values():
+                error = node.query_and_get_error(f"CREATE TABLE es_forbidden_header_new {definition}")
+                assert forbidden in error, (definition, error)
+            error = node.query_and_get_error(
+                f"ATTACH TABLE es_forbidden_header_new UUID '{uuid.uuid4()}' (document JSON) "
+                f"ENGINE = Elasticsearch({arguments})"
+            )
+            assert forbidden in error, error
+
+            assert version_proxy_authorization_requests() == 0
+        finally:
+            node.replace_in_config(FORBID_CONFIG, "<header>Authorization</header>", "")
+            node.query("SYSTEM RELOAD CONFIG")
+    finally:
+        for table in tables:
+            node.query(f"DROP TABLE IF EXISTS {table}")

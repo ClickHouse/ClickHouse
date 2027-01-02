@@ -79,7 +79,7 @@ ElasticsearchConfiguration fromNamedCollection(const NamedCollection & collectio
     return configuration;
 }
 
-void validate(ElasticsearchConfiguration & configuration, const ContextPtr & context)
+void validate(ElasticsearchConfiguration & configuration)
 {
     Poco::URI uri;
     try
@@ -139,10 +139,6 @@ void validate(ElasticsearchConfiguration & configuration, const ContextPtr & con
         configuration.auth_kind = AuthKind::ApiKey;
     else
         configuration.auth_kind = AuthKind::None;
-
-    auto auth_headers = configuration.authorizationHeaders();
-    if (!auth_headers.empty())
-        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(auth_headers);
 
     Poco::JSON::Object::Ptr parsed_query;
     try
@@ -257,7 +253,7 @@ ElasticsearchConfiguration ElasticsearchConfiguration::fromArguments(ASTs & args
             "Elasticsearch requires the 'url' and 'index' arguments: {}", USAGE);
     }
 
-    validate(configuration, context);
+    validate(configuration);
 
     return configuration;
 }
@@ -292,6 +288,11 @@ HTTPHeaderEntries ElasticsearchConfiguration::authorizationHeaders() const
         case AuthKind::None:
             return {};
     }
+}
+
+void ElasticsearchConfiguration::checkHeaders(const ContextPtr & context) const
+{
+    context->getHTTPHeaderFilter().checkHeaders(authorizationHeaders());
 }
 
 }
