@@ -1,12 +1,10 @@
 #pragma once
 
 #include <optional>
-#include <Core/Block.h>
 #include <Core/MySQL/Authentication.h>
 #include <Core/MySQL/PacketsConnection.h>
 #include <Core/MySQL/PacketsGeneric.h>
 #include <Core/MySQL/PacketsProtocolText.h>
-#include <Core/ResultColumnOrigin.h>
 #include <base/getFQDNOrHostName.h>
 #include <Poco/Net/TCPServerConnection.h>
 #include <Common/CurrentMetrics.h>
@@ -15,9 +13,12 @@
 #include <Server/IServer.h>
 
 #include <base/types.h>
+#include "config.h"
 
-#include <Poco/Net/SecureStreamSocket.h>
-#include <Common/Crypto/KeyPair.h>
+#if USE_SSL
+#    include <Poco/Net/SecureStreamSocket.h>
+#    include <Common/Crypto/KeyPair.h>
+#endif
 
 #include <memory>
 #include <mutex>
@@ -46,7 +47,6 @@ public:
         bool ssl_enabled,
         bool secure_required,
         uint32_t connection_id_,
-        std::optional<String> default_session_user_,
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end());
 
@@ -76,33 +76,20 @@ protected:
 
     void comStmtClose(ReadBuffer & payload);
 
-    void comStmtReset(ReadBuffer & payload);
-
-    /// Returns the query to execute instead of `query`, if `query` is a MySQL-specific statement that ClickHouse emulates.
-    [[nodiscard]] std::optional<String> getReplacementQuery(const String & query) const;
-
-    /// Analyzes the prepared statement without executing it and returns the header of its result
-    /// (empty if the statement does not return a result set) and the origins of the result columns.
-    Block describePreparedStatement(const String & statement, ResultColumnOrigins & result_column_origins);
-
     /// Contains statement_id if the statement was emplaced successfully
     std::optional<UInt32> emplacePreparedStatement(String statement);
     /// Contains statement as a buffer if we could find previously stored statement using provided statement_id
     std::optional<ReadBufferFromString> getPreparedStatement(UInt32 statement_id);
     void erasePreparedStatement(UInt32 statement_id);
 
-    virtual void authPluginSSL() = 0;
-    virtual void finishHandshakeSSL(size_t packet_size, char * buf, size_t pos, std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet) = 0;
-
+    virtual void authPluginSSL();
+    virtual void finishHandshakeSSL(size_t packet_size, char * buf, size_t pos, std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet);
 
     IServer & server;
     TCPServer & tcp_server;
     LoggerPtr log;
     bool secure_required = false;
     uint32_t connection_id = 0;
-
-    /// If set, overrides the `default_session_user` server setting for this listener.
-    std::optional<String> default_session_user;
 
     uint32_t server_capabilities = 0;
     uint32_t client_capabilities = 0;
@@ -133,8 +120,7 @@ protected:
     ProfileEvents::Event write_event;
 };
 
-class MySQLKeyPairHolder;
-
+#if USE_SSL
 class MySQLHandlerSSL : public MySQLHandler
 {
 public:
@@ -145,8 +131,7 @@ public:
         bool ssl_enabled,
         bool secure_required_,
         uint32_t connection_id_,
-        std::optional<String> default_session_user_,
-        MySQLKeyPairHolder & private_key_,
+        KeyPair & private_key_,
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end());
 
@@ -157,8 +142,9 @@ private:
         size_t packet_size, char * buf, size_t pos,
         std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet) override;
 
-    MySQLKeyPairHolder & private_key;
+    KeyPair & private_key;
     std::shared_ptr<Poco::Net::SecureStreamSocket> ss;
 };
+#endif
 
 }

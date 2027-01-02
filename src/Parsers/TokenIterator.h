@@ -2,12 +2,9 @@
 
 #include <Core/Defines.h>
 #include <Parsers/Lexer.h>
-#include <base/defines.h>
 
-#include <functional>
-#include <string_view>
+#include <cassert>
 #include <vector>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -23,11 +20,10 @@ namespace DB
 class Tokens
 {
 private:
-    VectorWithMemoryTracking<Token> data;
+    std::vector<Token> data;
     size_t max_pos = 0;
     Lexer lexer;
     bool skip_insignificant;
-    std::function<void(const Token &)> on_token_lexed;
 
 public:
     Tokens(const char * begin, const char * end, size_t max_query_size = 0, bool skip_insignificant_ = true)
@@ -35,14 +31,27 @@ public:
     {
     }
 
-    ALWAYS_INLINE const Token & operator[] (size_t index)
+    const Token & operator[] (size_t index)
     {
-        if (index < data.size()) [[likely]]
+        while (true)
         {
-            max_pos = std::max(max_pos, index);
-            return data[index];
+            if (index < data.size())
+            {
+                max_pos = std::max(max_pos, index);
+                return data[index];
+            }
+
+            if (!data.empty() && data.back().isEnd())
+            {
+                max_pos = data.size() - 1;
+                return data.back();
+            }
+
+            Token token = lexer.nextToken();
+
+            if (!skip_insignificant || token.isSignificant())
+                data.emplace_back(token);
         }
-        return lexUntil(index);
     }
 
     const Token & max()
@@ -56,18 +65,6 @@ public:
     {
         max_pos = 0;
     }
-
-    /// Called for every token as it is lexed, insignificant ones included. The parser can only advance over
-    /// an input by lexing it, so a caller parsing a long text can observe the progress here, e.g. to check
-    /// whether the query was cancelled. The callback may throw.
-    void setOnTokenLexed(std::function<void(const Token &)> callback)
-    {
-        on_token_lexed = std::move(callback);
-    }
-
-private:
-    /// Lexes the tokens up to `index`, out of line: the parser looks at tokens already lexed far more often.
-    NO_INLINE const Token & lexUntil(size_t index);
 };
 
 
@@ -103,32 +100,13 @@ public:
 
     ALWAYS_INLINE bool isValid() { return get().type < TokenType::EndOfStream; }
 
-    /// Whether this iterator points at the first token of the stream (decrementing further would underflow).
-    [[nodiscard]] ALWAYS_INLINE bool atBegin() const { return index == 0; }
-
     /// Rightmost token we had looked.
     ALWAYS_INLINE const Token & max() { return tokens->max(); }
 };
 
 
-/** The query text spanned by the tokens `[begin, end)`, exactly as the user wrote it.
-  *
-  * Whitespace and comments are part of the result when they fall inside the range, and are never
-  * part of it at the edges, because the iterator does not stop on them.
-  *
-  * Parsers use this for error messages, and to hand `astText` something to fall back on when the
-  * build has no formatter to ask.
-  */
-inline std::string_view textBetween(TokenIterator begin, TokenIterator end)
-{
-    chassert(begin < end);
-    --end;
-    return {begin->begin, static_cast<size_t>(end->end - begin->begin)};
-}
-
-/// Returns positions of unmatched parentheses. The walk stops at the first semicolon at or after `statement_end`
-/// where every bracket is closed: what follows can only add brackets of later statements.
-using UnmatchedParentheses = VectorWithMemoryTracking<Token>;
-UnmatchedParentheses checkUnmatchedParentheses(TokenIterator begin, const char * statement_end);
+/// Returns positions of unmatched parentheses.
+using UnmatchedParentheses = std::vector<Token>;
+UnmatchedParentheses checkUnmatchedParentheses(TokenIterator begin);
 
 }

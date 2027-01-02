@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemUserDirectories.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnString.h>
@@ -14,10 +13,10 @@ ColumnsDescription StorageSystemUserDirectories::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "The name of the directory."},
-        {"type", make_intrusive<DataTypeString>(), "The type of the access storage e.g. users.xml or replicated or memory etc."},
-        {"params", make_intrusive<DataTypeString>(), "JSON with the parameters of the access storage."},
-        {"precedence", make_intrusive<DataTypeUInt64>(), "The order in which this directory is declared in the config. The same order is used when ClickHouse tries to find a user or role."},
+        {"name", std::make_shared<DataTypeString>(), "The name of the directory."},
+        {"type", std::make_shared<DataTypeString>(), "The type of the access storage e.g. users.xml or replicated or memory etc."},
+        {"params", std::make_shared<DataTypeString>(), "JSON with the parameters of the access storage."},
+        {"precedence", std::make_shared<DataTypeUInt64>(), "The order in which this directory is declared in the config. The same order is used when ClickHouse tries to find a user or role."},
     };
 }
 
@@ -28,14 +27,10 @@ void StorageSystemUserDirectories::fillData(MutableColumns & res_columns, Contex
     auto storages = access_control.getStorages();
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
-    ++column_index;
-    auto & column_type = assert_cast<ColumnString &>(*res_columns[column_index]);
-    ++column_index;
-    auto & column_params = assert_cast<ColumnString &>(*res_columns[column_index]);
-    ++column_index;
-    auto & column_precedence = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
-    ++column_index;
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_type = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_params = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_precedence = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
 
     auto add_row = [&](const IAccessStorage & storage, size_t precedence)
     {
@@ -57,6 +52,3 @@ void StorageSystemUserDirectories::fillData(MutableColumns & res_columns, Contex
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemUserDirectories) }

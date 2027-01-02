@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
-# With a replicated access storage, the entity serialization round trip widens `GRANT READ ON FILE`
-# to both `READ` and `WRITE` (see issue #111402), so the test would pass for the wrong reason.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -54,9 +51,7 @@ function probe()
 
 echo "no grant, matching glob: $(probe "$u0" "SELECT * FROM file('/etc/pas*')")"
 echo "no grant, nonmatching glob: $(probe "$u0" "SELECT * FROM file('$no_match')")"
-echo "no grant, array: $(probe "$u0" "SELECT * FROM file(['/etc/pas*'])")"
 echo "no grant, directory: $(probe "$u0" "SELECT * FROM file('/etc')")"
-echo "no grant, url: $(probe "$u0" "SELECT * FROM url('file:///etc/pas*')")"
 echo "no grant, fileCluster: $(probe "$u0" "SELECT * FROM fileCluster('test_shard_localhost', '/etc/pas*')")"
 echo "no grant, describe: $(probe "$u0" "DESCRIBE TABLE file('/etc/pas*')")"
 echo "no grant, insert: $(probe "$u0" "INSERT INTO FUNCTION file('/etc/pas*', 'CSV', 'x UInt8') SELECT 1")"

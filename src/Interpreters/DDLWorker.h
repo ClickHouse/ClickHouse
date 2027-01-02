@@ -10,7 +10,6 @@
 #include <Common/DNSResolver.h>
 #include <Common/SharedMutex.h>
 #include <Common/ThreadPool_fwd.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -148,7 +147,7 @@ protected:
     void updateMaxDDLEntryID(const String & entry_name);
 
     /// Check that query should be executed on leader replica only
-    static bool taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const StoragePtr & storage);
+    static bool taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, StoragePtr storage);
 
     /// Executes query only on leader replica in case of replicated table.
     /// Queries like TRUNCATE/ALTER .../OPTIMIZE have to be executed only on one node of shard.
@@ -235,20 +234,8 @@ protected:
     std::atomic_uint64_t subsequent_errors_count = 0;
     String last_unexpected_error;
 
-    /// Failed attempts of the entries being retried after a retriable error; kept when the main thread restarts.
-    std::mutex failed_attempts_mutex;
-    std::unordered_map<String, size_t> failed_attempts TSA_GUARDED_BY(failed_attempts_mutex);
-
     mutable std::mutex checked_host_id_set_mutex;
     NameSet checked_host_id_set TSA_GUARDED_BY(checked_host_id_set_mutex);
-
-    /// Replicas seen without an `active` node by the cleanup thread: the stat of the replica node and when it was first seen.
-    struct InactiveReplica
-    {
-        Coordination::Stat stat;
-        Int64 first_seen_seconds = 0;
-    };
-    UnorderedMapWithMemoryTracking<String, InactiveReplica> inactive_replicas;
 
 
     const CurrentMetrics::Metric * max_entry_metric;

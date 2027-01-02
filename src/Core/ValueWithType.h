@@ -1,7 +1,5 @@
 #pragma once
 
-#include <DataTypes/DataTypePtr_fwd.h>
-
 namespace llvm
 {
     class Value;
@@ -11,6 +9,7 @@ namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 /// LLVM value with its data type
 struct ValueWithType

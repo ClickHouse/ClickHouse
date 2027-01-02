@@ -15,9 +15,9 @@ OutputBlockColumns prepareOutputBlockColumns(
     const Aggregator::AggregateFunctionsPlainPtrs & aggregate_functions,
     const DataTypes & key_types,
     const DataTypes & aggregate_state_types,
-    const Arenas & aggregates_pools,
-    const bool final,
-    const size_t rows)
+    Arenas & aggregates_pools,
+    bool final,
+    size_t rows)
 {
     MutableColumns key_columns(params.keys_size);
     MutableColumns aggregate_columns(params.aggregates_size);
@@ -39,7 +39,7 @@ OutputBlockColumns prepareOutputBlockColumns(
             /// The ColumnAggregateFunction column captures the shared ownership of the arena with the aggregate function states.
             ColumnAggregateFunction & column_aggregate_func = assert_cast<ColumnAggregateFunction &>(*aggregate_columns[i]);
 
-            for (const auto & pool : aggregates_pools)
+            for (auto & pool : aggregates_pools)
                 column_aggregate_func.addArena(pool);
 
             aggregate_columns_data[i] = &column_aggregate_func.getData();
@@ -56,7 +56,7 @@ OutputBlockColumns prepareOutputBlockColumns(
                 {
                     /// The ColumnAggregateFunction column captures the shared ownership of the arena with aggregate function states.
                     if (auto * column_aggregate_func = typeid_cast<ColumnAggregateFunction *>(&subcolumn))
-                        for (const auto & pool : aggregates_pools)
+                        for (auto & pool : aggregates_pools)
                             column_aggregate_func->addArena(pool);
                 };
 

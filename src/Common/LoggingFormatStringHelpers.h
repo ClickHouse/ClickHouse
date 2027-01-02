@@ -11,15 +11,9 @@ struct PreformattedMessage;
 consteval void formatStringCheckArgsNumImpl(std::string_view str, size_t nargs);
 template <typename T> constexpr std::string_view tryGetStaticFormatString(T && x);
 
-/// Formats every argument separately into `out_format_string_args`, and then the message, which is returned.
-/// It is not a template: the arguments are passed type-erased, as `fmt::format` itself passes them to `fmt::vformat`.
-/// So this code exists once, and not at every place that writes to the log or creates an exception.
-std::string formatMessageAndArgs(std::vector<std::string> & out_format_string_args, fmt::string_view fmt_str, fmt::format_args args, size_t num_args);
-
-/// The arguments are formatted twice (see `formatMessageAndArgs`). For a view, such as the result of `fmt::join`,
-/// it works only if the view can be copied: otherwise the first formatting leaves nothing for the second.
-template <typename T>
-constexpr bool can_be_formatted_twice = !std::is_base_of_v<fmt::detail::view, std::decay_t<T>> || std::is_copy_constructible_v<std::decay_t<T>>;
+[[maybe_unused]] inline void tryGetFormattedArgs(std::vector<std::string>&) {};
+template <typename T, typename... Ts> [[maybe_unused]] inline void tryGetFormattedArgs(std::vector<std::string>&, T &&, Ts && ...);
+template <typename... Args> inline std::string tryGetArgsAndFormat(std::vector<std::string>&, fmt::format_string<Args...>, Args && ...);
 
 /// Extract format string from a string literal and constructs consteval fmt::format_string
 template <typename... Args>
@@ -35,7 +29,7 @@ struct FormatStringHelperImpl
     template<typename T>
     FormatStringHelperImpl(fmt::runtime_format_string<T> && str) : fmt_str(std::forward<fmt::runtime_format_string<T>>(str)) {} /// NOLINT
 
-    [[nodiscard]] PreformattedMessage format(Args && ...args) const;
+    PreformattedMessage format(Args && ...args) const;
 };
 
 template <typename... Args>
@@ -55,9 +49,6 @@ struct PreformattedMessage
     operator std::string () && { return std::move(text); } /// NOLINT
     operator fmt::format_string<> () const { UNREACHABLE(); } /// NOLINT
 
-    /// The implementation of `create` and of `FormatStringHelperImpl::format`, see `formatMessageAndArgs`.
-    static PreformattedMessage format(std::string_view message_format_string, fmt::string_view fmt_str, fmt::format_args args, size_t num_args);
-
     void apply(std::string & out_text, std::string_view & out_format_string, std::vector<std::string> & out_format_string_args) const &
     {
         out_text = text;
@@ -75,8 +66,9 @@ struct PreformattedMessage
 template <typename... Args>
 PreformattedMessage FormatStringHelperImpl<Args...>::format(Args && ...args) const
 {
-    static_assert((can_be_formatted_twice<Args> && ...));
-    return PreformattedMessage::format(message_format_string, fmt_str.get(), fmt::make_format_args(args...), sizeof...(Args));
+    std::vector<std::string> out_format_string_args;
+    std::string msg_text = tryGetArgsAndFormat(out_format_string_args, fmt_str, std::forward<Args>(args)...);
+    return PreformattedMessage{.text = msg_text, .format_string = message_format_string, .format_string_args = out_format_string_args};
 }
 
 template <typename... Args>
@@ -127,13 +119,23 @@ template <typename T> constexpr std::string_view tryGetStaticFormatString(T && x
     }
 }
 
+template <typename T, typename... Ts> void tryGetFormattedArgs(std::vector<std::string>& out, T && x, Ts && ...rest)
+{
+    if constexpr (std::is_base_of_v<fmt::detail::view, std::decay_t<T>>)
+        out.push_back(fmt::format("{}", std::remove_reference_t<T>(x)));
+    else
+        out.push_back(fmt::format("{}", std::forward<T>(x)));
+
+    tryGetFormattedArgs(out, std::forward<Ts>(rest)...);
+}
+
 /// Constexpr ifs are not like ifdefs, and compiler still checks that unneeded code can be compiled
 /// This template is useful to avoid compilation failures when condition of some "constexpr if" is false
 template<bool enable> struct ConstexprIfsAreNotIfdefs
 {
     template <typename T> constexpr static std::string_view getStaticFormatString(T &&) { return {}; }
     template <typename T> static PreformattedMessage getPreformatted(T &&) { return {}; }
-    template <typename Writer, typename... Args> static void formatLogMessage(Writer &, Args &&...) {}
+    template <typename... Args> static std::string getArgsAndFormat(std::vector<std::string> &, fmt::format_string<Args...>, Args &&...) { return {}; }
 };
 
 template<> struct ConstexprIfsAreNotIfdefs<true>
@@ -149,13 +151,17 @@ template<> struct ConstexprIfsAreNotIfdefs<true>
 
     template <typename T> static T && getPreformatted(T && x) { return std::forward<T>(x); }
 
-    /// Only packs the arguments: `writer` (`impl::LogMessageWriter`) formats them in a method that is not a template.
-    template <typename Writer, typename... Args> static void formatLogMessage(Writer & writer, fmt::format_string<Args...> fmt_str, Args && ...args)
+    template <typename... Args> static std::string getArgsAndFormat(std::vector<std::string> & out, fmt::format_string<Args...> fmt_str, Args && ...args)
     {
-        static_assert((can_be_formatted_twice<Args> && ...));
-        writer.format(fmt_str.get(), fmt::make_format_args(args...), sizeof...(Args));
+        return tryGetArgsAndFormat(out, std::move(fmt_str), std::forward<Args>(args)...);
     }
 };
+
+template <typename... Args> inline std::string tryGetArgsAndFormat(std::vector<std::string> & out, fmt::format_string<Args...> fmt_str, Args && ...args)
+{
+    tryGetFormattedArgs(out, args...);
+    return fmt::format(fmt_str, std::forward<Args>(args)...);
+}
 
 template <typename... Ts> constexpr size_t numArgs(Ts &&...) { return sizeof...(Ts); }
 template <typename T, typename... Ts> constexpr auto firstArg(T && x, Ts &&...) { return std::forward<T>(x); }

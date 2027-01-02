@@ -5,7 +5,6 @@
 #include <Common/setThreadName.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
-#include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 
@@ -28,7 +27,6 @@ namespace ErrorCodes
 
 namespace Setting
 {
-    extern const SettingsUInt64 interactive_delay;
     extern const SettingsMaxThreads max_threads;
 }
 
@@ -57,10 +55,6 @@ BlockIO InterpreterParallelWithQuery::execute()
                                                    max_threads);
         runner = std::make_unique<ThreadPoolCallbackRunnerLocal<void>>(*thread_pool, ThreadName::PARALLEL_WITH_QUERY);
     }
-
-    /// Signalled before executeSubqueries. Waiting for all of them would block a background query
-    /// on the subqueries which do their work inside IInterpreter::execute(), like DDL.
-    getContext()->onQueryExecutionStarted();
 
     /// Call the interpreters of all the subqueries - it may produce some pipelines which we combine together into
     /// one combined pipeline.
@@ -130,13 +124,8 @@ void InterpreterParallelWithQuery::executeSubquery(ASTPtr subquery, ContextMutab
     /// The subqueries are nested, hence `internal`, but their text comes from the user, hence `user_initiated`:
     /// without it the access checks of `CREATE` subqueries would be skipped.
     auto query_io = executeQuery(
-        subquery->formatWithSecretsOneLine(),
-        subquery_context,
-        QueryFlags{
-            .internal = true,
-            .user_initiated = true,
-            .parse_server_owned_query_without_limits = subquery_context->shouldParseServerOwnedQueryWithoutLimits(),
-        }).second;
+        subquery->formatWithSecretsOneLine(), subquery_context, QueryFlags{ .internal = true, .user_initiated = true })
+        .second;
 
     auto & pipeline = query_io.pipeline;
 
@@ -185,16 +174,7 @@ void InterpreterParallelWithQuery::executeCombinedPipeline()
     try
     {
         CompletedPipelineExecutor executor(combined_pipeline);
-        bool cancelled = false;
-        if (auto cancel_callback = getContext()->getInteractiveCancelCallback())
-            executor.setCancelCallback(
-                [&cancelled, callback = std::move(cancel_callback)] { return cancelled = callback() || cancelled; },
-                std::max(UInt64(100), getContext()->getSettingsRef()[Setting::interactive_delay] / 1000));
         executor.execute();
-
-        /// Only the callback can stop this pipeline (it has no process list element), and a stopped one has not done all its work.
-        if (auto query_status = getContext()->getProcessListElementSafe(); cancelled && query_status)
-            query_status->throwIfKilled();
     }
     catch (...)
     {
@@ -212,7 +192,6 @@ void InterpreterParallelWithQuery::executeCombinedPipeline()
 }
 
 
-void registerInterpreterParallelWithQuery(InterpreterFactory & factory);
 void registerInterpreterParallelWithQuery(InterpreterFactory & factory)
 {
     auto create_fn = [] (const InterpreterFactory::Arguments & args)

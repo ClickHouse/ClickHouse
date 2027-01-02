@@ -39,8 +39,7 @@ public:
         std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
         const String & container_for_logging_ = {},
         BlobStorageLogWriterPtr blob_log_ = {},
-        ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {},
-        Azure::Storage::Metadata metadata_ = {});
+        ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {});
 
     ~WriteBufferFromAzureBlobStorage() override;
 
@@ -74,7 +73,6 @@ private:
 
     BufferAllocationPolicyPtr buffer_allocation_policy;
 
-    const std::shared_ptr<const AzureBlobStorage::RequestSettings> settings;
     const size_t max_single_part_upload_size;
     const size_t max_unexpected_write_error_retries;
     const std::string blob_path;
@@ -106,8 +104,6 @@ private:
 
     String container_for_logging;
     BlobStorageLogWriterPtr blob_log;
-
-    const Azure::Storage::Metadata metadata;
 };
 
 }

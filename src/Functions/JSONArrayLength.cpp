@@ -28,38 +28,32 @@ namespace ErrorCodes
 namespace
 {
     /// JSONArrayLength(json)
-    class FunctionJSONArrayLength final : public IFunction
+    class FunctionJSONArrayLength : public IFunction
     {
     public:
         static constexpr auto name = "JSONArrayLength";
         static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionJSONArrayLength>(); }
 
-        [[nodiscard]] String getName() const override { return name; }
+        String getName() const override { return name; }
 
-        [[nodiscard]] bool isVariadic() const override { return false; }
-        [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+        bool isVariadic() const override { return false; }
+        bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-        [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
-        [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+        size_t getNumberOfArguments() const override { return 1; }
+        bool useDefaultImplementationForConstants() const override { return true; }
 
-        [[nodiscard]] String getSignatureString() const override
+        DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
         {
-            return "(String | JSON) -> Nullable(UInt64)";
+            auto args = FunctionArgumentDescriptors{
+                {"json", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"},
+            };
+
+            validateFunctionArguments(*this, arguments, args);
+            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
         }
 
-        [[nodiscard]] ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+        ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
         {
-            /// A JSON value is always an object, so its type alone decides the result: NULL.
-            if (!isObject(removeNullable(arguments[0].type)))
-                return nullptr;
-            return result_type->createColumnConst(1, Null());
-        }
-
-        [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
-        {
-            if (isObject(arguments[0].type))
-                return ColumnNullable::create(ColumnUInt64::create(input_rows_count, UInt64(0)), ColumnUInt8::create(input_rows_count, UInt8(1)));
-
             const ColumnPtr column = arguments[0].column;
             const ColumnString * col = typeid_cast<const ColumnString *>(column.get());
             if (!col)
@@ -109,15 +103,12 @@ REGISTER_FUNCTION(JSONArrayLength)
     FunctionDocumentation::Description description = R"(
 Returns the number of elements in the outermost JSON array.
 The function returns `NULL` if input JSON string is invalid.
-
-Since version 26.12, the argument can also be a `JSON` value.
-A `JSON` value is always an object, so the function returns `NULL` for it without reading the column.
     )";
     FunctionDocumentation::Syntax syntax = "JSONArrayLength(json)";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "String with valid JSON, or a `JSON` value.", {"String", "JSON"}}
+        {"json", "String with valid JSON.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of array elements if `json` is a valid JSON array string, otherwise returns `NULL`. Returns `NULL` for a `JSON` value.", {"Nullable(UInt64)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of array elements if `json` is a valid JSON array string, otherwise returns `NULL`.", {"Nullable(UInt64)"}};
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
@@ -130,18 +121,6 @@ SELECT
 ┌─JSONArrayLength('')─┬─JSONArrayLength('[1,2,3]')─┐
 │                ᴺᵁᴸᴸ │                          3 │
 └─────────────────────┴────────────────────────────┘
-        )"
-    },
-    {
-        "`JSON` value",
-        R"(
-WITH '{"a":[1,2,3]}'::JSON AS j
-SELECT JSONArrayLength(j);
-        )",
-        R"(
-┌─JSONArrayLength(j)─┐
-│               ᴺᵁᴸᴸ │
-└────────────────────┘
         )"
     }
     };

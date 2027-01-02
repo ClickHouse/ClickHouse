@@ -83,18 +83,13 @@ public:
         const String & operator*() & { return resolved_host; }
         const String & operator*() const & { return resolved_host; }
 
-        /// Mark the address as failed in the pool. Also suppresses the destructor's success callback.
-        /// With `refresh`, the host is resolved again right away.
-        void setFail(bool refresh = true);
-        /// Suppress the destructor's success callback without reporting a failure to the pool.
-        /// Use when the address was selected via `resolve` but never actually attempted
-        void setUnused();
+        void setFail();
         ~Entry();
 
     private:
         friend class HostResolver;
 
-        Entry(HostResolver & pool_, const Poco::Net::IPAddress & address_)
+        Entry(HostResolver & pool_, Poco::Net::IPAddress address_)
             : pool(pool_.getWeakFromThis())
             , address(address_)
             , resolved_host(address.toString())
@@ -104,8 +99,7 @@ public:
         const Poco::Net::IPAddress address;
         const String resolved_host;
 
-        /// When true, the destructor will not call `pool->setSuccess`.
-        bool skip_success_callback = false;
+        bool fail = false;
     };
 
     /// can throw NetException(ErrorCodes::DNS_ERROR, ...), Exception(ErrorCodes::BAD_ARGUMENTS, ...)
@@ -129,11 +123,11 @@ protected:
     WeakPtr getWeakFromThis();
 
     void setSuccess(const Poco::Net::IPAddress & address);
-    void setFail(const Poco::Net::IPAddress & address, bool refresh);
+    void setFail(const Poco::Net::IPAddress & address);
 
     struct Record
     {
-        Record(const Poco::Net::IPAddress & address_, Poco::Timestamp resolve_time_)
+        Record(Poco::Net::IPAddress address_, Poco::Timestamp resolve_time_)
             : address(address_)
             , resolve_time(resolve_time_)
         {}
@@ -151,7 +145,7 @@ protected:
         Poco::Timestamp fail_time = 0;
         size_t consecutive_fail_count = 0;
 
-        size_t weight_prefix_sum{};
+        size_t weight_prefix_sum;
 
         bool operator <(const Record & r) const
         {
@@ -163,7 +157,7 @@ protected:
             return address == r.address;
         }
 
-        [[nodiscard]] size_t getWeight() const
+        size_t getWeight() const
         {
             if (failed)
                 return 0;
@@ -197,19 +191,10 @@ protected:
             return was_ok;
         }
 
-        /// Returns true if the address was failed and is now cleared, so the caller can
-        /// adjust the banned-count metric. A successful connection proves the address is
-        /// reachable, so it must be un-banned even if it was handed out while failed (the
-        /// all-banned zero-weight branch in `selectBest` can do that under a transient race).
-        bool setSuccess()
+        void setSuccess()
         {
-            bool was_failed = failed;
-
-            failed = false;
             consecutive_fail_count = 0;
             ++usage;
-
-            return was_failed;
         }
     };
 
@@ -255,17 +240,9 @@ public:
     void dropCache();
 
     HostResolver::Ptr getResolver(const String & host);
-
-    /// Pre-populate the pool with a resolver for `host`, replacing any cached entry.
-    /// For tests: allows simulating multi-address DNS responses without injecting into
-    /// the real `DNSResolver`, so the `prepareNewConnection` retry path can be exercised
-    /// deterministically.
-    void injectResolverForTest(const String & host, HostResolver::Ptr resolver);
 private:
     std::mutex mutex;
     std::unordered_map<String, HostResolver::Ptr> host_pools TSA_GUARDED_BY(mutex);
-    /// Incremented by `dropCache`, so that the resolutions which started before the drop are not cached.
-    UInt64 generation TSA_GUARDED_BY(mutex) = 0;
 };
 
 }

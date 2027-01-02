@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YAML_CPP
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -58,7 +55,7 @@ clickhouse:
 
 
     DB::ConfigProcessor processor(config_file->path(), /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
-    bool has_zk_includes = {};
+    bool has_zk_includes;
     DB::XMLDocumentPtr config_xml = processor.processConfig(&has_zk_includes);
     DB::ConfigurationPtr configuration(new Poco::Util::XMLConfiguration(config_xml));
 
@@ -126,7 +123,7 @@ clickhouse:
 
 
     DB::ConfigProcessor processor(config_file->path(), /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
-    bool has_zk_includes = {};
+    bool has_zk_includes;
     DB::XMLDocumentPtr config_xml = processor.processConfig(&has_zk_includes);
     DB::ConfigurationPtr configuration(new Poco::Util::XMLConfiguration(config_xml));
 
@@ -140,5 +137,3 @@ clickhouse:
     ASSERT_EQ("ENGINE MergeTree", configuration->getString("clickhouse.text_log.engine"));
     ASSERT_FALSE(configuration->has("clickhouse.text_log.partition_by"));
 }
-
-#endif

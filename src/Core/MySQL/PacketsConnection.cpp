@@ -3,8 +3,6 @@
 #include <IO/WriteHelpers.h>
 #include <Core/MySQL/PacketsGeneric.h>
 
-#include <span>
-
 namespace DB
 {
 
@@ -39,26 +37,23 @@ size_t Handshake::getPayloadSize() const
 
 void Handshake::readPayloadImpl(ReadBuffer & payload)
 {
-    readBinary(protocol_version, payload);
+    payload.readStrict(reinterpret_cast<char *>(&protocol_version), 1);
     readNullTerminated(server_version, payload);
-    readBinaryLittleEndian(connection_id, payload);
+    payload.readStrict(reinterpret_cast<char *>(&connection_id), 4);
 
     auth_plugin_data.resize(AUTH_PLUGIN_DATA_PART_1_LENGTH);
     payload.readStrict(auth_plugin_data.data(), AUTH_PLUGIN_DATA_PART_1_LENGTH);
 
     payload.ignore(1);
-    UInt16 capability_flags_lower = 0;
-    readBinaryLittleEndian(capability_flags_lower, payload);
-    readBinary(character_set, payload);
-    readBinaryLittleEndian(status_flags, payload);
-    UInt16 capability_flags_upper = 0;
-    readBinaryLittleEndian(capability_flags_upper, payload);
-    capability_flags = static_cast<UInt32>(capability_flags_lower) | (static_cast<UInt32>(capability_flags_upper) << 16);
+    payload.readStrict(reinterpret_cast<char *>(&capability_flags), 2);
+    payload.readStrict(reinterpret_cast<char *>(&character_set), 1);
+    payload.readStrict(reinterpret_cast<char *>(&status_flags), 2);
+    payload.readStrict((reinterpret_cast<char *>(&capability_flags)) + 2, 2);
 
     UInt8 auth_plugin_data_length = 0;
     if (capability_flags & Capability::CLIENT_PLUGIN_AUTH)
     {
-        readBinary(auth_plugin_data_length, payload);
+        payload.readStrict(reinterpret_cast<char *>(&auth_plugin_data_length), 1);
     }
     else
     {
@@ -70,7 +65,7 @@ void Handshake::readPayloadImpl(ReadBuffer & payload)
     {
         UInt8 part2_length = (SCRAMBLE_LENGTH - AUTH_PLUGIN_DATA_PART_1_LENGTH);
         auth_plugin_data.resize(SCRAMBLE_LENGTH);
-        payload.readStrict(std::span(auth_plugin_data).subspan(AUTH_PLUGIN_DATA_PART_1_LENGTH, part2_length));
+        payload.readStrict(auth_plugin_data.data() + AUTH_PLUGIN_DATA_PART_1_LENGTH, part2_length);
         payload.ignore(1);
     }
 
@@ -84,12 +79,12 @@ void Handshake::writePayloadImpl(WriteBuffer & buffer) const
 {
     buffer.write(static_cast<char>(protocol_version));
     writeNulTerminatedString(server_version, buffer);
-    writeBinaryLittleEndian(connection_id, buffer);
+    buffer.write(reinterpret_cast<const char *>(&connection_id), 4);
     writeNulTerminatedString(auth_plugin_data.substr(0, AUTH_PLUGIN_DATA_PART_1_LENGTH), buffer);
-    writeBinaryLittleEndian(static_cast<UInt16>(capability_flags), buffer);
-    writeBinary(character_set, buffer);
-    writeBinaryLittleEndian(status_flags, buffer);
-    writeBinaryLittleEndian(static_cast<UInt16>(capability_flags >> 16), buffer);
+    buffer.write(reinterpret_cast<const char *>(&capability_flags), 2);
+    buffer.write(reinterpret_cast<const char *>(&character_set), 1);
+    buffer.write(reinterpret_cast<const char *>(&status_flags), 2);
+    buffer.write((reinterpret_cast<const char *>(&capability_flags)) + 2, 2);
     buffer.write(static_cast<char>(auth_plugin_data.size()));
     writeChar(0x0, 10, buffer);
     writeString(auth_plugin_data.substr(AUTH_PLUGIN_DATA_PART_1_LENGTH, auth_plugin_data.size() - AUTH_PLUGIN_DATA_PART_1_LENGTH), buffer);
@@ -140,9 +135,9 @@ size_t HandshakeResponse::getPayloadSize() const
 
 void HandshakeResponse::readPayloadImpl(ReadBuffer & payload)
 {
-    readBinaryLittleEndian(capability_flags, payload);
-    readBinaryLittleEndian(max_packet_size, payload);
-    readBinary(character_set, payload);
+    payload.readStrict(reinterpret_cast<char *>(&capability_flags), 4);
+    payload.readStrict(reinterpret_cast<char *>(&max_packet_size), 4);
+    payload.readStrict(reinterpret_cast<char *>(&character_set), 1);
     payload.ignore(23);
 
     readNullTerminated(username, payload);
@@ -172,22 +167,13 @@ void HandshakeResponse::readPayloadImpl(ReadBuffer & payload)
     {
         readNullTerminated(auth_plugin_name, payload);
     }
-
-    if (capability_flags & CLIENT_CONNECT_ATTRS)
-    {
-        /// Read and skip connection attributes.
-        /// Connection attributes are a length-encoded string containing key-value pairs.
-        /// We don't use them but need to read them to consume the packet fully.
-        uint64_t attrs_length = readLengthEncodedNumber(payload);
-        payload.ignore(attrs_length);
-    }
 }
 
 void HandshakeResponse::writePayloadImpl(WriteBuffer & buffer) const
 {
-    writeBinaryLittleEndian(capability_flags, buffer);
-    writeBinaryLittleEndian(max_packet_size, buffer);
-    writeBinary(character_set, buffer);
+    buffer.write(reinterpret_cast<const char *>(&capability_flags), 4);
+    buffer.write(reinterpret_cast<const char *>(&max_packet_size), 4);
+    buffer.write(reinterpret_cast<const char *>(&character_set), 1);
     writeChar(0x0, 23, buffer);
 
     writeNulTerminatedString(username, buffer);

@@ -1,15 +1,22 @@
 #include <atomic>
-#include <limits>
 #include <Coordination/KeeperConnectionStats.h>
+#include <Common/ProfileEvents.h>
+
+namespace ProfileEvents
+{
+    extern const Event KeeperPacketsSent;
+    extern const Event KeeperPacketsReceived;
+    extern const Event KeeperRequestTotal;
+    extern const Event KeeperRequestTotalWithSubrequests;
+    extern const Event KeeperLatency;
+}
 
 namespace DB
 {
 
 uint64_t KeeperConnectionStats::getMinLatency() const
 {
-    /// `min_latency` holds the maximum value while there are no samples.
-    auto value = min_latency.load(std::memory_order_relaxed);
-    return value == std::numeric_limits<uint64_t>::max() ? 0 : value;
+    return min_latency.load(std::memory_order_relaxed);
 }
 
 uint64_t KeeperConnectionStats::getMaxLatency() const
@@ -43,18 +50,23 @@ uint64_t KeeperConnectionStats::getPacketsSent() const
 void KeeperConnectionStats::incrementPacketsReceived()
 {
     packets_received.fetch_add(1, std::memory_order_relaxed);
+    ProfileEvents::increment(ProfileEvents::KeeperPacketsReceived, 1);
 }
 
 void KeeperConnectionStats::incrementPacketsSent()
 {
     packets_sent.fetch_add(1, std::memory_order_relaxed);
+    ProfileEvents::increment(ProfileEvents::KeeperPacketsSent, 1);
 }
 
-void KeeperConnectionStats::updateLatency(uint64_t latency_ms)
+void KeeperConnectionStats::updateLatency(uint64_t latency_ms, uint64_t subrequests)
 {
     last_latency.store(latency_ms, std::memory_order_relaxed);
     total_latency.fetch_add(latency_ms, std::memory_order_relaxed);
+    ProfileEvents::increment(ProfileEvents::KeeperLatency, latency_ms);
     count.fetch_add(1, std::memory_order_relaxed);
+    ProfileEvents::increment(ProfileEvents::KeeperRequestTotal, 1);
+    ProfileEvents::increment(ProfileEvents::KeeperRequestTotalWithSubrequests, subrequests);
 
     uint64_t prev_val = min_latency.load(std::memory_order_relaxed);
     while (prev_val > latency_ms && !min_latency.compare_exchange_weak(prev_val, latency_ms, std::memory_order_relaxed)) {}
@@ -74,7 +86,7 @@ void KeeperConnectionStats::resetLatency()
     total_latency.store(0, std::memory_order_relaxed);
     count.store(0, std::memory_order_relaxed);
     max_latency.store(0, std::memory_order_relaxed);
-    min_latency.store(std::numeric_limits<uint64_t>::max(), std::memory_order_relaxed);
+    min_latency.store(0, std::memory_order_relaxed);
     last_latency.store(0, std::memory_order_relaxed);
 }
 

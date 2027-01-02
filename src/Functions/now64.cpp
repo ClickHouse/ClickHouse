@@ -1,15 +1,12 @@
 #include <Common/assert_cast.h>
-#include <Columns/ColumnConst.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/nowSubsecond.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/convertFieldToType.h>
 
 
 namespace DB
@@ -21,7 +18,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
 }
@@ -30,14 +26,14 @@ namespace
 {
 
 /// Get the current time. (It is a constant, it is evaluated once for the entire query.)
-class ExecutableFunctionNow64 final : public IExecutableFunction
+class ExecutableFunctionNow64 : public IExecutableFunction
 {
 public:
-    explicit ExecutableFunctionNow64(Field time_) : time_value(std::move(time_)) {}
+    explicit ExecutableFunctionNow64(Field time_) : time_value(time_) {}
 
-    [[nodiscard]] String getName() const override { return "now64"; }
+    String getName() const override { return "now64"; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         return result_type->createColumnConst(input_rows_count, time_value);
     }
@@ -46,11 +42,11 @@ private:
     Field time_value;
 };
 
-class FunctionBaseNow64 final : public IFunctionBase
+class FunctionBaseNow64 : public IFunctionBase
 {
 public:
     explicit FunctionBaseNow64(Field time_, DataTypes argument_types_, DataTypePtr return_type_)
-        : time_value(std::move(time_)), argument_types(std::move(argument_types_)), return_type(std::move(return_type_)) {}
+        : time_value(time_), argument_types(std::move(argument_types_)), return_type(std::move(return_type_)) {}
 
     String getName() const override { return "now64"; }
 
@@ -85,7 +81,7 @@ private:
     DataTypePtr return_type;
 };
 
-class Now64OverloadResolver final : public IFunctionOverloadResolver
+class Now64OverloadResolver : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "now64";
@@ -102,19 +98,15 @@ public:
         : allow_nonconst_timezone_arguments(context->getSettingsRef()[Setting::allow_nonconst_timezone_arguments])
     {}
 
-    /// Not declarative: the timezone argument's constness requirement is
-    /// gated by the `allow_nonconst_timezone_arguments` setting, which the DSL
-    /// cannot express. With the setting enabled, a non-constant timezone is
-    /// accepted and the result becomes tz-less `DateTime64`, mirroring `now`.
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         UInt32 scale = DataTypeDateTime64::default_scale;
         String timezone_name;
 
         if (arguments.size() > 2)
-            throw Exception(ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION,
-                "Arguments size of function {} should be 0, or 1, or 2", getName());
-
+        {
+            throw Exception(ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION, "Arguments size of function {} should be 0, or 1, or 2", getName());
+        }
         if (!arguments.empty())
         {
             const auto & argument = arguments[0];
@@ -122,15 +114,14 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of 0 argument of function {}. "
                                 "Expected const integer.", argument.type->getName(), getName());
 
-            const auto converted_scale = convertFieldToType((*argument.column)[0], DataTypeUInt32());
-            if (converted_scale.isNull())
-                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Precision for function {} must be between 0 and 9.", getName());
-            scale = static_cast<UInt32>(converted_scale.safeGet<UInt64>());
+            scale = static_cast<UInt32>(argument.column->get64(0));
         }
         if (arguments.size() == 2)
+        {
             timezone_name = extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, allow_nonconst_timezone_arguments);
+        }
 
-        return make_intrusive<DataTypeDateTime64>(scale, timezone_name);
+        return std::make_shared<DataTypeDateTime64>(scale, timezone_name);
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
@@ -147,7 +138,6 @@ public:
 
         return std::make_unique<FunctionBaseNow64>(nowSubsecond(scale), std::move(arg_types), result_type);
     }
-
 private:
     const bool allow_nonconst_timezone_arguments;
 };

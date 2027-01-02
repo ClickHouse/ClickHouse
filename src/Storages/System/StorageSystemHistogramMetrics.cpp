@@ -1,11 +1,8 @@
 #include <Columns/IColumn.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Storages/ColumnsDescription.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeMap.h>
-#include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 #include <Storages/System/StorageSystemHistogramMetrics.h>
 #include <Common/HistogramMetrics.h>
 
@@ -17,14 +14,14 @@ ColumnsDescription StorageSystemHistogramMetrics::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"metric", make_intrusive<DataTypeString>(), "Metric name."},
-        {"value", make_intrusive<DataTypeFloat64>(), "Metric value."},
-        {"description", make_intrusive<DataTypeString>(), "Metric description."},
-        {"labels", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Metric labels."},
+        {"metric", std::make_shared<DataTypeString>(), "Metric name."},
+        {"value", std::make_shared<DataTypeInt64>(), "Metric value."},
+        {"description", std::make_shared<DataTypeString>(), "Metric description."},
+        {"labels", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Metric labels."},
     };
 
     description.setAliases({
-        {"name", make_intrusive<DataTypeString>(), "metric"}
+        {"name", std::make_shared<DataTypeString>(), "metric"}
     });
 
     return description;
@@ -51,21 +48,11 @@ void StorageSystemHistogramMetrics::fillData(MutableColumns & res_columns, Conte
             {
                 partial_sum += metric.getCounter(counter_idx);
 
-                String le;
-                if (counter_idx < buckets.size())
-                {
-                    WriteBufferFromOwnString wb;
-                    wb << buckets[counter_idx];
-                    le = std::move(wb.str());
-                }
-                else
-                {
-                    le = "+Inf";
-                }
+                const String le = counter_idx < buckets.size() ? std::to_string(buckets[counter_idx]) : "+Inf";
                 labels_map.push_back(Tuple{"le", le});
 
                 res_columns[0]->insert(family.getName());
-                res_columns[1]->insert(static_cast<HistogramMetrics::Value>(partial_sum));
+                res_columns[1]->insert(partial_sum);
                 res_columns[2]->insert(family.getDocumentation());
                 res_columns[3]->insert(labels_map);
 
@@ -82,6 +69,3 @@ void StorageSystemHistogramMetrics::fillData(MutableColumns & res_columns, Conte
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemHistogramMetrics) }

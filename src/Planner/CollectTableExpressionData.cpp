@@ -2,10 +2,7 @@
 
 #include <unordered_set>
 
-#include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageSnapshot.h>
-#include <Storages/StorageView.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -23,8 +20,6 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 
-#include <Interpreters/Streaming/Utils.h>
-
 
 namespace DB
 {
@@ -33,7 +28,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int ILLEGAL_PREWHERE;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -42,11 +36,10 @@ namespace
 class CollectSourceColumnsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSourceColumnsVisitor>
 {
 public:
-    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true, bool select_added_columns_ = true)
+    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true)
         : InDepthQueryTreeVisitorWithContext(planner_context_->getQueryContext())
         , planner_context(planner_context_)
         , keep_alias_columns(keep_alias_columns_)
-        , select_added_columns(select_added_columns_)
     {
     }
 
@@ -83,7 +76,7 @@ public:
         auto column_source_node = column_node->getColumnSource();
         auto column_source_node_type = column_source_node->getNodeType();
 
-        if (column_source_node_type == QueryTreeNodeType::LAMBDA_ARGS || column_source_node_type == QueryTreeNodeType::INTERPOLATE)
+        if (column_source_node_type == QueryTreeNodeType::LAMBDA || column_source_node_type == QueryTreeNodeType::INTERPOLATE)
             return;
 
         /// JOIN using expression
@@ -109,9 +102,11 @@ public:
             bool column_already_exists = table_expression_data.hasColumn(column_node->getColumnName());
             if (!column_already_exists)
             {
-                CollectSourceColumnsVisitor visitor_for_alias_column(planner_context, keep_alias_columns, /*select_added_columns=*/ false);
+                CollectSourceColumnsVisitor visitor_for_alias_column(planner_context);
                 /// While we are processing expression of ALIAS columns we should not add source columns to selected.
                 /// See also comment for `select_added_columns`
+                visitor_for_alias_column.select_added_columns = false;
+                visitor_for_alias_column.keep_alias_columns = keep_alias_columns;
                 visitor_for_alias_column.visit(column_node->getExpression());
 
                 if (!keep_alias_columns)
@@ -134,19 +129,15 @@ public:
                 collectSets(column_node->getExpression(), *planner_context);
 
                 ActionsDAG alias_column_actions_dag;
-                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false);
                 auto [outputs, correlated_subtrees] = actions_visitor.visit(alias_column_actions_dag, column_node->getExpression());
                 if (outputs.size() != 1)
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Expected single output in actions dag for alias column {}. Actual {}", column_node->dumpTree(), outputs.size());
-                /// ColumnsDescription validation (ColumnsDescription.cpp) now recursively rejects
-                /// subqueries at any depth in ALIAS expressions. This check remains as a
-                /// safety net in case any code path bypasses DDL-time validation (e.g. loading
-                /// tables from metadata created before the recursive check was added).
                 if (correlated_subtrees.notEmpty())
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "Correlated subqueries in ALIAS column expressions are not supported. Column: {}", column_node->getColumnName());
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Correlated subquery in alias column expression {}. Actual {}", column_node->dumpTree(), outputs.size());
 
                 auto & alias_node = outputs[0];
                 const auto & column_name = column_node->getColumnName();
@@ -156,18 +147,7 @@ public:
                 table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns);
             }
             else
-            {
-                if (!keep_alias_columns)
-                {
-                    /// The actions compute the expression of this node, and it can read other columns than the expression that
-                    /// registered the column: for `length(arr)` a query reads `arr.size0` where a row policy reads `arr`.
-                    CollectSourceColumnsVisitor visitor_for_alias_column(planner_context, keep_alias_columns, /*select_added_columns=*/ false);
-                    visitor_for_alias_column.visit(column_node->getExpression());
-                }
-
-                if (select_added_columns)
-                    table_expression_data.markSelectedColumn(column_node->getColumn().name);
-            }
+                table_expression_data.markSelectedColumn(column_node->getColumn().name);
 
             return;
         }
@@ -301,14 +281,11 @@ private:
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
 {
 public:
-    CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_, const TableExpressionNodes & query_table_expressions)
+    explicit CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_)
         : query_node(query_node_)
-    {
-        for (const auto & query_table_expression : query_table_expressions)
-            query_table_expressions_set.insert(query_table_expression.get());
-    }
+    {}
 
-    [[nodiscard]] const QueryTreeNodePtr & getPrewhereTableExpression() const
+    const QueryTreeNodePtr & getPrewhereTableExpression() const
     {
         return table_expression;
     }
@@ -326,10 +303,6 @@ public:
                 column_node->formatASTForErrorMessage(),
                 query_node->formatASTForErrorMessage());
 
-        /// A lambda parameter is bound by the lambda, not read from a table expression.
-        if (column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
-            return;
-
         auto * table_column_source = column_source->as<TableNode>();
         auto * table_function_column_source = column_source->as<TableFunctionNode>();
 
@@ -340,14 +313,6 @@ public:
                 column_source->formatASTForErrorMessage(),
                 query_node->formatASTForErrorMessage());
 
-        /// A column of a table of an outer query is a correlated column. It is not a column of the table the `PREWHERE`
-        /// is applied to, so it cannot be read with it, and binding `PREWHERE` to the outer table would filter the outer query.
-        if (!query_table_expressions_set.contains(column_source.get()))
-            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
-                "Invalid column {} in PREWHERE. Correlated columns are not supported in PREWHERE, use WHERE instead. In query {}",
-                column_node->formatASTForErrorMessage(),
-                query_node->formatASTForErrorMessage());
-
         if (table_expression && table_expression.get() != column_source.get())
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Invalid column {} in PREWHERE. Expected columns from single table or table function {}. Actual {}. In query {}",
@@ -356,30 +321,25 @@ public:
                 column_source->formatASTForErrorMessage(),
                 query_node->formatASTForErrorMessage());
 
+        const auto & storage = table_column_source ? table_column_source->getStorage() : table_function_column_source->getStorage();
+        const auto & storage_snapshot = table_column_source ? table_column_source->getStorageSnapshot() : table_function_column_source->getStorageSnapshot();
+
         if (!table_expression)
         {
-            const auto & storage = table_column_source ? table_column_source->getStorage() : table_function_column_source->getStorage();
-            /// A view does not execute `PREWHERE` itself. The planner moves it into the read of the table of the view.
-            if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
+            if (!storage->supportsPrewhere())
                 throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                     "Storage {} (table {}) does not support PREWHERE",
                     storage->getName(),
                     storage->getStorageID().getNameForLogs());
 
-            table_storage_snapshot
-                = table_column_source ? table_column_source->getStorageSnapshot() : table_function_column_source->getStorageSnapshot();
             table_expression = std::move(column_source);
             table_supported_prewhere_columns = storage->supportedPrewhereColumns();
-            table_supported_prewhere_columns_include_subcolumns = storage->supportedPrewhereColumnsIncludeSubcolumns();
         }
 
-        /// The contract lists top-level names; a subcolumn is admitted through its origin column.
-        if (table_supported_prewhere_columns
-            && !prewhereSupportedColumnsContain(
-                *table_supported_prewhere_columns,
-                table_supported_prewhere_columns_include_subcolumns,
-                table_storage_snapshot->metadata->getColumns(),
-                column_node->getColumnName()))
+        const bool has_table_virtual_column =
+            column_node->getColumnName() == "_table" && storage->isVirtualColumn(column_node->getColumnName(), storage_snapshot->metadata);
+
+        if ((table_supported_prewhere_columns && !table_supported_prewhere_columns->contains(column_node->getColumnName())) || has_table_virtual_column)
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table expression {} does not support column {} in PREWHERE. In query {}",
                 table_expression->formatASTForErrorMessage(),
@@ -391,16 +351,14 @@ public:
     {
         auto child_node_type = child_node->getNodeType();
         return child_node_type != QueryTreeNodeType::QUERY &&
-               child_node_type != QueryTreeNodeType::UNION;
+               child_node_type != QueryTreeNodeType::UNION &&
+               child_node_type != QueryTreeNodeType::LAMBDA;
     }
 
 private:
     QueryTreeNodePtr query_node;
-    std::unordered_set<const IQueryTreeNode *> query_table_expressions_set;
     QueryTreeNodePtr table_expression;
-    StorageSnapshotPtr table_storage_snapshot;
     std::optional<NameSet> table_supported_prewhere_columns;
-    bool table_supported_prewhere_columns_include_subcolumns = false;
 };
 
 void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
@@ -408,7 +366,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     if (auto * table_node = table_expression->as<TableNode>())
     {
         auto storage = table_node->getStorage();
-        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
+        if (!storage->supportsPrewhere())
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -417,7 +375,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
     {
         auto storage = table_function_node->getStorage();
-        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
+        if (!storage->supportsPrewhere())
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table function storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -431,53 +389,30 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     }
 }
 
-bool hasWatermarkClause(const TableNode & table_node)
-{
-    const auto & modifiers = table_node.getTableExpressionModifiers();
-    if (!modifiers || !modifiers->hasStream())
-        return false;
-
-    return isEventTimeStream(*modifiers->getStreamSettings());
-}
-
-void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
-{
-    const auto & time_settings = *table_node.getTableExpressionModifiers()->getStreamSettings()->time;
-    const auto & columns = table_node.getStorageSnapshot()->metadata->getColumns();
-
-    table_expression_data.markColumnForAccessCheck(time_settings.event_time_column);
-    for (const auto & column_name : collectWatermarkSourceColumns(time_settings.watermark_expression, columns.getAllPhysical(), context))
-        table_expression_data.markColumnForAccessCheck(column_name);
-}
-
 }
 
 void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr & planner_context)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
-    auto table_expressions_nodes = extractTableExpressions(query_node_typed.getJoinTreeNodeTyped());
-
-    const auto query_context = planner_context->getQueryContext();
+    auto table_expressions_nodes = extractTableExpressions(query_node_typed.getJoinTree());
 
     for (auto & table_expression_node : table_expressions_nodes)
     {
         auto & table_expression_data = planner_context->getOrCreateTableExpressionData(table_expression_node);
 
-        StoragePtr storage;
         if (auto * table_node = table_expression_node->as<TableNode>())
         {
-            storage = table_node->getStorage();
-            if (hasWatermarkClause(*table_node))
-                markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, query_context);
+            bool storage_is_remote = table_node->getStorage()->isRemote();
+            bool storage_is_merge_tree = table_node->getStorage()->isMergeTree();
+            table_expression_data.setIsRemote(storage_is_remote);
+            table_expression_data.setIsMergeTree(storage_is_merge_tree);
         }
         else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>())
-            storage = table_function_node->getStorage();
-
-        if (storage)
         {
-            table_expression_data.setIsRemote(storage->isRemote());
-            table_expression_data.setIsMergeTree(storage->isMergeTree());
-            table_expression_data.setProducesMergeableState(storage->producesMergeableState(query_context));
+            bool storage_is_remote = table_function_node->getStorage()->isRemote();
+            bool storage_is_merge_tree = table_function_node->getStorage()->isMergeTree();
+            table_expression_data.setIsRemote(storage_is_remote);
+            table_expression_data.setIsMergeTree(storage_is_merge_tree);
         }
     }
 
@@ -487,13 +422,16 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
         if (!node || node == query_node_typed.getPrewhere())
             continue;
 
-        if (!collect_source_columns_visitor.checkSubquery(node))
-            collect_source_columns_visitor.visit(node);
+        auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+            continue;
+
+        collect_source_columns_visitor.visit(node);
     }
 
     if (query_node_typed.hasPrewhere())
     {
-        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node, table_expressions_nodes);
+        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node);
         collect_prewhere_table_expression_visitor.visit(query_node_typed.getPrewhere());
 
         auto prewhere_table_expression = collect_prewhere_table_expression_visitor.getPrewhereTableExpression();
@@ -552,9 +490,9 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
     }
 }
 
-void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns, bool select_added_columns)
+void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns)
 {
-    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns, select_added_columns);
+    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns);
     collect_source_columns_visitor.visit(expression_node);
 }
 

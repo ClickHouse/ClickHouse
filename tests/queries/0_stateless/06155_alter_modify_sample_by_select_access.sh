@@ -34,6 +34,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE DATABASE $db_atomic ENGINE = Atomic;
     CREATE TABLE $db_atomic.t2 (id UInt64, public String, secret UInt32, tup Tuple(a UInt32, b UInt32))
     ENGINE = MergeTree ORDER BY (id, secret, intHash32(secret), tup.a);
+    SET allow_experimental_alias_table_engine = 1;
     CREATE TABLE $db_atomic.t_alias ENGINE = Alias('$db_atomic', 't2');
 
     CREATE USER $u_cols, $u_revoke, $u_all, $u_cl, $u_id, $u_cl_all;

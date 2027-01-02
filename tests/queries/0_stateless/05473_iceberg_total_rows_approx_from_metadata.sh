@@ -33,8 +33,6 @@ total_rows_to_read "SELECT sum(x) FROM ${TABLE}"
 echo "partition pruning"
 total_rows_to_read "SELECT sum(x) FROM ${TABLE} WHERE p = 2" "use_iceberg_partition_pruning=1"
 total_rows_to_read "SELECT sum(x) FROM ${TABLE} WHERE p >= 2" "use_iceberg_partition_pruning=1"
-echo "parallel replicas"
-total_rows_to_read "SELECT sum(x) FROM ${TABLE}" "enable_parallel_replicas=1&max_parallel_replicas=3&cluster_for_parallel_replicas=test_cluster_one_shard_three_replicas_localhost&parallel_replicas_for_object_storage_tables=1"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}"
 rm -rf "${TABLE_PATH}"

@@ -1,21 +1,17 @@
 #pragma once
 
 #include <Storages/MergeTree/RequestResponse.h>
-#include <Common/OpenTelemetryTraceContext.h>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
 #include <mutex>
 #include <set>
-#include <unordered_map>
-#include <unordered_set>
+#include <vector>
 
 namespace DB
 {
 struct Progress;
 using ProgressCallback = std::function<void(const Progress & progress)>;
-using ReadCompletedCallback = std::function<void(const SetWithMemoryTracking<size_t> & used_replicas)>;
+using ReadCompletedCallback = std::function<void(const std::set<size_t> & used_replicas)>;
 
 /// The main class to spread mark ranges across replicas dynamically
 class ParallelReplicasReadingCoordinator
@@ -26,7 +22,7 @@ public:
     explicit ParallelReplicasReadingCoordinator(size_t replicas_count_);
     ~ParallelReplicasReadingCoordinator();
 
-    InitialAllRangesAnnouncementResponse handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement);
+    void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement);
     ParallelReadResponse handleRequest(ParallelReadRequest request);
 
     /// Called when some replica is unavailable and we skipped it.
@@ -35,63 +31,31 @@ public:
     /// "pending" state waiting for the unavailable replica to send the announcement.
     void markReplicaAsUnavailable(size_t replica_number);
 
-    /// The same for a replica that has not been given ranges to read: its share is not lost. Returns false, and leaves
-    /// the replica as it is, if it has been given some, or if it is the last replica that could read: then the error of
-    /// the replica, not a lost connection, is why the query cannot run.
-    bool markReplicaAsUnavailableIfUnused(size_t replica_number);
+    /// needed to report total rows to read
+    void setProgressCallback(ProgressCallback callback);
 
-    /// Register each remote replica's callback before it announces any ranges.
-    /// Only the first announcement for a stream uses it to report the stream's total rows.
-    void setProgressCallback(size_t replica_number, ProgressCallback callback);
-
+    /// snapshot replica - first replica the coordinator got InitialAllRangesAnnouncement from
     std::optional<size_t> getSnapshotReplicaNum() const { return snapshot_replica_num; }
-
-    /// The fixed number of replicas the coordinator was sized for. Replica numbers in announcements
-    /// must stay below it, so a reused coordinator must keep being fed the same set of replicas.
-    size_t getReplicasCount() const { return replicas_count; }
-
-    /// Pin the snapshot replica to a specific replica_num before any announcement arrives.
-    /// Called by the initiator-local replica during pipeline build (synchronously, before any
-    /// follower announcement can reach the coordinator).
-    void setSnapshotReplicaNum(size_t replica_num);
 
     void setReadCompletedCallback(ReadCompletedCallback callback);
 
-    /// Sent to each replica along with the query, see `ParallelReplicasDataflowStatistics`.
-    void setDataflowStatistics(ParallelReplicasDataflowStatistics statistics);
-    std::optional<ParallelReplicasDataflowStatistics> getDataflowStatistics() const;
-
 private:
-    /// `markReplicaAsUnavailable` with `mutex` held.
-    void markReplicaAsUnavailableLocked(size_t replica_number);
-
+    void initialize(CoordinationMode mode);
     bool isReadingCompleted() const;
-    std::shared_ptr<ImplInterface> getCoordinator(const String & stream_id) const;
-    std::shared_ptr<ImplInterface> getOrCreateCoordinator(const String & stream_id, CoordinationMode mode);
 
-    mutable std::mutex mutex;
+    std::mutex mutex;
     const size_t replicas_count{0};
-    /// Indexed by replica number. The local replica reports its own total and leaves its slot empty.
-    VectorWithMemoryTracking<ProgressCallback> progress_callbacks;
-    SetWithMemoryTracking<size_t> replicas_used;
+    std::unique_ptr<ImplInterface> pimpl;
+    ProgressCallback progress_callback; // store the callback only to bypass it to coordinator implementation
+    std::set<size_t> replicas_used;
     std::optional<size_t> snapshot_replica_num;
     std::optional<ReadCompletedCallback> read_completed_callback;
     std::atomic_bool is_reading_completed{false};
 
-    std::optional<ParallelReplicasDataflowStatistics> dataflow_statistics;
-
-    /// `markReplicaAsUnavailable` might be called before any coordinator is created.
-    /// In this case we remember the unavailable replicas and apply when coordinators are created.
-    std::unordered_set<size_t> unavailable_replicas;
-
-    /// Per-table coordinators. Each table gets its own ImplInterface instance.
-    std::unordered_map<String, std::shared_ptr<ImplInterface>> stream_to_coordinator;
-
-    /// Authoritative parts for each stream, captured from the snapshot replica's announcement.
-    std::unordered_map<String, RangesInDataPartsDescription> stream_to_registered_parts;
-
-    /// Summarizes the whole coordination when the coordinator is destroyed
-    OpenTelemetry::ManualSpan summary_span{"ParallelReplicasReadingCoordinator"};
+    /// To initialize `pimpl` we need to know the coordinator mode. We can know it only from initial announcement or regular request.
+    /// The problem is `markReplicaAsUnavailable` might be called before any of these requests happened.
+    /// In this case we will remember the numbers of unavailable replicas and apply this knowledge later on initialization.
+    std::vector<size_t> unavailable_nodes_registered_before_initialization;
 };
 
 using ParallelReplicasReadingCoordinatorPtr = std::shared_ptr<ParallelReplicasReadingCoordinator>;

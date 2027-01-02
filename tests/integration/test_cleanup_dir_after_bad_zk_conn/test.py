@@ -1,14 +1,11 @@
 import time
-import uuid
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.network import PartitionManager
 
-cluster = ClickHouseCluster(
-    __file__, zookeeper_config_path="configs/fast_zk_timeouts.xml"
-)
+cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance("node1", with_zookeeper=True)
 
 
@@ -33,9 +30,7 @@ def start_cluster():
 # the table creation works.
 def test_cleanup_dir_after_bad_zk_conn(start_cluster):
     node1.query("CREATE DATABASE replica;")
-    # One UUID for every attempt keeps the table's data path the same, so a directory left
-    # by a failed CREATE makes the next CREATE fail.
-    query_create = f"""CREATE TABLE replica.test UUID '{uuid.uuid4()}'
+    query_create = """CREATE TABLE replica.test
     (
        id Int64,
        event_time DateTime
@@ -43,16 +38,13 @@ def test_cleanup_dir_after_bad_zk_conn(start_cluster):
     Engine=ReplicatedMergeTree('/clickhouse/tables/replica/test', 'node1')
     PARTITION BY toYYYYMMDD(event_time)
     ORDER BY id;"""
-    # Fail on the first Keeper error: every retry would reconnect to the unreachable ZooKeeper.
-    no_retries = {"keeper_max_retries": 0}
     with PartitionManager() as pm:
         pm.drop_instance_zk_connections(node1)
-        # Let the connection-drop rule take effect before issuing the query.
-        time.sleep(1)
-        error = node1.query_and_get_error(query_create, settings=no_retries)
-        # ZooKeeper is still unreachable, no extra settle needed before retrying.
-        error = node1.query_and_get_error(query_create, settings=no_retries)
-        assert "Directory for table data" not in error
+        time.sleep(3)
+        error = node1.query_and_get_error(query_create)
+        time.sleep(3)
+        error = node1.query_and_get_error(query_create)
+        assert "Directory for table data data/replica/test/ already exists" not in error
     node1.query_with_retry(query_create)
     node1.query_with_retry("""INSERT INTO replica.test VALUES (1, now())""")
     assert "1\n" in node1.query("""SELECT count() from replica.test FORMAT TSV""")
@@ -74,16 +66,15 @@ def test_cleanup_dir_after_wrong_replica_name(start_cluster):
 
 
 def test_cleanup_dir_after_wrong_zk_path(start_cluster):
-    test3_r2_uuid = uuid.uuid4()
     node1.query(
         "CREATE TABLE test3_r1 (n UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/test3/', 'r1') ORDER BY n"
     )
     error = node1.query_and_get_error(
-        f"CREATE TABLE test3_r2 UUID '{test3_r2_uuid}' (n UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/', 'r2') ORDER BY n"
+        "CREATE TABLE test3_r2 (n UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/', 'r2') ORDER BY n"
     )
     assert "Cannot create" in error
     node1.query(
-        f"CREATE TABLE test3_r2 UUID '{test3_r2_uuid}' (n UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/test3/', 'r2') ORDER BY n"
+        "CREATE TABLE test3_r2 (n UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/test3/', 'r2') ORDER BY n"
     )
     node1.query("DROP TABLE test3_r1 SYNC")
     node1.query("DROP TABLE test3_r2 SYNC")

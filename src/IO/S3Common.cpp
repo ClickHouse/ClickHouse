@@ -1,12 +1,10 @@
 #include <IO/S3Common.h>
 
-#include <Common/Config/ConfigurationWithUsageTracking.h>
 #include <Common/Exception.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
 #include <Common/logger_useful.h>
 #include <Common/NamedCollections/NamedCollections.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
@@ -20,8 +18,14 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
 
-#include <aws/core/client/CoreErrors.h>
 
+namespace ProfileEvents
+{
+    extern const Event S3GetObjectMetadata;
+    extern const Event S3HeadObject;
+    extern const Event DiskS3GetObjectMetadata;
+    extern const Event DiskS3HeadObject;
+}
 
 namespace DB
 {
@@ -29,7 +33,7 @@ namespace DB
 bool S3Exception::isRetryableError() const
 {
     /// Looks like these list is quite conservative, add more codes if you wish
-    static const UnorderedSetWithMemoryTracking<Aws::S3::S3Errors> unretryable_errors = {
+    static const std::unordered_set<Aws::S3::S3Errors> unretryable_errors = {
         Aws::S3::S3Errors::NO_SUCH_KEY,
         Aws::S3::S3Errors::ACCESS_DENIED,
         Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID,
@@ -46,49 +50,6 @@ bool S3Exception::isAccessTokenExpiredError() const
     return code == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID || code == Aws::S3::S3Errors::ACCESS_DENIED || code == Aws::S3::S3Errors::INVALID_SIGNATURE || code == Aws::S3::S3Errors::UNKNOWN;
 }
 
-bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_status)
-{
-    /// For a response without a code the SDK takes the error type from the HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
-    if (code == Aws::S3::S3Errors::UNKNOWN)
-        code = static_cast<Aws::S3::S3Errors>(Aws::Client::CoreErrorsMapper::GetErrorForHttpResponseCode(http_status).GetErrorType());
-
-    switch (code)
-    {
-        case Aws::S3::S3Errors::SLOW_DOWN:
-        case Aws::S3::S3Errors::THROTTLING:
-        case Aws::S3::S3Errors::SERVICE_UNAVAILABLE:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool isCredentialsRejectedError(const Aws::S3::S3Error & error)
-{
-    switch (error.GetErrorType())
-    {
-        case Aws::S3::S3Errors::ACCESS_DENIED:
-        case Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID:
-        case Aws::S3::S3Errors::INVALID_SIGNATURE:
-        case Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH:
-            return true;
-        default:
-            break;
-    }
-
-    const auto status = error.GetResponseCode();
-    if (status == Aws::Http::HttpResponseCode::UNAUTHORIZED)
-        return true;
-
-    const auto & name = error.GetExceptionName();
-    /// The error response to `HEAD` has no body, so there is only the status, which is 400 for an expired token.
-    if (name.empty())
-        return status == Aws::Http::HttpResponseCode::BAD_REQUEST;
-
-    /// `InvalidClientTokenId` is the error of STS for an unknown access key.
-    return name == "ExpiredToken" || name == "InvalidToken" || name == "TokenRefreshRequired" || name == "InvalidClientTokenId";
-}
-
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)
 {
     return error.GetErrorType() == Aws::S3::S3Errors::NO_SUCH_KEY
@@ -96,21 +57,10 @@ bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)
         || error.GetExceptionName() == "InvalidPartOrder";
 }
 
-namespace S3
-{
-
-Aws::Map<Aws::String, Aws::String> objectAttributesToAwsMap(const ObjectAttributes & attributes)
-{
-    return {attributes.begin(), attributes.end()};
 }
-
-ObjectAttributes objectAttributesFromAwsMap(const Aws::Map<Aws::String, Aws::String> & map)
+namespace DB::ErrorCodes
 {
-    return {map.begin(), map.end()};
-}
-
-}
-
+    extern const int S3_ERROR;
 }
 
 #endif
@@ -128,20 +78,17 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int INVALID_CONFIG_PARAMETER;
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace S3
 {
 
-HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, const std::string & header_key)
+HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, const std::string header_key)
 {
     HTTPHeaderEntries headers;
     Poco::Util::AbstractConfiguration::Keys subconfig_keys;
     config.keys(config_elem, subconfig_keys);
-    /// The headers are picked by a prefix of their names. Look up the prefix, so that a configuration
-    /// tracking the read keys (`ConfigurationWithUsageTracking`, used for a definition of a disk) knows that
-    /// the elements with such names are read even when they are absent.
-    config.has(ConfigurationWithUsageTracking::getNamePrefixKey(config_elem + "." + header_key));
     for (const std::string & subkey : subconfig_keys)
     {
         if (subkey.starts_with(header_key))
@@ -172,6 +119,27 @@ ServerSideEncryptionKMSConfig getSSEKMSConfig(const std::string & config_elem, c
     return sse_kms_config;
 }
 
+template <typename Settings>
+static bool setValueFromConfig(
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & path,
+    typename Settings::SettingFieldRef & field)
+{
+    if (!config.has(path))
+        return false;
+
+    auto which = field.getValue().getType();
+    if (isInt64OrUInt64FieldType(which))
+        field.setValue(config.getUInt64(path));
+    else if (which == Field::Types::String)
+        field.setValue(config.getString(path));
+    else if (which == Field::Types::Bool)
+        field.setValue(config.getBool(path));
+    else
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type: {}", field.getTypeName());
+
+    return true;
+}
 
 }
 

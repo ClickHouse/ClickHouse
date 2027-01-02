@@ -20,9 +20,9 @@ template <typename Derived>
 class FunctionNumericIndexedVectorHelper
 {
 public:
-    [[nodiscard]] ColumnPtr executeHelper(
-        const DataTypePtr & index_type,
-        const DataTypePtr & value_type,
+    ColumnPtr executeHelper(
+        const DataTypePtr index_type,
+        const DataTypePtr value_type,
         const Array & parameters,
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
@@ -31,9 +31,9 @@ public:
         return executeResolveIndexType(index_type, value_type, parameters, arguments, result_type, input_rows_count);
     }
 
-    [[nodiscard]] ColumnPtr executeResolveIndexType(
-        const DataTypePtr & index_type,
-        const DataTypePtr & value_type,
+    ColumnPtr executeResolveIndexType(
+        const DataTypePtr index_type,
+        const DataTypePtr value_type,
         const Array & parameters,
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
@@ -50,8 +50,8 @@ public:
     }
 
     template <typename IndexType>
-    [[nodiscard]] ColumnPtr executeResolveValueType(
-        const DataTypePtr & value_type,
+    ColumnPtr executeResolveValueType(
+        const DataTypePtr value_type,
         const Array & parameters,
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
@@ -67,7 +67,7 @@ public:
     }
 
     template <typename IndexType, typename ValueType>
-    [[nodiscard]] ColumnPtr executeDispatcher(
+    ColumnPtr executeDispatcher(
         const Array & parameters, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         if (parameters.empty() || applyVisitor(FieldVisitorToString(), parameters[0]) != "BSI")

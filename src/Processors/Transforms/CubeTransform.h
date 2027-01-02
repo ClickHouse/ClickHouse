@@ -2,6 +2,7 @@
 #include <Processors/IInflatingTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/RollupTransform.h>
+#include <Processors/Transforms/finalizeChunk.h>
 
 
 namespace DB
@@ -9,7 +10,7 @@ namespace DB
 
 /// Takes blocks after grouping, with non-finalized aggregate functions.
 /// Calculates all subsets of columns and aggregates over them.
-class CubeTransform final : public GroupByModifierTransform
+class CubeTransform : public GroupByModifierTransform
 {
 public:
     CubeTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_);
@@ -19,6 +20,8 @@ protected:
     Chunk generate() override;
 
 private:
+    const ColumnsMask aggregates_mask;
+
     Columns current_columns;
     Columns current_zero_columns;
 

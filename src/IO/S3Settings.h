@@ -6,7 +6,6 @@
 #include <base/types.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/IThrottler.h>
-#include <Common/MapWithMemoryTracking.h>
 
 #include <IO/S3Common.h>
 #include <IO/S3AuthSettings.h>
@@ -30,8 +29,7 @@ struct S3Settings
     void loadFromConfig(
         const Poco::Util::AbstractConfiguration & config,
         const std::string & config_prefix,
-        const DB::Settings & settings,
-        bool validate_settings = true);
+        const DB::Settings & settings);
 
     /// Read all settings with from specified prefix in config. Expect settings name to start with "s3_".
     /// Override 4 settings: readonly, min_bytes_for_seek, list_object_keys_size, objects_chunk_size_to_delete from
@@ -48,10 +46,6 @@ struct S3Settings
         bool validate_settings);
 
     void updateIfChanged(const S3Settings & settings);
-
-    /// Returns true if applying `settings` via `updateIfChanged` changes anything the S3 client is built from
-    /// (see `getClient`): any auth setting or a request setting marked with `AFFECTS_CLIENT`.
-    [[nodiscard]] bool hasChangesAffectingClient(const S3Settings & settings) const;
 
     void serialize(WriteBuffer & os, ContextPtr) const;
     static S3Settings deserialize(ReadBuffer & is, ContextPtr context);
@@ -72,7 +66,7 @@ public:
 
 private:
     mutable std::mutex mutex;
-    MapWithMemoryTracking<const String, const S3Settings> s3_settings;
+    std::map<const String, const S3Settings> s3_settings;
 };
 
 

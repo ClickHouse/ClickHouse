@@ -6,7 +6,6 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 
@@ -51,9 +50,9 @@ void testNullWrapperMonotonicity(const String & name, const DataTypes & function
     auto function_base = buildFunction(name, function_args);
     ASSERT_TRUE(function_base->hasInformationAboutMonotonicity());
 
-    const auto nested_type = DB::make_intrusive<DataTypeUInt8>();
+    const auto nested_type = std::make_shared<DataTypeUInt8>();
     const auto nullable_type = makeNullable(nested_type);
-    const auto low_cardinality_nullable_type = DB::make_intrusive<DataTypeLowCardinality>(nullable_type);
+    const auto low_cardinality_nullable_type = std::make_shared<DataTypeLowCardinality>(nullable_type);
 
     /// Unbounded range (right = NULL) is monotonic only for non-Nullable argument types.
     checkMonotonicity(function_base, *nested_type, Field{}, true, true);
@@ -69,41 +68,15 @@ void testNullWrapperMonotonicity(const String & name, const DataTypes & function
 
 TEST(Monotonicity, AssumeNotNull)
 {
-    testNullWrapperMonotonicity("assumeNotNull", {DB::make_intrusive<DataTypeUInt8>()});
+    testNullWrapperMonotonicity("assumeNotNull", {std::make_shared<DataTypeUInt8>()});
 }
 
 TEST(Monotonicity, IfNull)
 {
-    testNullWrapperMonotonicity("ifNull", {DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeUInt8>()});
+    testNullWrapperMonotonicity("ifNull", {std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeUInt8>()});
 }
 
 TEST(Monotonicity, Coalesce)
 {
-    testNullWrapperMonotonicity("coalesce", {DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeUInt8>()});
-}
-
-TEST(Monotonicity, ToNullable)
-{
-    /// `toNullable` only wraps the value, so it is strictly increasing on the whole range of any argument type.
-    const DataTypes argument_types = {
-        DB::make_intrusive<DataTypeUInt8>(),
-        DB::make_intrusive<DataTypeString>(),
-        makeNullable(DB::make_intrusive<DataTypeString>()),
-        DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()),
-    };
-
-    for (const auto & argument_type : argument_types)
-    {
-        SCOPED_TRACE(argument_type->getName());
-
-        auto function_base = buildFunction("toNullable", {argument_type});
-        ASSERT_TRUE(function_base->hasInformationAboutMonotonicity());
-
-        const auto monotonicity = function_base->getMonotonicityForRange(*argument_type, Field{}, Field{});
-
-        ASSERT_TRUE(monotonicity.is_monotonic);
-        ASSERT_TRUE(monotonicity.is_positive);
-        ASSERT_TRUE(monotonicity.is_always_monotonic);
-        ASSERT_TRUE(monotonicity.is_strict);
-    }
+    testNullWrapperMonotonicity("coalesce", {std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeUInt8>()});
 }

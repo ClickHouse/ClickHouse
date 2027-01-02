@@ -10,6 +10,8 @@ class InterpreterSelectQuery;
 class QueryPlan;
 class Block;
 
+using Blocks = std::vector<Block>;
+
 /** Interprets one or multiple SELECT queries inside UNION/UNION ALL/UNION DISTINCT chain.
   */
 class InterpreterSelectWithUnionQuery : public IInterpreterUnionOrSelectQuery
@@ -36,8 +38,8 @@ public:
 
     BlockIO execute() override;
 
-    [[nodiscard]] bool ignoreLimits() const override { return options.ignore_limits; }
-    [[nodiscard]] bool ignoreQuota() const override { return options.ignore_quota; }
+    bool ignoreLimits() const override { return options.ignore_limits; }
+    bool ignoreQuota() const override { return options.ignore_quota; }
 
     static SharedHeader getSampleBlock(
         const ASTPtr & query_ptr_,
@@ -45,8 +47,11 @@ public:
         bool is_subquery = false,
         bool is_create_parameterized_view = false);
 
+    void ignoreWithTotals() override;
 
-    [[nodiscard]] bool supportsTransactions() const override { return true; }
+    bool supportsTransactions() const override { return true; }
+
+    void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr context) const override;
 
 private:
     std::vector<std::unique_ptr<IInterpreterUnionOrSelectQuery>> nested_interpreters;

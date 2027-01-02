@@ -7,7 +7,6 @@
 
 #include <Common/Exception.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 #include <Core/Settings.h>
 
 #include <Poco/String.h>
@@ -50,8 +49,6 @@ void FunctionFactory::registerFunction(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the function name '{}' is already registered as alias",
                         name);
 
-    registerNameIgnoringCase(name);
-
     if (case_sensitiveness == Case::Insensitive)
     {
         if (!case_insensitive_functions.emplace(function_name_lowercase, FunctionFactoryData{creator, documentation}).second)
@@ -74,44 +71,29 @@ void FunctionFactory::registerFunction(
 }
 
 
-const SecretArgumentsSpec * FunctionFactory::tryGetSecretArgumentsSpec(const std::string & name) const
-{
-    auto it = secret_arguments.find(getCanonicalNameIfAny(getAliasToOrName(name)));
-    return it == secret_arguments.end() ? nullptr : &it->second;
-}
-
-bool FunctionFactory::hasArgumentSecretsIgnoringCase(const std::string & name) const
-{
-    return std::ranges::any_of(secret_arguments, [&](const auto & entry)
-        { return Poco::icompare(entry.first, name) == 0 && entry.second.hasArgumentSecrets(); });
-}
-
 FunctionOverloadResolverPtr FunctionFactory::getImpl(
     const std::string & name,
     ContextPtr context) const
 {
     auto res = tryGetImpl(name, context);
     if (!res)
-        throwUnknownFunction(name);
+    {
+        String extra_info;
+        if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
+            extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
+
+        auto hints = this->getHints(name);
+        if (!hints.empty())
+            throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
+        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
+    }
 
     return res;
 }
 
-void FunctionFactory::throwUnknownFunction(const std::string & name) const
+std::vector<std::string> FunctionFactory::getAllNames() const
 {
-    String extra_info;
-    if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
-        extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
-
-    auto hints = this->getHints(name);
-    if (!hints.empty())
-        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
-    throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
-}
-
-Strings FunctionFactory::getAllNames() const
-{
-    Strings res;
+    std::vector<std::string> res;
     res.reserve(functions.size());
     for (const auto & func : functions)
         res.emplace_back(func.first);
@@ -140,29 +122,16 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
 {
     String name = getAliasToOrName(name_param);
     FunctionOverloadResolverPtr res;
-    const FunctionCreator * canonical_creator = nullptr;
 
     auto it = functions.find(name);
     if (functions.end() != it)
-    {
         res = it->second.first(context);
-        canonical_creator = &it->second.first;
-    }
     else
     {
         name = Poco::toLower(name);
         it = case_insensitive_functions.find(name);
         if (case_insensitive_functions.end() != it)
-        {
             res = it->second.first(context);
-            auto cn_it = case_insensitive_name_mapping.find(name);
-            if (cn_it != case_insensitive_name_mapping.end())
-            {
-                auto fn_it = functions.find(cn_it->second);
-                if (fn_it != functions.end())
-                    canonical_creator = &fn_it->second.first;
-            }
-        }
     }
 
     if (!res)
@@ -180,32 +149,19 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
         {
             it = functions.find(ToTimeWithFixedDateImpl::name);
             if (functions.end() != it)
-            {
                 res = it->second.first(context);
-                canonical_creator = &it->second.first;
-            }
         }
     }
-
-    if (canonical_creator)
-        res->setFactoryHandle(canonical_creator);
 
     return res;
 }
 
 FunctionOverloadResolverPtr FunctionFactory::tryGet(
     const std::string & name,
-    ContextPtr context,
-    Case case_sensitiveness) const
+    ContextPtr context) const
 {
-    if (auto impl = tryGetImpl(name, context))
-        return impl;
-
-    if (case_sensitiveness == Case::Insensitive)
-        if (auto registered_name = tryGetNameIgnoringCase(name))
-            return tryGetImpl(*registered_name, context);
-
-    return nullptr;
+    auto impl = tryGetImpl(name, context);
+    return impl ? std::move(impl) : nullptr;
 }
 
 FunctionFactory & FunctionFactory::instance()

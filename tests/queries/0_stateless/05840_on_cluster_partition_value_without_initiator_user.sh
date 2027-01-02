@@ -34,7 +34,6 @@ CREATE USER ${user};
 GRANT ALTER DELETE, ALTER UPDATE, OPTIMIZE, BACKUP, SELECT ON ${db}.src TO ${user};
 GRANT ALTER DELETE, SELECT ON ${db}.dated TO ${user};
 GRANT CLUSTER ON *.* TO ${user};
-GRANT WRITE ON DISK TO ${user};
 EOF
 
 error_as_user()

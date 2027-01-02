@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsAES.h>
 
@@ -86,7 +90,9 @@ SELECT comment, hex(secret) FROM encryption_test WHERE comment LIKE '%gcm%';
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Encryption;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionEncrypt<EncryptImpl>>(documentation, FunctionFactory::Case::Sensitive, encryptionFunctionSecretArguments());
+    factory.registerFunction<FunctionEncrypt<EncryptImpl>>(documentation);
 }
 
 }
+
+#endif

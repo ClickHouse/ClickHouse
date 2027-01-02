@@ -9,7 +9,7 @@ create table test (id UInt64, a Tuple(b Tuple(c UInt32, d String, e Array(UInt32
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC
+Sorting: __table1.a.b.c ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC
@@ -23,7 +23,7 @@ Sorting: a.b.c ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC
+Sorting: __table1.a.b.c DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC
@@ -37,7 +37,7 @@ Sorting: a.b.c DESC
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -51,7 +51,7 @@ Sorting: a.b.c ASC, a.b.d ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
@@ -65,7 +65,7 @@ Sorting: a.b.c DESC, a.b.d DESC
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -79,13 +79,14 @@ Sorting: a.b.c ASC, a.b.d ASC
 0	((0,'str_0',[]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
 0	((0,'str_0',[]))	Hello, World!
 2	((0,'str_2',[0,1]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -97,7 +98,8 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	((0,'str_0',[]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -128,7 +130,8 @@ ReadFromPreparedSource (_exact_count_projection)
 1
 Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression (Before GROUP BY)
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -151,7 +154,7 @@ Ranges: 1
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC
+Sorting: __table1.a.b.c ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC
@@ -165,7 +168,7 @@ Sorting: a.b.c ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC
+Sorting: __table1.a.b.c DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC
@@ -179,7 +182,7 @@ Sorting: a.b.c DESC
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.d` ASC
+Sorting: __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
@@ -192,7 +195,7 @@ ReadFromMergeTree (default.test)
 3	((1,'str_0',[0,1,2]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.d` DESC
+Sorting: __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 0	((0,'str_0',[]))	Hello, World!
@@ -205,7 +208,7 @@ ReadFromMergeTree (default.test)
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -219,7 +222,7 @@ Sorting: a.b.c ASC, a.b.d ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
@@ -233,7 +236,7 @@ Sorting: a.b.c DESC, a.b.d DESC
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -247,13 +250,14 @@ Sorting: a.b.c ASC, a.b.d ASC
 0	((0,'str_0',[]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
 0	((0,'str_0',[]))	Hello, World!
 2	((0,'str_2',[0,1]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -265,7 +269,8 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	((0,'str_0',[]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -296,7 +301,8 @@ ReadFromPreparedSource (_exact_count_projection)
 1
 Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression (Before GROUP BY)
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -319,7 +325,7 @@ create table test (id UInt64, a Tuple(b Tuple(c UInt32, d String, e Array(UInt32
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC
+Sorting: __table1.a.b.c ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC
@@ -333,7 +339,7 @@ Sorting: a.b.c ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC
+Sorting: __table1.a.b.c DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC
@@ -347,7 +353,7 @@ Sorting: a.b.c DESC
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -361,7 +367,7 @@ Sorting: a.b.c ASC, a.b.d ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
@@ -375,7 +381,7 @@ Sorting: a.b.c DESC, a.b.d DESC
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -389,13 +395,14 @@ Sorting: a.b.c ASC, a.b.d ASC
 0	((0,'str_0',[]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
 0	((0,'str_0',[]))	Hello, World!
 2	((0,'str_2',[0,1]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -407,7 +414,8 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	((0,'str_0',[]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -438,7 +446,8 @@ ReadFromPreparedSource (_exact_count_projection)
 1
 Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression (Before GROUP BY)
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -461,7 +470,7 @@ Ranges: 1
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC
+Sorting: __table1.a.b.c ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC
@@ -475,7 +484,7 @@ Sorting: a.b.c ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC
+Sorting: __table1.a.b.c DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC
@@ -489,7 +498,7 @@ Sorting: a.b.c DESC
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.d` ASC
+Sorting: __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
@@ -502,7 +511,7 @@ ReadFromMergeTree (default.test)
 3	((1,'str_0',[0,1,2]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.d` DESC
+Sorting: __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 0	((0,'str_0',[]))	Hello, World!
@@ -515,7 +524,7 @@ ReadFromMergeTree (default.test)
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -529,7 +538,7 @@ Sorting: a.b.c ASC, a.b.d ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
@@ -543,7 +552,7 @@ Sorting: a.b.c DESC, a.b.d DESC
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -557,13 +566,14 @@ Sorting: a.b.c ASC, a.b.d ASC
 0	((0,'str_0',[]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
 0	((0,'str_0',[]))	Hello, World!
 2	((0,'str_2',[0,1]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -575,7 +585,8 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	((0,'str_0',[]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -606,7 +617,8 @@ ReadFromPreparedSource (_exact_count_projection)
 1
 Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression (Before GROUP BY)
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -629,7 +641,7 @@ create table test (id UInt64, a Tuple(b Tuple(c UInt32, d String, e Array(UInt32
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC
+Sorting: __table1.a.b.c ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC
@@ -643,7 +655,7 @@ Sorting: a.b.c ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC
+Sorting: __table1.a.b.c DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC
@@ -657,7 +669,7 @@ Sorting: a.b.c DESC
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -671,7 +683,7 @@ Sorting: a.b.c ASC, a.b.d ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
@@ -685,7 +697,7 @@ Sorting: a.b.c DESC, a.b.d DESC
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -699,13 +711,14 @@ Sorting: a.b.c ASC, a.b.d ASC
 0	((0,'str_0',[]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
 0	((0,'str_0',[]))	Hello, World!
 2	((0,'str_2',[0,1]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -717,7 +730,8 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	((0,'str_0',[]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -748,7 +762,8 @@ ReadFromPreparedSource (_exact_count_projection)
 1
 Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression (Before GROUP BY)
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -771,7 +786,7 @@ Ranges: 1
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC
+Sorting: __table1.a.b.c ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC
@@ -785,7 +800,7 @@ Sorting: a.b.c ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC
+Sorting: __table1.a.b.c DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC
@@ -799,7 +814,7 @@ Sorting: a.b.c DESC
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.d` ASC
+Sorting: __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
@@ -812,7 +827,7 @@ ReadFromMergeTree (default.test)
 3	((1,'str_0',[0,1,2]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.d` DESC
+Sorting: __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 0	((0,'str_0',[]))	Hello, World!
@@ -825,7 +840,7 @@ ReadFromMergeTree (default.test)
 5	((5,'str_6',[0,1,2,3,4]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -839,7 +854,7 @@ Sorting: a.b.c ASC, a.b.d ASC
 2	((0,'str_2',[0,1]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` ASC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d ASC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
@@ -853,7 +868,7 @@ Sorting: a.b.c DESC, a.b.d DESC
 7	((5,'str_5',[0,1,2,3,4,5,6]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` ASC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c ASC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c ASC, a.b.d ASC
@@ -867,13 +882,14 @@ Sorting: a.b.c ASC, a.b.d ASC
 0	((0,'str_0',[]))	Hello, World!
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
-Sorting: __table1.`a.b.c` DESC, __table1.`a.b.d` DESC
+Sorting: __table1.a.b.c DESC, __table1.a.b.d DESC
 Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Sorting: a.b.c DESC, a.b.d DESC
 0	((0,'str_0',[]))	Hello, World!
 2	((0,'str_2',[0,1]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -885,7 +901,8 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	((0,'str_0',[]))	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + Projection))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -916,7 +933,8 @@ ReadFromPreparedSource (_exact_count_projection)
 1
 Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression (Before GROUP BY)
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey

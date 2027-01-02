@@ -1,30 +1,21 @@
 #pragma once
 
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
 namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
-class SerializationLowCardinality final : public ISerialization
+class SerializationLowCardinality : public ISerialization
 {
 private:
     DataTypePtr dictionary_type;
-    /// Serialization of the nested column.
-    SerializationPtr nested_serialization;
-    /// Serialization of the dictionary type.
-    /// It can differ from the nested serialization for nullable types.
     SerializationPtr dict_inner_serialization;
 
-    explicit SerializationLowCardinality(const DataTypePtr & dictionary_type);
-
 public:
-    static UInt128 getHash(const DataTypePtr & dictionary_type);
-    static SerializationPtr create(const DataTypePtr & dictionary_type);
-
-    bool supportsPooling() const override { return dict_inner_serialization->supportsPooling(); }
+    explicit SerializationLowCardinality(const DataTypePtr & dictionary_type);
 
     void enumerateStreams(
         EnumerateStreamsSettings & settings,
@@ -53,7 +44,8 @@ public:
             SerializeBinaryBulkStatePtr & state) const override;
 
     void deserializeBinaryBulkWithMultipleStreams(
-            IColumn & column,
+            ColumnPtr & column,
+            size_t rows_offset,
             size_t limit,
             DeserializeBinaryBulkSettings & settings,
             DeserializeBinaryBulkStatePtr & state,
@@ -82,7 +74,6 @@ public:
     void deserializeTextRaw(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
     bool tryDeserializeTextRaw(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
     void serializeTextRaw(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
-    void serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
 
 private:
     template <typename ... Params>

@@ -1,9 +1,0 @@
--- { echo }
-CREATE WORKLOAD w_05024_workload_memory_spilling_grace_hash_join_default SETTINGS max_memory = '512Mi', max_memory_before_spill = '250Mi';
-SELECT count() FROM numbers(10e6) l INNER JOIN numbers(10e6) r USING (number) SETTINGS max_memory_usage='512Mi';
-10000000
-CREATE OR REPLACE WORKLOAD w_05024_workload_memory_spilling_grace_hash_join_default SETTINGS max_memory = '512Mi', max_memory_before_spill = '250Mi';
-SELECT * FROM numbers(10e6) l LEFT JOIN numbers(10e6) r USING (number) FORMAT Null SETTINGS max_memory_usage='250Mi';
-CREATE OR REPLACE WORKLOAD w_05024_workload_memory_spilling_grace_hash_join_default SETTINGS max_memory = '512Mi', max_memory_before_spill = '100Mi';
-SELECT count() FROM numbers(10e6) l INNER JOIN numbers(10e6) r USING (number) SETTINGS max_memory_usage='250Mi';
-10000000

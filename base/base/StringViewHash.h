@@ -3,10 +3,8 @@
 #include <cassert>
 
 #include <string>
-#include <type_traits>
 #include <vector>
 
-#include <base/crc32c.h>
 #include <base/defines.h>
 #include <base/simd.h>
 #include <base/types.h>
@@ -21,6 +19,26 @@
 #if defined(__SSE4_2__)
     #include <smmintrin.h>
     #include <nmmintrin.h>
+    #define CRC_INT _mm_crc32_u64
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+    #include <arm_acle.h>
+    #define CRC_INT __crc32cd
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    #include <arm_neon.h>
+    #pragma clang diagnostic ignored "-Wreserved-identifier"
+#endif
+
+#if defined(__s390x__)
+    #include <base/crc32c_s390x.h>
+    #define CRC_INT s390x_crc32c
+#endif
+
+#if !defined(CRC_INT)
+#include <stdexcept> // for std::logic_error
 #endif
 
 using StringViews = std::vector<std::string_view>;
@@ -60,31 +78,34 @@ inline bool compare64(const char * p1, const char * p2)
                     _mm_loadu_si128(reinterpret_cast<const __m128i *>(p2) + 3)))));
 }
 
-#elif CH_SIMD_ARM
+#elif defined(__aarch64__) && defined(__ARM_NEON)
 
 inline bool compare16(const char * p1, const char * p2)
 {
-    uint64_t mask = getNibbleMask(simdEqual(simdLoad16(p1), simdLoad16(p2)));
+    uint64_t mask = getNibbleMask(vceqq_u8(
+            vld1q_u8(reinterpret_cast<const unsigned char *>(p1)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2))));
     return 0xFFFFFFFFFFFFFFFF == mask;
 }
 
 inline bool compare64(const char * p1, const char * p2)
 {
-    uint64_t mask = getNibbleMask(
-        (simdEqual(simdLoad16(p1), simdLoad16(p2)) & simdEqual(simdLoad16(p1 + 16), simdLoad16(p2 + 16)))
-        & (simdEqual(simdLoad16(p1 + 32), simdLoad16(p2 + 32)) & simdEqual(simdLoad16(p1 + 48), simdLoad16(p2 + 48))));
+    uint64_t mask = getNibbleMask(vandq_u8(
+        vandq_u8(vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2))),
+            vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1 + 16)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2 + 16)))),
+        vandq_u8(vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1 + 32)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2 + 32))),
+            vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(p1 + 48)), vld1q_u8(reinterpret_cast<const unsigned char *>(p2 + 48))))));
     return 0xFFFFFFFFFFFFFFFF == mask;
 }
 
 #endif
 
-#if defined(__SSE2__) || CH_SIMD_ARM
+#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
 
 inline bool memequalWide(const char * p1, const char * p2, size_t size)
 {
     /** The order of branches and the trick with overlapping comparisons
-      * are the same as in a typical `memcpy` implementation: copy possibly
-      * uneven chunks with two overlapping loads/stores.
+      * are the same as in memcpy implementation.
+      * See the comments in base/glibc-compatibility/memcpy/memcpy.h
       */
 
     if (size <= 16)
@@ -113,14 +134,6 @@ inline bool memequalWide(const char * p1, const char * p2, size_t size)
             return *p1 == *p2;
         }
         return true;
-    }
-
-    if (size <= 32)
-    {
-        /// Chunks of 17..32 bytes: two overlapping 16-byte chunks, tested together.
-        const bool head_equal = compare16(p1, p2);
-        const bool tail_equal = compare16(p1 + size - 16, p2 + size - 16);
-        return head_equal & tail_equal;
     }
 
     while (size >= 64)
@@ -157,50 +170,34 @@ inline bool memequalWide(const char * p1, const char * p2, size_t size)
 
 #endif
 
-constexpr bool operator== (std::string_view lhs, std::string_view rhs)
+inline bool operator== (std::string_view lhs, std::string_view rhs)
 {
-    if consteval
-    {
-        /// `==` would recurse into the operator being defined; the standard specifies `compare` as its result.
-        return lhs.compare(rhs) == 0; // NOLINT(readability-string-compare)
-    }
-
     if (lhs.size() != rhs.size())
         return false;
 
     if (lhs.empty())
         return true;
 
-#if defined(__SSE2__) || CH_SIMD_ARM
+#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     return memequalWide(lhs.data(), rhs.data(), lhs.size()); /// NOLINT(bugprone-suspicious-stringview-data-usage)
 #else
     return 0 == memcmp(lhs.data(), rhs.data(), lhs.size());
 #endif
 }
 
-constexpr bool operator!= (std::string_view lhs, std::string_view rhs)
+inline bool operator!= (std::string_view lhs, std::string_view rhs)
 {
     return !(lhs == rhs);
 }
 
-constexpr bool operator< (std::string_view lhs, std::string_view rhs)
+inline bool operator< (std::string_view lhs, std::string_view rhs)
 {
-    if consteval
-    {
-        return lhs.compare(rhs) < 0;
-    }
-
     int cmp = memcmp(lhs.data(), rhs.data(), std::min(lhs.size(), rhs.size()));
     return cmp < 0 || (cmp == 0 && lhs.size() < rhs.size());
 }
 
-constexpr bool operator> (std::string_view lhs, std::string_view rhs)
+inline bool operator> (std::string_view lhs, std::string_view rhs)
 {
-    if consteval
-    {
-        return lhs.compare(rhs) > 0;
-    }
-
     int cmp = memcmp(lhs.data(), rhs.data(), std::min(lhs.size(), rhs.size()));
     return cmp > 0 || (cmp == 0 && lhs.size() > rhs.size());
 }
@@ -222,6 +219,8 @@ struct StringViewHash64
     }
 };
 
+#if defined(CRC_INT)
+
 /// Parts are taken from CityHash.
 
 inline UInt64 hashLen16(UInt64 u, UInt64 v)
@@ -239,8 +238,7 @@ inline UInt64 rotateByAtLeast1(UInt64 val, UInt8 shift)
     return (val >> shift) | (val << (64 - shift));
 }
 
-/// Parts taken from CityHash wrap around on purpose.
-inline size_t NO_SANITIZE_UNSIGNED_OVERFLOW hashLessThan8(const char * data, size_t size)
+inline size_t hashLessThan8(const char * data, size_t size)
 {
     static constexpr UInt64 k2 = 0x9ae16a3b2f90404fULL;
     static constexpr UInt64 k3 = 0xc949d7c7509e6557ULL;
@@ -264,7 +262,7 @@ inline size_t NO_SANITIZE_UNSIGNED_OVERFLOW hashLessThan8(const char * data, siz
     return k2;
 }
 
-inline size_t NO_SANITIZE_UNSIGNED_OVERFLOW hashLessThan16(const char * data, size_t size)
+inline size_t hashLessThan16(const char * data, size_t size)
 {
     if (size > 8)
     {
@@ -294,18 +292,18 @@ struct CRC32Hash
         }
 
         const char * end = pos + size;
-        size_t res = ~0U;
+        size_t res = static_cast<size_t>(-1U);
 
         do
         {
             UInt64 word = unalignedLoadLittleEndian<UInt64>(pos);
-            res = crc32cStep(static_cast<UInt32>(res), word);
+            res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));
 
             pos += 8;
-        } while (end - pos > 8);
+        } while (pos + 8 < end);
 
         UInt64 word = unalignedLoadLittleEndian<UInt64>(end - 8);    /// I'm not sure if this is normal.
-        res = crc32cStep(static_cast<UInt32>(res), word);
+        res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));
 
         // abseil-cpp and std require hash functions to return 64-bit values,
         // though we intentionally use crc32 for the sake of speed.
@@ -315,8 +313,21 @@ struct CRC32Hash
     }
 };
 
-/// Where `CRC32C_STRING_HASH` is false, the strings are hashed with CityHash.
-struct StringViewHash : std::conditional_t<CRC32C_STRING_HASH, CRC32Hash, StringViewHash64> {};
+struct StringViewHash : CRC32Hash {};
+
+#else
+
+struct CRC32Hash
+{
+    unsigned operator() (std::string_view /* x */) const
+    {
+       throw std::logic_error{"Not implemented CRC32Hash without SSE"};
+    }
+};
+
+struct StringViewHash : StringViewHash64 {};
+
+#endif
 
 namespace ZeroTraits
 {

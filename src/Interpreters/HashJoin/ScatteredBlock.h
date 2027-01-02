@@ -1,12 +1,9 @@
 #pragma once
 
 #include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnReplicated.h>
+#include <Core/Block.h>
 #include <base/defines.h>
 #include <Common/PODArray.h>
-#include <Interpreters/RowDataStore.h>
-#include <Interpreters/RowRefs.h>
-#include <Processors/Chunk.h>
 
 #include <Poco/Logger.h>
 #include <Common/logger_useful.h>
@@ -28,7 +25,7 @@ extern const int LOGICAL_ERROR;
 namespace detail
 {
 
-/// Splitting an input block into sub-blocks by hash with IColumn::scatter would copy every column.
+/// Previously ConcurrentHashJoin used IColumn::scatter method to split input blocks to sub-blocks by hash.
 /// To avoid copying of columns, we introduce a new class ScatteredBlock that holds a block and a selector.
 /// So now each threads get a copy of the source input block and a selector that tells which rows are meant for the given thread.
 /// Selector can be seen as just a list of indexes or rows that belong to the given thread.
@@ -81,9 +78,9 @@ public:
         size_t idx;
     };
 
-    [[nodiscard]] Iterator begin() const { return Iterator(*this, 0); }
+    Iterator begin() const { return Iterator(*this, 0); }
 
-    [[nodiscard]] Iterator end() const { return Iterator(*this, size()); }
+    Iterator end() const { return Iterator(*this, size()); }
 
     size_t ALWAYS_INLINE operator[](size_t idx) const
     {
@@ -103,7 +100,7 @@ public:
     static size_t size(const Range & range) { return range.second - range.first; }
     static size_t size(const Indexes & indexes) { return indexes.size(); }
 
-    [[nodiscard]] size_t size() const
+    size_t size() const
     {
         if (std::holds_alternative<Range>(data))
             return size(std::get<Range>(data));
@@ -137,21 +134,21 @@ public:
         }
     }
 
-    [[nodiscard]] bool isContinuousRange() const { return std::holds_alternative<Range>(data); }
+    bool isContinuousRange() const { return std::holds_alternative<Range>(data); }
 
-    [[nodiscard]] Range getRange() const
+    Range getRange() const
     {
         chassert(isContinuousRange());
         return std::get<Range>(data);
     }
 
-    [[nodiscard]] const Indexes & getIndexes() const
+    const Indexes & getIndexes() const
     {
         chassert(!isContinuousRange());
         return *std::get<IndexesPtr>(data);
     }
 
-    [[nodiscard]] std::string toString() const
+    std::string toString() const
     {
         if (std::holds_alternative<Range>(data))
         {
@@ -195,13 +192,15 @@ struct ScatteredBlock : private boost::noncopyable
 
     ScatteredBlock() = default;
 
-    explicit ScatteredBlock(Chunk chunk_) : chunk(std::move(chunk_)), selector(chunk.getNumRows()) { }
+    explicit ScatteredBlock(Block block_) : block(std::move(block_)), selector(block.rows()) { }
 
-    ScatteredBlock(Chunk chunk_, Selector selector_) : chunk(std::move(chunk_)), selector(std::move(selector_)) { }
+    ScatteredBlock(Block block_, IndexesPtr && selector_) : block(std::move(block_)), selector(std::move(selector_)) { }
 
-    ScatteredBlock(ScatteredBlock && other) noexcept : chunk(std::move(other.chunk)), selector(std::move(other.selector))
+    ScatteredBlock(Block block_, Selector selector_) : block(std::move(block_)), selector(std::move(selector_)) { }
+
+    ScatteredBlock(ScatteredBlock && other) noexcept : block(std::move(other.block)), selector(std::move(other.selector))
     {
-        other.chunk.clear();
+        other.block.clear();
         other.selector = {};
     }
 
@@ -209,29 +208,60 @@ struct ScatteredBlock : private boost::noncopyable
     {
         if (this != &other)
         {
-            chunk = std::move(other.chunk);
+            block = std::move(other.block);
             selector = std::move(other.selector);
 
-            other.chunk.clear();
+            other.block.clear();
             other.selector = {};
         }
         return *this;
     }
 
-    [[nodiscard]] const Chunk & getSourceChunk() const & { return chunk; }
+    Block & getSourceBlock() & { return block; }
+    const Block & getSourceBlock() const & { return block; }
 
-    Chunk && getSourceChunk() && { return std::move(chunk); }
+    Block && getSourceBlock() && { return std::move(block); }
 
-    [[nodiscard]] const auto & getSelector() const { return selector; }
-    std::pair<Chunk, Selector> detachData() && { return {std::move(chunk), std::move(selector)}; }
+    const auto & getSelector() const { return selector; }
+    std::pair<Block, Selector> detachData() && { return {std::move(block), std::move(selector)}; }
+
+    bool empty() const { return block.empty(); }
 
     /// Accounts only selected rows
-    [[nodiscard]] size_t rows() const { return selector.size(); }
+    size_t rows() const { return selector.size(); }
 
-    /// Whether `chunk` was scattered, i.e. `selector` != [0, chunk.getNumRows())
-    [[nodiscard]] bool wasScattered() const
+    /// In case of scattered block we account proportional share of the source block bytes.
+    /// For not scattered columns it will be trivial (bytes * N / N) calculation.
+    size_t allocatedBytes() const { return block.rows() ? block.allocatedBytes() * rows() / block.rows() : 0; }
+
+    ScatteredBlock shrinkToFit() const
     {
-        return selector.size() != chunk.getNumRows();
+        if (wasScattered())
+        {
+            LOG_TEST(getLogger("HashJoin"), "shrinkToFit() is not supported for ScatteredBlock because blocks are shared");
+            return ScatteredBlock{block};
+        }
+        return ScatteredBlock{block.shrinkToFit()};
+    }
+
+    ScatteredBlock compress() const
+    {
+        if (wasScattered())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot compress ScatteredBlock");
+        return ScatteredBlock{block.compress()};
+    }
+
+    const auto & getByPosition(size_t i) const { return block.getByPosition(i); }
+
+    /// Whether `block` was scattered, i.e. `selector` != [0, block.rows())
+    bool wasScattered() const
+    {
+        return selector.size() != block.rows();
+    }
+
+    const ColumnWithTypeAndName & getByName(const std::string & name) const
+    {
+        return block.getByName(name);
     }
 
     void filter(std::span<UInt64> matched_rows)
@@ -248,60 +278,50 @@ struct ScatteredBlock : private boost::noncopyable
         auto & data = new_selector->getData();
         size_t i = 0;
         for (const auto pos : matched_rows)
-        {
-            data[i] = selector[pos];
-            ++i;
-        }
+            data[i++] = selector[pos];
         selector = Selector(std::move(new_selector));
     }
 
-    /// Keeps the rows at positions `rows_to_keep`, in the order of `rows_to_keep`. Requires a selector that is one range
-    /// starting at row 0.
-    void gather(IColumn::Offsets && rows_to_keep, bool lazy)
+    /// Applies `selector` to the `block` in-place
+    void filterBySelector()
     {
-        if (!selector.isContinuousRange() || selector.getRange().first != 0)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected gather of a block that is not one range starting at row 0");
-        auto indexes = Indexes::create();
-        indexes->getData() = std::move(rows_to_keep);
-        applyIndexes(std::move(indexes), lazy);
-    }
-
-    /// Applies `selector` to the `chunk` in-place. With `lazy`, a selector of indexes wraps the non-constant columns in
-    /// `ColumnReplicated` instead of copying them.
-    void filterBySelector(bool lazy = false)
-    {
-        if (!chunk.hasColumns() || !wasScattered())
+        if (block.empty() || !wasScattered())
             return;
 
         if (selector.isContinuousRange())
         {
             const auto range = selector.getRange();
-            const size_t num_rows = range.second - range.first;
-            auto columns = chunk.detachColumns();
-            transformColumnsWithSharedIndex(
-                columns,
-                [&](const ColumnPtr & col) { return col->cut(range.first, num_rows); });
-            chunk.setColumns(std::move(columns), num_rows);
-            selector = Selector(num_rows);
+            for (size_t i = 0; i < block.columns(); ++i)
+            {
+                auto & col = block.getByPosition(i);
+                col.column = col.column->cut(range.first, range.second - range.first);
+            }
+            selector = Selector(block.rows());
             return;
         }
-        applyIndexes(selector.getIndexes().getPtr(), lazy);
+
+        /// The general case when `selector` is non-trivial (likely the result of applying a filter)
+        auto columns = block.getColumns();
+        for (auto & col : columns)
+            col = col->index(selector.getIndexes(), /*limit*/ 0);
+        block.setColumns(columns);
+        selector = Selector(block.rows());
     }
 
-    /// Cuts first `num_rows` rows from `chunk` in place and returns a block with the remaining rows
+    /// Cuts first `num_rows` rows from `block` in place and returns a block with the remaining rows
     ScatteredBlock cut(size_t num_rows)
     {
         if (num_rows >= rows())
         {
             filterBySelector();
-            return ScatteredBlock{Chunk{}};
+            return ScatteredBlock{Block{}};
         }
 
-        chassert(chunk.hasColumns());
+        chassert(!block.empty());
 
         auto && [first_num_rows, remaining_selector] = selector.split(num_rows);
 
-        auto remaining = ScatteredBlock{chunk.clone(), std::move(remaining_selector)};
+        auto remaining = ScatteredBlock{block, std::move(remaining_selector)};
 
         selector = std::move(first_num_rows);
         filterBySelector();
@@ -310,55 +330,19 @@ struct ScatteredBlock : private boost::noncopyable
     }
 
 private:
-    void applyIndexes(ColumnPtr indexes, bool lazy)
-    {
-        const size_t num_rows = indexes->size();
-        auto columns = chunk.detachColumns();
-        auto select = [&](const ColumnPtr & col) { return col->index(*indexes, /*limit*/ 0); };
-        transformColumnsWithSharedIndex(columns, select, [&](ColumnPtr & col)
-        {
-            if (lazy && !col->isConst())
-                col = ColumnReplicated::create(col, indexes);
-            else
-                col = select(col);
-        });
-        chunk.setColumns(std::move(columns), num_rows);
-        selector = Selector(num_rows);
-    }
-
-    Chunk chunk;
+    Block block;
     Selector selector;
 };
 
-/// A right-side block as stored by HashJoin for the build/probe lifetime. Owns the (already projected)
-/// columns together with the row count `rows` and the `block_no` that row refs (`RowRef`)
-/// index through `StoredColumnsIndex`. Replaces the former `ColumnsInfo` + `ScatteredColumns` split:
-/// the column bundle is inlined here, so the emit path can resolve a column to a direct `IColumn *`
-/// (see `StoredColumnsIndex::EmitColumn`) instead of going through a `ColumnsInfo` wrapper.
-struct StoredBlock
+using ScatteredBlocks = std::vector<ScatteredBlock>;
+
+struct ExtraScatteredBlocks
 {
-    Columns columns;
-    /// For each column: a pointer to it as `ColumnReplicated` if it is one, otherwise nullptr. Lets the
-    /// emit loop insert from a replicated column without a per-row virtual call / cast.
-    PODArray<const ColumnReplicated *> replicated_columns;
-    /// Rows charged to the join. `ASOF` excludes null times but addresses the original row
-    /// numbers. `ConstantJoin` can store a count without storing any columns.
-    size_t rows = 0;
-    UInt32 block_no = 0;
+    ScatteredBlocks remaining_blocks;
 
-    /// Row-major store for fixed size contiguous columns.
-    RowDataStorePtr row_store;
-
-    StoredBlock() = default;
-    StoredBlock(Columns columns_, size_t rows_, RowDataStorePtr row_store_ = nullptr);
-
-    /// Must be called after `columns` are replaced in-place (e.g. by cloneResized). The raw pointers in
-    /// `replicated_columns` point into the old column objects and dangle once those objects are released.
-    void rebuildReplicatedColumns();
-
-    [[nodiscard]] bool hasRowStore() const;
-
-    [[nodiscard]] size_t allocatedBytes() const;
-    [[nodiscard]] size_t blockRows() const;
+    bool rows() const
+    {
+        return std::ranges::any_of(remaining_blocks, [](const auto & bl) { return bl.rows(); });
+    }
 };
 }

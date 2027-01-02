@@ -1,3 +1,5 @@
+SET allow_experimental_alias_table_engine = 1;
+
 DROP TABLE IF EXISTS alias_limit_wrapper;
 DROP TABLE IF EXISTS alias_limit_target;
 

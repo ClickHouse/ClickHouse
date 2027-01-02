@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteBuffer.h>
 
 #include <vector>
@@ -16,12 +15,8 @@ namespace DB
 class ForkWriteBuffer : public WriteBuffer
 {
 public:
-    using WriteBufferPtrs = VectorWithMemoryTracking<WriteBufferPtr>;
+    using WriteBufferPtrs = std::vector<WriteBufferPtr>;
     explicit ForkWriteBuffer(WriteBufferPtrs && sources_);
-
-    /// Forward sync to every child buffer; the base WriteBuffer::sync only flushes and would
-    /// leave the underlying writers un-fsynced.
-    void sync() override;
 
 protected:
     void nextImpl() override;

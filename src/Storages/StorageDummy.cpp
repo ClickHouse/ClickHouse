@@ -1,7 +1,5 @@
 #include <Storages/StorageDummy.h>
 
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -9,51 +7,21 @@
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <Interpreters/Streaming/Utils.h>
-
-#include <Core/Streaming/StreamColumns.h>
-
 namespace DB
 {
-
-namespace
-{
-
-Block makeOutputHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const SelectQueryInfo & query_info)
-{
-    auto header = SourceStepWithFilter::applyPrewhereActions(
-        storage_snapshot->getSampleBlockForColumns(column_names),
-        query_info.row_level_filter,
-        query_info.prewhere_info);
-
-    const auto & modifiers = query_info.table_expression_modifiers;
-    if (modifiers && modifiers->hasStream())
-        if (const auto type = tryGetTimeAttributeType(*modifiers->getStreamSettings(), storage_snapshot))
-            header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
-
-    return header;
-}
-
-}
 
 StorageDummy::StorageDummy(
     const StorageID & table_id_,
     const ColumnsDescription & columns_,
     const StorageSnapshotPtr & original_storage_snapshot_,
     bool supports_replication_)
-    : StorageWithCommonVirtualColumns(table_id_)
+    : IStorage(table_id_)
     , original_storage_snapshot(original_storage_snapshot_)
     , supports_replication(supports_replication_)
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
-    storage_metadata.setVirtuals(createVirtuals(original_storage_snapshot_));
     setInMemoryMetadata(storage_metadata);
-}
-
-bool StorageDummy::supportsStreaming() const
-{
-    return original_storage_snapshot && original_storage_snapshot->storage.supportsStreaming();
 }
 
 QueryProcessingStage::Enum StorageDummy::getQueryProcessingStage(
@@ -65,18 +33,7 @@ QueryProcessingStage::Enum StorageDummy::getQueryProcessingStage(
     return QueryProcessingStage::FetchColumns;
 }
 
-VirtualColumnsDescription StorageDummy::createVirtuals(const StorageSnapshotPtr & original_storage_snapshot)
-{
-    if (original_storage_snapshot)
-        return original_storage_snapshot->metadata->virtuals;
-
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    return desc;
-}
-
-void StorageDummy::readImpl(QueryPlan & query_plan,
+void StorageDummy::read(QueryPlan & query_plan,
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
@@ -99,7 +56,8 @@ ReadFromDummy::ReadFromDummy(
     const StorageSnapshotPtr & storage_snapshot_,
     const ContextPtr & context_,
     const StorageDummy & storage_)
-    : SourceStepWithFilter(std::make_shared<const Block>(makeOutputHeader(storage_snapshot_, column_names_, query_info_)),
+    : SourceStepWithFilter(std::make_shared<const Block>(SourceStepWithFilter::applyPrewhereActions(
+                storage_snapshot_->getSampleBlockForColumns(column_names_), query_info_.row_level_filter, query_info_.prewhere_info)),
         column_names_,
         query_info_,
         storage_snapshot_,
@@ -113,12 +71,6 @@ void ReadFromDummy::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
 {
     Pipe pipe(std::make_shared<SourceFromSingleChunk>(getOutputHeader()));
     pipeline.init(std::move(pipe));
-}
-
-void ReadFromDummy::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
-{
-    query_info.prewhere_info = prewhere_info_value;
-    output_header = std::make_shared<const Block>(makeOutputHeader(storage_snapshot, column_names, query_info));
 }
 
 }

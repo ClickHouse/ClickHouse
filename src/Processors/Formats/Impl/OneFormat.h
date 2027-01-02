@@ -20,12 +20,12 @@ private:
     bool done = false;
 };
 
-class OneSchemaReader final : public IExternalSchemaReader
+class OneSchemaReader: public IExternalSchemaReader
 {
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"dummy", make_intrusive<DataTypeUInt8>()}};
+        return {{"dummy", std::make_shared<DataTypeUInt8>()}};
     }
 };
 

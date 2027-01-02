@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Common/Exception.h>
-#include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/tests/gtest_global_context.h>
@@ -33,10 +32,8 @@ QueryStatusPtr makeQueryStatus(const String & query_id)
         "INSERT INTO t VALUES (1)",
         /*normalized_query_hash_*/ 0,
         client_info,
-        /*user_id_*/ std::nullopt,
         /*priority_handle_*/ QueryPriorities::Handle{},
         /*query_slot_*/ nullptr,
-        /*memory_reservation_*/ nullptr,
         /*thread_group_*/ nullptr,
         IAST::QueryKind::Insert,
         settings,

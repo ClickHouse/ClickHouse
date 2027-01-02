@@ -1,3 +1,0 @@
-idx	minmax
-metricfamilies	metric_family, type	metric_family, type
-tags	bucket	bucket, metric_name, id
