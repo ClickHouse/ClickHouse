@@ -1067,7 +1067,11 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                     if (value[i] == '$' && isNumericASCII(value[i + 1]))
                         value[i] = '\\';
                 }
-                function.mutableChild(function.arguments).mutableChild(2).as<ASTLiteral &>().value = value;
+                /// `arguments` are the children of a list that can be modified: a copy of the literal is put there instead of
+                /// taking the list for modification once more, which could copy the whole list.
+                auto new_replacement = replacement->clone();
+                new_replacement->as<ASTLiteral &>().value = std::move(value);
+                arguments[2] = std::move(new_replacement);
             }
         }},
         {"regexp_split", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
@@ -1367,7 +1371,9 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
     return rewriters;
 }
 
-void applyToFunction(NodeSlot slot, ASTFunction & function)
+/// `in_place`: see `FunctionMapper`. The list of arguments is modified without copy-on-write then: it is a part of the
+/// tree that is modified in place, and it is referenced from the table of the rewritten nodes as well.
+void applyToFunction(NodeSlot slot, ASTFunction & function, bool in_place)
 {
     const String name = Poco::toLower(function.name);
     const auto & renames = getRenames();
@@ -1422,7 +1428,10 @@ void applyToFunction(NodeSlot slot, ASTFunction & function)
         it->second(node, function, no_arguments);
     }
     else
-        it->second(node, function, function.mutableChild(function.arguments).children);
+    {
+        IAST & arguments = in_place ? function.arguments->assumeMutableRef() : function.mutableChild(function.arguments);
+        it->second(node, function, arguments.children);
+    }
 
     if (node.get() != original_node && !alias.empty())
         slot.mutableNode().setAlias(alias);
@@ -1472,7 +1481,7 @@ public:
 
         if (auto * function = ast.as<ASTFunction>())
         {
-            applyToFunction(slot, *function);
+            applyToFunction(slot, *function, in_place);
             if (node.get() != &ast && slot.parent)
                 slot.parent->updatePointerToChild(&ast, node);
 
