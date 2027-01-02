@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_nb_part;
 DROP TABLE IF EXISTS t_lcnb_part;
 DROP TABLE IF EXISTS t_nb_skip;
 DROP TABLE IF EXISTS t_saf_skip;
+DROP TABLE IF EXISTS t_bool_key;
 DROP TABLE IF EXISTS t_bool_tostring;
 DROP TABLE IF EXISTS t_bool_bytes;
 
@@ -25,6 +26,10 @@ CREATE TABLE t_saf_skip (k UInt8, b SimpleAggregateFunction(anyLast, Bool), a Ar
     INDEX ib b TYPE minmax GRANULARITY 1, INDEX ia a TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
 INSERT INTO t_saf_skip VALUES (1, true, [true]), (2, false, [false]);
+
+CREATE TABLE t_bool_key (b Bool) ENGINE = MergeTree ORDER BY b SETTINGS index_granularity = 1;
+INSERT INTO t_bool_key VALUES (true);
+INSERT INTO t_bool_key VALUES (false);
 
 CREATE TABLE t_bool_tostring (b Bool) ENGINE = MergeTree ORDER BY toString(b);
 INSERT INTO t_bool_tostring VALUES (true);
@@ -54,6 +59,7 @@ SELECT 'skip literal', groupArray(b) FROM (SELECT b FROM t_nb_skip WHERE b NOT I
 SELECT 'skip subquery', groupArray(b) FROM (SELECT b FROM t_nb_skip WHERE b NOT IN (SELECT 10) ORDER BY b);
 SELECT 'saf has', groupArray(b) FROM (SELECT b FROM t_saf_skip WHERE NOT has(CAST([2], 'Array(LowCardinality(UInt8))'), b) ORDER BY b) SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT 'saf array has', groupArray(a) FROM (SELECT a FROM t_saf_skip WHERE NOT has(CAST([[2]], 'Array(Array(LowCardinality(UInt8)))'), a) ORDER BY a) SETTINGS optimize_rewrite_has_to_in = 0;
+SELECT 'tonullable literal', groupArray(b) FROM (SELECT b FROM t_bool_key WHERE toNullable(b) NOT IN (2) ORDER BY b);
 SELECT 'tostring literal', groupArray(b) FROM (SELECT b FROM t_bool_tostring WHERE b NOT IN (2) ORDER BY b);
 SELECT 'bytes subquery', count() FROM t_bool_bytes WHERE x IN (SELECT toUInt8(2));
 SELECT 'bytes has', count() FROM t_bool_bytes WHERE has([toUInt8(2)], x);
@@ -64,5 +70,6 @@ DROP TABLE t_nb_part;
 DROP TABLE t_lcnb_part;
 DROP TABLE t_nb_skip;
 DROP TABLE t_saf_skip;
+DROP TABLE t_bool_key;
 DROP TABLE t_bool_tostring;
 DROP TABLE t_bool_bytes;

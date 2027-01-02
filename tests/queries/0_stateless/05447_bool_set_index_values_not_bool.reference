@@ -15,6 +15,7 @@ skip literal	[false,true]
 skip subquery	[false,true]
 saf has	[false,true]
 saf array has	[[false],[true]]
+tonullable literal	[false,true]
 tostring literal	[false,true]
 bytes subquery	16
 bytes has	16
