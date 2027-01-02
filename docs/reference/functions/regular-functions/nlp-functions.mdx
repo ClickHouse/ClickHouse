@@ -27,7 +27,7 @@ Introduced in: v22.2.0
 
 <Note>
 This function is in Beta.
-Set `allow_experimental_nlp_functions = 1` to enable it.
+Set `allow_nlp_functions = 1` to enable it.
 </Note>
 
 Detects the language of the UTF8-encoded input string.
@@ -54,7 +54,7 @@ Returns the 2-letter ISO code of the detected language. Other possible results: 
 **Basic usage**
 
 ```sql title=Query
-SET allow_experimental_nlp_functions = 1;
+SET allow_nlp_functions = 1;
 SELECT detectLanguage('Je pense que je ne parviendrai jamais à parler français comme un natif.')
 ```
 
@@ -71,7 +71,7 @@ Introduced in: v22.2.0
 
 <Note>
 This function is in Beta.
-Set `allow_experimental_nlp_functions = 1` to enable it.
+Set `allow_nlp_functions = 1` to enable it.
 </Note>
 
 Similar to the [`detectLanguage`](#detectLanguage) function, but `detectLanguageMixed` returns a `Map` of 2-letter language codes that are mapped to the percentage of the certain language in the text.
@@ -95,7 +95,7 @@ Returns a map with keys which are 2-letter ISO codes and corresponding values wh
 **Mixed languages**
 
 ```sql title=Query
-SET allow_experimental_nlp_functions = 1;
+SET allow_nlp_functions = 1;
 SELECT detectLanguageMixed('二兎を追う者は一兎をも得ず二兎を追う者は一兎をも得ず A vaincre sans peril, on triomphe sans gloire.')
 ```
 
@@ -112,7 +112,7 @@ Introduced in: v21.9.0
 
 <Note>
 This function is in Beta.
-Set `allow_experimental_nlp_functions = 1` to enable it.
+Set `allow_nlp_functions = 1` to enable it.
 </Note>
 
 Performs lemmatization on a given word.
@@ -152,7 +152,7 @@ Returns the lemmatized form of the word [`String`](/reference/data-types/string)
 **English lemmatization**
 
 ```sql title=Query
-SET allow_experimental_nlp_functions = 1;
+SET allow_nlp_functions = 1;
 SELECT lemmatize('en', 'wolves')
 ```
 

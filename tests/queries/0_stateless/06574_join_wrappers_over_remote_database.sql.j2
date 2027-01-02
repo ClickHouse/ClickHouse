@@ -1,0 +1,53 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: the other replicas do not have the `Remote` database of the targets
+
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
+
+CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
+CREATE TABLE {CLICKHOUSE_DATABASE_2:Identifier}.target (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE source (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE other (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+INSERT INTO {CLICKHOUSE_DATABASE_2:Identifier}.target VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO other VALUES (2, 'b'), (3, 'c'), (4, 'd');
+
+-- A `Remote` database creates a new table object on every lookup. Both shards are this server, so every row is read twice.
+-- Another test may scan `system.tables` at the same time, and the scan looks up every table that this database shows.
+-- Because the first shard is local, a table dropped in between is skipped without a message to the client.
+-- The wrappers are not in the database that it shows, because they would make it refer to itself.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Remote('127.0.0.{1,2}', {CLICKHOUSE_DATABASE_2:String}, 'default', '');
+
+CREATE MATERIALIZED VIEW refreshable_mv REFRESH EVERY 1 YEAR APPEND TO {CLICKHOUSE_DATABASE_1:Identifier}.target (x UInt64, s String) EMPTY AS SELECT x, s FROM source;
+CREATE TABLE alias_table ENGINE = Alias({CLICKHOUSE_DATABASE_1:String}, 'target');
+-- The type of `x` differs from the target, so the read converts it and logs a warning.
+SET send_logs_level = 'error';
+CREATE TABLE buffer_table (x UInt32, s String) ENGINE = Buffer({CLICKHOUSE_DATABASE_1:String}, 'target', 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+CREATE TABLE merge_table (x UInt64, s String) ENGINE = Merge({CLICKHOUSE_DATABASE_1:String}, '^target$');
+CREATE VIEW view_over_alias AS SELECT x, s FROM alias_table;
+CREATE MATERIALIZED VIEW mv_over_alias TO alias_table (x UInt64, s String) AS SELECT x, s FROM source;
+-- A query parameter in the body would make this a parameterized view.
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE VIEW {CLICKHOUSE_DATABASE:Identifier}.plain_view AS SELECT x, s FROM target;
+USE {CLICKHOUSE_DATABASE:Identifier};
+
+-- `other` has a row without a match. In a `GLOBAL RIGHT` or `GLOBAL FULL` join only one of the shards may return it.
+{% for wrapper in ['alias_table', 'buffer_table', 'mv_over_alias'] -%}
+SELECT '-- {{ wrapper }}';
+SELECT count() FROM {{ wrapper }} JOIN other USING (x);
+SELECT count() FROM other JOIN {{ wrapper }} USING (x);
+SELECT count() FROM {{ wrapper }} GLOBAL RIGHT JOIN other USING (x);
+SELECT count() FROM {{ wrapper }} GLOBAL FULL JOIN other USING (x);
+{% endfor -%}
+
+{% for wrapper in ['refreshable_mv', 'merge_table', 'plain_view', 'view_over_alias'] -%}
+SELECT '-- {{ wrapper }}';
+SELECT count() FROM {{ wrapper }} JOIN other USING (x);
+{% endfor -%}
+
+SELECT '-- GLOBAL IN';
+SELECT count() FROM alias_table WHERE x GLOBAL IN (SELECT x FROM mv_over_alias WHERE s != 'a');
+
+DROP TABLE mv_over_alias, view_over_alias, plain_view, merge_table, buffer_table, alias_table, refreshable_mv;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DROP TABLE source, other;
+DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
