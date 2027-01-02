@@ -1,0 +1,11 @@
+tuple, element found	0	1	1
+tuple, element found	1	1	1
+tuple, element found	2	1	1
+array of tuples, element found	0	[1,2]	[1,2]
+array of tuples, element found	1	[1,2]	[1,2]
+nullable tuple, element found	0	x	Nullable(String)	x
+nullable tuple, element found	1	x	Nullable(String)	x
+qbit, element missing	0	0	none
+qbit, element missing	1	1	none
+qbit, element missing	2	2	none
+json, path found	42

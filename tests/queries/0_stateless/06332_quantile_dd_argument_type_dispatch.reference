@@ -1,0 +1,17 @@
+every basic numeric argument type returns Float64, and the same multiset gives the same answer
+UInt8	Float64	48.91
+UInt16	Float64	48.91
+UInt32	Float64	48.91
+UInt64	Float64	48.91
+Int8	Float64	48.91
+Int16	Float64	48.91
+Int32	Float64	48.91
+Int64	Float64	48.91
+Float32	Float64	48.91
+Float64	Float64	48.91
+Date and DateTime keep the argument type, so the answer is a date / a timestamp
+Date	Date	1970-04-09
+DateTime	DateTime(\'UTC\')	1970-01-01 00:01:38
+quantilesDD dispatches on the argument type the same way and wraps the result in an array
+Int16	Array(Float64)	[23.81,74.45]
+Date	Array(Date)	['1970-02-18','1970-05-30']

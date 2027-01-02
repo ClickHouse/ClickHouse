@@ -1,0 +1,20 @@
+document, empty in the first row
+Map(String, Nullable(Int32))	{}
+Map(String, Nullable(Int32))	{'k':42}
+document, first element null
+Map(String, Nullable(String))	{'x':NULL}
+Map(String, Nullable(String))	{'x':'hi'}
+document, later element null
+Map(String, Nullable(Int32))	{'x':1,'y':NULL}
+Map(String, Nullable(Int32))	{'x':1,'y':2}
+array, empty in the first row
+Array(Nullable(Int32))	[]
+Array(Nullable(Int32))	[5]
+array, first element null
+Array(Nullable(String))	[NULL,'hi']
+Array(Nullable(String))	['hi']
+array, later element null
+Array(Nullable(Int32))	[1,NULL]
+Array(Nullable(Int32))	[7]
+binary, old binary subtype and binary subtype
+Nullable(String)	Nullable(String)	CC

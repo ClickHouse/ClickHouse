@@ -1,0 +1,24 @@
+1. a build error that is not a type mismatch is reported with both settings
+2. a type mismatch gives NULL for every row with 0 and an error with 1
+\N	Nullable(Float64)
+\N	Nullable(Float64)
+\N	Nullable(Float64)
+\N	Nullable(Float64)
+3. a nested result that cannot be inside Nullable stays unwrapped
+[]	Array(UInt64)
+[1,2]	Array(UInt64)
+[]	Array(UInt64)
+[3]	Array(UInt64)
+[]	Array(UInt64)
+4. a Variant nested result is cast to the Dynamic result type
+\N	None
+1	UInt8
+\N	None
+1	UInt8
+5. a Nullable nested result with a real NULL keeps that row NULL inside Dynamic
+\N	None
+\N	None
+\N	None
+2	UInt64
+\N	None
+2	UInt64

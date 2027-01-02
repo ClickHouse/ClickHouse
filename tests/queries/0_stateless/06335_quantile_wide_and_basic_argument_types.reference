@@ -1,0 +1,4 @@
+basic numeric	30	30	30	30	30	30	30	30	30	30
+date	2020-01-03	Date
+wide integer	30	30	30	30	30	30
+quantiles	[20,40]

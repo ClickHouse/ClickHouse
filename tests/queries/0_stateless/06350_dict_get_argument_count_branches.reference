@@ -1,0 +1,11 @@
+dictGet on a range-key dictionary
+ranged
+dictGetOrDefault on a flat dictionary
+first
+fallback
+dictGetOrDefault for several attributes at once
+('first',11)
+('fallback',22)
+dictGetOrDefault on a range-key dictionary
+ranged
+fallback

@@ -1,0 +1,20 @@
+--- Remote
+no arguments	BAD_ARGUMENTS
+one argument	BAD_ARGUMENTS
+five arguments	BAD_ARGUMENTS
+nc_unbracketed_address
+BAD_ARGUMENTS
+from_addresses_expr	Remote
+from_host_and_port	Remote
+from_host_only	Remote
+from_unbracketed_host	Remote
+--- RemoteSecure
+no arguments	BAD_ARGUMENTS
+one argument	BAD_ARGUMENTS
+five arguments	BAD_ARGUMENTS
+nc_unbracketed_address
+BAD_ARGUMENTS
+from_addresses_expr	RemoteSecure
+from_host_and_port	RemoteSecure
+from_host_only	RemoteSecure
+from_unbracketed_host	RemoteSecure
