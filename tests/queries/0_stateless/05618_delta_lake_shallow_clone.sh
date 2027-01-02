@@ -12,12 +12,28 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+set -e
+
 SRC="${CUR_DIR}/data_delta_lake/kernel_data/table-with-dv-small"
 PARQUET="part-00000-fae5310a-a37d-4e51-827b-c3d5516560ca-c000.snappy.parquet"
 DV="deletion_vector_61d16c75-6994-46b7-a15b-8b538852e50e.bin"
 DIR="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
 USER_DIR="${CLICKHOUSE_USER_FILES_UNIQUE:?}"
-rm -rf "$DIR" "${USER_DIR}_src" "${USER_DIR}_clone" "${USER_DIR}_escape"
+user=""
+
+cleanup()
+{
+    # Preserve the original error if `DROP USER` fails too.
+    local status=$?
+    (( status == 0 )) || set +e
+
+    rm -rf "$DIR" "${USER_DIR}_src" "${USER_DIR}_clone" "${USER_DIR}_escape"
+    if [ -n "$user" ]; then
+        $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user"
+    fi
+}
+cleanup
+trap cleanup EXIT
 
 # The log of a clone of `table-with-dv-small`: its protocol and metadata, its data file at the URI $2,
 # and its deletion vector at the URI $3 if given.
@@ -122,6 +138,3 @@ $CLICKHOUSE_CLIENT -q "GRANT READ ON S3('http://localhost:11111/test/$S3_DIR/src
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT sum(value) FROM deltaLakeCluster('test_shard_localhost', 'http://localhost:11111/test/$S3_DIR/src/', 'test', 'testtest')" 2>&1 \
     | grep -o -m1 'ACCESS_DENIED'
 $CLICKHOUSE_CLIENT --user "$user" -q "SELECT sum(value) FROM deltaLakeCluster('test_cluster_interserver_secret', 'http://localhost:11111/test/$S3_DIR/src/', 'test', 'testtest')"
-$CLICKHOUSE_CLIENT -q "DROP USER $user"
-
-rm -rf "$DIR" "${USER_DIR}_src" "${USER_DIR}_clone" "${USER_DIR}_escape"

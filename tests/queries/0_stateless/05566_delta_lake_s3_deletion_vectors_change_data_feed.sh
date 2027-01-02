@@ -11,19 +11,32 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+set -eo pipefail
+
 PREFIX="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 STAGE="${CLICKHOUSE_USER_FILES_UNIQUE}_s3"
+trap 'rm -rf "$STAGE"' EXIT
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
 for table in deletion_vectors v2_checkpoint_parquet change_data_feed_deletion_vectors
 do
     cp -r "$CUR_DIR/data_lake_corpus/delta/$table" "$STAGE/$table"
-    (cd "$STAGE" && find "$table" -type f) | while read -r file
+    # Upload data and checkpoint sidecars before the commits and checkpoints that reference them.
+    # Publish commits in version order and `_last_checkpoint` last.
+    (
+        cd "$STAGE"
+        find "$table" -type f -not -path "$table/_delta_log/*"
+        find "$table/_delta_log" -mindepth 2 -type f
+        find "$table/_delta_log" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort
+        find "$table/_delta_log" -maxdepth 1 -type f -not -name '*.json' | LC_ALL=C sort
+    ) > "$STAGE/files"
+
+    while IFS= read -r file
     do
         ${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION s3(s3_conn, filename = '$PREFIX/$file', format = 'RawBLOB')
             SELECT * FROM file('$STAGE/$file', 'RawBLOB')"
-    done
+    done < "$STAGE/files"
 done
 
 ${CLICKHOUSE_CLIENT} --session_timezone UTC --query "
@@ -50,5 +63,3 @@ SELECT count(), sum(id) FROM dv_s3;
 SELECT count(), sum(id) FROM dv_s3 SETTINGS delta_lake_snapshot_version = 1;
 DROP TABLE dv_s3;
 "
-
-rm -rf "$STAGE"
