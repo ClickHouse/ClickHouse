@@ -11,6 +11,7 @@ namespace DB
 class AccessRightsElements;
 class ASTAlterCommand;
 class ASTAlterQuery;
+struct StorageID;
 
 
 /** Allows you add or remove a column in the table.
@@ -46,6 +47,11 @@ public:
 
     /// Returns unknown when the target storage is not available on the submitting host.
     static RowExistsColumnKind getRowExistsColumnKind(const StoragePtr & storage, const ContextPtr & context_);
+
+    /// The current database of the commands of a mutation: the database of the table that runs it, the target of an `Alias`.
+    /// For a temporary table it is the current database of the session.
+    static String getMutationDatabase(const StorageID & table_id, const StoragePtr & table, const ContextPtr & context_);
+    static ContextMutablePtr createMutationContext(const StoragePtr & table, const ContextPtr & context_);
 
     /// The parts of an `UPDATE` that are evaluated over the table: the assigned values, except the
     /// `_row_exists = 0` delete marker, and the `WHERE` condition.
