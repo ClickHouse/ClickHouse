@@ -215,7 +215,7 @@ bool canReadOnDevice(const ReadFromMergeTree & reading, const QueryPlanOptimizat
 
     /// The read this replaces holds a place among the `max_concurrent_queries` of the table while it runs, which the read
     /// on the device has nowhere to hold.
-    const auto & data_settings = *reading.getMergeTreeData().getSettings();
+    const auto & data_settings = *reading.getDataSettings();
     if (data_settings[MergeTreeSetting::max_concurrent_queries] > 0)
         GPU_AGGREGATION_REFUSE("the table has `max_concurrent_queries` set");
 
