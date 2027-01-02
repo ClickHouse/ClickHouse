@@ -94,6 +94,7 @@ struct DynamicS3DiskCredentialInfo
 /// force-restore, or `UNDROP TABLE`), the `dynamic_disk_allow_include` restriction is skipped because the disk
 /// configuration was already validated when the object was originally created. User-initiated `ATTACH TABLE`
 /// / `ATTACH DATABASE` queries pass false so the restriction applies.
+/// The restriction is also skipped for a recovery context (`Context::isRecoveryFromStoredMetadata`).
 ///
 /// The server-managed S3 credential restriction is applied even on metadata load. The pre-resolution outcome
 /// is reported through `*info`; after resolving `include`, the caller must call `forceAnonymousS3DiskConfig`
