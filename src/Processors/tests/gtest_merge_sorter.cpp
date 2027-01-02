@@ -990,8 +990,13 @@ TEST(MergeSorter, NullablePayloadOfManyOneRowChunks)
         {
             if (expected.size() == limit)
                 break;
-            if (mode == MergeSorter::Mode::LimitGroupRows && taken[number % keys]++ >= group_limit)
-                continue;
+            if (mode == MergeSorter::Mode::LimitGroupRows)
+            {
+                const size_t taken_before = taken[number % keys];
+                ++taken[number % keys];
+                if (taken_before >= group_limit)
+                    continue;
+            }
             expected.emplace_back(number % keys, text_of(number));
         }
         EXPECT_EQ(rows, expected);

@@ -167,7 +167,9 @@ void MergeSorter::insertRowsFromSparseColumn(
             cursors.push_back(
                 {.offsets = offsets.data(), .values = &sparse->getValuesColumn(), .num_offsets = offsets.size(), .next = 0});
         }
-        insertRowsFromPlainSparse(merged, cursors[next_cursor++], start, length, defaults);
+        auto & cursor = cursors[next_cursor];
+        ++next_cursor;
+        insertRowsFromPlainSparse(merged, cursor, start, length, defaults);
         return;
     }
 
@@ -343,7 +345,10 @@ void MergeSorter::initFixedSizeColumns()
                 return recursiveHasSparse(cursor.all_columns[position]->getPtr());
             });
         if (has_sparse)
-            source_column_index[position] = source_columns++;
+        {
+            source_column_index[position] = source_columns;
+            ++source_columns;
+        }
     }
 }
 
