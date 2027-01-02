@@ -18,6 +18,7 @@ ATTACH TABLE mv;
 SELECT 'after reload', name, type, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv' ORDER BY position;
 
 -- A column keeps its comment when its type changes, a new column has none, and a dropped column loses its comment.
+SET allow_materialized_view_with_bad_select = 1;
 ALTER TABLE mv MODIFY QUERY SELECT toString(v) AS v, id + 1 AS w FROM src;
 SELECT 'changed columns', name, type, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv' ORDER BY position;
 ALTER TABLE mv MODIFY QUERY SELECT id, v FROM src;
