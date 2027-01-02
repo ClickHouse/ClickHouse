@@ -114,7 +114,8 @@ using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    const InternalCastSettings & internal_settings = {});
+    const InternalCastSettings & internal_settings = {},
+    bool use_default_format_settings = false);
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,
@@ -241,7 +242,7 @@ public:
         , diagnostic(std::move(diagnostic_))
         , keep_nullable(keep_nullable_)
         , data_type_validation_settings(data_type_validation_settings_)
-        , convert_settings(createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Ignore))
+        , convert_settings(createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Ignore, {}, /*use_default_format_settings=*/ internal_))
     {
     }
 
