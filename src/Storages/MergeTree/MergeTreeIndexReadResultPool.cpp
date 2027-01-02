@@ -261,7 +261,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         {
             auto [reader_it, first_task] = readers_of_part->readers.try_emplace(index_and_condition.index->index.name);
             /// Empty on the first task: `filterMarksUsingIndex` creates the reader in it, or leaves it empty if the part
-            /// has no file of the index, which tells the later tasks to skip the index.
+            /// has no file of the index or the condition rejects no granule, which tells the later tasks to skip the index.
             if (!first_task && !reader_it->second)
                 continue;
             kept_reader = &reader_it->second;

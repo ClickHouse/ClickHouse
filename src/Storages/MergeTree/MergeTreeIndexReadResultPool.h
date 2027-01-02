@@ -30,8 +30,8 @@ struct SkipIndexReadInput;
 /// A struct, not an alias of the map, so that `MergeTreeReadTask.h` can declare it without including the map.
 struct SkipIndexReadersOfPart
 {
-    /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
-    /// later tasks skip it without looking for the file again.
+    /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized)
+    /// or the condition rejects no granule, later tasks skip it without looking for the file again.
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
 };
 

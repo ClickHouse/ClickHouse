@@ -78,6 +78,7 @@ public:
     ~MergeTreeConditionBloomFilterText() override = default;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
+    [[nodiscard]] bool cannotRejectAnyGranule() const override;
     [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
     [[nodiscard]] std::string getDescription() const override { return ""; }
 

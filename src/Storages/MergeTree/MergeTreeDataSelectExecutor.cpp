@@ -3818,6 +3818,9 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         return {ranges, in_read_hints};
     }
 
+    if (condition->cannotRejectAnyGranule())
+        return {ranges, in_read_hints};
+
     auto skip_index_granularity = index_helper->index.granularity;
     const auto & index_granularity = part_info->getIndexGranularity();
 
