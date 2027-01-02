@@ -24,6 +24,7 @@
 #include <Common/quoteString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ActionBlocker.h>
+#include <Common/FailPoint.h>
 #include <Common/formatReadable.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
@@ -76,6 +77,11 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_FILE_NAME;
     extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+    extern const char distributed_async_insert_pause_before_mark_as_sent[];
 }
 
 
@@ -497,8 +503,9 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
         insert_settings.applyChanges(settings_changes);
 
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(insert_settings);
-        auto results = pool->getManyCheckedForInsert(timeouts, insert_settings, PoolMode::GET_ONE, storage.remote_storage.getQualifiedName());
-        auto result = pool->getValidTryResult(results, insert_settings[Setting::distributed_insert_skip_read_only_replicas]);
+        auto connection_pool = getPool();
+        auto results = connection_pool->getManyCheckedForInsert(timeouts, insert_settings, PoolMode::GET_ONE, storage.remote_storage.getQualifiedName());
+        auto result = connection_pool->getValidTryResult(results, insert_settings[Setting::distributed_insert_skip_read_only_replicas]);
         auto connection = std::move(result.entry);
 
         LOG_DEBUG(log, "Sending `{}` to {} ({} rows, {} bytes)",
@@ -538,6 +545,8 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
 
         throw;
     }
+
+    FailPointInjection::pauseFailPoint(FailPoints::distributed_async_insert_pause_before_mark_as_sent);
 
     auto dir_sync_guard = getDirectorySyncGuard(relative_path);
     markAsSend(file_path);
@@ -807,6 +816,23 @@ SyncGuardPtr DistributedAsyncInsertDirectoryQueue::getDirectorySyncGuard(const s
 std::string DistributedAsyncInsertDirectoryQueue::getLoggerName() const
 {
     return storage.getStorageID().getFullTableName() + ".DistributedInsertQueue." + disk->getName();
+}
+
+ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::getPool() const
+{
+    std::lock_guard lock(pool_mutex);
+    return pool;
+}
+
+void DistributedAsyncInsertDirectoryQueue::updatePool(ConnectionPoolWithFailoverPtr new_pool)
+{
+    std::lock_guard lock(pool_mutex);
+    /// A recreated queue used to start sending right away; wake the task so files queued
+    /// toward the old destination do not wait out an error backoff against it.
+    /// Scheduled before the swap, which cannot throw, so a failed wake-up changes nothing;
+    /// the task takes its pool snapshot under `pool_mutex`, so it still gets the new pool.
+    task_handle->schedule();
+    pool = std::move(new_pool);
 }
 
 }
