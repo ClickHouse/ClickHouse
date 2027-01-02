@@ -34,7 +34,8 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
     ContextPtr scope_context;
     if (const auto * select = ast.as<ASTSelectQuery>(); select && select->settings())
     {
-        const auto & query_settings = select->settings()->as<ASTSetQuery &>();
+        const auto settings_ast = select->settings();
+        const auto & query_settings = settings_ast->as<ASTSetQuery &>();
         auto updated_context = Context::createCopy(context);
         auto changes = query_settings.changes;
         /// Match the per-query context in `QueryTreeBuilder`, including settings profiles.
@@ -79,7 +80,7 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
 
     const auto * storage = ast.as<ASTStorage>();
     const auto * select = ast.as<ASTSelectQuery>();
-    const IAST * select_list = select ? select->select().get() : nullptr;
+    const ASTPtr select_list = select ? select->select() : nullptr;
     for (const auto & child : ast.children)
     {
         if (child.get() == attributes_of_external_dictionary)
@@ -90,7 +91,7 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
             for (const auto & argument : child->children)
                 changed |= normalize(*argument, exact, current_context);
         }
-        else if (child.get() == select_list)
+        else if (child == select_list)
         {
             for (const auto & expression : child->children)
             {

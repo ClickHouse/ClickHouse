@@ -125,7 +125,7 @@ RowDataStore::RowLayout doComputeLayout(const ColumnsContainer & columns, const 
 
         if (const auto * tuple = typeid_cast<const ColumnTuple *>(check_col))
         {
-            const auto & tuple_type = assert_cast<const DataTypeTuple &>(*removeNullable(types[i]));
+            const auto & tuple_type = assert_cast<const DataTypeTuple &>(removeNullable(*types[i]));
             auto elements = doComputeLayout(tuple->getColumns(), tuple_type.getElements(), offset + field_size);
             if (elements.empty() || std::ranges::any_of(elements, &RowDataStore::FieldLayout::is_string))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "RowDataStore can only store non-empty tuples of fixed-size elements, but got {}.", types[i]->getName());

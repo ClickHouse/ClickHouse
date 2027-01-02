@@ -202,13 +202,13 @@ namespace
         size_t pending_claims = 0;
     };
 
-    const AggregatedChunkInfo * getInfoFromChunk(const Chunk & chunk)
+    std::shared_ptr<const AggregatedChunkInfo> getInfoFromChunk(const Chunk & chunk)
     {
         auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>();
         if (!agg_info)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunk should have AggregatedChunkInfo.");
 
-        return agg_info.get();
+        return agg_info;
     }
 
     /// Reads chunks from file in native format. Provide chunks with aggregation info.

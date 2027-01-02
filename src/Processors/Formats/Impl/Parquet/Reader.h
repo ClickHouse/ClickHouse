@@ -819,8 +819,8 @@ struct Reader
     static std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> getRowGroupStarts(
         const FileFooter & footer, SharedFileColumnChunks & shared);
     /// The row group index of `shared_column_chunks`; nullptr without them.
-    const VectorWithMemoryTracking<size_t> * getFirstRows();
-    const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * getRowGroupStarts();
+    std::shared_ptr<const VectorWithMemoryTracking<size_t>> getFirstRows();
+    std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> getRowGroupStarts();
 
     struct KeyConditionColumnRanges
     {

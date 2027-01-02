@@ -42,7 +42,7 @@ namespace
 /// loaded cannot hold a lock: taking one loads the table.
 /// An `Alias` forwards the lock to its target, and the alias object itself may be transient
 /// (an `Overlay` database creates a new `StorageAlias` on every lookup), so the key is the target.
-const IStorage * lockKey(const StoragePtr & table)
+StoragePtr lockKey(const StoragePtr & table)
 {
     StoragePtr storage = table;
     /// Bounded, because aliases may form a cycle.
@@ -58,7 +58,7 @@ const IStorage * lockKey(const StoragePtr & table)
             break;
         storage = std::move(next);
     }
-    return storage.get();
+    return storage;
 }
 
 }
@@ -75,9 +75,9 @@ void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType ac
 
     if (!action_lock.expired())
     {
-        const auto * key = lockKey(table);
+        const auto key = lockKey(table);
         std::lock_guard lock(mutex);
-        storage_locks[key][action_type] = std::move(action_lock);
+        storage_locks[key.get()][action_type] = std::move(action_lock);
     }
 }
 
@@ -89,19 +89,19 @@ void ActionLocksManager::remove(const StorageID & table_id, StorageActionBlockTy
 
 void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType action_type)
 {
-    const auto * key = lockKey(table);
+    const auto key = lockKey(table);
     std::lock_guard lock(mutex);
 
-    if (auto it = storage_locks.find(key); it != storage_locks.end())
+    if (auto it = storage_locks.find(key.get()); it != storage_locks.end())
         it->second.erase(action_type);
 }
 
 bool ActionLocksManager::hasAny(const StoragePtr & table) const
 {
-    const auto * key = lockKey(table);
+    const auto key = lockKey(table);
     std::lock_guard lock(mutex);
 
-    auto it = storage_locks.find(key);
+    auto it = storage_locks.find(key.get());
     if (it == storage_locks.end())
         return false;
 
@@ -115,10 +115,10 @@ bool ActionLocksManager::hasAny(const StoragePtr & table) const
 VectorWithMemoryTracking<StorageActionBlockType> ActionLocksManager::getActionTypes(const StoragePtr & table) const
 {
     VectorWithMemoryTracking<StorageActionBlockType> result;
-    const auto * key = lockKey(table);
+    const auto key = lockKey(table);
     std::lock_guard lock(mutex);
 
-    auto it = storage_locks.find(key);
+    auto it = storage_locks.find(key.get());
     if (it == storage_locks.end())
         return result;
 

@@ -632,7 +632,7 @@ ChainedBuffers ReaderExecutor::fetchFillServe(size_t pos, ByteRange fetch_range,
 
 ReaderExecutor::BlockAndWindowSizes ReaderExecutor::sampleWindowSizes() const
 {
-    const MemoryPressureLevel pressure = CurrentThread::getMemoryPressureMonitor().currentLevel();
+    const MemoryPressureLevel pressure = CurrentThread::getMemoryPressureLevel();
     const size_t window = sizeAtPressure(pressure, window_size, WINDOW_REDUCTION);
     const size_t block = std::min(sizeAtPressure(pressure, block_size, BLOCK_REDUCTION), window);
     /// At least twice the window at every level: the lazy refill in `ensureResolved` then keeps a whole window

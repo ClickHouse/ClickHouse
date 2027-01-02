@@ -20,13 +20,13 @@ bool replaceLegacyToTime(IAST & ast)
         changed = true;
     }
 
-    const IAST * select_expression_list = nullptr;
+    ASTPtr select_expression_list;
     if (const auto * select = ast.as<ASTSelectQuery>())
-        select_expression_list = select->select().get();
+        select_expression_list = select->select();
 
     for (const auto & child : ast.children)
     {
-        if (child.get() != select_expression_list)
+        if (child != select_expression_list)
         {
             changed |= replaceLegacyToTime(*child);
             continue;

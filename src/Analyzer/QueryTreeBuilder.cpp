@@ -1335,9 +1335,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     cross_join = left_cross_join;
                 else
                 {
-                    auto new_cross_join = std::make_shared<CrossJoinNode>(std::move(left_table_expression));
-                    cross_join = new_cross_join.get();
-                    left_table_expression = std::move(new_cross_join);
+                    left_table_expression = std::make_shared<CrossJoinNode>(std::move(left_table_expression));
+                    cross_join = left_table_expression->as<CrossJoinNode>();
                 }
 
                 CrossJoinNode::JoinType join_type{result_join_kind == JoinKind::Comma, table_join.locality};

@@ -177,7 +177,7 @@ BlockIO InterpreterOptimizeQuery::execute()
 
     if (ast.dry_run)
     {
-        auto * merge_tree_data = castStorage<MergeTreeData>(table, DeferredTable::Load).get();
+        auto merge_tree_data = castStorage<MergeTreeData>(table, DeferredTable::Load);
         if (!merge_tree_data)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "OPTIMIZE DRY RUN is only supported for MergeTree family tables");
 

@@ -102,10 +102,10 @@ public:
             }
         }
 
-        const auto & value_type = *removeNullable(arguments[0].type);
-        const auto & fixed_type = *removeNullable(arguments[2].type);
+        const auto & value_type = removeNullable(*arguments[0].type);
+        const auto & fixed_type = removeNullable(*arguments[2].type);
         const auto kind = assert_cast<const DataTypeInterval &>(*removeNullable(arguments[1].type)).getKind();
-        const auto & result_datetime_type = *removeNullable(result_type);
+        const auto & result_datetime_type = removeNullable(*result_type);
         auto nested = result_datetime_type.createColumn();
         auto nulls = ColumnUInt8::create();
         auto & null_map = nulls->getData();
@@ -188,11 +188,11 @@ private:
         if (!datetime64_column && !datetime_column)
             return nullptr;
 
-        const auto & value_type = *removeNullable(arguments[0].type);
+        const auto & value_type = removeNullable(*arguments[0].type);
         const auto * value_datetime64_type = typeid_cast<const DataTypeDateTime64 *>(&value_type);
         const UInt32 value_scale = value_datetime64_type ? value_datetime64_type->getScale() : 0;
-        const auto & fixed_type = *removeNullable(arguments[2].type);
-        const auto & result_datetime_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(result_type));
+        const auto & fixed_type = removeNullable(*arguments[2].type);
+        const auto & result_datetime_type = assert_cast<const DataTypeDateTime64 &>(removeNullable(*result_type));
         const auto kind = assert_cast<const DataTypeInterval &>(*removeNullable(arguments[1].type)).getKind();
 
         const UInt32 result_scale = result_datetime_type.getScale();

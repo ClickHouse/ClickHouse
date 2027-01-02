@@ -2971,7 +2971,8 @@ static bool tryNormalizeTextConstantForZonelessDateTimeInput(
 
     const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
     const auto * input_tuple = typeid_cast<const DataTypeTuple *>(input_type.get());
-    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant.column).get());
+    const auto nested_column = removeNullable(constant.column);
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(nested_column.get());
     if (!constant_tuple || !input_tuple || !column_tuple || constant.column->isNullAt(0)
         || constant_tuple->getElements().size() != input_tuple->getElements().size())
         return true;
@@ -3958,7 +3959,7 @@ static bool applyDeterministicDagToColumn(
 /// comparison is `compareAt`-based and answers a definite value for a nested `NULL`.
 static bool tupleTypeMayHoldNestedNull(const DataTypePtr & type)
 {
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(removeLowCardinalityAndNullable(type).get());
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(&removeNullable(removeLowCardinality(*type)));
     if (!tuple)
         return false;
 
@@ -6800,7 +6801,8 @@ static DataTypePtr getFloatComparisonTypeOfConstant(
     if (!key_tuple || !value_tuple)
         return constant_type;
 
-    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant_column).get());
+    const auto nested_column = removeNullable(constant_column);
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(nested_column.get());
     if (!column_tuple)
         return nullptr;
 

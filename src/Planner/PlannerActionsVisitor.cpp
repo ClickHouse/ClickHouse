@@ -483,7 +483,8 @@ private:
                 if (function_node.getFunctionName() == "tuple"
                     && planner_context.getQueryContext()->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
                 {
-                    if (const DataTypeTuple * type_tuple = typeid_cast<const DataTypeTuple *>(function_node.getResultType().get()))
+                    const auto result_type = function_node.getResultType();
+                    if (const DataTypeTuple * type_tuple = typeid_cast<const DataTypeTuple *>(result_type.get()))
                     {
                         if (type_tuple->hasExplicitNames())
                         {

@@ -71,11 +71,12 @@ struct SpaceSharedResourceHolder
         if (path == "/")
         {
             root_node = node;
-            return node.get();
+            return static_cast<AllocationLimit *>(root_node.get());
         }
         node->basename = path.substr(path.rfind('/') + 1);
-        (parent ? parent : root_node.get())->attachChild(node);
-        return node.get();
+        ISchedulerNode * attach_to = parent ? parent : root_node.get();
+        attach_to->attachChild(node);
+        return static_cast<AllocationLimit *>(attach_to->getChild(node->basename));
     }
 
     AllocationQueue * addQueue(const String & path, Int64 max_queued = std::numeric_limits<Int64>::max())
@@ -83,7 +84,7 @@ struct SpaceSharedResourceHolder
         auto node = std::make_shared<AllocationQueue>(t.scheduler.event_queue, SchedulerNodeInfo{}, max_queued);
         node->basename = path.substr(path.rfind('/') + 1);
         root_node->attachChild(node);
-        return node.get();
+        return static_cast<AllocationQueue *>(root_node->getChild(node->basename));
     }
 
     /// Attaches a `FairAllocation` under `parent` (which must already be part of the detached subtree).
@@ -92,7 +93,7 @@ struct SpaceSharedResourceHolder
         auto node = std::make_shared<FairAllocation>(t.scheduler.event_queue, SchedulerNodeInfo(weight));
         node->basename = path.substr(path.rfind('/') + 1);
         parent->attachChild(node);
-        return node.get();
+        return static_cast<FairAllocation *>(parent->getChild(node->basename));
     }
 
     /// Attaches an `AllocationQueue` under an explicit `parent` with a given fairness `weight`.
@@ -102,7 +103,7 @@ struct SpaceSharedResourceHolder
         auto node = std::make_shared<AllocationQueue>(t.scheduler.event_queue, SchedulerNodeInfo(weight), max_queued);
         node->basename = path.substr(path.rfind('/') + 1);
         parent->attachChild(node);
-        return node.get();
+        return static_cast<AllocationQueue *>(parent->getChild(node->basename));
     }
 
     /// Sets the soft limit on the scheduler thread and waits for it to take effect.
