@@ -100,7 +100,7 @@ ISchedulerQueue * addQueue(ISchedulerNode & parent, const String & name, const S
 {
     auto queue = makeNode<RequestQueue>(parent.event_queue, name, info, algorithm);
     parent.attachChild(queue);
-    return queue.get();
+    return static_cast<ISchedulerQueue *>(parent.getChild(name));
 }
 
 template <SchedulerAlgorithm algorithm>

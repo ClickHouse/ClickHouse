@@ -3,6 +3,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -30,6 +31,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
 
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -72,6 +74,7 @@ namespace Setting
 {
     extern const SettingsString additional_result_filter;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
     extern const SettingsSeconds max_estimated_execution_time;
@@ -118,7 +121,11 @@ String dumpQueryPipeline(const QueryPlan & query_plan)
     return query_pipeline_buffer.str();
 }
 
-Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUnionMode union_mode, bool use_variant_as_common_type)
+Block buildCommonHeaderForUnion(
+    const SharedHeaders & queries_headers,
+    SelectUnionMode union_mode,
+    bool use_variant_as_common_type,
+    const UnionNode * union_node)
 {
     size_t num_selects = queries_headers.size();
     Block common_header = *queries_headers.front();
@@ -143,6 +150,18 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
                             queries_headers[query_number]->dumpNames());
     }
 
+    NamesAndTypes declared_columns;
+    if (union_node)
+    {
+        declared_columns = union_node->computeProjectionColumns();
+        if (declared_columns.size() != columns_size)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "The plan of {} has {} columns, but the query tree has {}",
+                            toString(union_mode),
+                            columns_size,
+                            declared_columns.size());
+    }
+
     VectorWithMemoryTracking<const ColumnWithTypeAndName *> columns(num_selects);
 
     for (size_t column_number = 0; column_number < columns_size; ++column_number)
@@ -151,7 +170,8 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
             columns[i] = &queries_headers[i]->getByPosition(column_number);
 
         ColumnWithTypeAndName & result_element = common_header.getByPosition(column_number);
-        result_element = getLeastSuperColumn(columns, use_variant_as_common_type);
+        result_element = union_node ? getSuperColumn(columns, declared_columns[column_number].type)
+                                    : getLeastSuperColumn(columns, use_variant_as_common_type);
     }
 
     return common_header;
@@ -402,6 +422,72 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
+/// Calls of lambdas are already replaced by their bodies, so a call named like a lambda alias visible there is a call of the real
+/// function, but the receiver would take it for the lambda. Strips such aliases, returns the functions called in the scope.
+NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const ContextPtr & context)
+{
+    NameSet called_functions;
+    std::vector<ASTFunction *> aliased_lambdas;
+
+    ASTs nodes_to_visit = scope_nodes;
+    while (!nodes_to_visit.empty())
+    {
+        auto node = std::move(nodes_to_visit.back());
+        nodes_to_visit.pop_back();
+        if (!node)
+            continue;
+
+        if (const auto * table_expression = node->as<ASTTableExpression>())
+        {
+            /// The text inside a table function can be unresolved, e.g. a query in `view` that calls its own lambda.
+            nodes_to_visit.push_back(table_expression->subquery);
+            continue;
+        }
+
+        if (const auto * select_with_union = node->as<ASTSelectWithUnionQuery>())
+        {
+            auto operands_context = ApplyWithSubqueryVisitor::getSetOperationContext(
+                select_with_union->list_of_selects->children, select_with_union->settings_ast, context);
+            called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions(select_with_union->children, operands_context));
+            continue;
+        }
+
+        if (const auto * select = node->as<ASTSelectQuery>())
+        {
+            auto select_context = ApplyWithSubqueryVisitor::getSubqueryContext(select->settings(), context);
+            auto functions_called_in_select = stripAliasesOfLambdasNamedLikeFunctions(select->children, select_context);
+            if (select_context->getSettingsRef()[Setting::enable_global_with_statement])
+                called_functions.merge(functions_called_in_select);
+            continue;
+        }
+
+        if (auto * function = node->as<ASTFunction>())
+        {
+            if (function->isLambdaFunction())
+            {
+                if (!function->alias.empty())
+                    aliased_lambdas.push_back(function);
+
+                /// The first argument is the list of parameters in the form `tuple(x)`, it is not a call.
+                called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions({function->arguments->children.back()}, context));
+                continue;
+            }
+
+            /// Window functions are not looked up among lambdas.
+            if (!function->isWindowFunction())
+                called_functions.insert(function->name);
+        }
+
+        nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+    }
+
+    for (auto * lambda : aliased_lambdas)
+        if (called_functions.contains(lambda->alias))
+            lambda->setAlias({});
+
+    return called_functions;
+}
+
 }
 
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
@@ -413,6 +499,7 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
     auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
 
     deduplicateProjectionAliasesRecursive(ast);
+    stripAliasesOfLambdasNamedLikeFunctions(ast->children, query_node->as<QueryNode &>().getContext());
 
     return ast;
 }
@@ -675,8 +762,8 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
                 storage.supportsReplication());
 
             auto dummy_table_node = std::make_shared<TableNode>(std::move(storage_dummy), context);
-            if (table_node && table_node->hasTableExpressionModifiers())
-                dummy_table_node->getTableExpressionModifiers() = table_node->getTableExpressionModifiers();
+            dummy_table_node->getTableExpressionModifiers()
+                = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
             if (result_replacement_map)
                 result_replacement_map->emplace(table_expression, dummy_table_node);
@@ -904,6 +991,7 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
             matcher->formatForErrorMessage(),
             filter_expression->formatForErrorMessage());
 
+    /// Whether the names of the filter are lower-cased is decided by `query_context`: for a row policy the setting is off in it.
     auto filter_query_tree = buildQueryTree(filter_expression, query_context);
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
@@ -1042,7 +1130,10 @@ bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsD
             size_t suffix = 0;
             String unique_name = "__filter_0";
             while (header.has(unique_name))
-                unique_name = "__filter_" + std::to_string(++suffix);
+            {
+                ++suffix;
+                unique_name = "__filter_" + std::to_string(suffix);
+            }
             filter_node = &dag.addAlias(*filter_node, std::move(unique_name));
         }
         outputs.push_back(filter_node);
@@ -1129,11 +1220,11 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
         }
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
-            const auto & params = aggregation->getParams();
-            bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            const auto & aggregation_settings = aggregation->getSettings();
+            bool keyless_one_row = aggregation->getDescription().keys.empty() && !aggregation_settings.empty_result_for_aggregation_by_empty_set;
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
             /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            if (is_correlated && (keyless_one_row || aggregation_settings.max_rows_to_group_by != 0))
             {
                 ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;
@@ -1141,7 +1232,7 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
             /// A grouping set without keys returns a row for an empty input, like an aggregation without keys,
             /// but an ignored step above could have removed that row.
             bool always_one_row = keyless_one_row
-                || (!params.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
+                || (!aggregation_settings.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
                     && std::ranges::any_of(
                         aggregation->getGroupingSetsParamsList(),
                         [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));

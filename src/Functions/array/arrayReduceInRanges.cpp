@@ -241,7 +241,7 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
         const auto * true_func = &agg_func;
         /// Unnest consecutive trailing -State combinators
         while (const auto * func = typeid_cast<const AggregateFunctionState *>(true_func))
-            true_func = func->getNestedFunction().get();
+            true_func = func->getNestedFunctionPtr();
 
         /// Adds the rows [from, to) of the current array to one state, in order.
         auto add_rows = [&](AggregateDataPtr place, size_t from, size_t to)

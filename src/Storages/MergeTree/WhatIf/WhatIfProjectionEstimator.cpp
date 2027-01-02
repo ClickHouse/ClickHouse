@@ -18,7 +18,6 @@
 #include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Storages/MergeTree/KeyCondition.h>
@@ -61,13 +60,10 @@ namespace FailPoints
 
 namespace Setting
 {
-    extern const SettingsUInt64 max_rows_to_read;
-    extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
-    extern const SettingsOverflowMode read_overflow_mode;
     extern const SettingsBool optimize_use_projections;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsBool prefer_optimize_projection;
@@ -139,7 +135,8 @@ void appendRowSizes(ProjectionPartData & out, const Block & block, bool merged)
         /// the writer sizes a state as it serializes it, see `ColumnAggregateFunction::serializedSizeEstimate`
         if (const auto * states = typeid_cast<const ColumnAggregateFunction *>(elem.column.get()))
         {
-            const auto & function = *states->getAggregateFunction();
+            const auto function_ptr = states->getAggregateFunction();
+            const auto & function = *function_ptr;
             if (function.hasTrivialDestructor() && !function.allocatesMemoryInArena())
             {
                 fixed += static_cast<UInt32>(sizeof(AggregateDataPtr) + function.sizeOfData());
@@ -235,7 +232,8 @@ void setStoredBytes(ProjectionPartData & out, const Block & block)
 
         if (const auto * states = typeid_cast<const ColumnAggregateFunction *>(elem.column.get()))
         {
-            const auto & function = *states->getAggregateFunction();
+            const auto function_ptr = states->getAggregateFunction();
+            const auto & function = *function_ptr;
             out.merge_history_unknown |= !function.hasTrivialDestructor() || function.allocatesMemoryInArena();
             auto empty = states->cloneEmpty();
             empty->insertDefault();
@@ -312,7 +310,7 @@ Pipe makePartPipe(
             )
         : std::make_shared<AlterConversions>();
 
-    Pipe pipe = createMergeTreeSequentialSource(
+    return createMergeTreeSequentialSource(
         MergeTreeSequentialSourceType::Merge,
         data,
         read_step->getStorageSnapshot(),
@@ -325,22 +323,6 @@ Pipe makePartPipe(
         false,
         false,
         /*allow_remote_fs_prefetch=*/ true);
-
-    /// keep speed limits, the caller checks sizes
-    if (auto query_limits = read_step->getQueryInfo().storage_limits)
-    {
-        auto speed_limits = std::make_shared<StorageLimitsList>(*query_limits);
-        for (auto & entry : *speed_limits)
-        {
-            entry.local_limits.size_limits = {};
-            entry.leaf_limits = {};
-            entry.local_limits.speed_limits.max_execution_time = {};
-        }
-        for (const auto & processor : pipe.getProcessors())
-            processor->setStorageLimits(speed_limits);
-    }
-
-    return pipe;
 }
 
 /// the bytes of a calculated block with its states in memory of the aggregation, and with its states in memory of their own
@@ -382,7 +364,7 @@ Block mergeGroups(const ProjectionDescription & projection, const Blocks & block
 
     MergeTreeData::MergingParams merging_params;
     merging_params.mode = MergeTreeData::MergingParams::Aggregating;
-    return MergeTreeDataWriter::mergeBlock(std::move(block), projection.metadata, std::move(sort_description), permutation_ptr, merging_params);
+    return MergeTreeDataWriter::mergeBlock(std::move(block), projection.metadata, sort_description, permutation_ptr, merging_params);
 }
 
 /// read only the key columns, returns why the estimate is unsupported or an empty string
@@ -393,12 +375,10 @@ String buildProjectionPart(
     const MarkRanges & ranges,
     bool sampled,
     ReadFromMergeTree * read_step,
-    const SizeLimits & read_limits,
+    WhatIfScanBudget & budget,
     bool need_row_bytes,
     bool merged_part,
     bool constant_granularity,
-    UInt64 & total_rows_read,
-    UInt64 & total_bytes_read,
     const ContextPtr & context)
 {
     const auto & proj_key = projection.metadata->getSortingKey();
@@ -409,13 +389,7 @@ String buildProjectionPart(
     if (has_delete_mask && std::ranges::find(columns_to_read, RowExistsColumn::name) == columns_to_read.end())
         columns_to_read.push_back(RowExistsColumn::name);
 
-    Pipe pipe = makePartPipe(part, ranges, columns_to_read, read_step, context);
-    QueryPipeline pipeline(std::move(pipe));
-    pipeline.setProcessListElement(context->getProcessListElement());
-    pipeline.setProgressCallback(context->getProgressCallback());
-    pipeline.setQuota(context->getQuota());
-    /// count against the query's quota
-    pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
+    QueryPipeline pipeline = budget.makeScanPipeline(makePartPipe(part, ranges, columns_to_read, read_step, context), *read_step);
     PullingPipelineExecutor executor(pipeline);
 
     /// an aggregate projection part has one row for each group of the part, so the groups of all batches merge first
@@ -521,12 +495,11 @@ String buildProjectionPart(
         if (!block.rows())
             continue;
 
-        total_rows_read += block.rows();
-        total_bytes_read += block.bytes();
+        budget.rows_read += block.rows();
+        budget.bytes_read += block.bytes();
         read_bytes += block.bytes();
         /// past a limit the estimate is unsupported instead of failing the query, reaching it is fine as for the query
-        if ((read_limits.max_rows && total_rows_read > read_limits.max_rows)
-            || (read_limits.max_bytes && total_bytes_read > read_limits.max_bytes))
+        if (budget.pastLimit())
             return "The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)";
 
         /// key expression and sort need full columns
@@ -558,7 +531,7 @@ String buildProjectionPart(
         else
         {
             /// a mutation calculates the projection in batches of the parent rows and merges the parts of more batches, see `PartMergerWriter`
-            const auto & background = read_step->getMergeTreeData().getContext()->getBackgroundContext()->getSettingsRef();
+            const auto & background = mutation_context->getSettingsRef();
             const size_t mutation_rows = background[Setting::min_insert_block_size_rows];
             const size_t mutation_bytes = background[Setting::min_insert_block_size_bytes];
             out.merge_history_unknown |= (mutation_rows == 0 && mutation_bytes == 0) || (mutation_rows != 0 && out.read_rows > mutation_rows)
@@ -753,11 +726,16 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
         stableGetPermutation(data.materialized->key_block, sort_description, data.materialized->order);
         materialized_part.emplace(*data.materialized, data.materialized->rows);
     }
+    /// the writer takes the mark type from the table settings, not from the parent part
+    auto adaptive_marks_of = [&](MergeTreeDataPartType part_type)
+    { return MergeTreeIndexGranularityInfo(merge_tree, mt_settings, part_type).mark_type.adaptive; };
+    /// the writer ends a part of adaptive marks with a zero-row mark at the key of the last row, a sample does not have that row
+    auto has_final_mark = [&](MergeTreeDataPartType part_type)
+    { return data.read_rows == parent_part->rows_count && adaptive_marks_of(part_type); };
     /// the layouts the writer can leave for a part format, and the index of the likeliest one
     auto layouts_of = [&](MergeTreeDataPartType part_type)
     {
-        /// the writer takes the mark type from the table settings, not from the parent part
-        const bool adaptive_marks = MergeTreeIndexGranularityInfo(merge_tree, mt_settings, part_type).mark_type.adaptive;
+        const bool adaptive_marks = adaptive_marks_of(part_type);
         /// only adaptive granularity lets block sizes change the layout
         const bool granularity_per_block = part_type == MergeTreeDataPartType::Compact
             || (adaptive_marks && !mt_settings[MergeTreeSetting::use_const_adaptive_granularity]);
@@ -813,6 +791,9 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             if (layouts[1].front() > layouts[0].front() + 1)
                 data.marks_between_layouts = layouts[0].size();
         }
+        if (has_final_mark(part_type))
+            for (auto & layout : layouts)
+                layout.push_back(0);
         return std::pair{std::move(layouts), primary};
     };
 
@@ -834,9 +815,11 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             *materialized_part,
             materialized_type,
             mt_settings,
-            MergeTreeIndexGranularityInfo(merge_tree, mt_settings, materialized_type).mark_type.adaptive,
+            adaptive_marks_of(materialized_type),
             materialized_part->rows,
             0));
+        if (has_final_mark(materialized_type))
+            layouts.back().push_back(0);
     }
 
     auto build = [&](const std::vector<size_t> & rows_per_mark, const PartFromSample & source) -> MergeTreeDataPartPtr
@@ -849,7 +832,7 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             partial_sums[mark] = row;
         }
 
-        /// primary index = the key at the first row of every granule
+        /// primary index = the key at the first row of every granule, and the key of the last row for a final mark
         Columns index_columns;
         index_columns.reserve(source.sample.key_block.columns());
         for (const auto & key_column : source.sample.key_block)
@@ -857,7 +840,8 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
             auto index_column = key_column.column->cloneEmpty();
             for (size_t mark = 0; mark < num_marks; ++mark)
                 index_column->insertFrom(
-                    *key_column.column, source.sample.order[source.sampleRow(mark != 0 ? partial_sums[mark - 1] : 0)]);
+                    *key_column.column,
+                    source.sample.order[source.sampleRow(std::min(mark != 0 ? partial_sums[mark - 1] : 0, source.rows - 1))]);
             index_columns.push_back(std::move(index_column));
         }
 
@@ -893,17 +877,15 @@ bool planScan(
     const RangesInDataParts & baseline_parts,
     bool filters_on_offsets,
     UInt64 projection_scan_budget_rows,
-    const WhatIfScanBudget & budget,
-    const Settings & query_settings)
+    const WhatIfScanBudget & budget)
 {
-    const UInt64 read_limit = query_settings[Setting::max_rows_to_read];
     UInt64 rows_to_scan = 0;
     for (const auto & part_with_ranges : baseline_parts)
     {
         rows_to_scan += part_with_ranges.data_part->rows_count;
         plan.marks_to_scan += part_with_ranges.data_part->index_granularity->getMarksCountWithoutFinal();
     }
-    plan.sample_step = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, budget.rowsShare(read_limit));
+    plan.sample_step = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, budget.rowsShare());
 
     /// a sample's row offsets are not the part's, so an offset filter can't be applied to it
     if (plan.sample_step > 1 && filters_on_offsets)
@@ -922,9 +904,9 @@ bool planScan(
         plan.ranges.push_back(marksToScan(part_with_ranges.data_part, plan.sample_step));
         rows_planned += part_with_ranges.data_part->index_granularity->getRowsCountInRanges(plan.ranges.back());
     }
-    if (const UInt64 share = budget.rowsShare(read_limit); share != 0 && rows_planned > share)
+    if (const UInt64 share = budget.rowsShare(); share != 0 && rows_planned > share)
     {
-        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "granules");
+        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, "granules");
         return false;
     }
     return true;
@@ -973,21 +955,19 @@ bool buildScenarios(
     const auto & data = read_step->getMergeTreeData();
     const auto mt_settings_ptr = data.getSettings(&projection.settings_changes);
     const auto & mt_settings = *mt_settings_ptr;
-    const auto & query_settings = context->getSettingsRef();
     auto log = getLogger("WhatIfProjectionEstimator");
 
-    /// check read limits by hand
-    const SizeLimits read_limits(
-        query_settings[Setting::max_rows_to_read], query_settings[Setting::max_bytes_to_read], query_settings[Setting::read_overflow_mode]);
-    UInt64 & total_rows_read = budget.rows_read;
-    UInt64 & total_bytes_read = budget.bytes_read;
-
-    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
+    /// the scan is not the normal read pipeline, so the budget checks the read limits of the query
+    if (budget.reachedLimit())
     {
         result.empirical_unsupported_reason = "The statement already reached the read limit of the query "
             "(max_rows_to_read / max_bytes_to_read), so the projection is not scanned";
         return false;
     }
+    UInt64 marks_planned = 0;
+    for (const auto & ranges : plan.ranges)
+        marks_planned += ranges.getNumberOfMarks();
+    budget.admitScan(marks_planned, *read_step);
 
     for (auto & scenario : out.scenarios)
         scenario = std::make_shared<HypotheticalProjection>(projection.clone());
@@ -1007,8 +987,8 @@ bool buildScenarios(
         const MarkRanges & ranges = plan.ranges[part_idx];
         ProjectionPartData part_data;
         if (auto reason = buildProjectionPart(
-                part_data, projection, part, ranges, plan.sample_step > 1, read_step, read_limits, adaptive, merged_part,
-                constant_granularity, total_rows_read, total_bytes_read, context);
+                part_data, projection, part, ranges, plan.sample_step > 1, read_step, budget, adaptive, merged_part,
+                constant_granularity, context);
             !reason.empty())
         {
             result.empirical_unsupported_reason = std::move(reason);
@@ -1254,10 +1234,10 @@ bool tryEstimateProjection(
     WhatIfScanBudget & budget,
     const WeighHypotheticalProjection & weigh)
 {
-    /// the scan obeys the read limits of the scope that reads the table
+    /// the scan takes the settings of the scope that reads the table, and the budget its limits and accounting
     const auto context = read_step->getContext();
     ScanPlan plan;
-    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, budget, context->getSettingsRef()))
+    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, budget))
         return false;
     /// the groups of a sample do not scale to the groups of the part
     if (projection.type == ProjectionDescription::Type::Aggregate && plan.sample_step > 1)

@@ -433,7 +433,9 @@ static ColumnPtr reconstructTupleColumnImpl(const DataTypePtr & data_type, const
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "flattened_idx out of range in reconstructTupleColumns");
     }
-    return flattened_columns[flattened_idx++];
+    const size_t idx = flattened_idx;
+    ++flattened_idx;
+    return flattened_columns[idx];
 }
 
 /// Reconstruct tuple columns: input header and flattened columns, return a new vector with tuples reconstructed
@@ -808,7 +810,8 @@ DataTypePtr getBaseTypeOfArray(DataTypePtr type, const Names & tuple_elements)
             if (it == tuple_elements.end())
                 break;
 
-            const auto & nested_tuple = assert_cast<const DataTypeTuple &>(*type_map->getNestedDataType());
+            const auto nested_type = type_map->getNestedDataType();
+            const auto & nested_tuple = assert_cast<const DataTypeTuple &>(*nested_type);
             auto pos = nested_tuple.tryGetPositionByName(*it);
             if (!pos)
                 break;

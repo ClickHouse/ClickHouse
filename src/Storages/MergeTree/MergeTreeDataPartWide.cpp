@@ -10,6 +10,8 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Serializations/SerializationCompactNullMap.h>
+#include <DataTypes/Serializations/SerializationNamed.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Core/NamesAndTypes.h>
@@ -31,6 +33,7 @@ namespace ErrorCodes
     extern const int NO_FILE_IN_DATA_PART;
     extern const int BAD_SIZE_OF_FILE_IN_DATA_PART;
     extern const int LOGICAL_ERROR;
+    extern const int CORRUPTED_DATA;
 }
 
 namespace MergeTreeSetting
@@ -53,7 +56,15 @@ size_t getMinBytesPerRowOfStream(const DataTypePtr & type, const ISerialization:
         auto substream_type = substream_path[i].type;
         bool is_last = i + 1 == substream_path.size();
         if (is_last && substream_type == ISerialization::Substream::NullMap)
+        {
+            /// The compact null map takes a few bytes per granule if the granule has no NULLs or only NULLs.
+            const auto * serialization = substream_path[i].data.serialization.get();
+            if (const auto * named = typeid_cast<const SerializationNamed *>(serialization))
+                serialization = named->getNested().get();
+            if (typeid_cast<const SerializationCompactNullMap *>(serialization))
+                return 0;
             return sizeof(UInt8);
+        }
         if (is_last && substream_type == ISerialization::Substream::ArraySizes)
             return sizeof(UInt64);
         if (substream_type != ISerialization::Substream::NullableElements && substream_type != ISerialization::Substream::Regular)
@@ -425,6 +436,9 @@ void MergeTreeDataPartWide::loadIndexGranularityImpl(
             if (index_granularity_info_.mark_type.adaptive)
             {
                 readBinaryLittleEndian(granularity, *marks_reader);
+                if (index_granularity_ptr->hasFinalMark())
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Marks file '{}' is corrupted: a mark with 0 rows is not the last mark",
+                        pathToGenericString(fs::path(data_part_storage_.getFullPath()) / marks_file_path));
                 index_granularity_ptr->appendMark(granularity);
             }
         }

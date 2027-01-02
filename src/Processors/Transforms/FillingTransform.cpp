@@ -1146,7 +1146,8 @@ bool FillingTransform::generateSuffixIfNeeded(
         if (!filling_row.next(next_row, filling_row_changed))
             break;
 
-        if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+        ++rows_since_last_cancel_check;
+        if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
         {
             rows_since_last_cancel_check = 0;
             if (isCancelledOrTimeLimitExceeded())
@@ -1266,7 +1267,7 @@ void FillingTransform::transformRange(
             {
                 filling_row.initUsingFrom(i);
                 filling_row_inserted = false;
-                if (less(fill_from, current_value, filling_row.getDirection(i)))
+                if (less(fill_from, current_value, filling_row.getDirection(i), filling_row.getNullsDirection(i)))
                 {
                     interpolate(result_columns, interpolate_block);
                     insertFromFillingRow(res_fill_columns, res_interpolate_columns, res_other_columns, interpolate_block);
@@ -1324,7 +1325,8 @@ void FillingTransform::transformRange(
             if (!filling_row.next(next_row, filling_row_changed))
                 break;
 
-            if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+            ++rows_since_last_cancel_check;
+            if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
             {
                 rows_since_last_cancel_check = 0;
                 if (isCancelledOrTimeLimitExceeded())
@@ -1351,7 +1353,8 @@ void FillingTransform::transformRange(
                 {
                     logDebug("inserting prefix filling_row", filling_row);
 
-                    if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+                    ++rows_since_last_cancel_check;
+                    if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
                     {
                         rows_since_last_cancel_check = 0;
                         if (isCancelledOrTimeLimitExceeded())

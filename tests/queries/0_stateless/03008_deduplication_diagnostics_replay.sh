@@ -50,6 +50,9 @@ for drv in "$CURDIR"/03008_deduplication_*_replicated.sh "$CURDIR"/03008_dedupli
     # shellcheck disable=SC2016  # the literal text ${CASE_ARGS[@]} is searched for, not expanded
     SUB=$(sed -n 's|.*03008_deduplication\.python \([a-z_]*\) "\${CASE_ARGS\[@\]}")$|\1|p' "$drv" | head -n 1)
     echo "$name main subcommand [$SUB]"
+    # The drivers do not all have the same number of nested loops.
+    # shellcheck disable=SC2016  # the literal text $CLICKHOUSE_CLIENT is searched for, not expanded
+    INDENT=$(sed -n 's/^\( *\)if \$CLICKHOUSE_CLIENT.*/\1/p' "$drv")
     for phase in first second; do
         W=$(mktemp -d "$CLICKHOUSE_TMP/03008_dedup_probe_XXXXXX")
         # Expanding here-doc: only $phase is substituted, the stub's own variables are escaped.
@@ -65,8 +68,7 @@ fi
 exit 0
 STUB
         chmod +x "$W/client"
-        # shellcheck disable=SC2016  # the literal text $CLICKHOUSE_CLIENT is searched for, not expanded
-        sed -n '/^                        if \$CLICKHOUSE_CLIENT/,/^                        fi$/p' "$drv" > "$W/block.sh"
+        sed -n "/^${INDENT}if \\\$CLICKHOUSE_CLIENT/,/^${INDENT}fi\$/p" "$drv" > "$W/block.sh"
         {
           echo "CLICKHOUSE_CLIENT='$W/client'"
           echo "CASE_STDERR='$W/stderr'"
@@ -75,7 +77,7 @@ STUB
           # the driver's rerun and the expected payload cannot be computed from two shapes that
           # silently drift apart and make the comparison vacuous.
           echo "CASE_ARGS=(${REPLAY_ARGS[*]})"
-          sed 's/^                        //' "$W/block.sh"
+          sed "s/^$INDENT//" "$W/block.sh"
         } > "$W/run.sh"
         out=$(bash "$W/run.sh" 2> "$W/fwd")
         echo "$name $phase failure verdict [$out]"
@@ -128,7 +130,7 @@ STUB
           echo "trap 'rm -f \"\$CASE_STDERR\"' EXIT"
           echo "CURDIR='$CURDIR'"
           echo "CASE_ARGS=(${REPLAY_ARGS[*]})"
-          sed 's/^                        //' "$W/block.sh"
+          sed "s/^$INDENT//" "$W/block.sh"
         } > "$I/run.sh"
         bash "$I/run.sh" > /dev/null 2> "$I/fwd_int" &
         int_pid=$!

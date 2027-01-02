@@ -316,7 +316,8 @@ public:
 #ifndef OS_LINUX
         LOG_INFO(log, "Prefill of the next changelog file is disabled: it is supported on Linux only");
 #else
-        const auto * local_disk = dynamic_cast<const DiskLocal *>(getLatestLogDisk().get());
+        const auto latest_log_disk = getLatestLogDisk();
+        const auto * local_disk = dynamic_cast<const DiskLocal *>(latest_log_disk.get());
         if (!local_disk)
         {
             LOG_INFO(log, "Prefill of the next changelog file is disabled: the latest log disk is not a local disk");
@@ -3961,6 +3962,14 @@ void Changelog::spliceChangelog(ChangelogFileDescriptionPtr source_changelog, Ch
     LogEntryStorage entry_storage{log_file_settings, ReadAheadSettings{}, keeper_context};
     readChangelog(source_changelog, entry_storage);
 
+    if (!entry_storage.contains(destination_changelog->from_log_index) || !entry_storage.contains(destination_changelog->to_log_index))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Index range [{}, {}) is out of entries read from changelog {}",
+            destination_changelog->from_log_index,
+            destination_changelog->to_log_index + 1,
+            source_changelog->path);
+
     std::map<uint64_t, ChangelogFileDescriptionPtr> existing_changelogs;
     ChangelogWriter writer(existing_changelogs, entry_storage, keeper_context, log_file_settings, /*move_changelog_cb_=*/{});
     writer.setFile(destination_changelog, WriteMode::Rewrite);
@@ -4636,24 +4645,47 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
         }
 
         LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
-        const std::filesystem::path & path = changelog_description->path;
-        const auto new_path = timestamp_folder / path.filename();
+        /// A copy, not a reference: moving between disks updates the path in the description.
+        const std::filesystem::path source_path = changelog_description->path;
+
+        /// The same changelog can be detached more than once in the same second (e.g. after quick restarts),
+        /// so pick a path that is not taken yet. Keep the file name intact (put the copy into a numbered
+        /// subfolder instead of appending a suffix), so the log index range and the compression method
+        /// can still be inferred from the name by `getChangelogFileDescription` and `ChangelogReader`.
+        auto new_path = fs::path(timestamp_folder) / source_path.filename();
+        for (size_t attempt = 1; disk->existsFile(new_path.generic_string()); ++attempt)
+            new_path = fs::path(timestamp_folder) / std::to_string(attempt) / source_path.filename();
+        if (!disk->existsDirectory(new_path.parent_path().generic_string()))
+            disk->createDirectories(new_path.parent_path().generic_string());
 
         auto changelog_disk = changelog_description->disk;
-        if (changelog_disk == disk)
+
+        bool move_between_disks = changelog_disk != disk;
+        if (!move_between_disks)
         {
             try
             {
-                disk->moveFile(path.generic_string(), new_path.generic_string());
+                disk->moveFile(source_path.generic_string(), new_path.generic_string());
             }
             catch (const DB::Exception & e)
             {
-                if (e.code() == DB::ErrorCodes::NOT_IMPLEMENTED)
-                    moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+                if (e.code() != DB::ErrorCodes::NOT_IMPLEMENTED)
+                    throw;
+                move_between_disks = true;
             }
         }
-        else
+
+        if (move_between_disks)
             moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+
+        /// Keep the changelog registered if it was not detached, otherwise a stale file could be replayed after restart.
+        if (changelog_disk->existsFile(source_path.generic_string()))
+            throw Exception(
+                ErrorCodes::CANNOT_OPEN_FILE,
+                "Failed to detach changelog {} from disk {} to {}",
+                source_path.generic_string(),
+                changelog_disk->getName(),
+                new_path.generic_string());
 
         itr = existing_changelogs.erase(itr);
     }
@@ -5236,33 +5268,27 @@ LogEntryPtr Changelog::getLatestConfigChange() const
     return entry_storage.getLatestConfigChange();
 }
 
-nuraft::ptr<nuraft::buffer> Changelog::serializeEntriesToBuffer(uint64_t index, int32_t count)
+BufferPtr Changelog::serializeEntriesToBuffer(const LogEntries & entries)
 {
-    std::vector<nuraft::ptr<nuraft::buffer>> returned_logs;
-    returned_logs.reserve(count);
+    /// The same bytes as from `nuraft::log_entry::serialize`, which also rewinds the payload buffer. Other threads
+    /// use the buffers of entries from `latest_logs_cache`, so they are only read here.
+    constexpr size_t entry_header_size = sizeof(nuraft::ulong) + sizeof(nuraft::byte);
 
-    uint64_t size_total = 0;
-    for (uint64_t i = index; i < index + count; ++i)
+    size_t total_size = sizeof(int32_t);
+    for (const auto & entry : entries)
+        total_size += sizeof(int32_t) + entry_header_size + entry->get_buf().size();
+
+    auto buffer = nuraft::buffer::alloc(total_size);
+    buffer->put(static_cast<int32_t>(entries.size()));
+    for (const auto & entry : entries)
     {
-        auto entry = entry_storage.getEntry(i);
-        if (entry == nullptr)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Don't have log entry {}", i);
-
-        nuraft::ptr<nuraft::buffer> buf = entry->serialize();
-        size_total += buf->size();
-        returned_logs.push_back(std::move(buf));
+        const auto & payload = entry->get_buf();
+        buffer->put(static_cast<int32_t>(entry_header_size + payload.size()));
+        buffer->put(entry->get_term());
+        buffer->put(static_cast<nuraft::byte>(entry->get_val_type()));
+        buffer->put_raw(payload.data_begin(), payload.size());
     }
-
-    nuraft::ptr<nuraft::buffer> buf_out = nuraft::buffer::alloc(sizeof(int32_t) + count * sizeof(int32_t) + size_total);
-    buf_out->pos(0);
-    buf_out->put(count);
-
-    for (auto & entry : returned_logs)
-    {
-        buf_out->put(static_cast<int32_t>(entry->size()));
-        buf_out->put(*entry);
-    }
-    return buf_out;
+    return buffer;
 }
 
 void Changelog::applyEntriesFromBuffer(uint64_t index, nuraft::buffer & buffer)

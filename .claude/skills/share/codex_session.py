@@ -92,7 +92,18 @@ def is_context(part):
                 '<user_shell_command>', '<hook_prompt ', '<codex_internal_context',
                 '<goal_context>', '<agent_message_board_notification>', '<recommended_plugins>',
                 'Another language model started to solve this problem and produced a summary of its thinking process.')
-    return part.get('type') in ('input_text', 'output_text') and part['text'].lstrip().startswith(prefixes)
+    if part.get('type') not in ('input_text', 'output_text'):
+        return False
+    text = part['text'].strip()
+    return text.startswith(prefixes) or is_legacy_warning(text)
+
+
+def is_legacy_warning(text):
+    # Older rollouts stored these harness warnings as user messages.
+    return (text.startswith('Warning: The maximum number of unified exec processes you can keep open is')
+            or (text.startswith('Warning: apply_patch was requested via ')
+                and text.endswith('Use the apply_patch tool instead of exec_command.'))
+            or text.startswith('Warning: Your account was flagged for potentially high-risk cyber activity'))
 
 
 def visible_text(item):

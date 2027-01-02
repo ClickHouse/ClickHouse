@@ -18,6 +18,8 @@ Refer to this [guide](/integrations/clickpipes/postgres/deduplication#query-like
 
 ## Optimize queries in ClickHouse {#optimize-queries-in-clickhouse}
 
+The ClickHouse examples use `datasets.stackoverflow_posts` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To use your local table, replace it with `stackoverflow.posts`.
+
 While this is possible to migrate with minimum query rewriting, it is recommended to leverage ClickHouse features to significantly simplify queries and further improve query performance.
 
 The examples here covers common query patterns and show how to optimize them with ClickHouse. They use the full [Stack Overflow dataset](/get-started/sample-datasets/stackoverflow) (up to April 2024) on equivalent resources in PostgreSQL and ClickHouse (8 cores, 32GiB RAM).
@@ -31,7 +33,7 @@ Users (with more than 10 questions) which receive the most views:
 ```sql
 -- ClickHouse
 SELECT OwnerDisplayName, sum(ViewCount) AS total_views
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE (PostTypeId = 'Question') AND (OwnerDisplayName != '')
 GROUP BY OwnerDisplayName
 HAVING count() > 10
@@ -79,7 +81,7 @@ Which `tags` receive the most `views`:
 --ClickHouse
 SELECT arrayJoin(arrayFilter(t -> (t != ''), splitByChar('|', Tags))) AS tags,
         sum(ViewCount) AS views
-FROM posts
+FROM datasets.stackoverflow_posts
 GROUP BY tags
 ORDER BY views DESC
 LIMIT 5
@@ -140,7 +142,7 @@ Where possible, you should leverage ClickHouse aggregate functions. Below we sho
 SELECT  toYear(CreationDate) AS Year,
         argMax(Title, ViewCount) AS MostViewedQuestionTitle,
         max(ViewCount) AS MaxViewCount
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE PostTypeId = 'Question'
 GROUP BY Year
 ORDER BY Year ASC
@@ -222,7 +224,7 @@ SELECT  arrayJoin(arrayFilter(t -> (t != ''), splitByChar('|', Tags))) AS tag,
         countIf(toYear(CreationDate) = 2023) AS count_2023,
         countIf(toYear(CreationDate) = 2022) AS count_2022,
         ((count_2023 - count_2022) / count_2022) * 100 AS percent_change
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE toYear(CreationDate) IN (2022, 2023)
 GROUP BY tag
 HAVING (count_2022 > 10000) AND (count_2023 > 10000)

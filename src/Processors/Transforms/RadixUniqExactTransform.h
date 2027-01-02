@@ -6,6 +6,7 @@
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/IProcessor.h>
+#include <Processors/SpillableAdapter.h>
 
 #include <atomic>
 #include <memory>
@@ -70,6 +71,10 @@ class IDataType;
 /// drops the repeated keys of its buffers and writes them to a file of its own, so that spills take no lock. The build of a bucket reads its frames from the files of all
 /// the streams (see `TemporaryFileFrameReader`). A key may be written by several spills.
 ///
+/// Under a workload memory reservation, the scheduler can ask a stream to spill as well: the route transform of the stream
+/// exposes it as `ISpillable`, and the executor runs the same spill between the `work` calls of the transform. A finished
+/// stream is not spilled, because the builds read its buffers.
+///
 /// After a query, `RadixUniqExactEntry` keeps in the statistics of hash tables: the result, the medians over the streams
 /// of the number of keys and of distinct keys of a stream, and the number of streams. The distinct keys of
 /// a stream that ended in `Routing` are estimated: its buffers hold repeated keys, so a sample of buffers is deduplicated and
@@ -107,6 +112,14 @@ public:
     /// Called once with the result, after all the buckets are built.
     virtual void recordStatistics(size_t num_distinct) = 0;
 
+    /// Spilling of a stream on the request of the workload scheduler (see `ISpillable`). Called only by the executor of the
+    /// route transform of the stream, between its `work` calls.
+    virtual bool canSpillOnRequest() const = 0;
+    virtual ProcessorMemoryStats getStreamMemoryStats(size_t stream) const = 0;
+    /// Returns the number of bytes freed.
+    virtual size_t spillStream(size_t stream) = 0;
+    virtual const TemporaryDataOnDiskScope * getSpillScope() const = 0;
+
     virtual size_t numBuckets() const = 0;
 
     /// Total number of rows that were passed to `route`, including NULLs.
@@ -131,7 +144,8 @@ private:
 
 using RadixUniqExactStatePtr = std::shared_ptr<IRadixUniqExactState>;
 
-/// The keys are spilled only if `max_bytes` is set and there is a temporary data scope.
+/// The keys are spilled only if there is a temporary data scope, and either `max_bytes` is set or the workload scheduler can
+/// ask the query to spill.
 struct RadixUniqExactSpillParams
 {
     size_t max_bytes = 0;
@@ -139,6 +153,8 @@ struct RadixUniqExactSpillParams
     size_t min_bytes = 0;
     size_t min_free_disk_space = 0;
     TemporaryDataOnDiskScopePtr tmp_data_scope;
+    /// The query runs under a workload memory reservation that can ask it to spill.
+    bool spill_on_request = false;
 };
 
 /// The argument of `uniqExact` may be `Nullable` and `LowCardinality`: NULLs are skipped as `uniqExact` does.
@@ -162,9 +178,16 @@ public:
 
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
+    std::span<ISpillable * const> getSpillables() override;
+    ProcessorMemoryStats getMemoryStats() const { return state->getStreamMemoryStats(stream); }
+    size_t spill(size_t at_least_bytes);
+    const TemporaryDataOnDiskScope * getSpillScope() const { return state->getSpillScope(); }
+
 private:
     RadixUniqExactStatePtr state;
     const size_t stream;
+    SpillableAdapter<RadixUniqExactRouteTransform> spillable{*this};
+    ISpillable * const spillable_ptr = &spillable;
     const size_t key_position;
     RowsBeforeStepCounterPtr rows_before_aggregation;
     Chunk current_chunk;

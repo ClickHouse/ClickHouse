@@ -27,11 +27,6 @@
 /// the response (taken modulo the range of versions that the client speaks when it is outside of it),
 /// and the rest is the body. The records of a `Fetch` response are also decoded, as a consumer does.
 
-namespace DB::ErrorCodes
-{
-extern const int LOGICAL_ERROR;
-}
-
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -140,9 +135,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     }
     catch (...)
     {
-        /// A malformed response is rejected with an exception. A logical error is a bug of the client.
-        if (DB::getCurrentExceptionCode() == DB::ErrorCodes::LOGICAL_ERROR)
-            throw;
+        /// Ok: a malformed response is rejected with an exception. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
 
     return 0;

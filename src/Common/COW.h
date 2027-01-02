@@ -228,18 +228,18 @@ protected:
         template <typename U>
         chameleon_ptr(std::initializer_list<U> && arg) : value(std::forward<std::initializer_list<U>>(arg)) {}
 
-        [[nodiscard]] const T * get() const { return value.get(); }
-        T * get()
+        [[nodiscard]] const T * get() const [[clang::lifetimebound]] { return value.get(); }
+        T * get() [[clang::lifetimebound]]
         {
             chassert(!value || value->use_count() == 1);
             return const_cast<T *>(value.get());
         }
 
-        const T * operator->() const { return get(); }
-        T * operator->() { return get(); }
+        const T * operator->() const [[clang::lifetimebound]] { return get(); }
+        T * operator->() [[clang::lifetimebound]] { return get(); }
 
-        const T & operator*() const { return *value; }
-        T & operator*() { return *get(); }
+        const T & operator*() const [[clang::lifetimebound]] { return *value; }
+        T & operator*() [[clang::lifetimebound]] { return *get(); }
 
         operator const immutable_ptr<T> & () const { return value; } /// NOLINT
         operator immutable_ptr<T> & () { return value; } /// NOLINT

@@ -12,6 +12,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
@@ -32,6 +33,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsBool use_query_condition_cache;
     extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
@@ -237,6 +239,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
     new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
     new_context->setIsExplain(context->isExplain());
+    if (context->isExplainWhatIf())
+        new_context->setExplainWhatIf();
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
@@ -342,6 +346,10 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
     restrictSQLSecurityOverriddenSettings(*new_context);
+
+    disableQueryConditionCacheIfSaltChanged(
+        *new_context, queryConditionCacheSettingsSalt(context->getSettingsRef()), context->getSettingsRef()[Setting::use_query_condition_cache]);
+
     return new_context;
 }
 

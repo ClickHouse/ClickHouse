@@ -1348,6 +1348,7 @@ These `ALTER` statements modify entities related to role-based access control:
 | [ALTER DATABASE ... MODIFY SETTING](/reference/statements/alter/database-setting) | Changes settings of a database engine. |
 | [ALTER NAMED COLLECTION](/reference/statements/alter/named-collection) | Modifies [Named Collections](/concepts/features/configuration/server-config/named-collections).                   |
 | [ALTER HANDLER](/reference/statements/create/handler#alter-handler) | Modifies a SQL-defined HTTP handler created by [CREATE HANDLER](/reference/statements/create/handler). |
+| [ALTER TABLE ... UNLOCK SNAPSHOT](/reference/statements/alter/unlock-snapshot) | Removes the lock of one table from a snapshot backup (ClickHouse Cloud only). |
 
 ## Combining actions in one `ALTER` {#combining-actions}
 
@@ -2507,6 +2508,8 @@ The command is lightweight in a sense that it only changes metadata. To keep the
 
 For the same reason you cannot change the sort direction (`ASC` or `DESC`) of a sorting key column that `new_expression` keeps: the existing parts stay physically sorted in the direction the column had when they were written, and no regular data part records that direction. To use a different direction, create a new table with the desired `ORDER BY` and copy the data into it with `INSERT ... SELECT`.
 
+An array column added to a [`Nested`](/reference/data-types/nested-data-structures/index) structure takes its array sizes from the other array columns of the structure in the existing parts. So you cannot add it to the sorting key if the structure already had an array column, unless the table was created with `share_nested_offsets = 0`.
+
 <Note>
 It only works for tables in the [`MergeTree`](/reference/engines/table-engines/mergetree-family/mergetree) family (including [replicated](/reference/engines/table-engines/mergetree-family/replication) tables).
 </Note>
@@ -3331,6 +3334,33 @@ ALTER TABLE [db].table MATERIALIZE STATISTICS [IF EXISTS] (column list)
 )",
         .parent = "ALTER",
         .related = {"ALTER", "CREATE TABLE", "EXPLAIN"},
+    };
+
+    documentation["ALTER TABLE ... UNLOCK SNAPSHOT"] =
+    {
+        .description = R"DOCS_MD(
+Introduced in: v25.3.0
+
+<ExperimentalBadge/>
+<CloudOnlyBadge/>
+
+Removes the lock that a snapshot backup holds on the parts of one table, while the rest of the snapshot keeps its locks. A snapshot backup is a lightweight backup created with the experimental [`BACKUP`](/reference/statements/backup#settings) setting `experimental_lightweight_snapshot`. `SYSTEM UNLOCK SNAPSHOT` removes all the locks of a snapshot. See [Unlock a snapshot](/concepts/features/backup-restore/snapshot#unlock-snapshot).
+
+## Syntax {#syntax}
+
+```sql
+ALTER TABLE [db.]table [ON CLUSTER cluster] UNLOCK SNAPSHOT 'snapshot_id' [FROM destination]
+```
+
+`FROM` names the destination of the snapshot. It can be omitted when the destination was stored in ClickHouse Keeper when the snapshot was created.
+
+Requires the `ALTER UNLOCK SNAPSHOT` privilege on the table. Opening the snapshot's destination also requires its `READ` [source privilege](/reference/statements/grant#sources) (`S3` or `AZURE`) and, for a named collection, the `NAMED COLLECTION` privilege.
+)DOCS_MD",
+        .syntax = R"(
+ALTER TABLE [db.]table [ON CLUSTER cluster] UNLOCK SNAPSHOT 'snapshot_id' [FROM destination]
+)",
+        .parent = "ALTER",
+        .related = {"ALTER", "BACKUP", "SYSTEM"},
     };
 
     documentation["ALTER TABLE ... MODIFY COMMENT"] =

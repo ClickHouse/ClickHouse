@@ -22,6 +22,7 @@ namespace DB
 {
 
 class ASTFunction;
+class ConstantValue;
 class Context;
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
 class ExpressionActions;
@@ -81,9 +82,10 @@ public:
         const Names & key_column_names,
         const ExpressionActionsPtr & key_expr,
         bool single_point_ = false,
-        bool skip_analysis_ = false, /// Toggled by `use_primary_key`, `use_partition_key` setting. Useful for testing.
+        bool skip_analysis_ = false, /// Toggled by `use_primary_key` and `use_partition_key`; useful for testing.
         bool require_ready_sets_ = false, /// Analyse only already-built `IN` sets; never execute a subquery.
-        bool require_ready_sets_for_not_in_ = false); /// The same, for `NOT IN` atoms only.
+        bool require_ready_sets_for_not_in_ = false, /// The same, for `NOT IN` atoms only.
+        bool preserve_direct_comparisons_ = false);
 
     /// Same as above, but takes the key's KeyDescription. The condition honors the key's per-column
     /// sort directions (reverse flags; an empty vector means all-ascending, e.g. a partition key).
@@ -389,11 +391,38 @@ public:
         /// Whether to relax the key condition (e.g., for LIKE queries without a perfect prefix).
         bool relaxed = false;
 
+        /// The predicate of the atom is false, not NULL, for a NULL key, as `key <=> c` is. A reader that
+        /// evaluates the atom with three-valued logic, such as ORC, must keep its negation true for a NULL key.
+        bool null_safe = false;
+
         /// Whether the atom is under an odd number of FUNCTION_NOT. Assigned when the condition is built.
         bool under_not = false;
 
+        /// Set for a set-membership atom that compares a NULL as an ordinary element (`nullIn`,
+        /// `notNullIn`, their `global` forms, `has`, `notHas`), so it answers true or false for a
+        /// NULL key value rather than NULL.
+        bool null_is_ordinary_value = false;
+
         /// For FUNCTION_IN_RANGE and FUNCTION_NOT_IN_RANGE.
         Range range = Range::createWholeUniverse();
+
+        /// The exact typed comparison from which this atom was built; absent for synthesized ranges.
+        struct DirectComparison
+        {
+            enum class Operator
+            {
+                Equals,
+                NotEquals,
+                Less,
+                LessOrEquals,
+                Greater,
+                GreaterOrEquals,
+            };
+
+            Operator op;
+            std::shared_ptr<const ConstantValue> constant;
+        };
+        std::optional<DirectComparison> direct_comparison;
 
         /// Which columns are involved. E.g.:
         ///  * if FUNCTION[_NOT]_IN_RANGE: exactly one element,
@@ -550,6 +579,15 @@ public:
     /// Does the filter condition have any ORs?
     [[nodiscard]] bool hasOnlyConjunctions() const;
 
+    /// Whether every atom owned by this condition (one that may evaluate to `false` on a granule) is reached
+    /// from the root of the RPN through `AND` only, i.e. lies below neither an `OR` nor a `NOT`.
+    [[nodiscard]] bool everyOwnedLeafIsUnderConjunctionsOnly() const;
+
+    /// Report `false` for every atom owned by this condition into the partial-disjunction bitset. Used for a mark
+    /// that this condition rejected without evaluating the atoms one by one. Under the conditions of
+    /// `everyOwnedLeafIsUnderConjunctionsOnly`, this makes `mergePartialResultsForDisjunctions` exclude the mark.
+    void reportOwnedLeavesAsFalse(const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const;
+
     void prepareBloomFilterData(std::function<std::optional<uint64_t>(size_t column_idx, const Field &)> hash_one,
                                 std::function<BloomFilterData::Hashes(size_t column_idx, const ColumnPtr &)> hash_many);
 
@@ -625,8 +663,12 @@ private:
     {
         /// Expression which is used for key condition.
         const ExpressionActionsPtr key_expr;
-        /// All intermediate columns are used to calculate key_expr.
-        const NameSet key_subexpr_names;
+        /// The nodes of `key_expr` by their names for index analysis (see `getKeyNodeNameForIndexAnalysis`). A predicate node
+        /// with the same name (`RPNBuilderTreeNode::getColumnName`) computes the same value. The DAG names a node otherwise,
+        /// e.g. `plus(x, 1_UInt8)`, and the key columns have the names from the AST, so the rest of the analysis uses the name
+        /// of the node in the DAG, see `findKeyName`.
+        /// Empty if `key_structure` is set or if there is no filter.
+        const std::unordered_map<String, const ActionsDAG::Node *> key_nodes_by_index_name;
         /// Set if the filter matches the key by structure, not by names.
         const std::shared_ptr<KeyStructure> key_structure;
         /// Filter columns named like a node the key computes (not like a column it reads).
@@ -731,6 +773,10 @@ private:
     /// A bare numeric column used directly as a boolean condition (`WHERE flag`) is analyzed as
     /// the comparison `flag != 0`, which may produce several atoms, including for derived keys.
     void extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group);
+
+    /// The name in the key DAG of the key node with the name `index_name` for index analysis, or an empty string if there is none.
+    static String findKeyName(const BuildInfo & info, const String & index_name);
+    /// The same for `node`, also by its `moduloLegacy` spelling.
     void extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & func, const BuildInfo & info, AtomGroup & group);
     /// `rewritten_constant` overrides the typed constant operand of the comparison, for a
     /// predicate whose constant is not one of the function arguments as written (`LIKE
@@ -1083,6 +1129,7 @@ private:
     /// transformed by any deterministic functions. It is used by
     /// PartitionPruner.
     bool single_point;
+    bool preserve_direct_comparisons = false;
 
     /// Holds the result of (setting.date_time_overflow_behavior == DateTimeOverflowBehavior::Ignore)
     /// Used to check toDateTime monotonicity.

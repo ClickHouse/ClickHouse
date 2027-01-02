@@ -103,7 +103,7 @@ void ReplicationCommands::restoreReplica()
 
     const StoragePtr table_ptr = DatabaseCatalog::instance().getTable(table_id, getContext());
 
-    auto * const table_replicated_ptr = castStorage<StorageReplicatedMergeTree>(table_ptr, DeferredTable::Load).get();
+    const auto table_replicated_ptr = castStorage<StorageReplicatedMergeTree>(table_ptr, DeferredTable::Load);
 
     if (table_replicated_ptr == nullptr)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, table_is_not_replicated.data(), table_id.getNameForLogs());
@@ -206,11 +206,21 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
     auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
     auto data_path = database->getTableDataPath(create);
 
+    /// Queries such as `INSERT` lock the storage behind the proxy of a lazily loaded table, so it is marked too.
+    /// Null when the catalog holds the storage itself, so that `table` stays the only reference taken here.
+    StoragePtr loaded_table = resolveStorageProxy(table);
+    if (loaded_table == table)
+        loaded_table.reset();
+
     SCOPE_EXIT({
         if (table)
             table->is_being_restarted = false;
+        if (loaded_table)
+            loaded_table->is_being_restarted = false;
     });
     table->is_being_restarted = true;
+    if (loaded_table)
+        loaded_table->is_being_restarted = true;
     getContext()->onQueryExecutionStarted();
     table->flushAndShutdown();
 
@@ -232,6 +242,7 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
         database->detachTable(system_context, replica_table_id.table_name);
     }
     table.reset();
+    loaded_table.reset();
 
     /// After the table is detached, we must re-create and re-attach it.
     /// If table creation fails (e.g. due to memory allocation failure from fault injection),
@@ -294,7 +305,8 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
             }
             catch (...)
             {
-                if (++non_zk_retries > max_non_zk_retries)
+                ++non_zk_retries;
+                if (non_zk_retries > max_non_zk_retries)
                     throw;
 
                 tryLogCurrentException(
@@ -422,7 +434,7 @@ void ReplicationCommands::waitLoadingParts()
     getContext()->checkAccess(AccessType::SYSTEM_WAIT_LOADING_PARTS, table_id);
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
-    if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+    if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
     {
         LOG_TRACE(log, "Waiting for loading of parts of table {}", table_id.getFullTableName());
         getContext()->onQueryExecutionStarted();
@@ -595,7 +607,7 @@ bool trySyncReplica(StoragePtr table, SyncReplicaMode sync_replica_mode, const s
     }
 
     auto log = getLogger("InterpreterSystemQuery");
-    if (auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
+    if (auto storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load))
     {
         LOG_TRACE(log, "Synchronizing entries in replica's queue with table's log and waiting for current last entry to be processed");
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();

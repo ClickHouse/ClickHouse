@@ -34,6 +34,8 @@ public:
     {
         /// Points into `metadata_storage`; valid until the next `readNextMessage` call.
         const flatbuf::Message * header = nullptr;
+        /// Framing + padded metadata flatbuffer, the same quantity as `Block.metaDataLength` in the file footer.
+        Int64 metadata_length = 0;
         Int64 body_length = 0;
     };
 

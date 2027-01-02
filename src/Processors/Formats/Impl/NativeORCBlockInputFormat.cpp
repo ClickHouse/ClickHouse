@@ -61,6 +61,7 @@
 #include <Common/AllocationInterceptors.h>
 
 
+#include <algorithm>
 #include <boost/algorithm/string.hpp>
 
 
@@ -321,7 +322,8 @@ static DataTypePtr parseORCType(
     const ORC::Proto::StripeFooter * stripe_info,
     bool & skipped,
     size_t max_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH,
-    size_t depth = 0)
+    size_t depth = 0,
+    bool union_branch = false)
 {
     chassert(orc_type != nullptr);
 
@@ -391,7 +393,8 @@ static DataTypePtr parseORCType(
             }
 
             auto parsed_type = parseORCType(
-                subtype, skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                subtype, skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1,
+                /*union_branch=*/true);
             if (skipped)
                 return {};
 
@@ -446,7 +449,9 @@ static DataTypePtr parseORCType(
                 return make_intrusive<DataTypeUUID>();
 
             DataTypePtr type;
-            if (orc_type->getKind() == ORC::TypeKind::CHAR)
+            /// ORC `CHAR` counts characters. Keep the legacy byte width throughout union branches
+            /// so even `array<char(3)>` and `array<string>` remain distinct `Variant` alternatives.
+            if (union_branch && orc_type->getKind() == ORC::TypeKind::CHAR)
                 type = make_intrusive<DataTypeFixedString>(orc_type->getMaximumLength());
             else
                 type = make_intrusive<DataTypeString>();
@@ -472,7 +477,8 @@ static DataTypePtr parseORCType(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid Orc List type {}", orc_type->toString());
 
             DataTypePtr nested_type = parseORCType(
-                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                max_depth, depth + 1, union_branch);
             if (skipped)
                 return {};
 
@@ -483,12 +489,14 @@ static DataTypePtr parseORCType(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid Orc Map type {}", orc_type->toString());
 
             DataTypePtr key_type = parseORCType(
-                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                orc_type->getSubtype(0), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                max_depth, depth + 1, union_branch);
             if (skipped)
                 return {};
 
             DataTypePtr value_type = parseORCType(
-                orc_type->getSubtype(1), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                orc_type->getSubtype(1), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                max_depth, depth + 1, union_branch);
             if (skipped)
                 return {};
 
@@ -503,7 +511,8 @@ static DataTypePtr parseORCType(
             for (size_t i = 0; i < orc_type->getSubtypeCount(); ++i)
             {
                 auto parsed_type = parseORCType(
-                    orc_type->getSubtype(i), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped, max_depth, depth + 1);
+                    orc_type->getSubtype(i), skip_columns_with_unsupported_types, dictionary_as_low_cardinality, stripe_info, skipped,
+                    max_depth, depth + 1, union_branch);
                 if (skipped)
                     return {};
 
@@ -608,7 +617,14 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::STRING: {
                 String str;
                 if (field.tryGet(str))
+                {
+                    /// The reader zero-pads short CHAR values for FixedString. Only a full-width
+                    /// literal ending in a nonzero byte compares the same before and after padding.
+                    if (type_hint && WhichDataType(type_hint).isFixedString()
+                        && (str.size() != orc_type.getMaximumLength() || str.ends_with('\0')))
+                        return std::nullopt;
                     return ORC::Literal(str.data(), str.size());
+                }
                 break;
             }
             case ORC::DATE: {
@@ -758,6 +774,11 @@ static bool isSameTypeAsInORCFile(const DataTypePtr & column_type, const ORC::Ty
         return false;
 
     auto nested_type = removeNullable(recursiveRemoveLowCardinality(column_type));
+    if (orc_type.getKind() == ORC::CHAR)
+    {
+        if (const auto * fixed = typeid_cast<const DataTypeFixedString *>(nested_type.get()))
+            return fixed->getN() == orc_type.getMaximumLength();
+    }
     auto expect_nested_type = removeNullable(expect_type);
     return nested_type->equals(*expect_nested_type);
 }
@@ -772,6 +793,8 @@ static void buildORCSearchArgumentImpl(
     /// True under an odd number of NOTs.
     bool negated)
 {
+    checkStackSize();
+
     if (rpn_stack.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty rpn stack in buildORCSearchArgumentImpl");
 
@@ -845,6 +868,14 @@ static void buildORCSearchArgumentImpl(
 
             bool and_not_null = false;
 
+            const auto is_top_level_column = [&]
+            {
+                for (UInt64 i = 0; i < schema.getSubtypeCount(); ++i)
+                    if (schema.getSubtype(i) == orc_type)
+                        return true;
+                return false;
+            };
+
             /// A non-nullable element converts NULL to its default even when a nullable ancestor makes
             /// its extracted type nullable. Pruning must agree with the values produced by the reader.
             const auto & declared_type = column_types->declared_type;
@@ -865,16 +896,26 @@ static void buildORCSearchArgumentImpl(
                 /// so read the row groups with NULLs. Element statistics need not count the NULLs of ancestors.
                 if (negated)
                 {
-                    bool is_top_level = false;
-                    for (UInt64 i = 0; i < schema.getSubtypeCount() && !is_top_level; ++i)
-                        is_top_level = schema.getSubtype(i) == orc_type;
-                    if (!is_top_level)
+                    if (!is_top_level_column())
                     {
                         builder.literal(ORC::TruthValue::YES_NO_NULL);
                         break;
                     }
                     and_not_null = true;
                 }
+            }
+
+            /// A null-safe atom, such as `x <=> c`, is false for a NULL, so its negation is true. ORC keeps
+            /// the atom NULL for a NULL under a negation, so exclude the NULLs from the atom explicitly.
+            /// Element statistics need not count the NULLs of ancestors.
+            if (negated && curr.null_safe && !and_not_null)
+            {
+                if (!is_top_level_column())
+                {
+                    builder.literal(ORC::TruthValue::YES_NO_NULL);
+                    break;
+                }
+                and_not_null = true;
             }
 
             auto predicate_type = convertORCTypeToPredicateType(*orc_type);
@@ -903,6 +944,13 @@ static void buildORCSearchArgumentImpl(
                 builder.literal(ORC::TruthValue::YES_NO);
             }
 
+            const auto char_hint = orc_type->getKind() == ORC::CHAR ? removeLowCardinalityAndNullable(column_type) : nullptr;
+            /// The ORC C++ writer can omit padded CHAR values from bloom filters.
+            /// Their stored bytes are still comparable to the min/max statistics.
+            const auto may_be_padded = [is_char = orc_type->getKind() == ORC::CHAR](const ORC::Literal & literal)
+            {
+                return is_char && literal.getString().ends_with(' ');
+            };
             if (contains_is_null)
             {
                 builder.isNull(orc_type->getColumnId(), *predicate_type);
@@ -920,9 +968,9 @@ static void buildORCSearchArgumentImpl(
                 else if (has_left_bound && has_right_bound && range.left_included && range.right_included && range.left == range.right)
                 {
                     /// Transform range with the same left bound and right bound to equal, which could utilize bloom filters in ORC
-                    auto literal = convertFieldToORCLiteral(*orc_type, range.left);
+                    auto literal = convertFieldToORCLiteral(*orc_type, range.left, char_hint);
                     if (literal.has_value())
-                        builder.equals(orc_type->getColumnId(), *predicate_type, *literal);
+                        builder.equals(orc_type->getColumnId(), *predicate_type, *literal, may_be_padded(*literal));
                     else
                         builder.literal(ORC::TruthValue::YES_NO_NULL);
                 }
@@ -930,11 +978,11 @@ static void buildORCSearchArgumentImpl(
                 {
                     std::optional<ORC::Literal> left_literal;
                     if (has_left_bound)
-                        left_literal = convertFieldToORCLiteral(*orc_type, range.left);
+                        left_literal = convertFieldToORCLiteral(*orc_type, range.left, char_hint);
 
                     std::optional<ORC::Literal> right_literal;
                     if (has_right_bound)
-                        right_literal = convertFieldToORCLiteral(*orc_type, range.right);
+                        right_literal = convertFieldToORCLiteral(*orc_type, range.right, char_hint);
 
                     if (has_left_bound && has_right_bound)
                         builder.startAnd();
@@ -979,17 +1027,19 @@ static void buildORCSearchArgumentImpl(
                 const auto & set_column = ordered_set[0];
 
                 bool fail = false;
+                bool skip_bloom_filter = false;
                 VectorWithMemoryTracking<ORC::Literal> literals;
                 literals.reserve(set_column->size());
                 for (size_t i = 0; i < set_column->size(); ++i)
                 {
-                    auto literal = convertFieldToORCLiteral(*orc_type, (*set_column)[i]);
+                    auto literal = convertFieldToORCLiteral(*orc_type, (*set_column)[i], char_hint);
                     if (!literal.has_value())
                     {
                         fail = true;
                         break;
                     }
 
+                    skip_bloom_filter = skip_bloom_filter || may_be_padded(*literal);
                     literals.emplace_back(*literal);
                 }
 
@@ -1007,7 +1057,7 @@ static void buildORCSearchArgumentImpl(
                     builder.startNot();
                     builder.isNull(orc_type->getColumnId(), *predicate_type);
                     builder.end();
-                    builder.in(orc_type->getColumnId(), *predicate_type, literals);
+                    builder.in(orc_type->getColumnId(), *predicate_type, literals, skip_bloom_filter);
                     builder.end();
                 }
             }
@@ -1057,20 +1107,30 @@ static void buildORCSearchArgumentImpl(
             break;
         }
         case KeyCondition::RPNElement::FUNCTION_AND:
-        {
-            builder.startAnd();
-            rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            builder.end();
-            break;
-        }
         case KeyCondition::RPNElement::FUNCTION_OR:
         {
-            builder.startOr();
+            const auto function = curr.function;
+            if (function == KeyCondition::RPNElement::FUNCTION_AND)
+                builder.startAnd();
+            else
+                builder.startOr();
             rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+
+            /// In the RPN, `and(x1, ..., xn)` is n - 1 nested binary operators, so its depth grows with n.
+            size_t operands = 2;
+            while (operands > 0)
+            {
+                if (!rpn_stack.empty() && rpn_stack.back().function == function)
+                {
+                    rpn_stack.pop_back();
+                    ++operands;
+                }
+                else
+                {
+                    buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+                    --operands;
+                }
+            }
             builder.end();
             break;
         }
@@ -1398,7 +1458,7 @@ static const ORC::Type * traverseDownORCTypeByName(
         /// For cases in which header contains subcolumns flattened from nested columns.
         /// For example, "a Nested(x String, y Int64)" is flattened to "a.x Array(String), a.y Array(Int64)", and ORC file schema is still "a array<struct<x string, y long>>".
         /// In this case, we should skip possible array type and traverse down to its nested struct type.
-        const auto * array_type = typeid_cast<const DataTypeArray *>(removeNullable(type).get());
+        const auto * array_type = typeid_cast<const DataTypeArray *>(&removeNullable(*type));
         const auto * orc_nested_type = orc_type->getSubtype(0);
         if (array_type && ORC::STRUCT == orc_nested_type->getKind())
         {
@@ -1786,7 +1846,9 @@ static std::pair<bool, bool> getORCFieldAbsence(
         {
             for (size_t j = i; j + 1 < levels.size(); ++j)
             {
-                const Field * struct_default = column_mapper.getIcebergInitialDefault(levels[j].first);
+                /// The struct is the one that has the next field, not a column that has its dot-joined name.
+                const Field * struct_default = column_mapper.getIcebergInitialDefault(
+                    levels[j].first, column_mapper.getIcebergParentKind(levels[j + 1].first));
                 if (!struct_default || struct_default->getType() != Field::Types::Tuple)
                     return {true, false};
             }
@@ -1795,6 +1857,15 @@ static std::pair<bool, bool> getORCFieldAbsence(
         level_type = *orc_field;
     }
     return {false, false};
+}
+
+/// The reader finds a column of the header that the file does not have at the top level as an element of the top-level struct,
+/// or list of structs, of the file that has the first part of its name. A column of the data lake schema with such a name
+/// (a column `s.c` beside a struct `s`, or a list `s` of structs) is not an element of `s`, whether `s` has a field `c` or
+/// not: a column name is resolved before a subcolumn.
+static bool isColumnOfDataLakeSchema(const String & name, const ColumnMapper * column_mapper)
+{
+    return column_mapper && column_mapper->isIcebergColumnName(name);
 }
 
 static DataTypePtr makeTypeHintFromSubcolumns(
@@ -1883,7 +1954,8 @@ void NativeORCBlockInputFormat::prepareFileReader()
             absent_columns.insert(column.name);
             if (!default_applies)
                 continue;
-            if (auto value = column_mapper->getIcebergInitialDefault(field, column.name, column.type))
+            /// A column of the header, or the field that has it as a subcolumn.
+            if (auto value = column_mapper->getIcebergInitialDefault(field, column.name, column.type, ColumnMapper::IcebergPathKind::Column))
                 absent_column_defaults.emplace(column.name, std::move(*value));
         }
     }
@@ -1940,6 +2012,9 @@ void NativeORCBlockInputFormat::prepareFileReader()
                     column.name);
                 continue;
             }
+            /// The file does not have this column: it is not an element of another column that has the first part of its name.
+            if (isColumnOfDataLakeSchema(column.name, column_mapper))
+                continue;
             const String nested_table_name = Nested::extractTableName(column.name);
             if (auto field = find_top_level_field(nested_table_name); field && nested_table_name != column.name)
             {
@@ -1951,7 +2026,8 @@ void NativeORCBlockInputFormat::prepareFileReader()
                     {
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
                         for (const auto & name_and_type : header.getNamesAndTypesList())
-                            if (name_and_type.name.starts_with(nested_table_name + "."))
+                            if (name_and_type.name.starts_with(nested_table_name + ".")
+                                && !isColumnOfDataLakeSchema(name_and_type.name, column_mapper))
                                 subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
                         auto nested_table_type = makeTypeHintFromSubcolumns(
                             nested_table_name,
@@ -2372,9 +2448,9 @@ readColumnWithNumericData(const ORC::ColumnVectorBatch * orc_column, const Strin
 }
 
 
-template <bool fixed_string>
 static ColumnWithTypeAndName readColumnWithEncodedStringOrFixedStringData(
-    const ORC::ColumnVectorBatch * orc_column, const ORC::Type * orc_type, const String & column_name, bool nullable)
+    const ORC::ColumnVectorBatch * orc_column, const String & column_name, bool nullable,
+    const DataTypeFixedString * fixed_type = nullptr)
 {
     const auto & orc_str_column = dynamic_cast<const ORC::EncodedStringVectorBatch &>(*orc_column);
     /// NULL rows stay NULL: the conversion to the requested type gives them its default.
@@ -2383,8 +2459,8 @@ static ColumnWithTypeAndName readColumnWithEncodedStringOrFixedStringData(
     /// Fill CH holder_column with ORC dictionary
     /// Note that holder_column is always a ColumnString or ColumnFixedstring whether nullable is true or false, because ORC dictionary doesn't contain null values.
     DataTypePtr holder_type;
-    if constexpr (fixed_string)
-        holder_type = make_intrusive<DataTypeFixedString>(orc_type->getMaximumLength());
+    if (fixed_type)
+        holder_type = make_intrusive<DataTypeFixedString>(fixed_type->getN());
     else
         holder_type = make_intrusive<DataTypeString>();
 
@@ -2412,9 +2488,9 @@ static ColumnWithTypeAndName readColumnWithEncodedStringOrFixedStringData(
 
     /// The dictionary of ORC is already a `ColumnString`, which is the holder for `String`.
     ColumnPtr holder_column = orc_str_column.dictionary->column;
-    if constexpr (fixed_string)
+    if (fixed_type)
     {
-        const size_t n = orc_type->getMaximumLength();
+        const size_t n = fixed_type->getN();
         auto fixed_holder_column = ColumnFixedString::create(n);
         PaddedPODArray<UInt8> & column_chars = fixed_holder_column->getChars();
         column_chars.resize_fill(dict_size * n);
@@ -2505,17 +2581,18 @@ readColumnWithStringData(const ORC::ColumnVectorBatch * orc_column, const String
     return {column, make_intrusive<DataTypeString>(), column_name};
 }
 
-static ColumnWithTypeAndName
-readColumnWithFixedStringData(const ORC::ColumnVectorBatch * orc_column, const ORC::Type * orc_type, const String & column_name)
+static ColumnWithTypeAndName readColumnWithFixedStringData(
+    const ORC::ColumnVectorBatch * orc_column,
+    const String & column_name,
+    size_t fixed_len)
 {
-    size_t fixed_len = orc_type->getMaximumLength();
+    ColumnPtr holder;
+    const auto & strings = getStringColumnFromBatch(orc_column, holder);
     auto internal_type = make_intrusive<DataTypeFixedString>(fixed_len);
     auto internal_column = internal_type->createColumn();
     PaddedPODArray<UInt8> & column_chars = assert_cast<ColumnFixedString &>(*internal_column).getChars();
     column_chars.reserve(orc_column->numElements * fixed_len);
 
-    ColumnPtr holder;
-    const auto & strings = getStringColumnFromBatch(orc_column, holder);
     for (size_t i = 0; i < orc_column->numElements; ++i)
     {
         /// The null values are empty strings.
@@ -2833,7 +2910,8 @@ static ColumnWithTypeAndName readColumnWithTimestampData(
     UInt32 scale = 9;
     if (type_hint)
     {
-        const auto * dt64_hint = typeid_cast<const DataTypeDateTime64 *>(removeNullable(recursiveRemoveLowCardinality(type_hint)).get());
+        const auto nested_type_hint = removeNullable(recursiveRemoveLowCardinality(type_hint));
+        const auto * dt64_hint = typeid_cast<const DataTypeDateTime64 *>(nested_type_hint.get());
         if (dt64_hint)
             scale = dt64_hint->getScale();
     }
@@ -3044,7 +3122,7 @@ static bool orcUnionBranchMatchesType(
 }
 
 /// The natural inference pairing of the string-like ORC kinds, used to tie-break their union-branch
-/// matching: CHAR is inferred as FixedString of the same length and STRING/VARCHAR as String, but
+/// matching: `CHAR` branches infer `FixedString` of the same length and `STRING`/`VARCHAR` infer `String`, but
 /// all of them can be *read* as either (see orcUnionBranchMatchesType), so e.g.
 /// uniontype<char(1),string> with the inferred Variant(FixedString(1), String) leaves both branches
 /// with two candidates. Without a hint each branch would materialize per the current stripe's
@@ -3256,7 +3334,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
     const std::string & column_name,
     bool inside_nullable,
     DataTypePtr type_hint,
-    const String & mapper_path) const
+    const String & mapper_path,
+    bool union_branch) const
 {
     /// Reading a nested LIST/MAP/STRUCT recurses through this function over the ORC type tree, whose
     /// depth is attacker-controlled, so guard the native stack on the data-read path as well.
@@ -3280,7 +3359,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         if (type_hint)
             nested_type_hint = removeSimpleAggregateFunction(removeNullable(type_hint));
 
-        auto nested_column = readColumnFromORCColumn(orc_column, orc_type, column_name, true, nested_type_hint, mapper_path);
+        auto nested_column = readColumnFromORCColumn(orc_column, orc_type, column_name, true, nested_type_hint, mapper_path, union_branch);
 
         auto nullmap_column = readByteMapFromORCColumn(orc_column);
         auto nullable_type = make_intrusive<DataTypeNullable>(std::move(nested_column.type));
@@ -3345,7 +3424,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                     orc_type->toString(), column_name);
 
             auto branch = readColumnFromORCColumn(
-                orc_union_column->children[i], orc_type->getSubtype(i), column_name, /*inside_nullable=*/true, branch_hints[i]);
+                orc_union_column->children[i], orc_type->getSubtype(i), column_name, /*inside_nullable=*/true, branch_hints[i],
+                /*mapper_path=*/{}, /*union_branch=*/true);
 
             if (orc_union_column->children[i]->hasNulls)
             {
@@ -3478,6 +3558,11 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         return {std::move(variant_column), variant_type, column_name};
     }
 
+    /// In `int` and `binary` columns, `IPv4`, `IPv6` and big integers are raw values that the final cast cannot decode.
+    /// The other string kinds hold text, which the final cast parses.
+    if (type_hint && (orc_type->getKind() == ORC::INT || orc_type->getKind() == ORC::BINARY))
+        type_hint = removeLowCardinalityAndNullable(type_hint);
+
     switch (orc_type->getKind())
     {
         case ORC::STRING:
@@ -3520,7 +3605,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             if (orc_column->isEncoded && dictionary_as_low_cardinality)
             {
                 bool nullable = type_hint ? isNullableOrLowCardinalityNullable(type_hint) : true;
-                return readColumnWithEncodedStringOrFixedStringData<false>(orc_column, orc_type, column_name, nullable);
+                return readColumnWithEncodedStringOrFixedStringData(orc_column, column_name, nullable);
             }
             else
                 return readColumnWithStringData(orc_column, column_name);
@@ -3549,13 +3634,19 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 }
             }
 
+            auto nested_hint = type_hint ? removeLowCardinalityAndNullable(type_hint) : nullptr;
+            /// Match parseORCType when no branch hint distinguishes CHAR from STRING.
+            if (!nested_hint && union_branch)
+                nested_hint = make_intrusive<DataTypeFixedString>(orc_type->getMaximumLength());
+            const auto * fixed_type = nested_hint ? typeid_cast<const DataTypeFixedString *>(nested_hint.get()) : nullptr;
             if (orc_column->isEncoded && dictionary_as_low_cardinality)
             {
                 bool nullable = type_hint ? isNullableOrLowCardinalityNullable(type_hint) : true;
-                return readColumnWithEncodedStringOrFixedStringData<true>(orc_column, orc_type, column_name, nullable);
+                return readColumnWithEncodedStringOrFixedStringData(orc_column, column_name, nullable, fixed_type);
             }
-            else
-                return readColumnWithFixedStringData(orc_column, orc_type, column_name);
+            if (fixed_type)
+                return readColumnWithFixedStringData(orc_column, column_name, fixed_type->getN());
+            return readColumnWithStringData(orc_column, column_name);
         }
         case ORC::BOOLEAN:
             return readColumnWithBooleanData(orc_column, column_name);
@@ -3632,7 +3723,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             const auto * orc_value_type = orc_type->getSubtype(1);
 
             auto key_column = readColumnFromORCColumn(
-                orc_key_column, orc_key_type, "key", false, key_type_hint, mapper_path.empty() ? String{} : mapper_path + ".key");
+                orc_key_column, orc_key_type, "key", false, key_type_hint, mapper_path.empty() ? String{} : mapper_path + ".key", union_branch);
             const bool key_type_requested = key_type_hint != nullptr;
             /// A map key cannot be Nullable.
             if (!key_type_hint && !DataTypeMap::isValidKeyType(key_column.type))
@@ -3650,7 +3741,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             }
 
             auto value_column = readColumnFromORCColumn(
-                orc_value_column, orc_value_type, "value", false, value_type_hint, mapper_path.empty() ? String{} : mapper_path + ".value");
+                orc_value_column, orc_value_type, "value", false, value_type_hint, mapper_path.empty() ? String{} : mapper_path + ".value", union_branch);
             if (skipped)
                 return {};
 
@@ -3678,11 +3769,11 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 column_name,
                 false,
                 nested_type_hint,
-                mapper_path.empty() ? String{} : mapper_path + ".element");
+                mapper_path.empty() ? String{} : mapper_path + ".element", union_branch);
 
             /// A struct read only for its size has no elements, which `createNested` below rejects. Otherwise the elements
             /// are matched after a subcolumn is extracted, as a hint for one can name a path, such as `x.v`.
-            const auto * read_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(nested_column.type).get());
+            const auto * read_tuple_type = typeid_cast<const DataTypeTuple *>(&removeNullable(*nested_column.type));
             if (type_hint && isNested(type_hint) && read_tuple_type && read_tuple_type->getElements().empty())
                 matchTupleElementsByName(nested_column, nested_type_hint);
 
@@ -3694,7 +3785,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             /// When the element is Nullable(Tuple(...)), unwrap it and propagate the struct null
             /// map to each element via `unwrapNullableTuple`.
             const auto * tuple_type = type_hint && isNested(type_hint)
-                ? typeid_cast<const DataTypeTuple *>(removeNullable(nested_column.type).get())
+                ? typeid_cast<const DataTypeTuple *>(&removeNullable(*nested_column.type))
                 : nullptr;
             if (tuple_type)
             {
@@ -3807,7 +3898,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                     field_name,
                     false,
                     nested_type_hint,
-                    mapper_path.empty() ? String{} : mapper_path + "." + field_name);
+                    mapper_path.empty() ? String{} : mapper_path + "." + field_name, union_branch);
 
                 tuple_elements.emplace_back(std::move(element.column));
                 tuple_types.emplace_back(std::move(element.type));
@@ -3825,9 +3916,12 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                     || std::find(file_field_ids->begin(), file_field_ids->end(), *element_field_id) != file_field_ids->end())
                     continue;
                 /// The hint can have only the requested elements of a struct: the default is projected to it.
+                /// The element is a field of the struct: a column of the data lake schema with the dot-joined name of the
+                /// element is not read as one (see `isColumnOfDataLakeSchema`).
                 const auto & element_type = tuple_type_hint->getElement(pos);
                 ColumnPtr element;
-                if (auto value = column_mapper->getIcebergInitialDefault(element_path, element_path, element_type))
+                if (auto value = column_mapper->getIcebergInitialDefault(
+                        element_path, element_path, element_type, ColumnMapper::IcebergPathKind::StructField))
                     element = element_type->createColumnConst(orc_column->numElements, *value)->convertToFullColumnIfConst();
                 else
                 {
@@ -3994,7 +4088,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
             /// Check if it's a column from nested table.
             String nested_table_name = Nested::extractTableName(header_column.name);
             auto orc_nested_column_it
-                = nested_table_name == header_column.name ? name_to_column_ptr.end() : find_orc_column(nested_table_name);
+                = nested_table_name == header_column.name || isColumnOfDataLakeSchema(header_column.name, column_mapper)
+                ? name_to_column_ptr.end()
+                : find_orc_column(nested_table_name);
             if (orc_nested_column_it != name_to_column_ptr.end())
             {
                 /// Keyed by the file's spelling, so requests that differ only by case share one.
@@ -4004,7 +4100,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     NamesAndTypesList nested_columns;
                     for (const auto & name_and_type : header.getNamesAndTypesList())
                     {
-                        if (name_and_type.name.starts_with(nested_table_name + "."))
+                        if (name_and_type.name.starts_with(nested_table_name + ".")
+                            && !isColumnOfDataLakeSchema(name_and_type.name, column_mapper))
                             nested_columns.push_back(name_and_type);
                     }
                     auto nested_table_type = Nested::collect(nested_columns).front().type;
@@ -4143,7 +4240,7 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Date`                                | [Date32](/reference/data-types/date32)                                                             | `Date`                   |
 | `Timestamp`                           | [DateTime64](/reference/data-types/datetime64)                                                     | `Timestamp`              |
 | `String`, `Varchar`, `Binary`         | [String](/reference/data-types/string)                                                             | `String`                 |
-| `Char`                                | [FixedString](/reference/data-types/fixedstring)                                                   | `String`                 |
+| `Char`                                | [String](/reference/data-types/string)                                                             | `String`                 |
 | `List`                                | [Array](/reference/data-types/array)                                                               | `List`                   |
 | `Struct`                              | [Tuple](/reference/data-types/tuple)                                                               | `Struct`                 |
 | `Map`                                 | [Map](/reference/data-types/map)                                                                   | `Map`                    |
@@ -4154,6 +4251,7 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Union`                               | [Variant](/reference/data-types/variant)                                                           | `Union`                  |
 
 - Other types are not supported.
+- ORC `Char(n)` counts characters, while ClickHouse [FixedString](/reference/data-types/fixedstring) counts bytes. For compatibility, schema inference keeps `FixedString(n)` anywhere inside a union branch, including nested fields, to distinguish `Char(n)` from `String`. Values longer than `n` bytes cannot be read into that type.
 - An ORC `Union` column is read as a [Variant](/reference/data-types/variant) over the union's branch types, and a `Variant` column is written as an ORC `Union` over its branch types. Note that `Variant` sorts its branch types, so the branch order may differ from the ORC file. Unions with duplicate branch types (e.g. `uniontype<int,int>`) are not supported.
 - An ORC `Struct` of two `Binary` fields named `metadata` and `value`, which is how Iceberg v3 stores a `variant`, is read into a [Dynamic](/reference/data-types/dynamic) or [JSON](/reference/data-types/newjson) column with the [variant binary encoding](https://github.com/apache/parquet-format/blob/master/VariantEncoding.md), the same way as a variant column of the `Parquet` format.
 - An ORC `Binary` column with the attribute `iceberg.binary-type=UUID` (how Apache Iceberg writes `uuid`) is read as [UUID](/reference/data-types/uuid) from 16 big-endian bytes. `UUID` is not supported for output.

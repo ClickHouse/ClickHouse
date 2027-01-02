@@ -225,7 +225,7 @@ void SelectStreamFactory::createForShard(
             return;
         }
 
-        const auto * replicated_storage = castStorage<StorageReplicatedMergeTree>(main_table_storage, DeferredTable::Load).get();
+        const auto replicated_storage = castStorage<const StorageReplicatedMergeTree>(main_table_storage, DeferredTable::Load);
 
         if (!replicated_storage)
         {

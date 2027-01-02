@@ -55,14 +55,11 @@ struct RowRef
         , block_no(static_cast<UInt32>(block_no_) | INLINE_FLAG)
     {
         /// Both fields are stored in 32 bits: blocks are limited to 4G rows (checked in
-        /// addBlockToJoin) and the join is limited to 2^31 stored blocks (checked in
+        /// addChunk) and the join is limited to 2^31 stored blocks (checked in
         /// StoredColumnsIndex::add), so this is only a defensive re-check of those limits.
         if (block_no_ > BLOCK_NO_MASK || row_no_ > std::numeric_limits<UInt32>::max()) [[unlikely]]
             throwRowRefOutOfRange(block_no_, row_no_);
     }
-
-    [[nodiscard]] UInt32 blockNo() const { return block_no & BLOCK_NO_MASK; }
-    [[nodiscard]] UInt32 rowNo() const { return row_no; }
 
     /// Encode this ref into the single UInt64 stored in hash map cells and `LazyOutput` entries.
     /// Built with explicit shifts (not std::bit_cast of the struct) so that the bit layout is the
@@ -164,7 +161,7 @@ struct RowRefList
     [[nodiscard]] const Batch * asBatch() const
     {
         chassert(word != 0 && !isInline());
-        return reinterpret_cast<const Batch *>(word & PTR_MASK); /// NOLINT(performance-no-int-to-ptr)
+        return reinterpret_cast<const Batch *>(unpackBatchPointer(word)); /// NOLINT(performance-no-int-to-ptr)
     }
 
     /// Not const on purpose: a const-qualified version returning a mutable `Batch *` would leak
@@ -173,7 +170,7 @@ struct RowRefList
     Batch * asBatch() /// NOLINT(readability-make-member-function-const)
     {
         chassert(word != 0 && !isInline());
-        return reinterpret_cast<Batch *>(word & PTR_MASK); /// NOLINT(performance-no-int-to-ptr)
+        return reinterpret_cast<Batch *>(unpackBatchPointer(word)); /// NOLINT(performance-no-int-to-ptr)
     }
 
     /// Total rows for this key, load-free unless the count saturated. Wider than the in-word
@@ -208,7 +205,9 @@ struct RowRefList
             return;
         }
 
-        auto * b = pool.alloc<Batch>();
+        /// Sorting consumes the list. Reuse its head without growing the arena after admission.
+        /// This invalidates any views of the old list from `fromWord`.
+        auto * b = word && !isInline() ? asBatch() : pool.alloc<Batch>();
         b->is_range = 1;
         b->size = 0;
         b->total_rows = rows_;
@@ -219,26 +218,35 @@ struct RowRefList
     /// Insert one more row for this key. O(1). See the Batch comment for the representation.
     void insert(UInt64 ref_word, Arena & pool)
     {
+        (void)tryInsert(ref_word, [&] { return pool.alloc<Batch>(); });
+    }
+
+    /// A refused allocation leaves the list unchanged.
+    template <typename Allocate>
+    [[nodiscard]] bool tryInsert(UInt64 ref_word, Allocate && allocate)
+    {
         chassert(refWordIsInline(ref_word));
 
         /// First row: store it inline (no allocation).
         if (word == 0)
         {
             word = ref_word;
-            return;
+            return true;
         }
 
         /// Second row: allocate the cell node and move the inline ref into its head.
         if (isInline())
         {
-            auto * b = pool.alloc<Batch>();
+            auto * b = allocate();
+            if (unlikely(!b))
+                return false;
             b->is_range = 0;
             b->size = 2;
             b->total_rows = 2;
             b->refs[0] = word;
             b->refs[1] = ref_word;
             setListWord(b, 2);
-            return;
+            return true;
         }
 
         Batch * b = asBatch();
@@ -254,7 +262,9 @@ struct RowRefList
             }
             else /// full: evict the last local ref into a new overflow node, chaining the key
             {
-                auto * n = pool.alloc<Batch>();
+                auto * n = allocate();
+                if (unlikely(!n))
+                    return false;
                 n->is_range = 0;
                 n->size = 2;
                 n->total_rows = 0;
@@ -275,7 +285,9 @@ struct RowRefList
             }
             else
             {
-                auto * n = pool.alloc<Batch>();
+                auto * n = allocate();
+                if (unlikely(!n))
+                    return false;
                 n->is_range = 0;
                 n->size = 1;
                 n->total_rows = 0;
@@ -287,6 +299,7 @@ struct RowRefList
 
         b->total_rows = new_total;
         setListWord(b, new_total);
+        return true;
     }
 
     /// Iterates encoded ref words: refs[0] first, then the cell node's local refs, then the overflow
@@ -352,7 +365,8 @@ struct RowRefList
             }
 
             /// Range mode (inline ref / rerange run): consecutive rows live in one block, only row_no advances.
-            if (--range_remaining)
+            --range_remaining;
+            if (range_remaining)
                 ++range_word;
         }
 
@@ -377,15 +391,25 @@ struct RowRefList
     [[nodiscard]] std::default_sentinel_t end() const { return {}; } /// NOLINT(readability-convert-member-functions-to-static)
 
 private:
+    static UInt64 unpackBatchPointer(UInt64 value)
+    {
+#if defined(OS_SUNOS) && defined(__x86_64__)
+        /// Discard the count and restore the high bits of upper-half mappings on illumos.
+        return static_cast<UInt64>(static_cast<Int64>(value << 16) >> 16);
+#else
+        return value & PTR_MASK;
+#endif
+    }
+
     /// Repoint `word` at `b` with the saturating row count in bits 62..48. The cell-node pointer is
     /// stable across inserts, so this only rewrites the count bits of an already-resident cache line.
     void setListWord(Batch * b, UInt64 total_rows_)
     {
         const UInt64 ptr = reinterpret_cast<UInt64>(b);
-        if (ptr & ~PTR_MASK) [[unlikely]]
+        if (unpackBatchPointer(ptr) != ptr) [[unlikely]]
             throwRowRefPointerTooLarge();
         const UInt64 count = total_rows_ < COUNT_SAT ? total_rows_ : COUNT_SAT;
-        word = ptr | (count << COUNT_SHIFT);
+        word = (ptr & PTR_MASK) | (count << COUNT_SHIFT);
     }
 };
 

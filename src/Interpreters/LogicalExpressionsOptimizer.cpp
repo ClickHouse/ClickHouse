@@ -86,7 +86,8 @@ void LogicalExpressionsOptimizer::perform()
 
 void LogicalExpressionsOptimizer::reorderColumns()
 {
-    auto & columns = select_query->select()->children;
+    const auto select_list = select_query->select();
+    auto & columns = select_list->children;
     size_t cur_position = 0;
 
     while (cur_position < columns.size())
