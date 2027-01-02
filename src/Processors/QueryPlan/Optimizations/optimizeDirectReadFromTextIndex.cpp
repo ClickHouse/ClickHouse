@@ -1407,6 +1407,8 @@ void processAndOptimizeTextIndexFunctions(
             auto new_filter_column_name = result_filter_node->result_name;
             auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), std::move(filter_dag), new_filter_column_name, removes_filter_column);
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+            if (filter_step->isRowLevelFilterAfterRead())
+                new_filter_step->markAsRowLevelFilterAfterRead();
             new_filter_step->setStepDescription(*step);
             node->step = std::move(new_filter_step);
             continue;
@@ -1427,6 +1429,8 @@ void processAndOptimizeTextIndexFunctions(
             auto new_filter_step = std::make_unique<FilterStep>(
                 input_header, BoundActions{std::move(dag), filter_step->getInputPositions()}, filter_step->getFilterOutput(), filter_step->removesFilterColumn());
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+            if (filter_step->isRowLevelFilterAfterRead())
+                new_filter_step->markAsRowLevelFilterAfterRead();
             new_step = std::move(new_filter_step);
         }
         else

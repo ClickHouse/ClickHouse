@@ -58,6 +58,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 static ITransformingStep::Traits getTraits()
@@ -323,6 +324,14 @@ static bool isTrivialSubtree(const ActionsDAG::Node * node)
     return node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ARRAY_JOIN;
 }
 
+bool hasTrivialAndChainAtom(const ActionsDAG::Node * filter)
+{
+    while (filter->type == ActionsDAG::ActionType::ALIAS)
+        filter = filter->children.at(0);
+
+    return std::ranges::any_of(ActionsDAG::extractConjunctionAtoms(filter), isTrivialSubtree);
+}
+
 /// Is the node a column of the AND chain itself, not the result of an atom split from the chain before?
 static bool isUnsplitInput(const ActionsDAG::Node * node, const UnorderedSetWithMemoryTracking<String> & split_names)
 {
@@ -387,6 +396,14 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
     });
 }
 
+bool canAndChainAtomsBeMovedToTheFront(const ActionsDAG::Node * filter)
+{
+    while (filter->type == ActionsDAG::ActionType::ALIAS)
+        filter = filter->children.at(0);
+
+    return std::ranges::all_of(ActionsDAG::extractConjunctionAtoms(filter), canBeMovedToTheFrontOfAndChain);
+}
+
 /// Is the atom heavy, that is, does it contain functions that are worth to execute lazily (like `JSONExtractString`)?
 /// Only heavy atoms are worth to evaluate on fewer rows, so a cheap atom is moved only in front of heavy ones.
 static bool isHeavyAndChainAtom(const ActionsDAG::Node * atom)
@@ -411,7 +428,7 @@ static bool isHeavyAndChainAtom(const ActionsDAG::Node * atom)
 /// Does the atom contain stateful functions, functions with observable side effects (like `sleep`),
 /// or functions that are not deterministic in the scope of the query (like `rand` or `rowNumberInBlock`)?
 /// Such an atom must not be evaluated on fewer rows than in the original order, so no atom can be moved in front of it.
-static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
+bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
 {
     return anyReachableNode({atom}, [](const ActionsDAG::Node * node)
     {
@@ -1126,6 +1143,16 @@ void FilterStep::serialize(Serialization & ctx) const
     const bool serialize_condition = condition.has_value() && ctx.step_version >= 1 && !ctx.for_cache_key;
     if (serialize_condition)
         flags |= 8;
+    /// Version 2: bit 5 marks a row policy or `additional_table_filters` filter applied after the read.
+    if (row_level_filter_after_read)
+    {
+        if (ctx.step_version < 2)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "A Filter step applying a row policy or additional_table_filters after the read requires query plan serialization version >= {} "
+                "(Filter step version 2), but the peer only supports version {}; all nodes must be upgraded",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_ROW_LEVEL_MARK, ctx.version);
+        flags |= 16;
+    }
     writeIntBinary(flags, ctx.out);
 
     /// A cache key must not depend on the name this plan build composed for the filter column
@@ -1176,6 +1203,8 @@ QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
         step->setConditionForQueryConditionCache(condition_hash, condition);
         step->condition_from_plan = true;
     }
+    if (flags & 16)
+        step->markAsRowLevelFilterAfterRead();
     return step;
 }
 
@@ -1361,11 +1390,14 @@ QueryPlanStepPtr FilterStep::clone() const
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 may carry the query condition cache key.
+    /// Version 1 may carry the query condition cache key, version 2 the late row-level filter mark.
     registry.registerStep(
         "Filter",
         FilterStep::deserialize,
-        QueryPlanStepRegistry::StepVersions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE}});
+        QueryPlanStepRegistry::StepVersions{
+            {0, 0},
+            {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE},
+            {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_ROW_LEVEL_MARK}});
 }
 
 }

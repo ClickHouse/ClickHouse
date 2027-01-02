@@ -1,0 +1,12 @@
+PREWHERE: key column, with a filter pushed through the join, not a key column
+1
+1
+1
+Index analysis: the key is found through two filters that are kept apart
+1
+A stateful function still sees every row
+0
+Results
+10	50045
+10	50045
+10	50045

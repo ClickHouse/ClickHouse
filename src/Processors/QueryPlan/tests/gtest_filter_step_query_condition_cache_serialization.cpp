@@ -99,7 +99,8 @@ UInt8 flagsByte(const String & bytes)
 TEST(FilterStepQueryConditionCacheSerialization, StepVersions)
 {
     EXPECT_EQ(stepRegistry().versionToWrite(step_name, plan_version_with_condition - 1), 0u);
-    EXPECT_EQ(stepRegistry().versionToWrite(step_name, plan_version_with_condition), 1u);
+    /// Version 2, which carries the late row-level filter mark, is introduced by the same plan version.
+    EXPECT_EQ(stepRegistry().versionToWrite(step_name, plan_version_with_condition), 2u);
 }
 
 TEST(FilterStepQueryConditionCacheSerialization, ConditionSurvivesRoundTrip)
@@ -127,6 +128,26 @@ TEST(FilterStepQueryConditionCacheSerialization, OlderPeerGetsNoCondition)
 
     auto restored = deserializeStep(bytes, plan_version_with_condition - 1, header);
     EXPECT_FALSE(restored->hasConditionForQueryConditionCache());
+}
+
+TEST(FilterStepQueryConditionCacheSerialization, RowLevelFilterMarkSurvivesRoundTrip)
+{
+    auto header = makeHeader();
+    auto step = makeStep(header);
+    step.markAsRowLevelFilterAfterRead();
+    step.setConditionForQueryConditionCache(42, "greater(a, 10_UInt8)");
+
+    auto restored = deserializeStep(serializeStep(step, plan_version_with_condition, header), plan_version_with_condition, header);
+    EXPECT_TRUE(restored->isRowLevelFilterAfterRead());
+    EXPECT_TRUE(restored->hasConditionForQueryConditionCache());
+
+    /// A peer that does not know the mark would evaluate the filters of the query on the rows this one rejects.
+    EXPECT_THROW(serializeStep(step, plan_version_with_condition - 1, header), Exception);
+    EXPECT_THROW(serializeStep(step, plan_version_with_condition, header, /*for_cache_key=*/ false, /*step_version=*/ 1), Exception);
+
+    auto unmarked = makeStep(header);
+    EXPECT_FALSE(deserializeStep(serializeStep(unmarked, plan_version_with_condition, header), plan_version_with_condition, header)
+                     ->isRowLevelFilterAfterRead());
 }
 
 /// The key is set on only one of the two plans whose hashes automatic parallel replicas compare.

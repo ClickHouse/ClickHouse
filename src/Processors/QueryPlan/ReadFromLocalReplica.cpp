@@ -33,13 +33,15 @@ QueryPlanPtr ReadFromLocalParallelReplicaStep::extractQueryPlan()
     return qp;
 }
 
-void ReadFromLocalParallelReplicaStep::addFilter(FilterDAGInfo filter)
+void ReadFromLocalParallelReplicaStep::addFilter(FilterDAGInfo filter, bool row_level_filter_after_read)
 {
     output_header = std::make_shared<const Block>(
         FilterTransform::transformHeader(*output_header, &filter.actions, filter.column_name, filter.do_remove_column));
 
     auto filter_step = std::make_unique<FilterStep>(
         query_plan->getCurrentHeader(), std::move(filter.actions), std::move(filter.column_name), filter.do_remove_column);
+    if (row_level_filter_after_read)
+        filter_step->markAsRowLevelFilterAfterRead();
     query_plan->addStep(std::move(filter_step));
 }
 

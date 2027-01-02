@@ -246,6 +246,8 @@ static size_t addNewFilterStepOrThrow(
     auto new_filter = std::make_unique<FilterStep>(
         node.children.at(0)->step->getOutputHeader(), std::move(split_filter.dag), std::move(split_filter_column_name), split_filter.remove_filter);
     new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+    if (filter->isRowLevelFilterAfterRead())
+        new_filter->markAsRowLevelFilterAfterRead();
     node.step = std::move(new_filter);
     node.step->setStepDescription(*filter);
 
@@ -1694,6 +1696,8 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
             filter->getFilterOutput(),
             filter->removesFilterColumn());
         new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+        if (filter->isRowLevelFilterAfterRead())
+            new_filter->markAsRowLevelFilterAfterRead();
         filter_node.step = std::move(new_filter);
     }
 
@@ -2071,6 +2075,8 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 filter->getFilterOutput(),
                 filter->removesFilterColumn());
             new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+            if (filter->isRowLevelFilterAfterRead())
+                new_filter->markAsRowLevelFilterAfterRead();
             filter_node.step = std::move(new_filter);
         }
 
@@ -2128,14 +2134,15 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 return 0;
 
             String pushed_column = pushed->dag.getOutputs()[pushed->filter_pos]->result_name;
-            parallel_replicas_local_plan->addFilter({std::move(pushed->dag), std::move(pushed_column), pushed->remove_filter});
+            parallel_replicas_local_plan->addFilter(
+                {std::move(pushed->dag), std::move(pushed_column), pushed->remove_filter}, filter->isRowLevelFilterAfterRead());
             filter->updateInputHeader(parallel_replicas_local_plan->getOutputHeader());
             return 2;
         }
 
         // actual push down will be done when plan for local parallel replica will be optimized
         FilterDAGInfo info{filter->getExpression().clone(), filter->getFilterColumnName(), filter->removesFilterColumn()};
-        parallel_replicas_local_plan->addFilter(std::move(info));
+        parallel_replicas_local_plan->addFilter(std::move(info), filter->isRowLevelFilterAfterRead());
         std::swap(*parent_node, *child_node);
         return 1;
     }
@@ -2143,7 +2150,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
     if (auto * read_from_merge = typeid_cast<ReadFromMerge *>(child.get()))
     {
         FilterDAGInfo info{filter->getExpression().clone(), filter->getFilterColumnName(), filter->removesFilterColumn()};
-        read_from_merge->addFilter(std::move(info));
+        read_from_merge->addFilter(std::move(info), filter->isRowLevelFilterAfterRead());
         std::swap(*parent_node, *child_node);
         return 1;
     }

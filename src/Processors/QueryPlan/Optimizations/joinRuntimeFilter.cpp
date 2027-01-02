@@ -823,7 +823,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
                 register_filter(descr);
     }
 
-    /// Walk up from the reading step composing the filters through the expression steps,
+    /// Walk up from the reading step composing the filters through the steps below them,
     /// exactly like optimizePrimaryKeyConditionAndLimit does for the index analysis, so a
     /// renamed key resolves to its physical column and a computed one becomes a function
     /// (which then fails the bare-column check) instead of colliding with a physical
@@ -842,6 +842,7 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
 
             for (const auto & descr : findAppliedRuntimeFilters(filter_dag, filter_step->getFilterColumnName()))
                 register_filter(descr);
+            expression_dags.push_back(&filter_step->getExpression());
         }
         else if (const auto * expression_step = typeid_cast<ExpressionStep *>(iter->node->step.get()))
         {
