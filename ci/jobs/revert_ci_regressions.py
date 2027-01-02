@@ -2511,9 +2511,19 @@ def prepare(info: Info) -> bool:
     # has to stop the job -- carrying on against a one-commit clone would
     # produce a wrong attribution or a revert that fails for no real reason.
     if Shell.get_output("git rev-parse --is-shallow-repository").strip() == "true":
+        # The history is asked for from the commit that is checked out, not
+        # from the tip of the base branch. The checkout is of the commit the
+        # workflow was triggered on, and the job starts minutes after that, so
+        # the branch has often moved. Asked to deepen from another commit than
+        # the shallow one, GitHub takes ten minutes to answer: in 100 runs
+        # between 2026-12-22 and 2026-12-26 the branch had moved in 20, and
+        # this fetch took 582 to 724 seconds in those and 18 to 33 seconds in
+        # the other 80. The commits merged since the checkout come with the
+        # fetch of the branch below, which is then an ordinary one.
+        checked_out = Shell.get_output("git rev-parse HEAD", strict=True).strip()
         if not Shell.check(
             "git fetch --unshallow --prune --no-recurse-submodules --filter=tree:0 "
-            f"origin {BASE_BRANCH}",
+            f"origin {checked_out}",
             verbose=True,
         ):
             print(
