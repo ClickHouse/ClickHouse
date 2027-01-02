@@ -4686,6 +4686,7 @@ PartitionIdsHint StorageReplicatedMergeTree::pickMergeSelectingPartitionsBatch(s
         merge_selecting_partitions_ring.assign(partition_ids.begin(), partition_ids.end());
         std::sort(merge_selecting_partitions_ring.begin(), merge_selecting_partitions_ring.end());
         merge_selecting_partitions_pos = 0;
+        merge_selecting_mutations_checked_in_pass = false;
     }
 
     PartitionIdsHint batch;
@@ -4799,6 +4800,7 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
 
         bool can_assign_merge = max_source_parts_bytes_for_merge > 0;
         bool partitions_pass_incomplete = false;
+        bool partitions_batch_picked = false;
         PartitionIdsHint partitions_to_merge_in;
         if (can_assign_merge)
         {
@@ -4813,6 +4815,7 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             if (use_partitions_batch)
             {
                 partitions_batch = pickMergeSelectingPartitionsBatch(partitions_batch_size);
+                partitions_batch_picked = true;
                 partitions_pass_incomplete = merge_selecting_partitions_pos < merge_selecting_partitions_ring.size();
             }
 
@@ -4920,7 +4923,12 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             return AttemptStatus::Limited;
         }
 
-        if (queue.countMutations() > 0)
+        /// The search for parts to mutate is table-wide: it does not depend on the batch of partitions. When it has
+        /// already found nothing to assign during the current round-robin pass, do not repeat it (with its scan of
+        /// all parts and its Keeper requests) for every batch of the pass, e.g. for a table retaining finished mutations.
+        /// It runs again in the next pass, or in the next batch if it has assigned a mutation in this one.
+        const bool skip_mutations_in_batch = partitions_batch_picked && merge_selecting_mutations_checked_in_pass;
+        if (!skip_mutations_in_batch && queue.countMutations() > 0)
         {
             /// We don't need the list of committing blocks to choose a part to mutate
             if (!merge_predicate)
@@ -4986,6 +4994,9 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                     return AttemptStatus::NeedRetry;
             }
         }
+
+        if (partitions_batch_picked)
+            merge_selecting_mutations_checked_in_pass = true;
 
         if (partitions_pass_incomplete)
             return AttemptStatus::ContinuePartitionsPass;

@@ -529,6 +529,9 @@ private:
     /// `replicated_merge_selecting_partitions_batch_size` is enabled. Guarded by `merge_selecting_mutex`.
     std::vector<String> merge_selecting_partitions_ring;
     size_t merge_selecting_partitions_pos = 0;
+    /// Whether the table-wide search for parts to mutate already found nothing to assign during the current
+    /// round-robin pass. It scans all parts and reads from Keeper, so it is not repeated for every batch of the pass.
+    bool merge_selecting_mutations_checked_in_pass = false;
 
     /// A task that marks finished mutations as done.
     BackgroundSchedulePoolTaskHolder mutations_finalizing_task;
