@@ -8,10 +8,12 @@ DROP DICTIONARY IF EXISTS dict_query;
 DROP DICTIONARY IF EXISTS dict_condition;
 DROP DICTIONARY IF EXISTS dict_types;
 DROP DICTIONARY IF EXISTS dict_bulk;
+DROP DICTIONARY IF EXISTS dict_patterns;
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS requests;
 DROP TABLE IF EXISTS src_types;
 DROP TABLE IF EXISTS src_bulk;
+DROP TABLE IF EXISTS src_patterns;
 
 CREATE TABLE src (k1 Nullable(String), k2 Nullable(UInt64), v UInt64) ENGINE = Memory;
 INSERT INTO src VALUES ('a', 1, 10), ('a', NULL, 20), ('b', NULL, 30), (NULL, 1, 40), (NULL, NULL, 50), ('', 0, 60);
@@ -65,6 +67,14 @@ CREATE DICTIONARY dict_bulk (k1 String, k2 Nullable(UInt64), v UInt64) PRIMARY K
 SOURCE(CLICKHOUSE(TABLE 'src_bulk')) LAYOUT(COMPLEX_KEY_DIRECT());
 SELECT sum(dictGet('dict_bulk', 'v', (k1, k2))) FROM src_bulk SETTINGS max_block_size = 65536;
 
+-- Many combinations of `NULL` columns in one request do not make the query to the source too big. The source has only the even rows.
+CREATE TABLE src_patterns (k0 Nullable(UInt8), k1 Nullable(UInt8), k2 Nullable(UInt8), k3 Nullable(UInt8), k4 Nullable(UInt8), k5 Nullable(UInt8), k6 Nullable(UInt8), v UInt64) ENGINE = Memory;
+INSERT INTO src_patterns SELECT if(bitTest(number, 0), NULL, number), if(bitTest(number, 1), NULL, number), if(bitTest(number, 2), NULL, number), if(bitTest(number, 3), NULL, number), if(bitTest(number, 4), NULL, number), if(bitTest(number, 5), NULL, number), if(bitTest(number, 6), NULL, number), number FROM numbers(128);
+CREATE DICTIONARY dict_patterns (k0 Nullable(UInt8), k1 Nullable(UInt8), k2 Nullable(UInt8), k3 Nullable(UInt8), k4 Nullable(UInt8), k5 Nullable(UInt8), k6 Nullable(UInt8), v UInt64) PRIMARY KEY k0, k1, k2, k3, k4, k5, k6
+SOURCE(CLICKHOUSE(TABLE 'src_patterns' WHERE 'v % 2 = 0')) LAYOUT(COMPLEX_KEY_DIRECT()) SETTINGS(max_ast_elements = 2000);
+SELECT count(), countIf(dictHas('dict_patterns', k) = (v % 2 = 0)), countIf(dictGet('dict_patterns', 'v', k) = if(v % 2 = 0, v, 0))
+FROM (SELECT (k0, k1, k2, k3, k4, k5, k6) AS k, v FROM src_patterns) SETTINGS max_block_size = 65536;
+
 DROP DICTIONARY dict_hashed;
 DROP DICTIONARY dict_direct;
 DROP DICTIONARY dict_cache;
@@ -73,7 +83,9 @@ DROP DICTIONARY dict_query;
 DROP DICTIONARY dict_condition;
 DROP DICTIONARY dict_types;
 DROP DICTIONARY dict_bulk;
+DROP DICTIONARY dict_patterns;
 DROP TABLE src;
 DROP TABLE requests;
 DROP TABLE src_types;
 DROP TABLE src_bulk;
+DROP TABLE src_patterns;

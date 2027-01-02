@@ -91,17 +91,17 @@ protected:
     /// Expression in form (x = c1 AND y = c2 ...), with `y IS NULL` for a NULL
     void composeKeyCondition(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, size_t beg, size_t end) const;
 
-    /// Expression in form (x, y, ...) IN ((c1, c2, ...), ...)
-    void composeInWithTuples(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const;
+    /// Expression in form (x, y, ...) IN ((c1, c2, ...), ...), or (x, (y, 0), ...) IN ((c1, (c2, 0), ...), ...) for a Nullable y and `nullable_in_tuples`
+    void composeInWithTuples(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes, bool nullable_in_tuples = false) const;
 
     /// Same over all key columns, but a NULL in a requested key matches a NULL in the source
     void composeInWithTuplesOrNulls(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, WriteBuffer & out) const;
 
     /// Expression in form (x, y, ...)
-    void composeKeyTupleDefinition(WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const;
+    void composeKeyTupleDefinition(WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes, bool nullable_in_tuples) const;
 
     /// Expression in form (c1, c2, ...)
-    void composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const;
+    void composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes, bool nullable_in_tuples) const;
 
     /// Value of the key column `key_index` as a constant of the query language of `method`
     void writeKeyValue(size_t key_index, const IColumn & column, size_t row, LoadKeysMethod method, WriteBuffer & out) const;

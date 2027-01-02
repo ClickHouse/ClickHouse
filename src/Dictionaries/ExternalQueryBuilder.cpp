@@ -501,9 +501,10 @@ void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size
 
 
 void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows,
-                                               LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const
+                                               LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes,
+                                               bool nullable_in_tuples) const
 {
-    composeKeyTupleDefinition(out, key_indexes);
+    composeKeyTupleDefinition(out, key_indexes, nullable_in_tuples);
     writeString(" IN (", out);
 
     bool first = true;
@@ -513,7 +514,7 @@ void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, cons
             writeString(", ", out);
 
         first = false;
-        composeKeyTuple(key_columns, row, method, out, key_indexes);
+        composeKeyTuple(key_columns, row, method, out, key_indexes, nullable_in_tuples);
     }
 
     writeString(")", out);
@@ -541,6 +542,14 @@ void ExternalQueryBuilder::composeInWithTuplesOrNulls(const Columns & key_column
     if (!has_null)
     {
         composeInWithTuples(key_columns, requested_rows, method, out, makeKeyIndexes(0, key_columns.size()));
+        return;
+    }
+
+    /// Many groups exceed `max_ast_elements` too. `IN` matches NULL inside a nested tuple, but it does not use the index for that column.
+    static constexpr size_t max_groups = 64;
+    if (rows_by_non_null_keys.size() > max_groups)
+    {
+        composeInWithTuples(key_columns, requested_rows, method, out, makeKeyIndexes(0, key_columns.size()), /*nullable_in_tuples=*/ true);
         return;
     }
 
@@ -578,7 +587,7 @@ void ExternalQueryBuilder::composeInWithTuplesOrNulls(const Columns & key_column
 }
 
 
-void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const
+void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes, bool nullable_in_tuples) const
 {
     if (!dict_struct.key)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Composite key required for method");
@@ -592,14 +601,20 @@ void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, const Ve
             writeString(", ", out);
 
         first = false;
+        const bool in_tuple = nullable_in_tuples && (*dict_struct.key)[i].type->isNullable();
+        if (in_tuple)
+            writeChar('(', out);
         writeQuoted((*dict_struct.key)[i].name, out);
+        if (in_tuple)
+            writeString(", 0)", out);
     }
 
     writeChar(')', out);
 }
 
 
-void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const
+void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out,
+                                           const VectorWithMemoryTracking<size_t> & key_indexes, bool nullable_in_tuples) const
 {
     writeString("(", out);
 
@@ -610,7 +625,12 @@ void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t r
             writeString(", ", out);
 
         first = false;
+        const bool in_tuple = nullable_in_tuples && (*dict_struct.key)[i].type->isNullable();
+        if (in_tuple)
+            writeChar('(', out);
         writeKeyValue(i, *key_columns[i], row, method, out);
+        if (in_tuple)
+            writeString(", 0)", out);
     }
 
     writeString(")", out);
