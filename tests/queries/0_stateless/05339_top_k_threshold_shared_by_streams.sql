@@ -17,6 +17,7 @@ SET max_bytes_before_remerge_sort = 1000000000, max_bytes_before_external_sort =
 DROP TABLE IF EXISTS t_single;
 DROP TABLE IF EXISTS t_multi;
 DROP TABLE IF EXISTS t_streams;
+DROP TABLE IF EXISTS t_large;
 
 -- 149 rows in one part, k = id. Every block (5 rows) is shorter than LIMIT 100 and the input is shorter than
 -- 1.5 * LIMIT, so neither a single block nor a remerge publishes a threshold.
@@ -91,6 +92,37 @@ SELECT max(k), count() FROM
     SETTINGS max_threads = 8, max_block_size = 5
 );
 
+-- 8 parts of 1500 rows for a LIMIT above 1000: in each part the first 1200 rows have small keys, the other 300 the key
+-- 1000000. The first 1200 rows of the streams all have small keys, so the first threshold skips large-key marks.
+CREATE TABLE t_large (id UInt64, k UInt64, INDEX k_minmax k TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 5;
+
+SYSTEM STOP MERGES t_large;
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(0, 1500);
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(1500, 1500);
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(3000, 1500);
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(4500, 1500);
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(6000, 1500);
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(7500, 1500);
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(9000, 1500);
+INSERT INTO t_large SELECT number, if(number % 1500 < 1200, number, 1000000) FROM numbers(10500, 1500);
+
+SELECT 'limit above 1000';
+SELECT k FROM t_large WHERE id != 1000000 ORDER BY k LIMIT 1200 FORMAT Null
+SETTINGS max_threads = 8, max_block_size = 5, query_plan_max_limit_for_top_k_optimization = 2000, log_comment = '05339_large';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT read_rows < 12000 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '05339_large' AND type = 'QueryFinish'
+ORDER BY event_time_microseconds DESC LIMIT 1;
+
+SELECT max(k), count() FROM
+(
+    SELECT k FROM t_large WHERE id != 1000000 ORDER BY k LIMIT 1200
+    SETTINGS max_threads = 8, max_block_size = 5, query_plan_max_limit_for_top_k_optimization = 2000
+);
+
 -- 4 parts of 1000 rows: k has 50 values, 80 rows each; n is NULL for id % 7 = 0.
 CREATE TABLE t_multi (id UInt64, k UInt64, n Nullable(UInt64), s String)
 ENGINE = MergeTree ORDER BY id
@@ -123,3 +155,4 @@ SELECT s FROM t_multi ORDER BY s DESC COLLATE 'en' LIMIT 2 OFFSET 79 SETTINGS us
 DROP TABLE t_single;
 DROP TABLE t_multi;
 DROP TABLE t_streams;
+DROP TABLE t_large;

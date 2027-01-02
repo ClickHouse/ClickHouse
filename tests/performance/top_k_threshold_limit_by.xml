@@ -1,0 +1,31 @@
+<test>
+    <!-- `ORDER BY ... LIMIT n BY ... LIMIT m`, and `ORDER BY ... LIMIT m` above 1000, on a table that is not sorted
+         by the sort column. The sorting streams share the dynamic top-K threshold, and the read drops the rows after
+         it. The table has 10 parts that don't overlap in `start_time`, and 10 rows per `trace_id`. The query
+         condition cache is off so that repeated runs keep using the threshold. -->
+
+    <settings>
+        <use_top_k_dynamic_filtering>1</use_top_k_dynamic_filtering>
+        <query_plan_max_limit_for_top_k_optimization>100000</query_plan_max_limit_for_top_k_optimization>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>
+        CREATE TABLE top_k_spans (trace_id UInt64, span_id UInt64, start_time UInt64)
+        ENGINE = MergeTree PARTITION BY intDiv(start_time, 2000000) ORDER BY (trace_id, span_id)
+    </create_query>
+
+    <fill_query>
+        INSERT INTO top_k_spans SELECT cityHash64(intDiv(number, 10)), number, number FROM numbers_mt(20000000)
+    </fill_query>
+
+    <fill_query>
+        OPTIMIZE TABLE top_k_spans FINAL
+    </fill_query>
+
+    <query>SELECT trace_id, start_time FROM top_k_spans ORDER BY start_time DESC LIMIT 1 BY trace_id LIMIT 500 FORMAT Null</query>
+    <query>SELECT trace_id, start_time FROM top_k_spans ORDER BY start_time DESC LIMIT 1 BY trace_id LIMIT 10000 FORMAT Null</query>
+    <query>SELECT trace_id, start_time FROM top_k_spans ORDER BY start_time DESC LIMIT 100000 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS top_k_spans</drop_query>
+</test>
