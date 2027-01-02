@@ -23,6 +23,7 @@ node = cluster.add_instance(
         "configs/workloads.xml",
         "configs/workloads.xml.default",
     ],
+    user_configs=["configs/background_profile.xml"],
     with_minio=True,
     with_zookeeper=True,
 )
@@ -35,6 +36,7 @@ node2 = cluster.add_instance(
         "configs/workloads.xml",
         "configs/workloads.xml.default",
     ],
+    user_configs=["configs/background_profile.xml"],
     with_minio=True,
     with_zookeeper=True,
 )
@@ -72,10 +74,9 @@ def clear_workloads_and_resources(set_default_configs):
         drop workload if exists admin;
         drop workload if exists prod_merges;
         drop workload if exists dev_merges;
-        drop workload if exists sys_merges;
+        drop workload if exists sys_background;
         drop workload if exists prod_mutations;
         drop workload if exists dev_mutations;
-        drop workload if exists sys_mutations;
         drop workload if exists all;
         drop resource if exists network_write;
         drop resource if exists network_read;
@@ -380,7 +381,7 @@ def test_merge_workload():
         create resource network_write (write disk s3);
         create resource network_read (read disk s3);
         create workload all settings max_bytes_inflight = 1000000;
-        create workload sys_merges in all;
+        create workload sys_background in all;
     """
     )
     node.query(
@@ -392,12 +393,12 @@ def test_merge_workload():
 
     reads_before = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_merges/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
     writes_before = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_merges/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
 
@@ -408,12 +409,12 @@ def test_merge_workload():
 
     reads_after = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_merges/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
     writes_after = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_merges/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
 
@@ -503,7 +504,7 @@ def test_mutate_workload():
         create resource network_write (write disk s3);
         create resource network_read (read disk s3);
         create workload all settings max_bytes_inflight = 1000000;
-        create workload sys_mutations in all;
+        create workload sys_background in all;
     """
     )
     node.query(
@@ -518,12 +519,12 @@ def test_mutate_workload():
 
     reads_before = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_mutations/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
     writes_before = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_mutations/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
 
@@ -532,12 +533,12 @@ def test_mutate_workload():
 
     reads_after = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_mutations/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
     writes_after = int(
         node.query(
-            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_mutations/%' and type='request_queue'"
+            "select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/sys_background/%' and type='request_queue'"
         ).strip()
     )
 
@@ -622,107 +623,13 @@ def test_mutation_workload_override():
     assert dev_writes_before < dev_writes_after
 
 
-def test_merge_workload_change():
-    node.query(
-        """
-        create resource network_write (write disk s3);
-        create resource network_read (read disk s3);
-        create workload all settings max_bytes_inflight = 1000000;
-        create workload prod_merges in all;
-        create workload dev_merges in all;
-    """
-    )
-    node.query(
-        """
-        drop table if exists data;
-        create table data (key UInt64 CODEC(NONE)) engine=MergeTree() order by tuple() settings min_bytes_for_wide_part=1e9, storage_policy='s3';
-    """
-    )
-
-    for env in ["prod", "dev"]:
-        update_workloads_config(merge_workload=f"{env}_merges")
-
-        reads_before = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/{env}_merges/%' and type='request_queue'"
-            ).strip()
-        )
-        writes_before = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/{env}_merges/%' and type='request_queue'"
-            ).strip()
-        )
-
-        node.query("insert into data select * from numbers(1e4)")
-        node.query("insert into data select * from numbers(2e4)")
-        node.query("insert into data select * from numbers(3e4)")
-        node.query("optimize table data final")
-
-        reads_after = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/{env}_merges/%' and type='request_queue'"
-            ).strip()
-        )
-        writes_after = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/{env}_merges/%' and type='request_queue'"
-            ).strip()
-        )
-
-        assert reads_before < reads_after
-        assert writes_before < writes_after
-
-
-def test_mutation_workload_change():
-    node.query(
-        """
-        create resource network_write (write disk s3);
-        create resource network_read (read disk s3);
-        create workload all settings max_bytes_inflight = 1000000;
-        create workload prod_mutations in all;
-        create workload dev_mutations in all;
-    """
-    )
-    node.query(
-        """
-        drop table if exists data;
-        create table data (key UInt64 CODEC(NONE)) engine=MergeTree() order by tuple() settings min_bytes_for_wide_part=1e9, storage_policy='s3';
-    """
-    )
-
-    for env in ["prod", "dev"]:
-        update_workloads_config(mutation_workload=f"{env}_mutations")
-
-        node.query("insert into data select * from numbers(1e4)")
-        node.query("optimize table data final")
-
-        reads_before = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/{env}_mutations/%' and type='request_queue'"
-            ).strip()
-        )
-        writes_before = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/{env}_mutations/%' and type='request_queue'"
-            ).strip()
-        )
-
-        node.query("alter table data update key = 1 where key = 42")
-        node.query("optimize table data final")
-
-        reads_after = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_read' and path ilike '%/{env}_mutations/%' and type='request_queue'"
-            ).strip()
-        )
-        writes_after = int(
-            node.query(
-                f"select dequeued_requests from system.scheduler where resource='network_write' and path ilike '%/{env}_mutations/%' and type='request_queue'"
-            ).strip()
-        )
-
-        assert reads_before < reads_after
-        assert writes_before < writes_after
+def test_obsolete_server_workload_settings_warning():
+    warning = "select count() from system.warnings where message ilike '%`merge_workload` and `mutation_workload` are obsolete%'"
+    assert node.query(warning).strip() == "0"
+    update_workloads_config(merge_workload="sys_merges")
+    assert node.query(warning).strip() == "1"
+    update_workloads_config()
+    assert node.query(warning).strip() == "0"
 
 
 def test_create_workload():
