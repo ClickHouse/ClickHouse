@@ -9,6 +9,7 @@ back with a state machine it reloads from disk, which is a different situation f
 that has been holding the same live state machine the entire time.
 """
 
+import time
 import typing as tp
 
 import pytest
@@ -122,3 +123,41 @@ def test_rejoin_removed_member_without_restart(started_cluster):
 
     assert node3.contains_in_log("Trying to commit a ZXID") is False
     assert node3.contains_in_log("Trying to rollback invalid ZXID") is False
+
+
+def wait_until(condition, timeout=60):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_removal_right_after_rejoin_is_kept(started_cluster):
+    """
+    Remove node3 through node2 as soon as an add through node1 put it back: the add
+    queued on node1 must not join node3 again.
+    """
+    for node in [node1, node2, node3]:
+        ku.wait_until_connected(cluster, node)
+
+    zk = create_client(node1)
+    zk2 = create_client(node2)
+    try:
+        removed_msg = "has been removed from the cluster"
+        removals = int(node3.count_in_log(removed_msg))
+        zk.reconfig(joining=None, leaving="3", new_members=None)
+        wait_until(lambda: int(node3.count_in_log(removed_msg)) > removals)
+
+        zk.reconfig(joining="server.3=node3:9234", leaving=None, new_members=None)
+        wait_until(lambda: "node3" in zk2.get("/keeper/config"))
+        zk2.reconfig(joining=None, leaving="3", new_members=None)
+        wait_until(lambda: "node3" not in zk.get("/keeper/config"))
+
+        # node1 looks at its queued add once per heart_beat_interval_ms (500 ms)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            assert "node3" not in zk.get("/keeper/config")
+            time.sleep(0.1)
+    finally:
+        zk.stop()
+        zk2.stop()

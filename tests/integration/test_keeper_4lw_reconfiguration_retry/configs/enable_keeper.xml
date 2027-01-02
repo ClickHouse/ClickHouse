@@ -14,6 +14,7 @@
             <operation_timeout_ms>5000</operation_timeout_ms>
             <session_timeout_ms>30000</session_timeout_ms>
             <snapshot_distance>75</snapshot_distance>
+            <configuration_change_tries_count>2</configuration_change_tries_count>
             <raft_logs_level>trace</raft_logs_level>
         </coordination_settings>
 

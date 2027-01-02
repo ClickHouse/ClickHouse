@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import time
 import typing as tp
 
 import pytest
@@ -56,7 +57,7 @@ def create_client(node: ClickHouseInstance):
 
 def test_reconfig_add():
     """
-    Add a node to another node. Then add another node to two.
+    Add a node to another node. Then add another node to two before it is started.
     """
     global zk1, zk2, zk3
     zk1 = create_client(node1)
@@ -116,8 +117,17 @@ def test_reconfig_add():
     for i in range(100):
         zk2.create(f"/test_four_{i}", "somedata")
 
-    node3.start_clickhouse()
     config = zk2.reconfig(joining="server.3=node3:9234", leaving=None, new_members=None)
+    # NuRaft repeats a failed join request for about a second by itself. Start node3 only after
+    # it gave up, so that node3 joins only if Keeper starts another join.
+    join_failed_msg = "rpc failed again for the new coming server (3)"
+    deadline = time.monotonic() + 60
+    while not (
+        node1.contains_in_log(join_failed_msg) or node2.contains_in_log(join_failed_msg)
+    ):
+        assert time.monotonic() < deadline
+        time.sleep(0.5)
+    node3.start_clickhouse()
     ku.wait_until_connected(cluster, node3)
 
     print("After adding 3", config)
