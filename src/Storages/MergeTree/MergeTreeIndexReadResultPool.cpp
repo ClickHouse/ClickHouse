@@ -797,6 +797,21 @@ template void ProjectionIndexBitmap::add<UInt64>(UInt64 value);
 template void ProjectionIndexBitmap::addBulk<UInt32>(const UInt32 * values, size_t size);
 template void ProjectionIndexBitmap::addBulk<UInt64>(const UInt64 * values, size_t size);
 
+namespace
+{
+
+/// `SingleProjectionIndexReader` owns one `MergeTreeSelectProcessor`, whose PREWHERE actions are executed
+/// concurrently by the threads of `ProjectionIndexReadTasks` (`readCurrentTask` is called from several threads).
+/// `AdaptiveExpressionActions` is stateful and not thread safe, so the adaptive short-circuit execution is
+/// disabled for these shared actions.
+ExpressionActionsSettings withoutAdaptiveShortCircuit(ExpressionActionsSettings settings)
+{
+    settings.enable_adaptive_short_circuit_lazy_execution = false;
+    return settings;
+}
+
+}
+
 SingleProjectionIndexReader::SingleProjectionIndexReader(
     std::shared_ptr<MergeTreeReadPoolProjectionIndex> pool,
     PrewhereInfoPtr prewhere_info,
@@ -809,7 +824,7 @@ SingleProjectionIndexReader::SingleProjectionIndexReader(
           nullptr /*row_level_filter*/,
           std::move(prewhere_info),
           IndexReadTasks{} /*index_read_tasks*/,
-          actions_settings,
+          withoutAdaptiveShortCircuit(actions_settings),
           reader_settings))
 {
 }

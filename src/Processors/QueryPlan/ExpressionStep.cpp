@@ -99,11 +99,18 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
     /// `ExpressionActions` folds these nodes, and its DAG does not show them any more.
     const bool has_nodes_to_fold = actions.dag.hasNodesToFold();
-    auto expression = std::make_shared<ExpressionActions>(std::move(actions.dag), actions_settings);
+    auto expression = ExpressionActions::create(std::move(actions.dag), actions_settings);
+    /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
+    /// so every stream needs its own one. A plain instance is shared between all the streams: it is decided by
+    /// the instance, not by the setting, because most expressions have nothing to adapt and get a plain one.
+    const bool expression_per_stream = expression->isAdaptive();
+
+    bool is_first_stream = true;
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
-    /// of the DAG, and there is one transform per stream.
+    /// of the DAG, and there is one transform per stream. Every per-stream instance is a clone of
+    /// the same instance, so the transformed header is shared by all of them.
     SharedHeader transformed_header;
     if (!has_nodes_to_fold && isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
     {
@@ -116,7 +123,12 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
             = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader(), actions.input_positions));
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<ExpressionTransform>(header, transformed_header, expression, actions.input_positions, dataflow_cache_updater);
+        auto stream_expression = expression;
+        if (expression_per_stream && !std::exchange(is_first_stream, false))
+            stream_expression = expression->clone();
+
+        return std::make_shared<ExpressionTransform>(
+            header, transformed_header, std::move(stream_expression), actions.input_positions, dataflow_cache_updater);
     });
 
     /// So a conversion below changes only the representation of a column, and it can match the columns by position.

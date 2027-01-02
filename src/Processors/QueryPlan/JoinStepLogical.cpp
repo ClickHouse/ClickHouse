@@ -3255,7 +3255,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         mixed_join_dag = readPreJoinColumns(
             std::move(*mixed_join_dag), mixed_join_expression_inputs, pre_join_columns, *left_sample_block, *right_sample_block);
-        mixed_join_expression = std::make_shared<ExpressionActions>(std::move(*mixed_join_dag), optimization_settings.actions_settings);
+        mixed_join_expression = ExpressionActions::create(std::move(*mixed_join_dag), optimization_settings.actions_settings);
     }
 
     auto common_dag = expression_actions.getActionsDAG();

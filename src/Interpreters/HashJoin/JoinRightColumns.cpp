@@ -167,7 +167,7 @@ ColumnPtr buildAdditionalFilter(
         if (mixed_condition->sources.empty())
         {
             Block block;
-            mixed_condition->actions->execute(block);
+            added_columns.mixed_condition_actions->execute(block);
             result_column = block.getByPosition(0).column->cloneResized(selected_rows.size());
             break;
         }
@@ -203,7 +203,7 @@ ColumnPtr buildAdditionalFilter(
         }
 
         size_t num_rows = selected_rows.size();
-        Columns condition = mixed_condition->actions->executeOnColumns(
+        Columns condition = added_columns.mixed_condition_actions->executeOnColumns(
             std::move(inputs), mixed_condition->input_header, mixed_condition->input_positions, num_rows);
         result_column = condition.front()->convertToFullColumnIfConst();
     } while (false);

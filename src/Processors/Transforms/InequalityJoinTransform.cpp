@@ -189,6 +189,11 @@ InequalityJoinAlgorithm::InequalityJoinAlgorithm(
 
     if (residual)
     {
+        /// `IEJoinAlgorithm` is instantiated per pipeline stream. Do not share adaptive
+        /// profiling state with another algorithm instance created from the same plan step.
+        if (residual->actions->isAdaptive())
+            residual->actions = residual->actions->clone();
+
         residual->validate(*input_headers[0], *input_headers[1]);
         set_spillables.add(residual->actions->getActionsDAG());
 

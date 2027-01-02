@@ -316,6 +316,14 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// `ExpressionAnalyzer` did.
     execution_context->setSetting("rewrite_in_to_join", false);
 
+    /// Standalone expressions are mostly the table metadata: the sorting, partition and TTL keys,
+    /// the skip indices, the defaults and the constraints. They are built as plain `ExpressionActions`
+    /// with the static short-circuit schedule, which must hold for the lambdas inside them as well:
+    /// they are executed by merges and inserts under the settings of the context which analyzed the
+    /// metadata, not of the current query. The lambda factory in `PlannerActionsVisitor` reads this
+    /// setting from the planner context, so disable it here, as `ActionsVisitor` does.
+    execution_context->setSetting("enable_adaptive_short_circuit_lazy_execution", false);
+
     /// The analyzer runs the scalar subqueries of the expression (also the ones in the bodies of SQL UDFs, which it inlines first),
     /// because standalone actions have no query plan that would compute them later. `EXISTS` would also run as a scalar
     /// subquery and become a constant, which a key does not allow, so keep it as `IN` with a set, as `ExpressionAnalyzer` did.

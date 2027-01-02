@@ -4,6 +4,7 @@
 #include <Columns/ColumnReplicated.h>
 #include <Core/Defines.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 #include <Interpreters/RowDataStore.h>
@@ -18,9 +19,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
-
-class ExpressionActions;
-using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class MatchedRowsStats;
 
@@ -161,6 +159,12 @@ public:
         bool record_refs_for_stats)
         : left_columns(left_block_.getSourceChunk().getColumns())
         , mixed_condition(mixed_condition_)
+        /// The adaptive implementation is stateful and `AddedColumns` is local to one probe block, so the
+        /// instance is leased for the lifetime of this object: it is never shared with a concurrent probe,
+        /// and it keeps its profile after being returned to the pool, which a per-block instance could not.
+        , mixed_condition_actions_lease(
+            mixed_condition_ ? mixed_condition_->actions_pool->acquire() : ExpressionActionsPool::Lease())
+        , mixed_condition_actions(mixed_condition_actions_lease.getPtr())
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
         , amac_mode(join.getParameters().settings.enable_amac_in_hash_join)
@@ -246,6 +250,9 @@ public:
 
     const Columns & left_columns;
     const HashJoinMixedCondition * mixed_condition;
+    /// The instance of `mixed_condition->actions` that this probe executes.
+    ExpressionActionsPool::Lease mixed_condition_actions_lease;
+    ExpressionActionsPtr mixed_condition_actions;
 
     size_t max_joined_block_rows = 0;
     size_t rows_to_add;

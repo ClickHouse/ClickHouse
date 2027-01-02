@@ -796,6 +796,7 @@ HashJoin::HashJoin(
         const auto & predicate = *join_spec.mixed;
         auto & condition = mixed_condition.emplace();
         condition.actions = predicate.actions;
+        condition.actions_pool = std::make_shared<ExpressionActionsPool>(predicate.actions);
 
         ActionsDAG::InputPositions identity_positions;
         auto predicate_input = predicate.inputs.begin();

@@ -46,6 +46,8 @@ struct JoinOnKeyColumns;
 
 struct JoinParameters;
 class ExpressionActions;
+class ExpressionActionsPool;
+using ExpressionActionsPoolPtr = std::shared_ptr<ExpressionActionsPool>;
 using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
@@ -106,6 +108,10 @@ using HashJoinClauses = VectorWithMemoryTracking<HashJoinClause>;
 struct HashJoinMixedCondition
 {
     ExpressionActionsPtr actions;
+    /// The instances of `actions` to execute, once per probe block. An adaptive instance is stateful and
+    /// has to be reused across probe blocks to be of any use, while probe blocks are processed concurrently,
+    /// so the instances are leased from a pool for the duration of one probe.
+    ExpressionActionsPoolPtr actions_pool;
     /// The source of each required column of `actions`. A left position is a position in a left block.
     /// A right position is a position in the saved columns.
     VectorWithMemoryTracking<JoinColumnSource> sources;

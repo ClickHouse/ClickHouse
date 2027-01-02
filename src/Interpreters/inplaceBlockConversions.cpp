@@ -701,6 +701,11 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
         execution_context->setSetting("enable_case_insensitive_syntax", false);
+    /// The expressions are the table metadata (the defaults filled by reads, inserts, mutations and column TTL), built as
+    /// plain `ExpressionActions` with the static short-circuit schedule, which must hold for the lambdas inside them as
+    /// well. The lambda factory in `PlannerActionsVisitor` reads this setting from the planner context, which is this
+    /// context (often the storage context, not the one of the query), so disable it here, as `buildExpressionCoreDAG` does.
+    execution_context->setSetting("enable_adaptive_short_circuit_lazy_execution", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
