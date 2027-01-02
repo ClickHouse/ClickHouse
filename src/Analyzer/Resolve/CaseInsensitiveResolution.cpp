@@ -190,9 +190,13 @@ CaseInsensitiveResolution::Subcolumn CaseInsensitiveResolution::tryGetSubcolumn(
             return result;
         }
 
-        result.subcolumn_name = std::move(candidates.front());
-        result.subcolumn_type = column_type->getSubcolumnType(result.subcolumn_name);
-        result.column_node = table_expression_data.tryGetColumnNode(column_name);
+        /// Now that the real name is known, another column can claim the same one.
+        auto real_name = column_node_it->second->getColumnName() + "." + candidates.front();
+        result.column_node = table_expression_data.tryGetColumnOfSubcolumn(real_name);
+        if (!result.column_node)
+            result.column_node = table_expression_data.tryGetColumnNode(column_name);
+        result.subcolumn_name = real_name.substr(result.column_node->getColumnName().size() + 1);
+        result.subcolumn_type = result.column_node->getResultType()->getSubcolumnType(result.subcolumn_name);
         return result;
     }
 
@@ -235,7 +239,13 @@ std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolu
         if (auto subcolumn = respellDynamicSubcolumnPath(column_type, subcolumn_name, written_subcolumn_name))
         {
             if (subcolumn->ambiguous_spellings.empty())
-                subcolumn->name = String(column_name) + "." + subcolumn->name;
+            {
+                /// Now that the real name is known, another column can claim the same one.
+                subcolumn->name = column_node_it->second->getColumnName() + "." + subcolumn->name;
+                subcolumn->column_node = table_expression_data.tryGetColumnOfSubcolumn(subcolumn->name);
+                if (!subcolumn->column_node)
+                    subcolumn->column_node = table_expression_data.tryGetColumnNode(column_name);
+            }
             for (auto & spelling : subcolumn->ambiguous_spellings)
                 spelling = column_node_it->second->getColumnName() + "." + spelling;
             return subcolumn;

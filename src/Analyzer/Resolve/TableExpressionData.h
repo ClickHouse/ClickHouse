@@ -158,28 +158,16 @@ struct AnalysisTableExpressionData
         DataTypePtr subcolumn_type;
     };
 
-    std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const
-    {
-        ensureColumnMembershipSetsArePopulated();
-        for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(full_identifier_name))
-        {
-            /// Use `column_names` as a fast existence check before forcing the
-            /// `column_name_to_column_node` map to be built.
-            if (!column_names.contains(column_name))
-                continue;
-            const auto & node_map = getColumnNodeMap();
-            auto it = node_map.find(column_name);
-            if (it == node_map.end())
-                continue;
-            /// The type is checked first: `tryGetColumnNode` resolves an ALIAS column, and this lookup is only a probe.
-            if (auto subcolumn_type = it->second->getResultType()->tryGetSubcolumnType(subcolumn_name))
-                return SubcolumnInfo{tryGetColumnNode(column_name), subcolumn_name, subcolumn_type};
-        }
+    /// ALIAS columns get only a name that no other column resolves.
+    std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const;
 
-        return std::nullopt;
-    }
+    /// The column that has the subcolumn `real_name`, which is spelled as in the table. ALIAS columns are not considered.
+    ColumnNodePtr tryGetColumnOfSubcolumn(std::string_view real_name) const;
 
 private:
+    /// Whether the column competes for the names of its subcolumns: it is neither a subcolumn nor an ALIAS column.
+    bool isSubcolumnClaimant(const ColumnNodePtr & column_node) const;
+
     /// Resolves the expression of an ALIAS column on its first request.
     void resolveAliasColumnIfNeeded(const ColumnNodePtr & column_node) const;
 

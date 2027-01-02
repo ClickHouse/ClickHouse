@@ -69,9 +69,9 @@ ALTER TABLE t_shadow_existing RENAME COLUMN `a.x` TO `a.y`; -- { serverError ALT
 
 DROP TABLE t_shadow_existing;
 
--- Nor may such a pair disappear while the column with the dotted name stays: the subcolumn `a.x.y` is a path
--- of the `JSON` column `a`, and would become a path of the column `a.x`, while the primary index and the
--- order of the parts were computed from the old one.
+-- Nor may such a pair disappear while the column with the dotted name stays. The subcolumn `a.x.y` is a path
+-- of the most specific `JSON` column, `a.x`, and the primary index and the order of the parts were computed
+-- from it.
 SELECT 'ALTER that takes such a subcolumn away from the prefix column is refused';
 DROP TABLE IF EXISTS t_shadow_lost;
 CREATE TABLE t_shadow_lost (id UInt64, a JSON, `a.x` JSON, b Array(UInt64), `b.size0` UInt64)
