@@ -6272,6 +6272,8 @@ Allow S3, native GCS, Azure Blob Storage and MongoDB access that originates from
 
 Also available under the alias `allow_server_credentials_in_user_queries`, as it applies to Azure as well.
 
+REST catalog bearer token endpoint authentication (`bearer_token_endpoint`) also requires this setting, as an endpoint may mint tokens using the server's identity. Its hostname must additionally be allowed under `iceberg_bearer_token_host` in the server configuration.
+
 When disabled (the default):
 
 - The `s3`/`s3Cluster` table functions, the `S3`/`S3Queue` engines, S3 named collections, dynamic `disk(type=s3, ...)` definitions, `BACKUP`/`RESTORE TO S3`, DataLake table-data reads, and `DataLakeCatalog` databases (Glue, BigLake) may not resolve credentials from the environment, instance metadata (IMDS), IRSA, ECS, instance profile, SSO, AWS config/credentials files, or the GCP OAuth metadata service.
