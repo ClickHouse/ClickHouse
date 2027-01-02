@@ -1,6 +1,7 @@
 #include <Common/levenshteinDistanceWeighted.h>
 
 #include <Common/Exception.h>
+#include <Interpreters/CancellationBudget.h>
 #include <base/extended_types.h>
 
 #include <algorithm>
@@ -58,7 +59,12 @@ struct ComparerOneByOne
 /// The left array is not longer than the right one, and none of them is empty.
 template <class Accumulator, class Comparer>
 Float64 fillMatrix(
-    Comparer comparer, std::span<const Accumulator> lhs_weights, std::span<const Accumulator> rhs_weights, PODArray<Accumulator> & row)
+    Comparer comparer,
+    std::span<const Accumulator> lhs_weights,
+    std::span<const Accumulator> rhs_weights,
+    PODArray<Accumulator> & row,
+    size_t units_per_comparison,
+    CancellationBudget & budget)
 {
     const size_t m = lhs_weights.size();
     const size_t n = rhs_weights.size();
@@ -71,6 +77,8 @@ Float64 fillMatrix(
 
     for (size_t j = 1; j <= n; ++j)
     {
+        budget.chargeUnits(m * units_per_comparison);
+
         comparer.startRow(j - 1);
 
         /// A copy: the compiler cannot know that the weights are not in `row`, which is written in the loop.
@@ -104,7 +112,10 @@ Float64 fillMatrix(
 
 template <class Accumulator>
 Float64 LevenshteinDistanceWeighted<Accumulator>::calculate(
-    LevenshteinArrays arrays, std::span<const Accumulator> lhs_weights, std::span<const Accumulator> rhs_weights)
+    LevenshteinArrays arrays,
+    std::span<const Accumulator> lhs_weights,
+    std::span<const Accumulator> rhs_weights,
+    CancellationBudget & budget)
 {
     if (arrays.lhs_size != lhs_weights.size() || arrays.rhs_size != rhs_weights.size())
         throw Exception(
@@ -138,17 +149,19 @@ Float64 LevenshteinDistanceWeighted<Accumulator>::calculate(
     if (arrays.compare_row)
     {
         equal.resize(arrays.lhs_size);
-        return fillMatrix(ComparerByRows{arrays, equal.data()}, lhs_weights, rhs_weights, row);
+        return fillMatrix(ComparerByRows{arrays, equal.data()}, lhs_weights, rhs_weights, row, arrays.units_per_comparison, budget);
     }
 
     if (arrays.compare_one)
-        return fillMatrix(ComparerOneByOne{arrays}, lhs_weights, rhs_weights, row);
+        return fillMatrix(ComparerOneByOne{arrays}, lhs_weights, rhs_weights, row, arrays.units_per_comparison, budget);
 
     return fillMatrix(
         ComparerOfStrings{static_cast<const std::string_view *>(arrays.lhs), static_cast<const std::string_view *>(arrays.rhs), {}},
         lhs_weights,
         rhs_weights,
-        row);
+        row,
+        arrays.units_per_comparison,
+        budget);
 }
 
 /// See `arrayLevenshtein.cpp` about the accumulators.

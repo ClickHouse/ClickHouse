@@ -5,6 +5,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/DecimalFunctions.h>
+#include <Common/FieldVisitorWriteBinary.h>
 #include <Common/levenshteinDistance.h>
 #include <Common/levenshteinDistanceWeighted.h>
 #include <Common/PODArray.h>
@@ -17,6 +18,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <numeric>
 #include <tuple>
@@ -62,12 +64,31 @@ using WeightTypes = TypesOf<
     BFloat16, Float32, Float64>;
 
 template <typename Column>
-void extractStrings(const Column & data, size_t offset, size_t count, VectorWithMemoryTracking<std::string_view> & res)
+size_t extractStrings(const Column & data, size_t offset, size_t count, VectorWithMemoryTracking<std::string_view> & res)
 {
     res.clear();
     res.reserve(count);
+    size_t bytes = 0;
     for (size_t j = 0; j < count; ++j)
-        res.emplace_back(data.getDataAt(offset + j));
+        bytes += res.emplace_back(data.getDataAt(offset + j)).size();
+    return bytes;
+}
+
+size_t sumOfFieldSizes(const Array & elements)
+{
+    size_t bytes = 0;
+    for (const auto & element : elements)
+        bytes += getFieldBinarySize(element);
+    return bytes;
+}
+
+/// A comparison reads at most the shorter of the two elements, so the smaller average is enough for the whole matrix.
+size_t unitsPerComparison(size_t from_bytes, size_t from_size, size_t to_bytes, size_t to_size)
+{
+    /// Also when an array is empty: the division below needs non-zero sizes.
+    if (from_bytes <= from_size * CancellationBudget::bytes_per_unit || to_bytes <= to_size * CancellationBudget::bytes_per_unit)
+        return 1;
+    return 1 + std::min(from_bytes / from_size, to_bytes / to_size) / CancellationBudget::bytes_per_unit;
 }
 
 /// Decimals with different scales are equal when they have the same value. The element with the higher scale is
@@ -109,7 +130,8 @@ std::pair<typename N::NativeType, typename N::NativeType> scaleDivisors(UInt32 f
 /// `arrayLevenshteinDistance`: the distance without weights.
 
 template <typename N>
-bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values)
+bool tryLevenshteinNumber(
+    const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values, CancellationBudget & budget)
 {
     const ColumnVectorOrDecimal<N> * column_from = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&from_array.getData());
     const ColumnVectorOrDecimal<N> * column_to = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&to_array.getData());
@@ -134,7 +156,7 @@ bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to
                 }
                 alignScale<N>(column_from->getData().data() + from_array.getOffset(row), from_size, from_divisor, from);
                 alignScale<N>(column_to->getData().data() + to_array.getOffset(row), to_size, to_divisor, to);
-                res_values[row] = static_cast<UInt32>(levenshteinDistance<ScaleAlignedElement<N>>(from, to));
+                res_values[row] = static_cast<UInt32>(levenshteinDistance<ScaleAlignedElement<N>>(from, to, 1, budget));
             }
             return true;
         }
@@ -153,13 +175,14 @@ bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to
         std::span<const N> to(column_to->getData().begin() + prev_to_offset, to_offsets[row] - prev_to_offset);
         prev_to_offset = to_offsets[row];
 
-        res_values[row] = static_cast<UInt32>(levenshteinDistance<N>(from, to));
+        res_values[row] = static_cast<UInt32>(levenshteinDistance<N>(from, to, 1, budget));
     }
     return true;
 }
 
 template <typename Column>
-bool tryLevenshteinString(const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values)
+bool tryLevenshteinString(
+    const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values, CancellationBudget & budget)
 {
     const Column * from_data = checkAndGetColumn<Column>(&from_array.getData());
     const Column * to_data = checkAndGetColumn<Column>(&to_array.getData());
@@ -170,25 +193,28 @@ bool tryLevenshteinString(const ColumnArray & from_array, const ColumnArray & to
     VectorWithMemoryTracking<std::string_view> to;
     for (size_t row = 0; row < from_array.size(); row++)
     {
-        extractStrings(*from_data, from_array.getOffset(row), from_array.getSize(row), from);
-        extractStrings(*to_data, to_array.getOffset(row), to_array.getSize(row), to);
-        res_values[row] = static_cast<UInt32>(levenshteinDistance<std::string_view>(from, to));
+        const size_t from_bytes = extractStrings(*from_data, from_array.getOffset(row), from_array.getSize(row), from);
+        const size_t to_bytes = extractStrings(*to_data, to_array.getOffset(row), to_array.getSize(row), to);
+        const size_t units = unitsPerComparison(from_bytes, from.size(), to_bytes, to.size());
+        res_values[row] = static_cast<UInt32>(levenshteinDistance<std::string_view>(from, to, units, budget));
     }
     return true;
 }
 
-void levenshteinGeneric(const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values)
+void levenshteinGeneric(
+    const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values, CancellationBudget & budget)
 {
     for (size_t row = 0; row < from_array.size(); row++)
     {
         // Effective Levenshtein realization from Common/levenshteinDistance
         Array from = from_array[row].safeGet<Array>();
         Array to = to_array[row].safeGet<Array>();
-        res_values[row] = static_cast<UInt32>(levenshteinDistance<Field>(from, to));
+        const size_t units = unitsPerComparison(sumOfFieldSizes(from), from.size(), sumOfFieldSizes(to), to.size());
+        res_values[row] = static_cast<UInt32>(levenshteinDistance<Field>(from, to, units, budget));
     }
 }
 
-ColumnPtr executeLevenshtein(const ArrayColumns & columns)
+ColumnPtr executeLevenshtein(const ArrayColumns & columns, const String & function_name)
 {
     const ColumnArray & from_array = *columns[0];
     const ColumnArray & to_array = *columns[1];
@@ -197,12 +223,15 @@ ColumnPtr executeLevenshtein(const ArrayColumns & columns)
     ColumnUInt32::Container & res_values = res->getData();
     res_values.resize(from_array.size());
 
-    if (NumericElementTypes::any([&]<typename N>(const N *) { return tryLevenshteinNumber<N>(from_array, to_array, res_values); })
-        || tryLevenshteinString<ColumnString>(from_array, to_array, res_values)
-        || tryLevenshteinString<ColumnFixedString>(from_array, to_array, res_values))
+    const std::function<void()> check_cancellation = makeCancellationCheck(function_name);
+    CancellationBudget budget(check_cancellation);
+
+    if (NumericElementTypes::any([&]<typename N>(const N *) { return tryLevenshteinNumber<N>(from_array, to_array, res_values, budget); })
+        || tryLevenshteinString<ColumnString>(from_array, to_array, res_values, budget)
+        || tryLevenshteinString<ColumnFixedString>(from_array, to_array, res_values, budget))
         return res;
 
-    levenshteinGeneric(from_array, to_array, res_values);
+    levenshteinGeneric(from_array, to_array, res_values, budget);
     return res;
 }
 
@@ -267,9 +296,11 @@ public:
 
     LevenshteinArrays get(size_t row) override
     {
-        extractStrings(from_data, from_array.getOffset(row), from_array.getSize(row), from);
-        extractStrings(to_data, to_array.getOffset(row), to_array.getSize(row), to);
-        return LevenshteinArrays::ofStrings(from, to);
+        const size_t from_bytes = extractStrings(from_data, from_array.getOffset(row), from_array.getSize(row), from);
+        const size_t to_bytes = extractStrings(to_data, to_array.getOffset(row), to_array.getSize(row), to);
+        LevenshteinArrays arrays = LevenshteinArrays::ofStrings(from, to);
+        arrays.units_per_comparison = unitsPerComparison(from_bytes, from.size(), to_bytes, to.size());
+        return arrays;
     }
 
 private:
@@ -326,7 +357,9 @@ public:
     {
         from = from_array[row].safeGet<Array>();
         to = to_array[row].safeGet<Array>();
-        return LevenshteinArrays::comparedOneByOne<Field>(from, to);
+        LevenshteinArrays arrays = LevenshteinArrays::comparedOneByOne<Field>(from, to);
+        arrays.units_per_comparison = unitsPerComparison(sumOfFieldSizes(from), from.size(), sumOfFieldSizes(to), to.size());
+        return arrays;
     }
 
 private:
@@ -443,9 +476,10 @@ Float64 calculateRow(
     const LevenshteinArrays & arrays,
     std::span<const Accumulator> from_weights,
     std::span<const Accumulator> to_weights,
-    bool similarity)
+    bool similarity,
+    CancellationBudget & budget)
 {
-    const Float64 distance = calculator.calculate(arrays, from_weights, to_weights);
+    const Float64 distance = calculator.calculate(arrays, from_weights, to_weights, budget);
     if (!similarity)
         return distance;
 
@@ -472,7 +506,8 @@ bool tryExecuteWeighted(
     const ColumnArray & from_weights_array,
     const ColumnArray & to_weights_array,
     bool similarity,
-    ColumnFloat64::Container & res_values)
+    ColumnFloat64::Container & res_values,
+    CancellationBudget & budget)
 {
     const ColumnVector<Weight> * column_from_weights = checkAndGetColumn<ColumnVector<Weight>>(&from_weights_array.getData());
     const ColumnVector<Weight> * column_to_weights = checkAndGetColumn<ColumnVector<Weight>>(&to_weights_array.getData());
@@ -510,12 +545,12 @@ bool tryExecuteWeighted(
                 && tryConvertWeightsToInt64(to_weights, to_converted, sum_of_absolute_values))
             {
                 res_values[row] = calculateRow<Int64>(
-                    calculator, arrays, {from_converted.data(), from_converted.size()}, {to_converted.data(), to_converted.size()}, similarity);
+                    calculator, arrays, {from_converted.data(), from_converted.size()}, {to_converted.data(), to_converted.size()}, similarity, budget);
             }
             else
             {
                 res_values[row] = calculateRow<WideAccumulator<Weight>>(
-                    wide_calculator, arrays, convertWeights(from_weights, from_wide), convertWeights(to_weights, to_wide), similarity);
+                    wide_calculator, arrays, convertWeights(from_weights, from_wide), convertWeights(to_weights, to_wide), similarity, budget);
             }
         }
     }
@@ -529,7 +564,7 @@ bool tryExecuteWeighted(
         {
             const auto [from_weights, to_weights] = weights_of_row(row);
             res_values[row] = calculateRow<Float64>(
-                calculator, elements.get(row), convertWeights(from_weights, from_converted), convertWeights(to_weights, to_converted), similarity);
+                calculator, elements.get(row), convertWeights(from_weights, from_converted), convertWeights(to_weights, to_converted), similarity, budget);
         }
     }
     return true;
@@ -570,9 +605,12 @@ ColumnPtr executeWeighted(const ArrayColumns & columns, bool similarity, const S
 
     const auto elements = createElementsOfArrays(*columns[0], *columns[1]);
 
+    const std::function<void()> check_cancellation = makeCancellationCheck(function_name);
+    CancellationBudget budget(check_cancellation);
+
     if (!WeightTypes::any([&]<typename Weight>(const Weight *)
         {
-            return tryExecuteWeighted<Weight>(*elements, *columns[2], *columns[3], similarity, res_values);
+            return tryExecuteWeighted<Weight>(*elements, *columns[2], *columns[3], similarity, res_values, budget);
         }))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
@@ -711,7 +749,7 @@ DataTypePtr FunctionArrayLevenshtein<SimpleLevenshtein>::getReturnTypeImpl(const
 template <>
 ColumnPtr FunctionArrayLevenshtein<SimpleLevenshtein>::execute(const ArrayColumns & columns) const
 {
-    return executeLevenshtein(columns);
+    return executeLevenshtein(columns, getName());
 }
 
 struct Weighted
