@@ -9,7 +9,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
+    extern const int CORRUPTED_DATA;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -174,7 +174,7 @@ void SerializationObjectDistinctPaths::deserializeBinaryBulkStatePrefix(
     if (settings.data_part_type == MergeTreeDataPartType::Wide)
     {
         /// Queries do not read the statistics of Wide parts, so a structure cached by another subcolumn may lack them.
-        const bool read_statistics = std::exchange(settings.read_statistics, true);
+        const auto read_statistics = std::exchange(settings.read_statistics, DeserializeBinaryBulkSettings::StatisticsMode::READ);
         object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, nullptr);
         settings.read_statistics = read_statistics;
     }
@@ -313,7 +313,7 @@ void SerializationObjectDistinctPaths::deserializeBinaryBulkWithMultipleStreams(
                 /// the number of rows of the result.
                 else if (bucket_shared_data_paths_column->size() != num_new_rows)
                     throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
+                        ErrorCodes::CORRUPTED_DATA,
                         "Bucket {} of Object shared data has {} rows, but bucket 0 has {} rows",
                         bucket,
                         bucket_shared_data_paths_column->size(),

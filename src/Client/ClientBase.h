@@ -194,6 +194,9 @@ protected:
     /// been delivered yet.
     void resynchronizeConnectionAfterError();
 
+    /// The current exception as `client_exception`: its message and code, still remote if it came from the server.
+    std::unique_ptr<Exception> getCurrentExceptionForClient() const;
+
     /// Start a query exchange: arm `connection_needs_resynchronization` for its duration and run
     /// `send_query` (a `sendQuery` call on the shared connection). If the call fails before the
     /// first byte of the query packet has been written, the flag is disarmed again: the protocol
@@ -226,7 +229,7 @@ protected:
         // to handle INSERT w/o async_insert
         size_t insert_query_without_data_length = 0);
 
-    static void adjustQueryEnd(const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
+    void adjustQueryEnd(const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
     virtual void setupSignalHandler() = 0;
 
     ASTPtr parseQuery(const char *& pos, const char * end, bool allow_multi_statements) const;
@@ -404,7 +407,7 @@ protected:
     bool aiQueryLogMarkerAllowed();
 
     /// The description of the restrictions of the session for the model (empty when there are
-    /// none), so it does not attempt what the session rejects.
+    /// none), so it does not attempt what the session rejects; plus a note after the answer `yolo`.
     String aiSessionRestrictions();
 
     /// Resolve the tables named in a query of the unconfirmed read-only tool against
@@ -656,6 +659,7 @@ protected:
     bool enable_highlight = true;
     bool multiline = false;
     bool rainbow_parentheses = true;
+    bool has_database_override = false; /// Only an explicit `SET database` overrides the prompt, never an inherited setting.
 
     std::unique_ptr<TerminalKeystrokeInterceptor> keystroke_interceptor;
 
@@ -884,6 +888,7 @@ protected:
     std::shared_ptr<QueryContextBuffer> ai_query_context;
     /// Whether the user has acknowledged AI provider usage
     bool ai_provider_acknowledged = false;
+    bool ai_run_queries_without_asking = false;
     /// Whether the AI API key was inferred from environment
     bool ai_inferred_from_env = false;
     /// Set when the client connected to the server again while an AI agent exists: its conversation

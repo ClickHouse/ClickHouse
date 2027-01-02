@@ -1,7 +1,3 @@
--- Tags: no-fasttest
--- Tag justification:
---   no-fasttest: `encrypt` needs OpenSSL, which a build without libraries does not have.
-
 -- Secrets stay hidden in the parts of messages that are shortened, also when the shortening cuts them, and
 -- `query_masking_rules` still apply there: the test server hides `TOPSECRET.TOPSECRET`.
 

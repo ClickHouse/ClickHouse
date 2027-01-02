@@ -1,0 +1,20 @@
+native reader: 0
+1	a	1
+2		\N
+3	\N	\N
+4	\N	\N
+part is an empty string	[2]
+part is NULL	[3,4]
+part is not NULL	[1,2]
+n is NULL	[2,3,4]
+n is 1	[1]
+native reader: 1
+1	a	1
+2		\N
+3	\N	\N
+4	\N	\N
+part is an empty string	[2]
+part is NULL	[3,4]
+part is not NULL	[1,2]
+n is NULL	[2,3,4]
+n is 1	[1]

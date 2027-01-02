@@ -1,0 +1,6 @@
+no_column_entry UNKNOWN_DATABASE
+revoked_first_part ACCESS_DENIED
+revoked_full_name ACCESS_DENIED
+revoked_operand_table ACCESS_DENIED
+revoked_unrelated_column UNKNOWN_DATABASE
+operand_of_other_database UNKNOWN_DATABASE

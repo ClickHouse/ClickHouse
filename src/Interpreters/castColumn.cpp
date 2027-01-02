@@ -23,7 +23,8 @@ static ColumnPtr castColumn(
     const ColumnWithTypeAndName & arg,
     const DataTypePtr & type,
     InternalCastFunctionCache * cache = nullptr,
-    const InternalCastSettings & internal_settings = {})
+    const InternalCastSettings & internal_settings = {},
+    const ContextPtr & context = nullptr)
 {
     if (arg.type->equals(*type) && cast_type != CastType::accurateOrNull)
     {
@@ -47,9 +48,9 @@ static ColumnPtr castColumn(
             ""
         }
     };
-    auto get_cast_func = [from = arg, to = type, cast_type, internal_settings]
+    auto get_cast_func = [from = arg, to = type, cast_type, internal_settings, context]
     {
-        return createInternalCast(from, to, cast_type, {}, nullptr, internal_settings);
+        return createInternalCast(from, to, cast_type, {}, context, internal_settings);
     };
 
     FunctionBasePtr func_cast = cache ? cache->getOrSet(cast_type, from_name, to_name, std::move(get_cast_func)) : get_cast_func();
@@ -62,6 +63,11 @@ static ColumnPtr castColumn(
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
 {
     return castColumn(CastType::nonAccurate, arg, type, cache);
+}
+
+ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const ContextPtr & context)
+{
+    return castColumn(CastType::nonAccurate, arg, type, nullptr, {}, context);
 }
 
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const InternalCastSettings & internal_settings)
@@ -143,7 +149,7 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
     auto result = IColumn::mutate(castColumnAccurateOrNull(arg, type, cache));
     auto & result_null_map = assert_cast<ColumnNullable &>(*result).getNullMapData();
     for (size_t i = 0; i < rows; ++i)
-        result_null_map[i] &= !null_map[i];
+        result_null_map[i] = static_cast<UInt8>(result_null_map[i] != 0) & !null_map[i];
     return result;
 }
 

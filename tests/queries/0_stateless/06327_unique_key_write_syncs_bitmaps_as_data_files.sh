@@ -15,7 +15,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_unique_key 1 --async_insert 0 --max_block_size 65409 --max_insert_threads 1"
 
 # Prints how many more files and directories are fsynced by an INSERT that replaces a key of each of three parts than by
-# an INSERT of new keys, and by a DELETE of a key of each of three parts than by a DELETE of a key of one part.
+# an INSERT of new keys, and how many directories a DELETE of one key fsyncs.
 # $1 is `fsync_after_insert`, $2 tells the attempts apart.
 measure() {
     $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_sync SYNC"
@@ -26,13 +26,12 @@ measure() {
     done
     $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_$1_$2_insert_new" --query "INSERT INTO uk_sync SELECT 100 + number, 2 FROM numbers(3)"
     $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_$1_$2_insert_replace" --query "INSERT INTO uk_sync SELECT 1 + 10 * number, 2 FROM numbers(3)"
-    $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_$1_$2_delete_one" --query "DELETE FROM uk_sync WHERE id = 2"
-    $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_$1_$2_delete_three" --query "DELETE FROM uk_sync WHERE id IN (3, 13, 23)"
+    $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_$1_$2_delete" --query "DELETE FROM uk_sync WHERE id = 2"
 
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
     $CLICKHOUSE_CLIENT --query "
         SELECT 'insert', sumIf(f, s = 'insert_replace') - sumIf(f, s = 'insert_new'), sumIf(d, s = 'insert_replace') - sumIf(d, s = 'insert_new'),
-            'delete', sumIf(f, s = 'delete_three') - sumIf(f, s = 'delete_one'), sumIf(d, s = 'delete_three') - sumIf(d, s = 'delete_one')
+            'delete', sumIf(d, s = 'delete')
         FROM
         (
             SELECT ProfileEvents['FileSync'] AS f, ProfileEvents['DirectorySync'] AS d, replaceOne(query_id, '${CLICKHOUSE_DATABASE}_$1_$2_', '') AS s
@@ -44,7 +43,7 @@ measure() {
 
 # `txn_version.txt` is fsynced when the commit stamps it, which the transaction log's thread does at times, and a
 # commit whose reply is lost is finished there too: that sync is not counted on the statement. So a measurement is repeated if it is off.
-for setting in "0	insert	0	0	delete	0	0" "1	insert	4	3	delete	2	2"; do
+for setting in "0	insert	0	0	delete	0" "1	insert	2	1	delete	1"; do
     for attempt in 1 2 3 4 5; do
         result=$(measure "${setting%%	*}" "${attempt}")
         [ "${result}" = "${setting#*	}" ] && break

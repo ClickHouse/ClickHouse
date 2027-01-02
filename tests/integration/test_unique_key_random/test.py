@@ -31,7 +31,14 @@ node = cluster.add_instance(
     stay_alive=True,
     with_zookeeper=True,
     # Transactions, and so UNIQUE KEY, need these.
-    keeper_required_feature_flags=["filtered_list", "multi_read", "list_with_stat_and_data", "check_stat"],
+    keeper_required_feature_flags=[
+        "filtered_list",
+        "multi_read",
+        "list_with_stat_and_data",
+        "check_stat",
+        "create_if_not_exists",
+        "try_remove",
+    ],
 )
 
 # With fewer of these in its history, see `activity`, a table was tested too little.

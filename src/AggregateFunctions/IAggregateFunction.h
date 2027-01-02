@@ -45,6 +45,11 @@ using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
 
+/// Keeps rows where the argument is non-NULL and the `-If` condition is true.
+/// Both inputs start at row zero. The returned flags start at `row_begin`.
+std::unique_ptr<UInt8[]>
+mergeIfAndNullFlags(const UInt8 * __restrict null_map, const UInt8 * __restrict if_flags, size_t row_begin, size_t row_end);
+
 /** Aggregate functions interface.
   * Instances of classes with this interface do not contain the data itself for aggregation,
   *  but contain only metadata (description) of the aggregate function,
@@ -457,6 +462,14 @@ public:
         const AggregateDataPtr * rhs,
         ThreadPool & thread_pool,
         std::atomic<bool> & is_cancelled,
+        Arena * arena) const = 0;
+
+    virtual void mergeBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const AggregateDataPtr * rhs,
         Arena * arena) const = 0;
 
     /** The same for single place.
@@ -887,6 +900,25 @@ public:
         }
     }
 
+    void mergeBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const AggregateDataPtr * rhs,
+        Arena * arena) const override
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if (places[i])
+            {
+                chassert(!this->isSelfMerge(places[i] + place_offset, rhs[i]),
+                         "IAggregateFunction::mergeBatch called with the same source and destination state");
+                static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], arena);
+            }
+        }
+    }
+
     void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * rhs_places, size_t size, size_t offset, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
     {
         const auto & derived = static_cast<const Derived &>(*this);
@@ -1032,6 +1064,11 @@ public:
 
         for (size_t i = 0; i < size; ++i)
             derived.insertMergeResultInto(places[i], to, arena);
+    }
+
+    void destroyUpToState(AggregateDataPtr __restrict place) const noexcept override
+    {
+        static_cast<const Derived &>(*this).destroy(place);
     }
 
     void insertResultIntoBatchWithoutDestroying(
@@ -1201,6 +1238,17 @@ public:
 private:
     static constexpr size_t max_size_of_state = 16;
 
+    /// A state like `SingleValueDataFixed` knows if a row was added to it, so it needs no separate flag.
+    static constexpr bool state_has_flag = requires(const Data & data) { data.has(); };
+
+    static bool hasRows(const Data & place, bool flag)
+    {
+        if constexpr (state_has_flag)
+            return place.has();
+        else
+            return flag;
+    }
+
     void addBatchLookupTable8Impl(
         size_t row_begin,
         size_t row_end,
@@ -1227,10 +1275,10 @@ private:
             {
                 size_t row = row_begin + j * range_size + offset;
                 size_t idx = j * 256 + key[row];
-                if (unlikely(!has_data[idx]))
+                if constexpr (!state_has_flag)
                 {
-                    new (&places[idx]) Data;
-                    has_data[idx] = true;
+                    if (unlikely(!has_data[idx]))
+                        has_data[idx] = true;
                 }
                 func.add(reinterpret_cast<char *>(&places[idx]), columns, row, nullptr);
             }
@@ -1243,7 +1291,7 @@ private:
             for (size_t j = 0; j < UNROLL_COUNT; ++j)
             {
                 size_t idx = j * 256 + k;
-                if (has_data[idx])
+                if (hasRows(places[idx], has_data[idx]))
                 {
                     AggregateDataPtr & place = map[k];
                     if (unlikely(!place))

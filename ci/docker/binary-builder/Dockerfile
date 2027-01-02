@@ -26,12 +26,19 @@ RUN curl -s https://apt.kitware.com/keys/kitware-archive-latest.asc | gpg --dear
 
 # clang-tidy and llvm come from the fasttest image. Upgrading them here (apt would also do it for the packages of
 # bolt's source package) stores a second copy of LLVM in this layer whenever apt.llvm.org has rebuilt them.
+#
+# libc6-s390x-cross is the C library that the s390x servers of ci/jobs/fast_test_qemu.py run with. The one the build links
+# against (contrib/sysroot) is glibc 2.27 without the NSS modules, where a server cannot resolve `localhost`; since
+# glibc 2.34 the `files` and `dns` services are a part of libc.so.6. The package puts it under /usr/s390x-linux-gnu;
+# the links below give the dynamic loader and the libraries the paths they have on an s390x machine, so that QEMU runs
+# an s390x binary without a path prefix or an explicit loader, both of which change what the binary sees.
 RUN apt-get update \
     && apt-get -o Dpkg::Options::="--force-overwrite" -o APT::Get::Upgrade-By-Source-Package=false install --yes \
         binutils-dev \
         build-essential \
         zlib1g-dev \
         libzstd-dev \
+        libc6-s390x-cross \
         python3-boto3 \
         pigz \
         zstd \
@@ -41,6 +48,8 @@ RUN apt-get update \
     && ln -sf /usr/bin/llvm-cov-${LLVM_VERSION} /usr/bin/llvm-cov \
     && ln -sf /usr/bin/llvm-bolt-${LLVM_VERSION} /usr/bin/llvm-bolt \
     && ln -sf /usr/bin/merge-fdata-${LLVM_VERSION} /usr/bin/merge-fdata \
+    && ln -s /usr/s390x-linux-gnu/lib/ld64.so.1 /lib/ld64.so.1 \
+    && ln -s /usr/s390x-linux-gnu/lib /lib/s390x-linux-gnu \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/debconf /tmp/*
 
