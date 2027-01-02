@@ -191,7 +191,13 @@ ASTPtr tryBuildAdditionalFilterAST(
     ContextMutablePtr & context,
     /// The conjuncts the conversion leaves out of a positive `AND`, when asked.
     VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr,
-    bool convert_sets_from_subqueries = true);
+    bool convert_sets_from_subqueries = true,
+    /// Limits on the number of elements (`max_ast_elements`) and on the depth (`max_ast_depth`) of the built
+    /// predicate, zero meaning no limit. Every copy of an expression shared by several places of the filter is counted.
+    /// A conjunct of a positive `AND` that would push the predicate past either limit is not converted and is reported
+    /// in `dropped_conjuncts`, so the caller evaluates it locally.
+    size_t max_ast_elements_budget = 0,
+    size_t max_ast_depth_budget = 0);
 
 /// The conjuncts of `condition` (`ActionsDAG::extractConjunctionAtoms`) the splice would leave out of the
 /// remote query - all of them where it does not run.

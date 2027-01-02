@@ -27,6 +27,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/InDepthNodeVisitor.h>
+#include <Parsers/ParserQuery.h>
+#include <Parsers/parseQuery.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -80,6 +82,10 @@ namespace Setting
     extern const SettingsBool allow_push_predicate_when_subquery_contains_with;
     extern const SettingsBool enable_optimize_predicate_expression_to_final_subquery;
     extern const SettingsBool allow_push_predicate_ast_for_distributed_subqueries;
+    extern const SettingsUInt64 max_ast_elements;
+    extern const SettingsUInt64 max_ast_depth;
+    extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool parallel_replicas_filter_pushdown;
@@ -283,9 +289,32 @@ ASTPtr tryBuildAdditionalFilterAST(
     Tables * external_tables,
     ContextMutablePtr & context,
     VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts,
-    bool convert_sets_from_subqueries)
+    bool convert_sets_from_subqueries,
+    size_t max_ast_elements_budget,
+    size_t max_ast_depth_budget)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ASTPtr> node_to_ast;
+
+    /// The `ActionsDAG` shares nodes, but the AST does not: when the filter uses a column of the subquery that is an
+    /// expression, e.g. `x` in `SELECT (a + 1) * (a + 2) AS x ... WHERE x > 1 AND x % 2 = 0`, the whole expression
+    /// of `x` is copied into the predicate at every place `x` is used. So the predicate sent to the shards can be
+    /// much bigger than the filter, and fail there with `TOO_BIG_AST` or `TOO_DEEP_AST`.
+    /// To avoid that, `node_to_cost` holds the number of elements and the depth of the AST built for each node,
+    /// with every copy counted. When adding a conjunct to an `AND` with positive polarity (see `conjuncts_safe_to_drop`
+    /// below) would exceed `max_ast_elements_budget` or `max_ast_depth_budget`, the conjunct is not sent to the shards,
+    /// and the initiator applies it instead. Any other function that exceeds a budget is not converted at all.
+    struct AstCost
+    {
+        size_t elements = 0;
+        size_t depth = 0;
+    };
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, AstCost> node_to_cost;
+    auto fits = [&](const AstCost & cost)
+    {
+        return (!max_ast_elements_budget || cost.elements <= max_ast_elements_budget)
+            && (!max_ast_depth_budget || cost.depth <= max_ast_depth_budget);
+    };
+    auto leaf_cost = [](const ASTPtr & ast) { return AstCost{ast->size(), ast->checkDepth(std::numeric_limits<size_t>::max())}; };
 
     /** Dropping a conjunct that cannot be converted weakens an `AND`, which is only sound where the
       * predicate is used with positive polarity. Under a `NOT` the weakened `AND` makes the whole
@@ -373,7 +402,11 @@ ASTPtr tryBuildAdditionalFilterAST(
             if (const auto * col_set = typeid_cast<const ColumnSet *>(data_column.get()))
             {
                 if (convert_sets_from_subqueries || !typeid_cast<const FutureSetFromSubquery *>(col_set->getData().get()))
+                {
                     node_to_ast[node] = col_set->getData()->getSourceAST();
+                    if (node_to_ast[node])
+                        node_to_cost[node] = leaf_cost(node_to_ast[node]);
+                }
                 else
                     node_to_ast[node] = nullptr;
             }
@@ -399,6 +432,7 @@ ASTPtr tryBuildAdditionalFilterAST(
             /// makeCastToTypeNameAST skips the wrap when the exact serialization already cast the value to
             /// the result type (scalar Decimal/DateTime64/Time64), avoiding a redundant identity cast.
             auto casted_literal = makeCastToTypeNameAST(std::move(literal), node->result_type->getName());
+            node_to_cost[node] = leaf_cost(casted_literal);
             node_to_ast[node] = std::move(casted_literal);
             stack.pop();
             continue;
@@ -444,10 +478,15 @@ ASTPtr tryBuildAdditionalFilterAST(
                     /// We rely on plan optimization that the result is (expected to be) valid.
                     res = it->second->toAST();
             }
+            if (res)
+                node_to_cost[node] = leaf_cost(res);
         }
 
         if (node->type == ActionsDAG::ActionType::ALIAS)
+        {
             res = node_to_ast[node->children.at(0)];
+            node_to_cost[node] = node_to_cost[node->children.at(0)];
+        }
 
         if (node->type != ActionsDAG::ActionType::FUNCTION)
             continue;
@@ -455,20 +494,44 @@ ASTPtr tryBuildAdditionalFilterAST(
         if (!node->function_base->isDeterministic() || node->function_base->isStateful())
             continue;
 
+        auto func_name = node->function_base->getName();
+        bool is_function_and = func_name == "and" && conjuncts_safe_to_drop.contains(node);
+
         bool has_all_args = true;
         ASTs arguments;
+        /// The function node, its list of arguments, and the arguments.
+        AstCost cost{2, 2};
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> too_big_children;
         for (const auto * child : node->children)
         {
             auto ast = node_to_ast[child];
+            if (ast)
+            {
+                const auto & child_cost = node_to_cost[child];
+                AstCost with_child{cost.elements + child_cost.elements, std::max(cost.depth, child_cost.depth + 2)};
+                /// Only a conjunct of a positive `AND` can be left out.
+                if (is_function_and && !fits(with_child))
+                {
+                    too_big_children.insert(child);
+                    ast = nullptr;
+                }
+                else
+                    cost = with_child;
+            }
             if (!ast)
                 has_all_args = false;
             else
                 arguments.push_back(std::move(ast));
         }
 
+        /// A conjunct that is left out for its size is dropped for the caller as well.
+        if (!too_big_children.empty() && dropped_conjuncts)
+            for (const auto * child : too_big_children)
+                dropped_conjuncts->push_back(child);
+
         /// Allow to skip children only for an AND whose polarity is known to be positive.
-        auto func_name = node->function_base->getName();
-        bool is_function_and = func_name == "and" && conjuncts_safe_to_drop.contains(node);
+        if (!is_function_and && !fits(cost))
+            continue;
         if (!has_all_args && !is_function_and)
             continue;
 
@@ -557,9 +620,16 @@ ASTPtr tryBuildAdditionalFilterAST(
 
         auto function = makeASTFunction(node->function_base->getName(), std::move(arguments));
         res = std::move(function);
+        node_to_cost[node] = cost;
     }
 
-    return node_to_ast[dag.getOutputs().front()];
+    /// Only the arguments of functions are checked above. The output itself can be a column of the subquery that is an
+    /// expression, e.g. `x` in `SELECT ... > 0 AS x ... WHERE x`, so its size is checked here as well.
+    const auto * output = dag.getOutputs().front();
+    if (!fits(node_to_cost[output]))
+        return nullptr;
+
+    return node_to_ast[output];
 }
 
 /// Splices `pushed_down_filters` into `query_ast` and says whether it did. `context` is the one the rewrite
@@ -602,9 +672,35 @@ static bool addFilters(
     for (const auto & node : query_node->getProjection())
         execution_name_to_projection_query_tree[calculateActionNodeName(node, *planner_context)] = node;
 
+    /// The predicate is added to the remote query, and the shard checks the whole query against `max_ast_elements` and
+    /// `max_ast_depth`. Only the elements left by the remote query are given to the predicate, so that the conjuncts that
+    /// do not fit are left out and the rest is still pushed down.
+    /// `query_ast` is an `ASTSelectQuery` (possibly under an `EXPLAIN`), but the shard parses the query text, which puts
+    /// the `SELECT` under an `ASTSelectWithUnionQuery` and its `ASTExpressionList`: two more elements and two more levels.
+    constexpr size_t parsed_query_wrapper_size = 2;
+    const size_t max_ast_elements = settings[Setting::max_ast_elements];
+    const size_t max_ast_depth = settings[Setting::max_ast_depth];
+    size_t predicate_elements_budget = 0;
+    if (max_ast_elements)
+    {
+        const size_t query_elements = query_ast->size() + parsed_query_wrapper_size;
+        if (query_elements >= max_ast_elements)
+            return false;
+        predicate_elements_budget = max_ast_elements - query_elements;
+    }
+
     ASTPtr predicate = tryBuildAdditionalFilterAST(
-        pushed_down_filters, projection_names, execution_name_to_projection_query_tree, external_tables, context, dropped_conjuncts,
-        convert_sets_from_subqueries);
+        pushed_down_filters,
+        projection_names,
+        execution_name_to_projection_query_tree,
+        external_tables,
+        context,
+        dropped_conjuncts,
+        convert_sets_from_subqueries,
+        predicate_elements_budget,
+        /// The predicate is written deep into the remote query, under its `SELECT`, and only half of the limit is given
+        /// to it. The rewritten query is checked against the limits anyway, see below.
+        max_ast_depth / 2);
     if (!predicate)
         return false;
 
@@ -668,6 +764,50 @@ static bool addFilters(
 
     ASTs predicates{predicate};
     PredicateRewriteVisitor::Data data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
+
+    /// The rewrite adds elements of its own, and the depth of the predicate in the query is not known in advance. So the
+    /// rewrite is tried on a copy first, and if the rewritten query does not fit the limits of the shard, the whole filter
+    /// is left to the initiator.
+    if (max_ast_elements || max_ast_depth)
+    {
+        ASTPtr rewritten_query = query_ast->clone();
+        PredicateRewriteVisitor::Data trial_data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
+        if (!trial_data.rewriteSubquery(getSelectQuery(rewritten_query), table_with_columns.columns.getNames()))
+            return false;
+        /// `IAST::checkSize` rejects more than `max_ast_elements` elements, and `IAST::checkDepth` rejects a depth equal to
+        /// `max_ast_depth` or more.
+        auto exceeds_limits = [&](const IAST & ast, size_t wrapper_size)
+        {
+            return (max_ast_elements && ast.size() + wrapper_size > max_ast_elements)
+                || (max_ast_depth && ast.checkDepth(std::numeric_limits<size_t>::max()) + wrapper_size >= max_ast_depth);
+        };
+        if (exceeds_limits(*rewritten_query, parsed_query_wrapper_size))
+            return false;
+
+        /// The in-memory AST can be smaller than the one the shard parses from the query text: a folded constant is a single
+        /// `ASTLiteral`, but e.g. an array of tuples `[(0, 0), (1, 1), ...]` is parsed back into an `array` function with a
+        /// literal for every tuple. So the query is formatted as it is sent to the shard and parsed back, and it is the
+        /// parsed AST, which already includes the `ASTSelectWithUnionQuery` wrapper, that is checked against the limits.
+        /// If the query cannot be parsed back within the parser limits, the filter is left to the initiator as well.
+        const String query_text = formattedAST(rewritten_query);
+        ParserQuery parser(query_text.data() + query_text.size());
+        const char * query_begin = query_text.data();
+        String parse_error;
+        ASTPtr parsed_query = tryParseQuery(
+            parser,
+            query_begin,
+            query_text.data() + query_text.size(),
+            parse_error,
+            /* hilite = */ false,
+            "remote query with pushed down filter",
+            /* allow_multi_statements = */ false,
+            /* max_query_size = */ 0,
+            settings[Setting::max_parser_depth],
+            settings[Setting::max_parser_backtracks],
+            /* skip_insignificant = */ true);
+        if (!parsed_query || exceeds_limits(*parsed_query, 0))
+            return false;
+    }
 
     return data.rewriteSubquery(getSelectQuery(query_ast), table_with_columns.columns.getNames());
 }
