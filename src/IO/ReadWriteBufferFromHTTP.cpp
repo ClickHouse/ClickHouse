@@ -343,12 +343,6 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     if (remote_host_filter)
         remote_host_filter->checkURL(current_uri);
 
-    if (http_header_filter)
-    {
-        http_header_filter->checkHeaders(headers_to_check);
-        http_header_filter->checkBasicCredentials(credentials);
-    }
-
     Poco::Net::HTTPRequest request(method_, current_uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
     prepareRequest(request, range, with_request_body);
 
@@ -357,6 +351,21 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     /// Connecting and sending use up some of the time.
     if (deadline)
         setTimeouts(*session, getTimeoutsForTry());
+
+    if (http_header_filter)
+    {
+        try
+        {
+            http_header_filter->checkHeaders(headers_to_check);
+            http_header_filter->checkBasicCredentials(credentials);
+        }
+        catch (...)
+        {
+            /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+            session->reset();
+            throw;
+        }
+    }
 
     ProfileEvents::increment(ProfileEvents::ReadWriteBufferFromHTTPRequestsSent);
 
@@ -1172,6 +1181,14 @@ std::optional<time_t> ReadWriteBufferFromHTTP::tryGetLastModificationTime()
 
 ReadWriteBufferFromHTTP::HTTPFileInfo ReadWriteBufferFromHTTP::getFileInfo()
 {
+    /// A request that carries a body (e.g. a POST whose payload is produced by `out_stream_callback`)
+    /// has no meaningful static file metadata to probe. Issuing a HEAD request here would re-send the
+    /// body — re-executing any subquery that generates it — and, since a HEAD with a streaming body
+    /// typically fails, it would be retried with exponential backoff, turning a normal read into a
+    /// multi-second hang. Skip the probe in that case: the response is read as a non-seekable stream.
+    if (out_stream_callback)
+        return HTTPFileInfo{};
+
     if (file_info)
         return *file_info;
 

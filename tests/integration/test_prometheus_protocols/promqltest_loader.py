@@ -1345,10 +1345,10 @@ def eval_sql(table: str, case: EvalCase) -> str:
     # column (a vector has no `histograms`, a matrix no `histogram`, scalars have neither).
     if case.kind == "range":
         return (
-            f"SELECT * EXCEPT (histograms) FROM prometheusQueryRange({table}, {expr}, "
-            f"{case.start_s}, {case.end_s}, {case.step_s})"
+            f"SELECT * EXCEPT (histograms) FROM prometheusQuery({table}, {expr}, start_time = "
+            f"{case.start_s}, end_time = {case.end_s}, step = {case.step_s})"
         )
-    return f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery({table}, {expr}, {case.time_s})"
+    return f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery({table}, {expr}, time = {case.time_s})"
 
 
 def values_approx_equal(a: float, b: float) -> bool:

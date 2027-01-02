@@ -133,6 +133,10 @@ CI_LOGS_CREDENTIALS_HOOK = (
 # for the upload, so the insert happens here, after the job. See perf_cidb_upload_hook.py.
 PERF_CIDB_UPLOAD_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_cidb_upload_hook.py"
 
+# Post-hook that posts a Slack alert when the job is not OK. For scheduled jobs in workflows
+# with `enable_cidb=False`, whose failures are recorded nowhere else.
+CI_BUDDY_ALERT_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_buddy_alert_hook.py"
+
 # Pre-hook (runs on the host, which has AWS access) that runs the PR performance
 # test selection where the privileged CIDB connection is reachable, and hands the
 # result to the in-docker job, which has no AWS access. See perf_select_tests_hook.py.
@@ -176,6 +180,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
         "./ci/jobs/scripts/qemu_smoke.py",
+        "./ci/jobs/scripts/job_hooks/build_master_head_hook.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
         "./utils/prepare-time-trace/prepare-time-trace.sh",
@@ -454,7 +459,6 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_TINY,
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
-        enable_gh_auth=True,
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
@@ -2015,6 +2019,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -2082,6 +2091,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -2135,6 +2149,10 @@ class JobConfigs:
         name=JobNames.LACASADELDOLOR,
         runs_on=[],  # from parametrize()
         command="python3 ./ci/jobs/lacasadeldolor_job.py",
+        # Shares ast_fuzzer_job's analyzer, which accepts a sanitizer ClickHouse
+        # process exiting 137 (shadow memory exhausts the cgroup); keep that
+        # verdict instead of promoting the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/integration",
@@ -2828,7 +2846,10 @@ class JobConfigs:
         run_in_docker=BINARY_DOCKER_COMMAND,
         timeout=8 * 3600,
         digest_config=Job.CacheDigestConfig(
-            include_paths=["./ci/jobs/build_toolchain.py"],
+            include_paths=[
+                "./ci/jobs/build_toolchain.py",
+                "./contrib/libllvmlibc-cmake/string/",
+            ],
         ),
     ).parametrize(
         Job.ParamSet(
