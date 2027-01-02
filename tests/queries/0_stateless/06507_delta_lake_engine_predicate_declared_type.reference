@@ -1,0 +1,20 @@
+same	s = 'x'	1	1	1
+same	i = 7	1	1	1
+same	d = '2026-01-01'	1	1	1
+same	t.x = 'x'	1	1	1
+same	p = 'x'	1	1	1
+same	NOT r	1	1	1
+same	NOT q	1	1	2
+other	s = 'x'	1	1	2
+other	i = 7	1	1	2
+other	neg > 100	1	1	2
+other	b = 1	1	1	2
+other	toDate(ts) < '2026-01-15'	1	1	2
+other	t.x = 'x'	1	1	2
+other	t.i = 7	1	1	2
+other	p = 'x'	1	1	2
+other	NOT q	1	1	2
+other	s = 'x' SETTINGS delta_lake_snapshot_start_version = 0	1	1	2
+other	i = 7 SETTINGS delta_lake_snapshot_start_version = 0	1	1	2
+saturated	old = '1970-01-01'	1	1	2
+saturated	old = '2026-02-01'	1	1	1
