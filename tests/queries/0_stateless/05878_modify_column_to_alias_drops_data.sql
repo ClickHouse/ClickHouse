@@ -27,6 +27,10 @@ DROP TABLE IF EXISTS t_only_q_attached;
 DROP TABLE IF EXISTS t_only_q_attached_small;
 DROP TABLE IF EXISTS t_only_q_throwing;
 DROP TABLE IF EXISTS t_only_q_patch;
+DROP TABLE IF EXISTS t_only_q_default_compact;
+DROP TABLE IF EXISTS t_only_q_default_wide;
+DROP TABLE IF EXISTS t_only_q_materialized;
+DROP TABLE IF EXISTS t_only_q_new_materialized;
 DROP TABLE IF EXISTS t_queued;
 DROP TABLE IF EXISTS t_same_alter;
 DROP TABLE IF EXISTS t_cleared_attached;
@@ -280,6 +284,33 @@ SYSTEM START MERGES t_only_q_patch;
 OPTIMIZE TABLE t_only_q_patch FINAL;
 SELECT 'only q patch', id FROM t_only_q_patch ORDER BY id;
 
+-- Defaults that throw on the default values of other columns are not calculated to give a part its column.
+CREATE TABLE t_only_q_default_compact (q UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+INSERT INTO t_only_q_default_compact VALUES (42);
+ALTER TABLE t_only_q_default_compact ADD COLUMN s UInt32 DEFAULT intDiv(1, q);
+ALTER TABLE t_only_q_default_compact MODIFY COLUMN q UInt32 ALIAS 7, MODIFY COLUMN q REMOVE ALIAS;
+SELECT 'only q default compact', q FROM t_only_q_default_compact;
+
+CREATE TABLE t_only_q_default_wide (q UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_only_q_default_wide VALUES (42);
+ALTER TABLE t_only_q_default_wide ADD COLUMN s UInt32 DEFAULT intDiv(1, q);
+ALTER TABLE t_only_q_default_wide MODIFY COLUMN q UInt32 ALIAS 7, MODIFY COLUMN q REMOVE ALIAS;
+SELECT 'only q default wide', q FROM t_only_q_default_wide;
+
+CREATE TABLE t_only_q_materialized (q UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_only_q_materialized VALUES (42);
+ALTER TABLE t_only_q_materialized ADD COLUMN s UInt32 MATERIALIZED intDiv(1, q);
+ALTER TABLE t_only_q_materialized MODIFY COLUMN q UInt32 ALIAS 7, MODIFY COLUMN q REMOVE ALIAS;
+SELECT 'only q materialized', q FROM t_only_q_materialized;
+
+CREATE TABLE t_only_q_new_materialized (q UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_only_q_new_materialized VALUES (42);
+ALTER TABLE t_only_q_new_materialized ADD COLUMN s UInt32, ADD COLUMN m UInt32 MATERIALIZED intDiv(1, s);
+ALTER TABLE t_only_q_new_materialized MODIFY COLUMN q UInt32 ALIAS 7;
+SELECT 'only q new materialized', s, q FROM t_only_q_new_materialized;
+
 -- The mutation of the first conversion does not read the columns converted after it.
 CREATE TABLE t_queued (id UInt64, q UInt32, r UInt32, e UInt32) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
@@ -369,6 +400,10 @@ DROP TABLE t_only_q_attached;
 DROP TABLE t_only_q_attached_small;
 DROP TABLE t_only_q_throwing;
 DROP TABLE t_only_q_patch;
+DROP TABLE t_only_q_default_compact;
+DROP TABLE t_only_q_default_wide;
+DROP TABLE t_only_q_materialized;
+DROP TABLE t_only_q_new_materialized;
 DROP TABLE t_queued;
 DROP TABLE t_same_alter;
 DROP TABLE t_cleared_attached;

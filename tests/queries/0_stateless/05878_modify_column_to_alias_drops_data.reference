@@ -43,6 +43,10 @@ only q patch	5
 only q patch	6
 only q patch	5
 only q patch	6
+only q default compact	0
+only q default wide	0
+only q materialized	0
+only q new materialized	0	7
 queued	1	8	
 same alter	1	43	UInt64
 cleared attached	7	[5]	[0]

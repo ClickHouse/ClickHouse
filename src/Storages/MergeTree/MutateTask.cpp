@@ -1029,7 +1029,7 @@ static void splitAndModifyMutationCommands(
                 const auto name_in_part = nameInPart(command.column_name);
                 bool has_column = part_columns.has(name_in_part) || part_columns.hasNested(name_in_part)
                     || part->getSerializationInfos().isMissingColumn(name_in_part);
-                if (has_column || command.read_for_patch)
+                if (has_column || command.read_for_patch || command.add_to_part)
                 {
                     for_interpreter.push_back(command);
                     mutated_columns.insert(command.column_name);
@@ -1420,7 +1420,7 @@ static void splitAndModifyMutationCommands(
                 const auto name_in_part = nameInPart(command.column_name);
                 if (part_columns.has(name_in_part)
                     || part->getSerializationInfos().isMissingColumn(name_in_part)
-                    || command.read_for_patch)
+                    || command.read_for_patch || command.add_to_part)
                 {
                     for_interpreter.push_back(command);
                     for_file_renames.push_back(command);
@@ -5297,16 +5297,20 @@ static void addColumnIfAllAreDropped(
         if (!preferred.empty())
             candidates = std::move(preferred);
     };
-    prefer([&](const String & name) { return !alter_conversions.isColumnDropped(name, share_nested_offsets); });
     /// A default expression can throw on the default values of the columns that it reads.
     prefer([&](const String & name) { return !columns.hasDefault(name); });
+    prefer([&](const String & name) { return !alter_conversions.isColumnDropped(name, share_nested_offsets); });
     const auto new_column = ExpressionActions::getSmallestColumn(candidates);
 
-    /// If the table has only columns added again after a drop, the part gets one of them. Its values in the source part are not read,
+    /// The part can get a column cleared, or added again after a drop. Its values in the source part are not read,
     /// see `AlterConversions::isColumnDropped`.
+    bool is_cleared = false;
     std::erase_if(commands, [&](const auto & command)
     {
-        return command.type == MutationCommand::DROP_COLUMN && command.column_name == new_column.name;
+        if (command.type != MutationCommand::DROP_COLUMN || command.column_name != new_column.name)
+            return false;
+        is_cleared |= command.clear;
+        return true;
     });
 
     commands.push_back(MutationCommand
@@ -5314,7 +5318,9 @@ static void addColumnIfAllAreDropped(
         .type = MutationCommand::READ_COLUMN,
         .column_name = new_column.name,
         .data_type = new_column.type,
-        .read_for_patch = true,
+        /// `CLEAR COLUMN` also recalculates what depends on the column.
+        .read_for_patch = is_cleared,
+        .add_to_part = true,
     });
 }
 
