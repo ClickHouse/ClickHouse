@@ -1,0 +1,22 @@
+-- the merge of the partition 0 pauses after the check of its epoch, before the publishing rename
+-- the commit of the merge of the partition 1 is rejected after its part was published: the node gives up its leadership
+Simulated leadership loss between the publishing renames and the commit
+-- the same instance takes the lease again, and its takeover waits for the paused merge
+1
+TABLE_IS_READ_ONLY
+-- the paused merge publishes its part, and its commit is rejected: it was admitted in the earlier epoch
+1
+-- the takeover has loaded both merged parts from the storage: no row is lost or duplicated
+9	36
+0	1	4
+0	0	1
+1	1	4
+-- later merges work
+9	36
+0	2	5
+1	2	4
+-- the same after the table is loaded from the storage again
+10	45
+0	2	5
+1	2	4
+1	0	1
