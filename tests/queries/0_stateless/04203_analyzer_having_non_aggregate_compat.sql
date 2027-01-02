@@ -9,7 +9,8 @@ DROP TABLE IF EXISTS test_a4;
 DROP TABLE IF EXISTS test_a5;
 DROP TABLE IF EXISTS test_a6;
 
-CREATE TABLE test_a1 (id UInt32, category String, service String, value UInt32) ENGINE = MergeTree ORDER BY id;
+-- One granule: `indexHint` in A.12 skips whole granules, and its expected result has all the rows.
+CREATE TABLE test_a1 (id UInt32, category String, service String, value UInt32) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8192;
 INSERT INTO test_a1 VALUES (1,'a','svc1',10),(2,'a','svc2',20),(3,'b','svc1',30);
 
 -- Default: error (standard SQL semantics).
