@@ -63,7 +63,8 @@ void JSONCompactEachRowFormatReader::skipFieldDelimiter()
 void JSONCompactEachRowFormatReader::skipRowEndDelimiter()
 {
     skipWhitespaceIfAny(*in);
-    JSONUtils::skipArrayEnd(*in);
+    /// The whitespace after the row is left in the buffer: skipping it can wait for the next row.
+    assertChar(']', *in);
 }
 
 void JSONCompactEachRowFormatReader::skipRowBetweenDelimiter()

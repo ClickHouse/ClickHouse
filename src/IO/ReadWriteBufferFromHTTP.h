@@ -177,6 +177,8 @@ private:
     const bool http_skip_not_found_url;
     /// See `BuilderRWBufferFromHTTP::withoutQueryCancellationCheck`.
     const bool check_query_cancellation;
+    /// See `BuilderRWBufferFromHTTP::withReadAsArrives`.
+    const bool read_as_arrives;
     bool has_not_found_url = false;
 
     OutStreamCallback out_stream_callback;
@@ -193,6 +195,7 @@ private:
     bool rewritten_to_get_by_redirect = false;
 
     std::string content_encoding;
+    std::string content_type;
     std::unique_ptr<ReadBuffer> impl;
 
     std::vector<Poco::Net::HTTPCookie> cookies; // STYLE_CHECK_ALLOW_STD_CONTAINERS
@@ -245,6 +248,9 @@ private:
     /// Throws `ReadInterruptedException` for a read that is cancelled or whose query reached its soft time limit; the
     /// deadline exits call it first.
     static void throwIfInterrupted(const CancellationPtr & cancellation, std::exception_ptr exception, bool check_query_cancellation);
+
+    /// Returns false if nothing has arrived in time. Throws like `throwIfInterrupted` during the wait.
+    bool waitForData(ReadBuffer & body, size_t timeout_microseconds) const;
 
     /// Whether the code that reads from this buffer has cancelled the read, see doWithRetries.
     bool isReadCancelled() const;
@@ -310,10 +316,14 @@ private:
         bool delay_initialization,
         bool check_query_cancellation_,
         std::optional<HTTPFileInfo> file_info_,
-        String expected_etag_);
+        String expected_etag_,
+        bool read_as_arrives_);
 
 public:
     bool nextImpl() override;
+
+    /// Throws `ReadInterruptedException` if the read is cancelled during the wait.
+    bool poll(size_t timeout_microseconds) override;
 
     /// Validate `Content-Range` on every `206` response, including retries. A server may ignore a range
     /// starting at zero unless the caller requires exactly the requested bytes.
@@ -344,6 +354,9 @@ public:
     void setNextCallback(NextCallback next_callback_);
 
     const std::string & getCompressionMethod() const;
+
+    /// Empty until the response is received.
+    const std::string & getContentType() const { return content_type; }
 
     std::optional<time_t> tryGetLastModificationTime();
 
@@ -386,6 +399,7 @@ class BuilderRWBufferFromHTTP
     bool delay_initialization = true;
     String expected_etag;
     bool check_query_cancellation = true;
+    bool read_as_arrives = false;
 
 public:
     explicit BuilderRWBufferFromHTTP(const Poco::URI & uri_)
@@ -416,6 +430,9 @@ public:
     setterMember(withRedirectCallback, redirect_callback)
     setterMember(withHeaders, http_header_entries)
     setterMember(withCancellation, cancellation)
+    /// Each read returns the data that has arrived instead of filling the buffer. An event stream is then not
+    /// resumed after a network error in the middle: it has no position to continue from.
+    setterMember(withReadAsArrives, read_as_arrives)
     setterMember(withExternalBuf, use_external_buffer)
     setterMember(withDelayInit, delay_initialization)
     setterMember(withSkipNotFound, http_skip_not_found_url)

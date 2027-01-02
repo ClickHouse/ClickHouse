@@ -53,6 +53,9 @@ public:
     /// Releases currently accumulated columns.
     MutableColumns getResultColumns();
 
+    /// The rows that the next call of `getResultColumns` will release.
+    const MutableColumns & getAccumulatedColumns() const { return result_columns; }
+
     /// Sets query parameters for input format if applicable.
     void setQueryParameters(const NameToNameMap & parameters);
 

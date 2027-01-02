@@ -118,6 +118,12 @@ public:
     /// Reads into the caller's memory directly, so that a large read costs no copy at all.
     size_t readBig(char * to, size_t n) override;
 
+    /// Whether a part of the body, or its end, can be read without waiting.
+    bool poll(size_t timeout_microseconds) override;
+
+    /// Makes `next` return what one read from the socket gives instead of waiting until the buffer is full.
+    void setReadAsArrives(bool value) { read_as_arrives = value; }
+
     /// Called before each read of the body, chunk framing included; can throw to stop a slow read, after which the buffer is not usable.
     void setBeforeReadCallback(std::function<void()> callback) { before_read_callback = std::move(callback); }
 
@@ -132,6 +138,8 @@ private:
     void skipCRLF();
 
     void markComplete();
+
+    bool pollSession(size_t timeout_microseconds);
 
     void checkBeforeRead() const
     {
@@ -150,6 +158,7 @@ private:
     UInt64 chunk_left = 0;
     bool chunked_eof = false;
     bool response_complete = false;
+    bool read_as_arrives = false;
 
     std::function<void()> before_read_callback;
 };

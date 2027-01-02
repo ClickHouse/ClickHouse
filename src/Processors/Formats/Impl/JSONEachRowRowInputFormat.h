@@ -41,6 +41,7 @@ private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
     bool allowSyncAfterError() const override { return true; }
     void syncAfterError() override;
+    bool ignoresWhitespaceBeforeRow() const override { return true; }
 
     size_t countRows(size_t max_block_size) override;
     bool supportsCountRows() const override { return true; }

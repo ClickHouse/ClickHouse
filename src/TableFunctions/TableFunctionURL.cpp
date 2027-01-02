@@ -21,6 +21,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/Web/Configuration.h>
 #include <Storages/StorageURLCluster.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <IO/WriteHelpers.h>
@@ -134,6 +135,8 @@ void TableFunctionURL::setResolvedSubqueryOfWrapper(const String & function_name
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)
 {
+    is_event_stream = isEventStreamExpected(/* format_settings */ std::nullopt, context);
+
     if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0)))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
@@ -376,6 +379,11 @@ bool TableFunctionURL::supportsReadingSubsetOfColumns(const ContextPtr & context
 NameSet TableFunctionURL::getVirtualsToCheckBeforeUsingStructureHint() const
 {
     return delegate ? delegate->getVirtualsToCheckBeforeUsingStructureHint() : ITableFunctionFileLike::getVirtualsToCheckBeforeUsingStructureHint();
+}
+
+NameSet TableFunctionURL::getVirtualsDisablingStructureHint() const
+{
+    return is_event_stream && !delegate ? VirtualColumnUtils::getPossibleEventStreamVirtualNames() : NameSet{};
 }
 
 bool TableFunctionURL::hasStaticStructure() const
@@ -825,6 +833,15 @@ SETTINGS max_threads = 1;
 - `_size` — Size of the resource in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
 - `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
 - `_headers` - HTTP response headers. Type: `Map(LowCardinality(String), LowCardinality(String))`.
+
+Since version 27.1, a response that is a stream of server-sent events can be read with [framing_input_format](/reference/settings/session-settings/other#framing_input_format) `= 'EventStream'`.
+
+The fields of each event are then virtual columns of type `String`:
+
+- `event`, `id`, `retry` - The fields of the event. Empty if the event does not have the field.
+- `data` - The data of the event before it is parsed in the input format.
+
+If the data has a column with the same name, the name of the virtual column starts with an underscore, for example `_id`. See [Reading an event stream](/concepts/features/connect-to-clickhouse/protocols/http/framing-formats#reading-an-event-stream).
 
 ## use_hive_partitioning setting {#hive-style-partitioning}
 

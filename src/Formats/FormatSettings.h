@@ -18,6 +18,8 @@ class DateLUTImpl;
 namespace DB
 {
 
+enum class FramingInputFormat : uint8_t;
+
 /// Arrow offsets its `Utf8`, `Binary` and `List` buffers with 32-bit integers, and the Apache Arrow
 /// builders additionally reject the last representable value.
 constexpr UInt64 MAX_ARROW_BUFFER_SIZE = std::numeric_limits<Int32>::max() - 1;
@@ -228,6 +230,8 @@ struct FormatSettings : FormatSettingsEnums
     size_t max_block_size_bytes = 0;
     size_t max_block_wait_ms = 0;
     bool connection_handling = false;
+
+    FramingInputFormat framing_input_format{};
 
     bool pretty_format = false;
 

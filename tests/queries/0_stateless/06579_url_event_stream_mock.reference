@@ -1,0 +1,120 @@
+--- OpenAI
+	\N
+Hello	\N
+ world	\N
+	stop
+4	Hello world
+--- an end mark that the format can read is a row
+[DONE]
+--- a request with a body
+Hello
+world
+1
+Hello
+world
+3
+one
+two
+--- a request with a body is not sent again after it was answered
+The event stream was interrupted
+1
+--- Anthropic
+message_start	message_start	
+content_block_start	content_block_start	
+ping	ping	
+content_block_delta	content_block_delta	Hello
+content_block_delta	content_block_delta	 world
+message_stop	message_stop	
+ping	{"type": "ping"}	ping
+--- the number of rows does not depend on the columns
+6
+6
+2
+--- Wikimedia
+message	1001	ClickHouse	enwiki	1767225600123
+message	1002	Kolomgeoriënteerde database	nlwiki	1767225600456
+id	Nullable(Int64)
+title	Nullable(String)
+--- one request to detect the format
+9
+1
+--- both names are taken
+1001	
+1002	
+--- a column of the data and of the path
+7	1	ClickHouse
+7	1	Kolomgeoriënteerde database
+--- the syntax of events
+1	crlf	1		{"x":\n1}
+2	cr		100	{"x": 2}
+3				{"x": 3}
+4		 4		{"x": 4}
+--- a header in every event
+1	2	x,y\n1,2
+3	4	y,x\n4,3
+x	Nullable(Int64)
+y	Nullable(Int64)
+1	2
+3	4
+--- a row that looks like a header is a row
+x	y
+1	2
+y	x
+4	3
+x,y
+1,2
+y,x
+4,3
+x,y
+1,2
+y,x
+4,3
+c1	Nullable(String)
+c2	Nullable(String)
+--- the numbers of the rows are not known
+\N	ClickHouse
+\N	Kolomgeoriënteerde database
+--- a row that cannot be read is skipped
+0
+2
+3
+5
+6
+--- a compressed stream
+message	ClickHouse
+message	Kolomgeoriënteerde database
+9
+--- defaults
+message_start	message_start	MESSAGE_START
+--- INSERT SELECT
+message	1	ClickHouse
+message	1	Kolomgeoriënteerde database
+message	1	ClickHouse
+message	1	Kolomgeoriënteerde database
+ClickHouse	enwiki
+Kolomgeoriënteerde database	nlwiki
+--- INSERT SELECT, a column of the data that has the name of a field
+Kolomgeoriënteerde database	nlwiki
+Kolomgeoriënteerde database	nlwiki
+Kolomgeoriënteerde database	nlwiki
+Kolomgeoriënteerde database	nlwiki
+Kolomgeoriënteerde database	nlwiki
+	chat.completion.chunk	4
+	chat.completion.chunk	4
+chatcmpl-1	chat.completion.chunk	4
+chatcmpl-1	chat.completion.chunk	4
+Kolomgeoriënteerde database	nlwiki
+--- INSERT SELECT, the structure of the table is used
+a	x
+b	y
+--- urlCluster
+message	ClickHouse
+message	Kolomgeoriënteerde database
+--- a failed query of ClickHouse
+a "planned" failure
+Cannot decode base64 in the data of event 2 of the event stream
+Cannot decode base64 in the data of event 1 of the event stream
+--- no HEAD requests, because Wikimedia does not answer them
+0
+--- an error tells the event
+while reading event 1 of the event stream

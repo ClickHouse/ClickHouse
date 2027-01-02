@@ -735,4 +735,6 @@ IMPLEMENT_SETTING_ENUM(
      {"hive", FileLikeEngineDefaultPartitionStrategy::HIVE}})
 
 IMPLEMENT_SETTING_AUTO_ENUM(FramingOutputFormat, ErrorCodes::UNKNOWN_FORMAT)
+
+IMPLEMENT_SETTING_AUTO_ENUM(FramingInputFormat, ErrorCodes::UNKNOWN_FORMAT)
 }

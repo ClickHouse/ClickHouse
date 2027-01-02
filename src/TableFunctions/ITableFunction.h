@@ -131,6 +131,10 @@ public:
     /// because we cannot determine which column from table correspond to this virtual column.
     virtual NameSet getVirtualsToCheckBeforeUsingStructureHint() const { return {}; }
 
+    /// Names that are virtual columns only if the data has no column with the same name. When the select query contains one
+    /// of them and use_structure_from_insertion_table_in_table_functions = 2, the structure is inferred from the data.
+    virtual NameSet getVirtualsDisablingStructureHint() const { return {}; }
+
     virtual bool supportsReadingSubsetOfColumns(const ContextPtr &) { return true; }
 
     virtual bool canBeUsedToCreateTable() const { return true; }

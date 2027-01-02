@@ -38,6 +38,7 @@ public:
 private:
     bool allowSyncAfterError() const override { return true; }
     void syncAfterError() override;
+    bool ignoresWhitespaceBeforeRow() const override { return true; }
     bool supportsCountRows() const override { return true; }
 };
 

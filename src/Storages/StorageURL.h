@@ -37,6 +37,9 @@ class PullingPipelineExecutor;
 bool urlPathHasListableGlobs(std::string_view uri);
 void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context);
 
+/// Whether `framing_input_format` tells to read the response as a stream of server-sent events.
+bool isEventStreamExpected(const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
+
 /// Names of the `url` family surfaces, as they appear in the glob expansion error messages.
 inline constexpr auto TABLE_FUNCTION_URL_CALLER = "Table function 'url'";
 inline constexpr auto TABLE_ENGINE_URL_CALLER = "Table engine 'URL'";
@@ -194,6 +197,8 @@ protected:
     bool supports_prewhere = false;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
     NamesAndTypesList file_columns;
+    /// Set when the response is read as a stream of server-sent events: the virtual columns with the fields of the event.
+    std::optional<NameSet> event_stream_columns;
     /// How the surface the user invoked (`url`, the `URL` engine, `urlCluster`, ...) is named when a
     /// glob in the URL generates more addresses than allowed.
     RemoteDescriptionCaller glob_caller;
@@ -337,7 +342,8 @@ public:
         bool count_in_one_chunk_ = false,
         StorageID storage_id_ = StorageID::createEmpty(),
         ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr,
-        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr,
+        const std::optional<NameSet> & event_stream_columns_ = std::nullopt);
 
     ~StorageURLSource() override;
 
@@ -348,6 +354,8 @@ public:
     Chunk generate() override;
 
     void onFinish() override;
+
+    void onUpdatePorts() override;
 
     void cancel(CancelReason reason) noexcept override;
 
@@ -365,12 +373,16 @@ public:
         const HTTPHeaderEntries & headers,
         bool glob_url,
         bool delay_initialization,
+        const std::optional<FormatSettings> & format_settings,
         ReadWriteBufferFromHTTP::RedirectCallback redirect_callback,
         ReadWriteBufferFromHTTP::CancellationPtr cancellation = nullptr);
 
 private:
     /// Release the reader, the format and the HTTP buffer - see the definition.
     void releaseReader();
+
+    /// The returned format applies the default expressions itself.
+    std::shared_ptr<IInputFormat> createEventStreamFormat(CompressionMethod compression_method, size_t max_block_size);
 
     void addNumRowsToCache(const String & uri, size_t num_rows);
     std::optional<size_t> tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time);
@@ -436,7 +448,12 @@ private:
     Map http_response_headers;
     bool http_response_headers_initialized = false;
 
+    /// See `IStorageURLBase::event_stream_columns`.
+    const std::optional<NameSet> event_stream_columns;
+
     std::unique_ptr<ReadBuffer> read_buf;
+    /// Reads from `read_buf`. Only for a compressed event stream.
+    std::unique_ptr<ReadBuffer> event_stream_decompressor;
     std::shared_ptr<IInputFormat> input_format;
     std::unique_ptr<QueryPipeline> pipeline;
     std::unique_ptr<PullingPipelineExecutor> reader;

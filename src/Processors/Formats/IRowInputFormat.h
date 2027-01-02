@@ -44,6 +44,9 @@ struct RowInputFormatParams
 
 bool checkTimeLimit(const RowInputFormatParams & params, const Stopwatch & stopwatch);
 
+/// The errors after which `input_format_connection_handling` keeps the rows that have been read.
+bool isConnectionError(int code);
+
 /// Row oriented input format: reads data row by row.
 class IRowInputFormat : public IInputFormat
 {
@@ -99,6 +102,9 @@ protected:
     /// A format whose segmentation engine repeats the prefix in every segment returns true here, so
     /// `readPrefix` is called once per segment.
     virtual bool everySegmentHasPrefix() const { return false; }
+
+    /// Such a format leaves the line feed after a row in the buffer.
+    virtual bool ignoresWhitespaceBeforeRow() const { return false; }
 
     /// Skip data until next row.
     /// This is intended for text streams, that allow skipping of errors.

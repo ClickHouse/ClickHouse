@@ -1,0 +1,71 @@
+--- rows of an endless stream, endless/sse JSONEachRow
+1
+2
+3
+--- rows of an endless stream, endless/clickhouse JSONEachRow
+1
+2
+3
+--- rows of an endless stream, endless/ndjson JSONEachRow
+1
+2
+3
+--- rows of an endless stream, endless/compact JSONCompactEachRow
+1
+2
+3
+--- rows of an endless stream, endless/compact JSONCompactStringsEachRow
+1
+2
+3
+--- rows of an endless stream, split/ndjson JSONEachRow
+1
+2
+3
+--- rows of an endless stream, split/compact JSONCompactEachRow
+1
+2
+3
+--- rows of an endless stream, blank/ndjson JSONEachRow
+1
+2
+3
+--- rows of an endless stream, blank/compact JSONCompactEachRow
+1
+2
+3
+--- an endless stream into a table
+1
+2
+3
+--- the output of a read that ends blocks by time is not parallelized
+1
+0
+--- the schema of an endless stream
+x	Nullable(Int64)					
+x	Nullable(Int64)					
+--- the limits by rows and by bytes
+5	2
+5	3
+5	2
+5	3
+--- a wait that is longer than the clock can count
+5	5
+--- a silent server does not hold the query
+TIMEOUT_EXCEEDED
+TIMEOUT_EXCEEDED
+TIMEOUT_EXCEEDED
+CANNOT_EXTRACT_TABLE_STRUCTURE
+1
+QUERY_WAS_CANCELLED
+--- a client that resets its connection
+0
+--- an interrupted stream is not read again from the start
+1
+2
+3
+1
+The event stream was interrupted
+1
+--- the wait needs the handling of the connection
+Setting 'input_format_max_block_wait_ms' requires 'input_format_connection_handling' to be enabled
