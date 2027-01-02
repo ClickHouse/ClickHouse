@@ -4,10 +4,11 @@
 
 DROP TABLE IF EXISTS states;
 CREATE TABLE states (k UInt8, s AggregateFunction(sumMap, Array(UInt32), Array(UInt64))) ENGINE = MergeTree ORDER BY k;
-INSERT INTO states SELECT 1, sumMapState(range(100000)::Array(UInt32), range(100000)::Array(UInt64));
+INSERT INTO states SELECT 1, sumMapState(range(20000)::Array(UInt32), range(20000)::Array(UInt64));
 
--- Rows are added in longer parts while they are cheap, such as the first rows here. The large merges after them must not wait for a long part.
-SELECT 'cancelled merges', sumMapMergeIf(s, i >= 10000) FROM states ARRAY JOIN range(65409) AS i FORMAT Null
+-- Rows are added in longer parts while they are cheap, such as the first rows here. The large merges after them must not wait for a long part:
+-- without a limit, a part would have 32768 rows by then.
+SELECT 'cancelled merges', sumMapMergeIf(s, i >= 32768) FROM states ARRAY JOIN range(100000) AS i FORMAT Null
 SETTINGS max_threads = 1, max_execution_time = 1, timeout_overflow_mode = 'throw'; -- { serverError TIMEOUT_EXCEEDED }
 
 SELECT 'cancelled merges', i % 2 AS g, sumMapMerge(s) FROM states ARRAY JOIN range(65409) AS i GROUP BY g FORMAT Null
