@@ -450,6 +450,81 @@ def test_nats_materialized_view_with_subquery(nats_cluster):
     nats_helpers.check_query_result(instance, "SELECT * FROM test.view ORDER BY key")
 
 
+def test_nats_materialized_column_direct_select(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64, value2 UInt64 MATERIALIZED value + 1,
+                                _subject String MATERIALIZED concat('computed-', toString(key)))
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow',
+                     nats_row_delimiter = '\\n',
+                     nats_commit_on_select = 1;
+        CREATE TABLE test.view (key UInt64, value2 UInt64)
+            ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 1, "value": 10})]))
+    assert TSV(instance.query("SELECT key, value2, _subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000")) == TSV(
+        "1\t11\tcomputed-1"
+    )
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.refresh REFRESH EVERY 1 YEAR APPEND TO test.view EMPTY AS
+            SELECT key, value2 FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000;
+        """
+    )
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 2, "value": 20})]))
+    instance.query("SYSTEM REFRESH VIEW test.refresh; SYSTEM WAIT VIEW test.refresh;")
+    assert TSV(instance.query("SELECT key, value2 FROM test.view")) == TSV("2\t21")
+
+
+def test_nats_without_ordinary_columns(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64 EPHEMERAL, value UInt64 MATERIALIZED key + 1)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow',
+                     nats_row_delimiter = '\\n',
+                     nats_commit_on_select = 1
+            SQL SECURITY DEFINER;
+        CREATE TABLE test.view (value UInt64)
+            ENGINE = MergeTree()
+            ORDER BY value;
+        """
+    )
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 10})]))
+    # Retries until the table is connected: `wait_for_table_is_ready` cannot do it, `SELECT *` has no columns here.
+    result = instance.query_with_retry("SELECT _subject, value FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000", retry_count=60)
+    assert TSV(result) == TSV("test_subject\t11")
+
+    instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT value FROM test.nats")
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 20})]))
+    nats_helpers.wait_query_result(instance, "SELECT sum(value) FROM test.view", 21)
+
+
 def test_nats_protobuf(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
