@@ -1427,7 +1427,7 @@ namespace
 
 
 /// An external tags target needs the grant too, and an `Alias` one also on the table it points to.
-void checkTagsTargetAccess(
+static void checkTagsTargetAccess(
     const StorageTimeSeries & time_series_storage, const StoragePtr & tags_target, AccessType access_type, const ContextPtr & context)
 {
     if (time_series_storage.isInnerTable(ViewTarget::Tags))
