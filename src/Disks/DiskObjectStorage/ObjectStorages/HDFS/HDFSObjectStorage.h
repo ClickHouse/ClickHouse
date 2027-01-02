@@ -69,9 +69,14 @@ public:
 
     std::string getDescription() const override { return url; }
 
+    std::string getDataLocation() const override { return url; }
+
     ObjectStorageType getType() const override { return ObjectStorageType::HDFS; }
 
     bool exists(const StoredObject & object) const override;
+
+    /// Check read permission at the NameNode without downloading file contents.
+    void checkReadAccess(const std::string & path) const;
 
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
@@ -101,8 +106,8 @@ public:
     /// Build the `ObjectMetadata` for an HDFS file from its modification time (in seconds)
     /// and its size. The synthesised etag is
     /// always marked non-strong (`ObjectMetadata::etag_is_strong = false`), so it powers
-    /// the `_etag` virtual column but is never used as a content-cache key. Exposed (and
-    /// `static`) so this contract can be unit-tested without a live NameNode.
+    /// the `_etag` virtual column. Filesystem caching additionally requires immutable files.
+    /// Exposed (and `static`) so this contract can be unit-tested without a live NameNode.
     static ObjectMetadata makeObjectMetadata(Int64 last_modified, Int64 size);
 
     void copyObject( /// NOLINT

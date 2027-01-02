@@ -972,12 +972,17 @@ def main():
             stages.remove(JobStages.COLLECT_LOGS)
         if JobStages.COLLECT_COVERAGE in stages:
             stages.remove(JobStages.COLLECT_COVERAGE)
+    # The merge queue skips the diagnostics too: they rerun every failed test for up to
+    # two minutes before the job reports, and the culprit removal of the queue starts
+    # only when the job ends, so every broken entry would stay in the queue longer. The
+    # queue does not use the diagnosis, and the PR CI of the entry keeps it.
     if (
         is_flaky_check
         or is_per_test_coverage
         or is_bugfix_validation
         or is_targeted_check
         or info.is_local_run
+        or info.is_merge_queue_event
     ):
         stages.remove(JobStages.DIAGNOSTICS)
 

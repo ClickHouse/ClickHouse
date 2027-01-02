@@ -548,7 +548,7 @@ std::vector<String> DiskLocal::getBlobPath(const String & path) const
 void DiskLocal::writeFileUsingBlobWritingFunction(const String & path, WriteMode mode, WriteBlobFunction && write_blob_function)
 {
     auto fs_path = absolutePath(path);
-    std::move(write_blob_function)({pathToGenericString(fs_path)}, mode, {});
+    std::move(write_blob_function)({pathToGenericString(fs_path)}, mode, {}, nullptr);
 }
 
 void DiskLocal::removeFile(const String & path)

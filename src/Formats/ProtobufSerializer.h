@@ -30,6 +30,10 @@ public:
     virtual void writeRow(size_t row_num) = 0;
     virtual void finalizeWrite() {}
     virtual void resetState() {}
+    /// Throws an error kept for a value that a later occurrence of its field could still replace.
+    virtual void throwPendingErrors() {}
+    /// Gives the messages of this serializer the flag that a kept error sets.
+    virtual void setPendingErrorsFlag(bool * /*flag*/) {}
 
     virtual void setColumns(const MutableColumnPtr * columns, size_t num_columns) = 0;
     virtual void startReading() {}

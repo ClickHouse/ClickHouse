@@ -15,7 +15,6 @@ To manually turn on asynchronous metric logs history collection for `system.asyn
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <collect_interval_milliseconds>1000</collect_interval_milliseconds>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
     </asynchronous_metric_log>
@@ -105,7 +104,6 @@ Contains information about all background tasks that are executed via various ba
     <partition_by>toYYYYMM(event_date)</partition_by>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
     <!-- Only tasks longer than duration_threshold_milliseconds will be logged. Zero means log everything -->
@@ -313,7 +311,6 @@ To manually turn on error history collection [`system.error_log`](/reference/sys
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <collect_interval_milliseconds>1000</collect_interval_milliseconds>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
     </error_log>
@@ -1114,7 +1111,6 @@ To manually turn on metrics history collection [`system.metric_log`](/reference/
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <collect_interval_milliseconds>1000</collect_interval_milliseconds>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
     </metric_log>
@@ -1164,7 +1160,6 @@ Example:
     <table>opentelemetry_span_log</table>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
 </opentelemetry_span_log>
@@ -1275,7 +1270,6 @@ Queries are logged in the [system.part_log](/reference/system-tables/part_log) t
     <partition_by>toMonday(event_date)</partition_by>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
 </part_log>
@@ -1295,7 +1289,6 @@ The default settings are:
     <partition_by>toYYYYMM(event_date)</partition_by>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
 </processors_profile_log>
@@ -1361,7 +1354,6 @@ If the table does not exist, ClickHouse will create it. If the structure of the 
     <engine>Engine = MergeTree PARTITION BY event_date ORDER BY event_time TTL event_date + INTERVAL 30 day</engine>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
     <enable_user_query_log>true</enable_user_query_log>
@@ -1383,7 +1375,6 @@ To manually turn on metrics history collection [`system.query_metric_log`](/refe
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <collect_interval_milliseconds>1000</collect_interval_milliseconds>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
     </query_metric_log>
@@ -1448,14 +1439,13 @@ If the table does not exist, ClickHouse will create it. If the structure of the 
     <partition_by>toMonday(event_date)</partition_by>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
 </query_thread_log>
 ```
 
 ## query_views_log {#query_views_log}
-Setting for logging views (live, materialized etc) dependant of queries received with the [log_query_views=1](/reference/settings/session-settings/log-query#log_query_views) setting.
+Setting for logging views (live, materialized etc) dependent on queries received with the [log_query_views=1](/reference/settings/session-settings/log-query#log_query_views) setting.
 
 Queries are logged in the [system.query_views_log](/reference/system-tables/query_views_log) table, not in a separate file. You can change the name of the table in the `table` parameter (see below).
 
@@ -1472,7 +1462,6 @@ If the table does not exist, ClickHouse will create it. If the structure of the 
     <partition_by>toYYYYMM(event_date)</partition_by>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
 </query_views_log>
@@ -1499,7 +1488,6 @@ Additionally:
         <table>text_log</table>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
         <!-- <partition_by>event_date</partition_by> -->
@@ -1522,7 +1510,6 @@ The default server configuration file `config.xml` contains the following settin
     <partition_by>toYYYYMM(event_date)</partition_by>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1048576</max_size_rows>
-    <reserved_size_rows>8192</reserved_size_rows>
     <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
     <symbolize>true</symbolize>
@@ -1544,7 +1531,6 @@ Settings for the [asynchronous_insert_log](/reference/system-tables/asynchronous
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <partition_by>toYYYYMM(event_date)</partition_by>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
         <!-- <engine>Engine = MergeTree PARTITION BY event_date ORDER BY event_time TTL event_date + INTERVAL 30 day</engine> -->
@@ -1567,7 +1553,7 @@ The following settings can be configured by sub-tags:
 | `max_size_rows` | Maximal size in lines for the logs. When the amount of non-flushed logs reaches the max_size, logs are dumped to the disk.                              | `1024`           |                                                                                                                    |
 | `order_by` | [Custom sorting key](/reference/engines/table-engines/mergetree-family/mergetree#order_by) for a system table. Can't be used if `engine` defined.      |                     | If `engine` is specified for system table, `order_by` parameter should be specified directly inside 'engine'       |
 | `partition_by` | [Custom partitioning key](/reference/engines/table-engines/mergetree-family/custom-partitioning-key) for a system table.                               |                     | If `engine` is specified for system table, `partition_by` parameter should be specified directly inside 'engine'   |
-| `reserved_size_rows` | Pre-allocated memory size in lines for the logs.                                                                                                        | `1024`              |                                                                                                                    |
+| `reserved_size_rows` | Obsolete setting, does nothing.                                                                                                                         |                     |                                                                                                                    |
 | `settings` | [Additional parameters](/reference/engines/table-engines/mergetree-family/mergetree#settings) that control the behavior of the MergeTree (optional).   |                     | If `engine` is specified for system table, `settings` parameter should be specified directly inside 'engine'       |
 | `storage_policy` | Name of the storage policy to use for the table (optional).                                                                                             |                     | If `engine` is specified for system table, `storage_policy` parameter should be specified directly inside 'engine' |
 | `table` | Name of the system table.                                                                                                                               |                     |                                                                                                                    |
@@ -1582,7 +1568,6 @@ The default server configuration file `config.xml` contains the following settin
     <partition_by>toYYYYMM(event_date)</partition_by>
     <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     <max_size_rows>1024</max_size_rows>
-    <reserved_size_rows>1024</reserved_size_rows>
     <buffer_size_rows_flush_threshold>512</buffer_size_rows_flush_threshold>
     <flush_on_crash>false</flush_on_crash>
 </crash_log>
@@ -1653,7 +1638,6 @@ Settings for the [backup_log](/reference/system-tables/backup_log) system table 
         <flush_interval_milliseconds>1000</flush_interval_milliseconds>
         <partition_by>toYYYYMM(event_date)</partition_by>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
         <!-- <engine>Engine = MergeTree PARTITION BY event_date ORDER BY event_time TTL event_date + INTERVAL 30 day</engine> -->
@@ -1759,7 +1743,7 @@ For example:
 ## timezone {#timezone}
 The server's time zone.
 
-Specified as a name that `system.time_zones` lists - the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server, for example `Africa/Abidjan` - or as a fixed offset from UTC, spelled `Fixed/UTC±HH:MM:SS`, for example `Fixed/UTC+05:30:00`. A name that only the operating system's time zone database has is rejected, because ClickHouse ships its own copy of the database so that results do not depend on the host.
+Specified as a name that `system.time_zones` lists - the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server, for example `Africa/Abidjan` - as an offset from UTC, for example `+05:30`, or as an abbreviation that stands for a fixed offset, for example `PST`; see the time zone names in [DateTime](/reference/data-types/datetime). A name that only the operating system's time zone database has is rejected, because ClickHouse ships its own copy of the database so that results do not depend on the host.
 
 The time zone is necessary for conversions between String and DateTime formats when DateTime fields are output to text format (printed on the screen or in a file), and when getting DateTime from a string. Besides, the time zone is used in functions that work with the time and date if they didn't receive the time zone in the input parameters.
 
@@ -1868,7 +1852,7 @@ Settings for optional improvements in the access control system.
 |-------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | `dictionaries_without_credentials_use_sql_security` | Sets whether a dictionary with the [ClickHouse source](/reference/statements/create/dictionary/sources/clickhouse) of the same server and without `user` and `password` reads the source with the privileges set by its `SQL SECURITY` clause (by default, the privileges of the user who created the dictionary), instead of authenticating as the `default` user with an empty password. A dictionary from a configuration file then reads the source without a user. Does not affect the dictionaries created before it was enabled. Enable it after all the servers of a cluster are upgraded: a server version that does not support the clause cannot parse the definition of a dictionary that has it. | `false` |
 | `enable_read_write_grants` | Enables separation of `READ` and `WRITE` privileges for external data sources such as `S3`, `HDFS`, `Kafka`, and others. Available starting with version 25.7. When set to `true`, you can grant `READ` and `WRITE` separately for sources instead of a single grant covering both. | `false` |
-| `inherit_table_secrets_requires_grant` | Sets whether `CREATE TABLE ... AS source_table` requires the [`INHERIT TABLE SECRETS`](/reference/statements/grant) privilege on a source table with secrets in its definition (for example, a password of its engine). A user who can see the secrets does not need it: such a user has the `displaySecretsInShowAndSelect` privilege, and both the [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) server setting and the [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select) format setting are turned on for the query. When `false`, such a query requires `SELECT` on the source table and no row policies on it. | `false` |
+| `inherit_table_secrets_requires_grant` | Sets whether `CREATE TABLE ... AS source_table` requires the [`INHERIT TABLE SECRETS`](/reference/statements/grant) privilege on a source table with secrets in its definition (for example, a password of its engine). A user who can see the secrets does not need it: such a user has the `displaySecretsInShowAndSelect` privilege, and both the [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) server setting and the [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select) format setting are turned on for the query. When `false`, such a query requires `SELECT` on the source table and no row policies on it. `true` by default since version 27.1, `false` before. | `true` |
 | `on_cluster_queries_require_cluster_grant` | Sets whether `ON CLUSTER` queries require the `CLUSTER` grant.                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `true`  |
 | `readonly_restricts_set_role` | Sets whether the `SET ROLE` and `SET DEFAULT ROLE` statements are refused when the session or the query is readonly. When `false`, `readonly` does not restrict `SET ROLE`, nor `SET DEFAULT ROLE ... TO CURRENT_USER`. The `role` HTTP query parameter is not affected. `true` by default since version 27.1, `false` before. | `true` |
 | `role_cache_expiration_time_seconds` | Sets the number of seconds since last access, that a role is stored in the Role Cache.                                                                                                                                                                                                                                                                                                                                                                                                                           | `600`   |
@@ -1891,7 +1875,7 @@ Example:
     <select_from_information_schema_requires_grant>true</select_from_information_schema_requires_grant>
     <settings_constraints_replace_previous>true</settings_constraints_replace_previous>
     <table_engines_require_grant>false</table_engines_require_grant>
-    <inherit_table_secrets_requires_grant>false</inherit_table_secrets_requires_grant>
+    <inherit_table_secrets_requires_grant>true</inherit_table_secrets_requires_grant>
     <readonly_restricts_set_role>true</readonly_restricts_set_role>
     <throw_on_ambiguous_user_or_role_names>true</throw_on_ambiguous_user_or_role_names>
     <role_cache_expiration_time_seconds>600</role_cache_expiration_time_seconds>

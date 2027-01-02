@@ -7,7 +7,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST.h>
 #include <Parsers/parseQuery.h>
-#include <boost/range/algorithm/equal.hpp>
+#include <algorithm>
 
 
 namespace DB
@@ -96,7 +96,7 @@ bool RowPolicy::equal(const IAccessEntity & other) const
     if (!IAccessEntity::equal(other))
         return false;
     const auto & other_policy = typeid_cast<const RowPolicy &>(other);
-    return (full_name == other_policy.full_name) && boost::range::equal(filters, other_policy.filters)
+    return (full_name == other_policy.full_name) && std::ranges::equal(filters, other_policy.filters)
         && restrictive == other_policy.restrictive && (to_roles == other_policy.to_roles);
 }
 

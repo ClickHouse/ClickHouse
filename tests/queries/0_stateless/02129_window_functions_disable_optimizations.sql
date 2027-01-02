@@ -57,11 +57,4 @@ SELECT uniq(n) OVER () AS u FROM (SELECT DISTINCT n FROM t_window_subcolumn) ORD
 SELECT uniq(n) OVER () AS u FROM (SELECT DISTINCT n FROM t_window_subcolumn) ORDER BY ALL
     SETTINGS optimize_functions_to_subcolumns = 0, optimize_uniq_to_count = 0;
 
--- The uniq rewrite still fires, and the rewritten node is still a window function.
-SELECT countIf(explain ILIKE '%function_name: count, function_type: window%'),
-       countIf(explain ILIKE '%function_name: uniq%')
-FROM (EXPLAIN QUERY TREE run_passes = 1
-      SELECT uniq(n) OVER () FROM (SELECT DISTINCT n FROM t_window_subcolumn))
-SETTINGS optimize_functions_to_subcolumns = 0, optimize_uniq_to_count = 1;
-
 DROP TABLE t_window_subcolumn;

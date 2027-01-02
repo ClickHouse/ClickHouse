@@ -1,3 +1,5 @@
+-- Tags: no-msan
+-- no-msan: it takes about 3 minutes in the CI MSan job; 06323_array_element_every_size_of_element runs it for a type of every size under MSan
 -- The loops of `arrayElement` over arrays of numbers are compiled for the size of an element and not for its type,
 -- and the loops over arrays of arrays of numbers take the size at run time.
 -- The result must not depend on the type of the elements (the values here fit into every type) or on the type of the index.

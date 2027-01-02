@@ -22,6 +22,7 @@
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/FailPoint.h>
 #include <Common/ThrottlerArray.h>
@@ -490,7 +491,9 @@ Pipe createMergeTreeSequentialSource(
 
         addPatchPartsColumns(
             info->task_columns,
+            info_for_reader,
             storage_snapshot,
+            /*index_read_tasks*/ {},
             options,
             info->patch_parts,
             all_read_columns,
@@ -730,13 +733,26 @@ void setMergeCachePolicy(ReadSettings & read_settings, const MergeTreeSettings &
 #endif
 }
 
-ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+static ReadSettings getMergeOrMutationReadSettings(
+    const ContextPtr & context, const MergeTreeSettings & storage_settings, const ThrottlerPtr & throttler)
 {
     ReadSettings read_settings = context->getReadSettings();
     setMergeCachePolicy(read_settings, storage_settings);
-    addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
-    addThrottler(read_settings.local_throttler, context->getMergesThrottler());
+    /// Like the column reads of merges and mutations: a read through `mmap` does not pass the throttler.
+    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    addThrottler(read_settings.remote_throttler, throttler);
+    addThrottler(read_settings.local_throttler, throttler);
     return read_settings;
+}
+
+ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+{
+    return getMergeOrMutationReadSettings(context, storage_settings, context->getMergesThrottler());
+}
+
+ReadSettings getMutationReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+{
+    return getMergeOrMutationReadSettings(context, storage_settings, context->getMutationsThrottler());
 }
 
 }

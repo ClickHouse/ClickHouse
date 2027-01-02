@@ -2,8 +2,6 @@
 #include <Storages/MergeTree/MutatePlainMergeTreeTask.h>
 
 #include <Storages/StorageMergeTree.h>
-#include <Storages/MergeTree/MergedPartOffsets.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Interpreters/TransactionManager.h>
@@ -61,6 +59,11 @@ MutatePlainMergeTreeTask::MutatePlainMergeTreeTask(
         task_context,
         thread_group);
     (*merge_list_entry)->setAssigned();
+
+    /// `KILL MUTATION` cancels only the entries already in the merge list, and this task took its commands when it
+    /// was selected. Check after the insert: a kill that comes later finds the entry.
+    if (!storage.areMutationsRegistered(merge_mutate_entry->mutation_ids))
+        (*merge_list_entry)->is_cancelled = true;
 }
 
 StorageID MutatePlainMergeTreeTask::getStorageID() const
@@ -118,7 +121,7 @@ void MutatePlainMergeTreeTask::prepare()
     }
 
     if (metadata_snapshot->hasUniqueKey())
-        uk_txn = beginUniqueKeyTransaction(merge_mutate_entry->txn, "MUTATE", future_part->parts);
+        uk_txn = beginUniqueKeyTransaction(merge_mutate_entry->txn, "MUTATE");
 
     /// The part's creation tid must be the committing transaction's.
     mutate_task = storage.merger_mutator.mutatePartToTemporaryPart(
@@ -183,30 +186,15 @@ bool MutatePlainMergeTreeTask::executeStep()
 
                 if (uk_txn.getTransaction())
                 {
-                    /// Rows stay in place: read below every version, each source kill is a late kill at the same offset,
-                    /// so the row mapping is the identity.
-                    const DeleteBitmapSnapshot nothing_dead(storage.uniqueKeyTxnManager().deleteBitmapStore(), Tx::UnknownCSN);
-                    MergedPartOffsets rows_in_place(1);
-                    const UInt64 source_rows = future_part->parts.front()->rows_count;
-                    if (new_part->rows_count != source_rows)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "UNIQUE KEY mutation: mutated part {} has {} rows, its source part {} had {}",
-                            new_part->name, new_part->rows_count, future_part->parts.front()->name, source_rows);
-                    const std::vector<UInt64> source_part_index(std::min<UInt64>(source_rows, 65536), 0);
-                    for (UInt64 mapped = 0; mapped < source_rows; mapped += source_part_index.size())
-                    {
-                        const size_t batch = std::min<UInt64>(source_part_index.size(), source_rows - mapped);
-                        rows_in_place.insert(source_part_index.data(), source_part_index.data() + batch);
-                    }
-                    rows_in_place.flush();
-
                     UniqueKeyTxnCommit::merge(
                         storage,
                         {.transaction = uk_txn,
                         .source_parts = future_part->parts,
                         .merged_part = new_part,
-                        .read_snapshot = nothing_dead,
-                        .merged_part_offsets = rows_in_place});
+                        .publish = [&](const MergeTreeTransactionPtr & commit_txn)
+                        {
+                            storage.publishUniqueKeyMerge(new_part, future_part->parts, commit_txn);
+                        }});
                 }
                 else
                 {
@@ -256,7 +244,9 @@ bool MutatePlainMergeTreeTask::executeStep()
                 /// MutatePart row is queued, so a subsequent SYSTEM FLUSH LOGS misses it.
                 write_part_log(ExecutionStatus::fromCurrentException("", true));
 
-                storage.updateMutationEntriesErrors(future_part, false, exception_message.text, error_code_name);
+                /// If `KILL MUTATION` removed one of the mutations, the others are retried without it: this is not their failure.
+                if (storage.areMutationsRegistered(merge_mutate_entry->mutation_ids))
+                    storage.updateMutationEntriesErrors(future_part, false, exception_message.text, error_code_name);
                 tryLogCurrentException(__PRETTY_FUNCTION__);
                 throw;
             }

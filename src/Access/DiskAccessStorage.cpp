@@ -19,7 +19,7 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <base/range.h>
 #include <filesystem>
 #include <memory>
@@ -573,6 +573,12 @@ void DiskAccessStorage::reload(ReloadMode reload_mode)
     reloadAllAndRebuildLists();
 }
 
+
+size_t DiskAccessStorage::getGranteeCountHint() const
+{
+    std::lock_guard lock{mutex};
+    return memory_storage.getGranteeCountHint();
+}
 
 std::optional<UUID> DiskAccessStorage::findImpl(AccessEntityType type, const String & name) const
 {
