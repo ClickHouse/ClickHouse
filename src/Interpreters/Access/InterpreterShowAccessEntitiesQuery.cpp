@@ -143,6 +143,24 @@ String InterpreterShowAccessEntitiesQuery::getRewrittenQuery() const
     if (origin.empty())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: type is not supported by SHOW query", toString(query.type));
 
+    if (query.has_like)
+    {
+        /// Match the pattern against the same column that is selected, e.g. `short_name` for `SHOW ROW POLICIES ON db.t`.
+        String like_column;
+        if (query.current_roles || query.enabled_roles)
+            like_column = "role_name";
+        else if (expr != "*")
+            like_column = expr;
+        else
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SHOW {} does not support LIKE", toString(query.type));
+
+        String like_filter = like_column + " "
+            + (query.not_like ? "NOT " : "")
+            + (query.case_insensitive_like ? "ILIKE " : "LIKE ")
+            + quoteString(query.like);
+        filter += (filter.empty() ? "" : " AND ") + like_filter;
+    }
+
     if (order.empty() && expr != "*")
         order = expr;
 
