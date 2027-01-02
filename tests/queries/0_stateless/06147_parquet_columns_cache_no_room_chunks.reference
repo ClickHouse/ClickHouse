@@ -1,0 +1,8 @@
+1	65536
+--- the long strings: read in the blocks of the settings, not cached
+1	65536	67108864
+--- together with a narrow column: the same, and the narrow column is not cached either
+1	65536	67108864	2147450880
+--- the narrow column alone: read in whole chunks and cached
+65536	65536	2147450880
+id	1	65536

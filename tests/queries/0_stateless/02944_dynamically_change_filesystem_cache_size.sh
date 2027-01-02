@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
+# Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
 # Tag no-flaky-check -- the queries to system.filesystem_cache and SYSTEM CLEAR FILESYSTEM CACHE are too slow there:
 # they process the caches filled by the other tests of the check, and the test does not fit into the time limit
 # min_bytes_for_full_part_storage = 0: the test counts the cache entries of the separate files of a part,
@@ -8,6 +8,9 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+# The test checks the filesystem cache, so the reads must not be served from the columns cache above it.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --use_columns_cache=0"
 
 disk_name="s3_cache_02944_lru"
 

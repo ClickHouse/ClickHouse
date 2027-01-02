@@ -615,8 +615,11 @@ def test_expired_vended_credentials_are_refreshed_mid_scan(started_cluster, use_
     with vended_s3_delta_table(started_cluster, use_v2) as table:
         node.query(f"INSERT INTO {table} VALUES (1, 'a'), (2, 'b')", settings=DELTA_WRITE_SETTINGS)
         query = f"SELECT * FROM {table} ORDER BY id"
+        # Both queries read the data from S3: the second one must not take it from the columns cache,
+        # where the first one would leave it.
+        no_columns_cache = {"use_columns_cache": 0}
         proxy_control(node, "reset_credential_operations")
-        node.query(query)
+        node.query(query, settings=no_columns_cache)
         requests_without_refresh = len(json.loads(proxy_control(node, "credential_operations")))
         proxy_control(node, "reset_credential_operations")
 
@@ -624,7 +627,7 @@ def test_expired_vended_credentials_are_refreshed_mid_scan(started_cluster, use_
         query_id = uuid.uuid4().hex
         node.query("SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token")
         try:
-            assert node.query(query, query_id=query_id) == "1\ta\n2\tb\n"
+            assert node.query(query, query_id=query_id, settings=no_columns_cache) == "1\ta\n2\tb\n"
         finally:
             node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
 
