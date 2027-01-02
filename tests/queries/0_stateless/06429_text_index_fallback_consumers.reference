@@ -1,0 +1,16 @@
+wide parts, use_skip_indexes_on_data_read = 0: OK
+wide parts, use_skip_indexes_on_data_read = 1: OK
+wide parts, mutation on the fly, use_skip_indexes_on_data_read = 0: OK
+wide parts, mutation on the fly, use_skip_indexes_on_data_read = 1: OK
+wide parts, patch parts, use_skip_indexes_on_data_read = 0: OK
+wide parts, patch parts, use_skip_indexes_on_data_read = 1: OK
+wide parts, lightweight delete and row policy, use_skip_indexes_on_data_read = 0: OK
+wide parts, lightweight delete and row policy, use_skip_indexes_on_data_read = 1: OK
+compact parts, use_skip_indexes_on_data_read = 0: OK
+compact parts, use_skip_indexes_on_data_read = 1: OK
+compact parts, mutation on the fly, use_skip_indexes_on_data_read = 0: OK
+compact parts, mutation on the fly, use_skip_indexes_on_data_read = 1: OK
+compact parts, patch parts, use_skip_indexes_on_data_read = 0: OK
+compact parts, patch parts, use_skip_indexes_on_data_read = 1: OK
+compact parts, lightweight delete and row policy, use_skip_indexes_on_data_read = 0: OK
+compact parts, lightweight delete and row policy, use_skip_indexes_on_data_read = 1: OK

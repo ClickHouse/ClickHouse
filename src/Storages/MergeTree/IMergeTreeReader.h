@@ -124,6 +124,8 @@ public:
         columns_cache_reads_possible = false;
     }
 
+    [[nodiscard]] const MarkRangesPtr & getReadRequestMap() const { return read_request_map; }
+
     [[nodiscard]] size_t getFirstMarkToRead() const { return all_mark_ranges.front().begin; }
 
     MergeTreeDataPartInfoForReaderPtr data_part_info_for_read;
@@ -131,6 +133,9 @@ public:
     virtual void prefetchBeginOfRange(Priority) {}
 
     MergeTreeReaderSettings & getMergeTreeReaderSettings() { return settings; }
+
+    /// Replaces `MergeTreeReaderSettings::string_value_filters`. Must be called before the reader starts to read.
+    void setStringValueFilters(StringValueFiltersPtr filters);
 
     virtual bool canSkipMark(size_t) { return false; }
 

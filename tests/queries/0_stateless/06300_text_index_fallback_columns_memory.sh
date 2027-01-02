@@ -38,10 +38,10 @@ predicates()
 }
 
 # `text_index_hint_max_selectivity = 0` makes every phrase column fall back to the evaluation of `hasPhrase`.
-# The fallback counter is per reader, and the prefetched read pool of a remote disk can create a reader per task.
+# The columns cache aligns the blocks to 65536 rows, whose `UInt8` columns do not fit 64 KiB with the padding.
 settings="text_index_hint_max_selectivity = 0, use_skip_indexes = 1, use_skip_indexes_on_data_read = 1,
     query_plan_direct_read_from_text_index = 1, use_query_condition_cache = 0, max_threads = 1, max_block_size = 65000,
-    allow_prefetched_read_pool_for_remote_filesystem = 0"
+    use_columns_cache = 0"
 
 for n in 100 300; do
     where=$(predicates $n)

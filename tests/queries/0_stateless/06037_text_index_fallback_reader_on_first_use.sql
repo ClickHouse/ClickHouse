@@ -1,7 +1,7 @@
 -- Tags: no-parallel-replicas
 
--- A text index reader builds its fallback path (evaluating the predicate on the column) only when a
--- phrase or LIKE column first needs it. Results must equal a scan whether or not the fallback is used.
+-- A phrase or LIKE predicate that a text index does not answer is evaluated on the column.
+-- Results must equal a scan whether or not that happens.
 
 SET enable_analyzer = 1;
 SET enable_full_text_index = 1;

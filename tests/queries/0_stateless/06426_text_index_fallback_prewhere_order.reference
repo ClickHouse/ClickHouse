@@ -1,0 +1,32 @@
+part without the index
+200
+200
+200
+pattern
+11
+11
+11
+phrase
+100
+100
+100
+pattern before a wider column
+PREWHERE of the user keeps its order
+11
+11
+11
+absent 0	1	0	10300	0
+absent 1	1	0	20400	0
+absent scan	0	0	20400	0
+like 0	1	0	10100	0
+like 1	1	0	20100	0
+like scan	0	0	20100	0
+phrase 0	1	1	10100	0
+phrase 1	1	1	20100	0
+phrase scan	0	0	20100	0
+user 0	1	0	20000	0
+user 1	1	0	30000	0
+user scan	0	0	30000	0
+wide 0	1	0	10100	0
+wide 1	1	0	20100	0
+wide scan	0	0	20100	0
