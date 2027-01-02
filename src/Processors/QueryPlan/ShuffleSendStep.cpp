@@ -20,6 +20,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -130,6 +131,8 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
 
     size_t num_buckets = 0;
     readVarUInt(num_buckets, ctx.in);
+    if (num_buckets == 0)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "ShuffleSendStep must have at least one bucket");
 
     size_t hash_cast_count = 0;
     readVarUInt(hash_cast_count, ctx.in);

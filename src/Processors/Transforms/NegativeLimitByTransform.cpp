@@ -34,21 +34,21 @@ UInt64 computeWindowSize(UInt64 length, UInt64 offset)
 /// same value on every row and cannot distinguish groups.
 struct GroupingKeys
 {
-    Names names;
+    DataTypes types;
     VectorWithMemoryTracking<size_t> positions;
 };
 
 GroupingKeys filterNonConstKeys(const SharedHeader & header, const ColumnNumbers & columns)
 {
     GroupingKeys out;
-    out.names.reserve(columns.size());
+    out.types.reserve(columns.size());
     out.positions.reserve(columns.size());
     for (const auto position : columns)
     {
         const auto & column = header->getByPosition(position);
         if (!(column.column && isColumnConst(*column.column)))
         {
-            out.names.emplace_back(column.name);
+            out.types.emplace_back(column.type);
             out.positions.emplace_back(position);
         }
     }
@@ -113,8 +113,8 @@ NegativeLimitByTransform::NegativeLimitByTransform(
     auto grouping_keys = filterNonConstKeys(header, columns);
     key_positions = std::move(grouping_keys.positions);
 
-    data.keys_size = grouping_keys.names.size();
-    auto type = AggregatedDataVariants::chooseMethod(*header, grouping_keys.names, data.key_sizes);
+    data.keys_size = grouping_keys.types.size();
+    auto type = AggregatedDataVariants::chooseMethod(grouping_keys.types, data.key_sizes);
     data.init(type);
 
     ColumnsHashing::HashMethodContextSettings ctx_settings;
