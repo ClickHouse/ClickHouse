@@ -555,7 +555,13 @@ void IcebergWriteSession::readLatestMetadata()
     partititon_spec = Iceberg::getDefaultPartitionSpec(metadata);
     partition_spec_id = partititon_spec->getValue<Int64>(Iceberg::f_spec_id);
 
-    sort_description = Iceberg::getSortingKeyDescriptionFromMetadata(metadata, sample_block->getNamesAndTypesList(), context, &sort_order_description);
+    sort_description = Iceberg::getSortingKeyDescriptionFromMetadata(
+        metadata,
+        *persistent_table_components.schema_processor,
+        static_cast<Int32>(current_schema_id),
+        sample_block->getNamesAndTypesList(),
+        context,
+        &sort_order_description);
     /// Files sorted by a key ClickHouse orders differently from Iceberg are sorted but not tagged.
     if (!sort_description.column_names.empty() && Iceberg::isDefaultSortOrderOrderedAsInIceberg(metadata, current_schema))
         data_file_sort_order_id = metadata->getValue<Int32>(Iceberg::f_default_sort_order_id);

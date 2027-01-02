@@ -134,7 +134,7 @@ inline void finishIcebergMetadata(OpenedIcebergMetadata & opened, const ContextP
     if (!metadata->has(f_sort_orders) && opened.format_version == 1)
         return;
     (void)getSortingKeyDescriptionFromMetadata(
-        metadata, *opened.schema_processor->getClickHouseTableSchemaById(parseCurrentTableSchema(metadata).second), context);
+        metadata, *opened.schema_processor, opened.schema_id, opened.columns, context);
     (void)metadata->getValue<Int64>(f_default_sort_order_id);
 }
 
