@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan, no-flaky-check, no-parallel
+# Tags: no-fasttest, no-msan, no-flaky-check, no-parallel, no-replicated-database
 # msan: too slow
 # no-parallel: thread starvation leads to flakiness
+# no-replicated-database: the replicated DDL log runs the concurrent CREATE and DROP one at a time, ~65 ms each
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
