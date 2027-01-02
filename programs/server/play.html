@@ -16191,6 +16191,42 @@ function downloadTextFile(name, text) {
     setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
+/// The browser turns every line break of a form field into CRLF. Between the tokens of a query this is
+/// harmless, but inside a string literal, a heredoc or a quoted identifier it changes the value, so
+/// spell the line breaks there as escape sequences. The inline data of an `INSERT` is not SQL and is
+/// left as is. So is a query with Unicode quotes when there is no lexer: `fallbackTokenize` does not
+/// know them and would take an apostrophe between them for the start of a string.
+async function escapeLineBreaksInQuotes(query)
+{
+    const tokens = await tokenizeOrNull(query) ?? (/[\u2018\u201C]/.test(query) ? [] : fallbackTokenize(query));
+    const sql_tokens = new Set(tokensBeforeInlineInsertPayload(tokens.filter(t => t.significant)));
+    const escapes = { '\n': '\\n', '\r': '\\r' };
+    let result = '';
+    let offset = 0;
+    for (const t of tokens)
+    {
+        let text = t.token;
+        offset += text.length;
+        if (sql_tokens.has(t)
+            && (t.type === TT.StringLiteral || t.type === TT.HereDoc || t.type === TT.QuotedIdentifier)
+            && /[\r\n]/.test(text))
+        {
+            /// Heredocs and Unicode quotes have no escape sequences: put their contents in ordinary quotes.
+            const raw_quote_length = t.type === TT.HereDoc ? text.indexOf('$', 1) + 1 : /^[\u2018\u201C]/.test(text) ? 1 : 0;
+            if (raw_quote_length)
+            {
+                const value = text.slice(raw_quote_length, -raw_quote_length);
+                text = t.type === TT.QuotedIdentifier ? backQuoteIdentifier(value) : quoteStringLiteral(value);
+            }
+            /// The server drops a backslash in front of a line break.
+            text = text.replace(/\\[^]|[\r\n]/g, m => escapes[m.at(-1)] ?? m);
+        }
+        result += text;
+    }
+    /// The lexer stops at an error. The rest of the query is sent as is.
+    return result + query.slice(offset);
+}
+
 let download_frame_counter = 0;
 
 /// Hand the result of `query`, posted to `url`, to the browser as a download. The browser streams the
@@ -16205,8 +16241,10 @@ let download_frame_counter = 0;
 /// the server is on another origin, or the browser shows its own error page instead of the response
 /// (Chrome does so for an error status with `Content-Disposition: attachment`). A download never loads the frame, so it is left in place:
 /// removing it could cancel the download.
-function submitDownload(url, query, onPageResponse)
+async function submitDownload(url, query, onPageResponse)
 {
+    const form_query = await escapeLineBreaksInQuotes(query);
+
     const frame = document.createElement('iframe');
     frame.name = 'download-frame-' + (++download_frame_counter);
     frame.style.display = 'none';
@@ -16232,7 +16270,7 @@ function submitDownload(url, query, onPageResponse)
     const query_input = document.createElement('input');
     query_input.type = 'hidden';
     query_input.name = 'query';
-    query_input.value = query;
+    query_input.value = form_query;
     form.appendChild(query_input);
 
     document.body.appendChild(form);
