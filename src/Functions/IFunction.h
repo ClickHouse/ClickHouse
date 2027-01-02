@@ -35,6 +35,7 @@ namespace DB
 class Field;
 struct FieldInterval;
 using FieldIntervalPtr = std::shared_ptr<FieldInterval>;
+struct ComparisonParams;
 
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
@@ -271,6 +272,26 @@ public:
 
     virtual bool isStateful() const { return false; }
 
+    /** Returns true if the result of the function for a row depends on the block the function is executed on,
+      * and not only on the values of the arguments in this row:
+      * - on the number of rows in the block: `blockSize`, `blockSerializedSize`;
+      * - on the position of the row and on the rows before it: every stateful function (`rowNumberInBlock`,
+      *   `runningDifference`), and `arrayShuffle` with a seed, whose generator is advanced by each row;
+      * - on the representation of the columns of the block: `isConstant`, `lowCardinalityIndices`, `dumpColumnStructure`,
+      *   `toColumnTypeName`, `byteSize`.
+      * Such a function returns another result if rows are removed from its block before it is executed, for example
+      * by a filter that is applied before it instead of after it. An optimization that changes the block
+      * an expression is evaluated on has to leave such an expression alone.
+      *
+      * This is not the same as being non-deterministic. `rand` is not deterministic, but it is not block-dependent:
+      * its values are as good on a part of the rows as on all of them. `isConstant` is deterministic in the scope
+      * of a query, but it is block-dependent.
+      *
+      * A function declares this property itself, and `ActionsDAG::hasBlockDependentFunctions` checks an expression,
+      * so that an optimization does not need a list of such functions of its own.
+      */
+    virtual bool isBlockDependent() const { return isStateful(); }
+
     /** Returns true if evaluating the function is observable outside of the value it returns: it spends a
       * noticeable amount of time, performs an external request, or accounts profile events that a user can
       * read back. `sleep` and `sleepEachRow` are the in-tree examples.
@@ -349,6 +370,9 @@ public:
       *       function injective or not is overkill).
       */
     virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+
+    /// For a comparison: the settings it was built with, which decide e.g. how it reads a string compared with a date. Null otherwise.
+    virtual const ComparisonParams * getComparisonParams() const { return nullptr; }
 
     /** Function is called "idempotent" if f(f(x, c...), c...) = f(x, c...), and an "involution" if f(f(x, c...), c...) = x,
       * for every value of the first argument `x`, where the other arguments `c...` are the same constants.
@@ -591,6 +615,8 @@ public:
     /// See `IFunctionBase::hasObservableSideEffects`. Used by the `Dynamic` and `Variant` adaptors,
     /// which build the actual function for each type inside the column only during execution.
     virtual bool hasObservableSideEffects() const { return false; }
+    /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
+    virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
 
     /// Override and return true if function could take different number of arguments.
     virtual bool isVariadic() const { return false; }
@@ -877,6 +903,7 @@ public:
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
     [[nodiscard]] virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
     [[nodiscard]] virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    [[nodiscard]] virtual const ComparisonParams * getComparisonParams() const { return nullptr; }
     /// The function states only the property itself: the conditions that all functions share are in `FunctionToFunctionBaseAdaptor`.
     [[nodiscard]] virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
     [[nodiscard]] virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
@@ -893,6 +920,8 @@ public:
     /// See `IFunctionBase::getUsedArgumentNames`.
     [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
+    /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
+    [[nodiscard]] virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }
     /// See `IFunctionBase::isVolumeReducing`.

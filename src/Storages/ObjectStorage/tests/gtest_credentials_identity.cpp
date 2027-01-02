@@ -20,12 +20,13 @@ namespace
 class RefreshedTokenSource final : public ICredentialsSource
 {
 public:
-    std::optional<StorageCredentials> fetch() override { return BearerToken{SecretString("refreshed_token")}; }
+    std::optional<StorageCredentials> fetch() override { return StorageCredentials{BearerToken{SecretString("refreshed_token")}}; }
 };
 
 StorageCredentialsProviderPtr createTokenProvider(const String & token)
 {
-    return std::make_shared<StorageCredentialsProvider>(BearerToken{SecretString(token)}, std::make_shared<RefreshedTokenSource>());
+    return std::make_shared<StorageCredentialsProvider>(
+        StorageCredentials{BearerToken{SecretString(token)}}, std::make_shared<RefreshedTokenSource>());
 }
 
 /// Like the storage of a data lake table with a catalog-vended GCS token: `NOSIGN`, and the token is not in the headers.

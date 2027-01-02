@@ -65,6 +65,7 @@ public:
     bool isStateful() const override { return function_overload_resolver->isStateful(); }
 
     bool hasObservableSideEffects() const override { return function_overload_resolver->hasObservableSideEffects(); }
+    bool isBlockDependent() const override { return function_overload_resolver->isBlockDependent(arguments); }
 
     bool isDeterministic() const override { return function_overload_resolver->isDeterministic(); }
 
