@@ -239,4 +239,48 @@ TEST(PollingQueue, FinishRemainsSetAcrossSpillNotifications)
     EXPECT_TRUE(queue.tryGetReadyTask(lock).hasNotification(PollingQueue::Notification::Finish));
 }
 
+TEST(PollingQueue, SpillBeforeFirstTaskIsReturnedWithoutDescriptors)
+{
+    PollingQueue queue;
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+
+    queue.notify(PollingQueue::Notification::Spill);
+
+    auto res = queue.tryGetReadyTask(lock);
+    EXPECT_FALSE(res);
+    EXPECT_TRUE(res.hasNotification(PollingQueue::Notification::Spill));
+    EXPECT_FALSE(queue.tryGetReadyTask(lock).hasNotification(PollingQueue::Notification::Spill));
+}
+
+TEST(PollingQueue, SpillBeforeFirstTaskInterruptsWait)
+{
+    PollingQueue queue;
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+
+    queue.notify(PollingQueue::Notification::Spill);
+
+    auto res = queue.wait(lock);
+    EXPECT_FALSE(res);
+    EXPECT_TRUE(res.hasNotification(PollingQueue::Notification::Spill));
+}
+
+/// `notify` runs without the queue mutex, concurrently with the creation of the descriptors in `wait`.
+TEST(PollingQueue, NotificationRacingWithLazyInitializationIsNotLost)
+{
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        PollingQueue queue;
+        std::mutex mutex;
+        std::unique_lock lock(mutex);
+
+        std::thread notifier([&] { queue.notify(PollingQueue::Notification::Spill); });
+
+        auto res = queue.wait(lock);
+        notifier.join();
+        ASSERT_TRUE(res.hasNotification(PollingQueue::Notification::Spill));
+    }
+}
+
 #endif
