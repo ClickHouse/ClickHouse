@@ -357,6 +357,12 @@ public:
     /// The Glue catalog does not support such operation.
     [[nodiscard]] virtual bool isTransactional() const { return false; }
 
+    /// Checks that this table's log may be committed directly, without the catalog mediating the
+    /// commit (the DeltaLake `_delta_log` path). Catalogs that own their tables' data refuse here.
+    /// `table_uuid` is the table the write was resolved to.
+    virtual void checkDirectCommitIsAllowed(
+        const std::string & /*namespace_name*/, const std::string & /*table_name*/, const DB::UUID & /*table_uuid*/) const {}
+
     /// Asks the catalog for the credentials for writes. `nullptr` if it does not vend separate ones, so the credentials of
     /// `TableMetadata` are for writes too. Throws if the catalog vends separate ones, but gave none for this table.
     virtual DB::StorageCredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & /*storage_id*/) const { return nullptr; }
