@@ -17,6 +17,7 @@ replicated	1	0
 indexed mutations	0
 pending read	1	7	42
 pending write	99	0
+pending type change	99	UInt64	0
 only q	5	abc	12
 only q	5	abc	12
 only q stores	['id']

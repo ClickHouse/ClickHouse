@@ -137,6 +137,13 @@ ALTER TABLE t_pending_write
 SYSTEM START MERGES t_pending_write;
 ALTER TABLE t_pending_write DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'pending write', q, r FROM t_pending_write;
+SYSTEM STOP MERGES t_pending_write;
+ALTER TABLE t_pending_write MODIFY COLUMN q UInt64 SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_pending_write MODIFY COLUMN q UInt64 ALIAS 7 SETTINGS alter_sync = 0, mutations_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_pending_write MODIFY COLUMN q UInt64 EPHEMERAL 7 SETTINGS alter_sync = 0, mutations_sync = 0; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_pending_write;
+ALTER TABLE t_pending_write DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'pending type change', q, toTypeName(q), r FROM t_pending_write;
 
 -- A part that stores only the converted column gets the default values of another one.
 CREATE TABLE t_only_q (q UInt32) ENGINE = MergeTree ORDER BY tuple();

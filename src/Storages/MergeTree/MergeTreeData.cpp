@@ -18243,6 +18243,10 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     {
         for (const MutationCommand & mutation_command : mutation_commands)
         {
+            /// A type conversion reads its column, which `getColumnsReadByMutationCommand` does not list.
+            if (mutation_command.type == MutationCommand::READ_COLUMN && unstored_columns.contains(mutation_command.column_name))
+                throwAffectedByUnfinishedMutation(mutation_name, "modify", "column", mutation_command.column_name);
+
             if (!dropped_columns.empty() || !converted_arrays.empty() || !unstored_columns.empty())
             {
                 auto old_read = getColumnsReadByMutationCommand(
