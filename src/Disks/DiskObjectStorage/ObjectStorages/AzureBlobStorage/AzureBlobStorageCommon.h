@@ -15,7 +15,9 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/LoggingFormatStringHelpers.h>
 #include <mutex>
+#include <optional>
 
 namespace DB
 {
@@ -58,6 +60,9 @@ struct RequestSettings
     /// constructed, so it is never applied to endpoints that route to
     /// `WriteBufferFromAzureDataLakeStorage` (ADLS Gen2 / OneLake), which ignore these settings.
     void validateUploadSettings() const;
+
+    /// The error `validateUploadSettings` would throw, if any.
+    [[nodiscard]] std::optional<PreformattedMessage> checkUploadSettings() const;
 };
 
 struct Endpoint

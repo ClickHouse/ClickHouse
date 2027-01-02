@@ -162,6 +162,8 @@ namespace DB
     PAUSEABLE(file_cache_pause_before_do_eviction) \
     PAUSEABLE(file_cache_pause_eviction_after_removing_files) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE(plain_merge_task_pause_before_prepare) \
+    PAUSEABLE(rmt_merge_task_pause_after_reserve) \
     PAUSEABLE(file_cache_pause_key_removal_after_deleting_directory) \
     PAUSEABLE(file_cache_pause_cleanup_of_emptied_key) \
     PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
@@ -189,6 +191,7 @@ namespace DB
     REGULAR(object_storage_queue_fail_startup) \
     REGULAR(smt_mutate_only_second_part) \
     REGULAR(smt_sleep_in_schedule_data_processing_job) \
+    REGULAR(merge_memory_reservation_gate_closed) \
     REGULAR(smt_simulate_part_removed_during_load) \
     REGULAR(cache_warmer_stall) \
     REGULAR(file_cache_dynamic_resize_fail_to_evict) \

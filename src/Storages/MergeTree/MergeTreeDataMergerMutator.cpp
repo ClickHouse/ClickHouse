@@ -511,6 +511,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
 MergeTaskPtr MergeTreeDataMergerMutator::mergePartsToTemporaryPart(
     FutureMergedMutatedPartPtr future_part,
     StorageMetadataPtr metadata_snapshot,
+    MergeTreeSettingsPtr data_settings,
     MergeList::Entry * merge_entry,
     std::unique_ptr<MergeListElement> projection_merge_list_element,
     TableLockHolder & holder,
@@ -522,12 +523,17 @@ MergeTaskPtr MergeTreeDataMergerMutator::mergePartsToTemporaryPart(
     bool cleanup,
     MergeTreeData::MergingParams merging_params,
     MergeTreeTransactionPtr txn,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
     ProjectionDescriptionRawPtr projection,
     IMergeTreeDataPart * parent_part,
     const String & suffix)
 {
     if (future_part->isResultPatch())
+    {
         merging_params = MergeTreeData::getMergingParamsForPatchParts();
+        /// The caller's snapshot was taken against the table's metadata version, not the patch's.
+        mutations_snapshot = nullptr;
+    }
 
     /// Root merges only: a projection sub-merge re-enters this under a running merge whose group is already
     /// attached, and an attach copies `shared_data` once, so a write here would not reach its threads.
@@ -598,7 +604,9 @@ MergeTaskPtr MergeTreeDataMergerMutator::mergePartsToTemporaryPart(
         &data,
         this,
         &merges_blocker,
-        &ttl_merges_blocker);
+        &ttl_merges_blocker,
+        std::move(data_settings),
+        std::move(mutations_snapshot));
 }
 
 MutateTaskPtr MergeTreeDataMergerMutator::mutatePartToTemporaryPart(

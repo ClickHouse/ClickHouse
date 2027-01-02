@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSequentialSource.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/WhatIf/WhatIfSampling.h>
 
 #include <Columns/ColumnSparse.h>
@@ -26,6 +27,11 @@ namespace Setting
 {
     extern const SettingsUInt64 merge_tree_min_rows_for_seek;
     extern const SettingsUInt64 merge_tree_min_bytes_for_seek;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool force_read_through_cache_for_merges;
 }
 
 namespace
@@ -277,7 +283,9 @@ bool tryEstimateEmpirical(
                 std::make_shared<std::atomic<size_t>>(0),
                 false,
                 false,
-                /*allow_remote_fs_prefetch=*/ true);
+                /*allow_remote_fs_prefetch=*/ true,
+                (*data.getSettings())[MergeTreeSetting::force_read_through_cache_for_merges],
+                data.getContext());
 
             QueryPipeline pipeline = budget.makeScanPipeline(std::move(pipe), *read_step);
             PullingPipelineExecutor executor(pipeline);
