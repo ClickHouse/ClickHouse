@@ -1278,6 +1278,24 @@ TEST(TransformQueryForExternalDatabase, FormFeedForMySQL)
         IdentifierQuotingStyle::BackticksMySQL, *mysql));
 }
 
+TEST(TransformQueryForExternalDatabase, NonFiniteFloatForPostgreSQL)
+{
+    const State & state = State::instance();
+    state.context->setSetting("external_table_strict_query", false);
+
+    /// PostgreSQL reads the unquoted `inf` and `nan` as column names, so such predicates stay local.
+    check(state, 1, {"a"},
+          "SELECT a FROM table WHERE a = nan",
+          R"(SELECT "a" FROM "test"."table")",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+    check(state, 1, {"a"},
+          "SELECT a FROM table WHERE a NOT IN (-inf, 1)",
+          R"(SELECT "a" FROM "test"."table")",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+}
+
 TEST(TransformQueryForExternalDatabase, QueryTableArgumentForSQLite)
 {
     const State & state = State::instance();
