@@ -1196,7 +1196,7 @@ Example:
 | `max_batch_size` | The maximum number of spans in one batch. | `512` |
 | `max_queue_size` | The maximum number of spans waiting to be sent. The queue is also limited to 64 MB. | `65536` |
 | `flush_interval_milliseconds` | How long the spans of one batch are collected. | `1000` |
-| `timeout_milliseconds` | The time limit of one request. | `10000` |
+| `timeout_milliseconds` | The time limit of one request, including the resolution of the host name of the endpoint. | `10000` |
 | `ca_path` | The certificate authority for `https`: a file or a directory in the format of OpenSSL. Empty is the default certificates of the system. | - |
 
 ## openSSL {#openSSL}

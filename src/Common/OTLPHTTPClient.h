@@ -4,7 +4,11 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Core/Types.h>
 
+#include <Poco/Net/IPAddress.h>
+
 #include <chrono>
+#include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,6 +28,24 @@ class HTTPResponse;
 
 namespace DB
 {
+
+/// The lookup of a host name that a request waits for only until its deadline. The lookup of the system resolver cannot
+/// be interrupted: it runs in a thread of its own, and a slow one is left behind and awaited by the next caller.
+class OTLPHostLookup
+{
+public:
+    /// Does the lookup and returns the address; throws on a failure.
+    using Lookup = std::function<Poco::Net::IPAddress()>;
+
+    explicit OTLPHostLookup(Lookup lookup_);
+
+    /// Throws `TIMEOUT_EXCEEDED` when the lookup is not done by the deadline.
+    Poco::Net::IPAddress resolve(std::chrono::steady_clock::time_point deadline);
+
+private:
+    const Lookup lookup;
+    std::shared_future<Poco::Net::IPAddress> pending;
+};
 
 /// Sends OTLP/HTTP requests to one endpoint, e.g. `http://host:4318/v1/traces`; one at a time over a kept-alive connection.
 class OTLPHTTPClient
@@ -49,17 +71,20 @@ public:
     explicit OTLPHTTPClient(Settings settings_);
     ~OTLPHTTPClient();
 
-    /// Throws `Poco::Exception` on a transport error or a timeout.
+    /// Throws `Poco::Exception` on a transport error or a timeout, `TIMEOUT_EXCEEDED` when the host name is not resolved in time.
     Response post(std::string_view body);
 
 private:
     std::string exchange(Poco::Net::HTTPRequest & request, std::string_view body, Poco::Net::HTTPResponse & response, bool & received, std::chrono::steady_clock::time_point deadline);
     std::string_view compress(std::string_view payload);
-    Poco::Net::HTTPClientSession & getSession();
+    Poco::Net::HTTPClientSession & getSession(std::chrono::steady_clock::time_point deadline);
 
     const Settings settings;
     const LoggerPtr log;
-    std::unique_ptr<const Poco::URI> uri;
+    const std::unique_ptr<const Poco::URI> uri;
+    const std::string host;
+    const Poco::UInt16 port;
+    OTLPHostLookup host_lookup;
     std::unique_ptr<Poco::Net::HTTPClientSession> session;
     std::string compressed;
 };

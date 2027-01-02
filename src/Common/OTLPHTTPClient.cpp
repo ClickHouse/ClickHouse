@@ -15,6 +15,7 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
+#include <Poco/Net/SocketAddress.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
 
@@ -25,6 +26,7 @@
 #include <charconv>
 #include <cerrno>
 #include <limits>
+#include <thread>
 
 #if !defined(_WIN32)
 #    include <sys/socket.h>
@@ -36,6 +38,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int ZLIB_DEFLATE_FAILED;
 }
 
@@ -181,6 +184,45 @@ struct DeadlineHooks final : public Poco::Net::IHTTPSessionDataHooks
 
 }
 
+OTLPHostLookup::OTLPHostLookup(Lookup lookup_) : lookup(std::move(lookup_)) {}
+
+Poco::Net::IPAddress OTLPHostLookup::resolve(std::chrono::steady_clock::time_point deadline)
+{
+    if (!pending.valid())
+    {
+        std::promise<Poco::Net::IPAddress> promise;
+        pending = promise.get_future().share();
+        try
+        {
+            /// The promise belongs to the thread: it outlives a caller that gave up, and the thread touches nothing else.
+            std::thread([function = lookup, answer = std::move(promise)]() mutable
+            {
+                try
+                {
+                    answer.set_value(function());
+                }
+                catch (...)
+                {
+                    answer.set_exception(std::current_exception());
+                }
+            }).detach();
+        }
+        catch (...)
+        {
+            pending = {};
+            throw;
+        }
+    }
+
+    if (pending.wait_until(deadline) == std::future_status::timeout)
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "The host name of the OTLP endpoint is not resolved within the timeout of the request");
+
+    /// The result or the error is delivered once: the next lookup is a new one.
+    const auto result = pending;
+    pending = {};
+    return result.get();
+}
+
 OTLPHTTPClient::OTLPHTTPClient(Settings settings_)
     : settings(std::move(settings_))
     , log(getLogger("OTLPHTTPClient"))
@@ -196,6 +238,9 @@ OTLPHTTPClient::OTLPHTTPClient(Settings settings_)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The OTLP endpoint is not a valid URL");
         }
     }())
+    , host(uri->getHost())
+    , port(uri->getPort())
+    , host_lookup([endpoint_host = host, endpoint_port = port] { return Poco::Net::SocketAddress(endpoint_host, endpoint_port).host(); })
 {
     if (uri->getScheme() != "http" && uri->getScheme() != "https")
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The OTLP endpoint must use the http or the https scheme");
@@ -261,7 +306,7 @@ std::string OTLPHTTPClient::exchange(Poco::Net::HTTPRequest & request, std::stri
     std::string result;
     bool incomplete = false;
     {
-        auto & http = getSession();
+        auto & http = getSession(deadline);
         /// Without a response the body may be half-sent: the session is not reused.
         SCOPE_EXIT({ if (!received) session = nullptr; });
         const auto hooks = std::make_shared<DeadlineHooks>(http, deadline);
@@ -335,10 +380,16 @@ std::string_view OTLPHTTPClient::compress(std::string_view payload)
     return compressed;
 }
 
-Poco::Net::HTTPClientSession & OTLPHTTPClient::getSession()
+Poco::Net::HTTPClientSession & OTLPHTTPClient::getSession(std::chrono::steady_clock::time_point deadline)
 {
     if (session)
         return *session;
+
+    /// Poco would resolve the host name inside `reconnect`, outside the timeouts of the request: the address is looked
+    /// up within the deadline, and the session connects to it; the host name stays for the `Host` header and for TLS.
+    Poco::Net::IPAddress literal;
+    const bool by_name = !Poco::Net::IPAddress::tryParse(host, literal);
+    const auto address = by_name ? host_lookup.resolve(deadline) : literal;
 
     if (uri->getScheme() == "https")
     {
@@ -351,6 +402,8 @@ Poco::Net::HTTPClientSession & OTLPHTTPClient::getSession()
     else
         session = std::make_unique<Poco::Net::HTTPClientSession>(uri->getHost(), uri->getPort());
 
+    if (by_name)
+        session->setResolvedHost(address.toString());
     session->setKeepAlive(true);
     return *session;
 }
