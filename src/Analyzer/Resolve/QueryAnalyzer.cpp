@@ -82,6 +82,7 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -1293,7 +1294,7 @@ QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMax
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
-    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0 || tryGetStreamColumnOfFunctionNode(node))
+    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), String{UnregisteredFunctionName::grouping}) == 0 || tryGetStreamColumnOfFunctionNode(node))
         return {true, {}, 0};
 
     UInt64 pushed_children = 0;

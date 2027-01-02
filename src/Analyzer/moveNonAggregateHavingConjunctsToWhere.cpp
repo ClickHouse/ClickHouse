@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
+#include <Functions/UnregisteredFunction.h>
 #include <TableFunctions/ITableFunction.h>
 
 #include <unordered_set>
@@ -398,7 +399,7 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(
 
                 /// `GroupingFunctionsResolvePass` replaces `grouping` with its specializations, like `__groupingOrdinary`.
                 const auto & function_name = function_node->getFunctionName();
-                bool is_grouping_function = function_name == "grouping" || function_name.starts_with("__grouping");
+                bool is_grouping_function = function_name == UnregisteredFunctionName::grouping || function_name.starts_with("__grouping");
                 /// `arrayJoin` may also be written as its alias `unnest`.
                 const auto & canonical_name = getFunctionCanonicalNameIfAny(function_name);
                 if (is_grouping_function || canonical_name == "arrayJoin"

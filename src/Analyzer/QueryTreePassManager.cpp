@@ -64,6 +64,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Core/Settings.h>
 
 namespace DB
@@ -129,7 +130,7 @@ private:
         if (isNameOfInFunction(function->getFunctionName()))
             return;
 
-        if (function->getFunctionName() == "exists")
+        if (function->getFunctionName() == UnregisteredFunctionName::exists)
             return;
 
         const auto & expected_argument_types = function->getArgumentTypes();

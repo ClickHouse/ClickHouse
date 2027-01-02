@@ -4,6 +4,7 @@
 #include <IO/Operators.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/FunctionNode.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -163,7 +164,7 @@ public:
         /// in `ExpressionListParsers.cpp`), so the exact comparison is enough.
         return (AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName())
                 && !function.isWindowCall())
-            || function.getFunctionName() == "grouping";
+            || function.getFunctionName() == UnregisteredFunctionName::grouping;
     }
 
 private:
