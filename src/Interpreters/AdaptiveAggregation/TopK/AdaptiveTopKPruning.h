@@ -63,8 +63,7 @@ inline UInt64 adaptiveSumBoundToKey(UInt64 bound, bool signed_keys)
     return std::min<UInt64>(bound, std::numeric_limits<Int64>::max()) + (1ULL << 63);
 }
 
-/// A producer's bins for top-K pruning. Narrow row counters keep the bins in cache: a byte per bin takes the
-/// rows and moves them to the wider counter of the bin when it would overflow. A saturated counter
+/// A producer's bins for top-K pruning. Narrow row counters keep the bins in cache. A saturated counter
 /// leaves its bin unbounded so the merge cannot discard a group by undercounting it. For `min`, `max`
 /// and `avg`, each bin holds the best rank seen so far. These ranks take 64 bits, so there are fewer bins
 /// (see `adaptive_extreme_bin_shift`).
@@ -174,8 +173,6 @@ public:
         recent_rows[bin] = static_cast<UInt8>(rows);
     }
 
-    /// Adds the rows of `size` records: `multiplicities[i]` rows for record `i`, or one row each when
-    /// `multiplicities` is null.
     void addBatch(const UInt64 * hashes, const UInt32 * multiplicities, size_t size)
     {
         for (size_t i = 0; i < size; ++i)
@@ -208,13 +205,12 @@ public:
 private:
     friend class AdaptiveTopKPruning;
 
-    /// The rows of a bin, or the largest counter value when it holds at least that many.
     [[nodiscard]] UInt16 rowCount(size_t bin) const
     {
         return static_cast<UInt16>(std::min<UInt32>(UInt32{row_counts[bin]} + recent_rows[bin], std::numeric_limits<UInt16>::max()));
     }
 
-    /// The rows of a bin are the sum of its two counters. `finishRowCounts` frees `recent_rows`.
+    /// The rows of a bin are the sum of its two counters.
     std::unique_ptr<UInt16[]> row_counts;
     std::unique_ptr<UInt8[]> recent_rows;
     std::unique_ptr<UInt64[]> extremes;
