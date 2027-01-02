@@ -418,51 +418,51 @@ void hashAggregates(const AggregateDescriptions & aggregates, const Block * head
     }
 }
 
-void hashAggregatorParams(const Aggregator::Params & params, const Block * header, SipHash & hash)
+void hashAggregation(const AggregationDescription & description, const AggregationHints & hints, const Block * header, SipHash & hash)
 {
-    hashColumns(params.keys, header, hash);
-    hashAggregates(params.aggregates, header, hash);
-    hash.update(params.overflow_row);
-    hash.update(params.only_merge);
+    hashColumns(description.getKeyNames(), header, hash);
+    hashAggregates(description.getAggregateDescriptions(), header, hash);
+    hash.update(description.overflow_row);
+    hash.update(description.only_merge);
 
     /// The top-K and `HAVING` strategies used, without their limits and thresholds.
-    hash.update(params.bucket_top_k.keepsTies());
-    hash.update(params.bucket_top_k.hasRank());
-    if (params.bucket_top_k.hasRank())
+    hash.update(hints.bucket_top_k.keepsTies());
+    hash.update(hints.bucket_top_k.hasRank());
+    if (hints.bucket_top_k.hasRank())
     {
-        hash.update(params.bucket_top_k.rankAscending());
-        hash.update(params.bucket_top_k.getAggregateIndex());
+        hash.update(hints.bucket_top_k.rankAscending());
+        hash.update(hints.bucket_top_k.getAggregateIndex());
     }
 
-    hash.update(params.threshold_top_k.has_value());
-    if (params.threshold_top_k)
+    hash.update(hints.threshold_top_k.has_value());
+    if (hints.threshold_top_k)
     {
-        hash.update(params.threshold_top_k->ascending);
-        hash.update(params.threshold_top_k->aggregate_index);
-        hash.update(params.threshold_top_k->bound);
+        hash.update(hints.threshold_top_k->ascending);
+        hash.update(hints.threshold_top_k->aggregate_index);
+        hash.update(hints.threshold_top_k->bound);
     }
 
-    hash.update(params.top_k.has_value());
-    if (params.top_k)
+    hash.update(description.top_k.has_value());
+    if (description.top_k)
     {
-        hash.update(params.top_k->key_columns);
-        hash.update(params.top_k->directions.size());
-        for (int direction : params.top_k->directions)
+        hash.update(description.top_k->key_columns);
+        hash.update(description.top_k->directions.size());
+        for (int direction : description.top_k->directions)
             hash.update(direction);
-        hash.update(params.top_k->nulls_directions.size());
-        for (int nulls_direction : params.top_k->nulls_directions)
+        hash.update(description.top_k->nulls_directions.size());
+        for (int nulls_direction : description.top_k->nulls_directions)
             hash.update(nulls_direction);
-        hash.update(params.top_k->threshold_tracker != nullptr);
+        hash.update(hints.top_k_threshold_tracker != nullptr);
     }
 
-    const auto & having = params.bucket_top_k.getHavingBound();
+    const auto & having = hints.bucket_top_k.getHavingBound();
     hash.update(having.has_value());
     if (having)
         hash.update(having->strict);
 
-    hash.update(params.having_prefilter_op);
-    if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
-        hash.update(params.having_prefilter_count_index);
+    hash.update(hints.having_prefilter_op);
+    if (hints.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
+        hash.update(hints.having_prefilter_count_index);
 }
 
 void hashGroupingSets(const GroupingSetsParamsList & grouping_sets, const Block * header, SipHash & hash)
@@ -682,7 +682,7 @@ void hashStep(const ArrayJoinStep & array_join, SipHash & hash)
 void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 {
     const Block * header = firstInputHeader(aggregating);
-    hashAggregatorParams(aggregating.makeAggregatorParams(), header, hash);
+    hashAggregation(aggregating.getDescription(), aggregating.getHints(), header, hash);
     hashGroupingSets(aggregating.getGroupingSetsParamsList(), header, hash);
     hash.update(aggregating.isFinal());
     hash.update(aggregating.isGroupByUseNulls());
@@ -694,7 +694,7 @@ void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
 {
     const Block * header = firstInputHeader(merging_aggregated);
-    hashAggregatorParams(merging_aggregated.makeAggregatorParams(), header, hash);
+    hashAggregation(merging_aggregated.getDescription(), merging_aggregated.getHints(), header, hash);
     hashGroupingSets(merging_aggregated.getGroupingSetsParamsList(), header, hash);
 }
 
