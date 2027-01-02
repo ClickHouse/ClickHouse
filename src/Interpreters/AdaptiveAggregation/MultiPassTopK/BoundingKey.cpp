@@ -1,5 +1,7 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/BoundingKey.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/KeySketch.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 #include <Columns/ColumnConst.h>
@@ -14,7 +16,6 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
-#include <unordered_set>
 
 namespace DB::MultiPassTopKImpl
 {
@@ -28,13 +29,14 @@ constexpr auto set_column_name = "__top_k_set";
 constexpr auto in_column_name = "__top_k_in";
 
 /// The column of the read that `name` passes through unchanged, from the top expression down, if any.
-std::optional<String> traceToRead(const std::vector<const ActionsDAG *> & expressions, String name)
+std::optional<String> traceToRead(const VectorWithMemoryTracking<const ActionsDAG *> & expressions, String name)
 {
     for (const auto * expression : expressions)
     {
         const auto * node = expression->tryFindInOutputs(name);
+        /// A column not read by the expression passes through it unchanged.
         if (!node)
-            return {};
+            continue;
         while (node->type == ActionsDAG::ActionType::ALIAS)
             node = node->children.front();
         if (node->type != ActionsDAG::ActionType::INPUT)
@@ -61,7 +63,7 @@ bool filterReadsNarrowColumns(const ActionsDAG & dag, const String & filter_colu
 /// Whether the filters of the input read only narrow columns of the table: `PREWHERE`, the row policy, and the filters
 /// among `steps`, whose expressions `expressions` are, from the top down, traced to the columns of the read.
 bool filtersReadNarrowColumns(
-    const std::vector<const IQueryPlanStep *> & steps, const std::vector<const ActionsDAG *> & expressions, const ReadFromMergeTree & read)
+    const VectorWithMemoryTracking<const IQueryPlanStep *> & steps, const VectorWithMemoryTracking<const ActionsDAG *> & expressions, const ReadFromMergeTree & read)
 {
     if (const auto & prewhere = read.getPrewhereInfo(); prewhere && !filterReadsNarrowColumns(prewhere->prewhere_actions, prewhere->prewhere_column_name))
         return false;
@@ -78,9 +80,17 @@ bool filtersReadNarrowColumns(
         for (size_t level = i; level < expressions.size(); ++level)
         {
             ActionsDAG::NodeRawConstPtrs outputs;
+            Names inputs;
             for (const auto & name : names)
-                outputs.push_back(&expressions[level]->findInOutputs(name));
-            names = ActionsDAG::cloneSubDAG(outputs, /*remove_aliases=*/false).getRequiredColumnsNames();
+            {
+                if (const auto * node = expressions[level]->tryFindInOutputs(name))
+                    outputs.push_back(node);
+                else
+                    inputs.push_back(name);
+            }
+            if (!outputs.empty())
+                inputs.append_range(ActionsDAG::cloneSubDAG(outputs, /*remove_aliases=*/false).getRequiredColumnsNames());
+            names = std::move(inputs);
         }
         if (!std::ranges::all_of(names, [&](const String & name) { return isNarrow(read_header.getByName(name).type); }))
             return false;
@@ -118,7 +128,7 @@ TopKKeyFilter makeInFilter(const TopKBoundingKey & key, const FutureSetPtr & set
     ActionsDAG dag;
     const auto & column = dag.addInput(key.column, key.type);
     ColumnConst::Ptr set_column = ColumnConst::create(ColumnSet::create(1, set), 0);
-    const auto & set_node = dag.addColumn(std::move(set_column), std::make_shared<DataTypeSet>(), set_column_name);
+    const auto & set_node = dag.addColumn(std::move(set_column), make_intrusive<DataTypeSet>(), set_column_name);
     const auto & in = dag.addFunction(FunctionFactory::instance().get("in", context), {&column, &set_node}, in_column_name);
     dag.getOutputs() = {&column, &in};
     return {.dag = std::move(dag), .column = in_column_name};
@@ -191,7 +201,7 @@ bool canFilterByKey(const MultiPassTopKInput & input, const TopKBoundingKey & ke
     const auto & header = *input.read->getOutputHeader();
     const auto set = makeSet(key, key.type->createColumn());
     const auto no_cells = std::make_shared<const TopKCellSet>(key_sketch_fine_cells);
-    const auto no_values = std::make_shared<const std::unordered_set<UInt64>>();
+    const auto no_values = std::make_shared<const UnorderedSetWithMemoryTracking<UInt64>>();
     return addToPrewhere(prewhere, makeInFilter(key, set, input.context), key, header, input.context)
         && addToPrewhere(prewhere, makeHotFineCellsFilter(key, no_cells, no_values), key, header, input.context);
 }
@@ -205,8 +215,8 @@ std::optional<TopKBoundingKey> findBoundingKey(const AggregatingStep & aggregati
     const auto & read = *input.read;
 
     /// The steps of the input and their expressions from the top down, the order in which a key traces to the read.
-    std::vector<const IQueryPlanStep *> steps;
-    std::vector<const ActionsDAG *> expressions;
+    VectorWithMemoryTracking<const IQueryPlanStep *> steps;
+    VectorWithMemoryTracking<const ActionsDAG *> expressions;
     for (auto it = input.input_steps.rbegin(); it != input.input_steps.rend(); ++it)
     {
         steps.push_back(it->get());

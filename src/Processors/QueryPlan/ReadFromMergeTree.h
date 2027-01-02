@@ -335,7 +335,7 @@ public:
 
     QueryPlanStepPtr clone() const override;
     /// A copy of the step that reads with the settings of `context_`.
-    std::unique_ptr<ReadFromMergeTree> cloneWithContext(ContextPtr context_) const;
+    [[nodiscard]] std::unique_ptr<ReadFromMergeTree> cloneWithContext(ContextPtr context_) const;
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
@@ -486,7 +486,7 @@ public:
     /// partial read of a compact part, which does not track per-column sizes), it charges every selected
     /// part in full rather than giving up, so the answer errs high. Returns nullopt when the ranges to read
     /// cannot be analyzed at all, or when the columns the read takes are only known once it runs.
-    std::optional<size_t> estimateBytesToRead(ReadBytesKind kind) const;
+    [[nodiscard]] std::optional<size_t> estimateBytesToRead(ReadBytesKind kind) const;
 
     StorageMetadataPtr getStorageMetadata() const { return storage_snapshot->metadata; }
 
@@ -624,6 +624,9 @@ public:
     void setReadAlongsideProjection() { reads_alongside_projection = true; }
     bool readsAlongsideProjection() const { return reads_alongside_projection; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
+
+    /// Whether the reader applies a mutation command to any of these parts.
+    [[nodiscard]] bool hasPendingMutations(const RangesInDataParts & parts) const;
 
     const MergeTreeData & getMergeTreeData() const { return data; }
     const MergeTreeSettingsPtr & getDataSettings() const { return data_settings; }

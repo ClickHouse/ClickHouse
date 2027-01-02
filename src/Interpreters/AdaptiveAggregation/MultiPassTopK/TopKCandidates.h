@@ -1,18 +1,19 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block_fwd.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/Names.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK_fwd.h>
 #include <Common/PODArray.h>
+#include <Common/PaddedSpan.h>
 #include <base/types.h>
 
 #include <boost/dynamic_bitset.hpp>
 
 #include <mutex>
 #include <optional>
-#include <vector>
 
 namespace DB
 {
@@ -68,8 +69,8 @@ struct TopKCandidates
     static size_t cell(UInt32 hash) { return hash >> (32 - cell_bits); }
 
     /// Computes the weak hashes of the first `rows` rows of the keys, chained over the key columns as in the
-    /// scatter by a key. Every representation of a key (a full column, `ColumnConst`, `ColumnSparse`) hashes
-    /// the same.
+    /// scatter by a key. All representations of equal grouping keys must give the same hash, including
+    /// replicated strings and both signs of floating-point zero.
     static void hashKeys(const ColumnRawPtrs & keys, size_t rows, PaddedPODArray<UInt32> & hashes);
 
     /// `seed_` holds the candidate keys in its first `keys_size` columns, followed by empty aggregate states,
@@ -84,16 +85,16 @@ struct TopKCandidates
     const TopKCellSet candidate_cells;
 
     /// Adds the counts of the cells of one stream of the pass.
-    void addCellCounts(const std::vector<UInt32> & counts);
+    void addCellCounts(const VectorWithMemoryTracking<UInt32> & counts);
 
     /// Proves the top after the pass finished, from its groups: the candidates, whose keys are `keys` and whose rows
     /// are `rows`. A key of a cell holds at most the rows of the cell less those of the candidates in it, so a cell is
     /// hot when that bound exceeds `nth_rank`, the n-th best rank of the candidates. Called once.
-    TopKCandidateProof prove(const ColumnRawPtrs & keys, const PaddedPODArray<UInt64> & rows, UInt64 nth_rank);
+    TopKCandidateProof prove(const ColumnRawPtrs & keys, PaddedSpan<const UInt64> rows, UInt64 nth_rank);
 
 private:
     std::mutex mutex;
-    std::vector<UInt64> cell_counts;
+    VectorWithMemoryTracking<UInt64> cell_counts;
 };
 
 /// One stream of the candidate pass (see `TopKCandidates`): counts the rows of its chunks in the cells of their keys,
@@ -125,12 +126,12 @@ private:
 
     const TopKCandidatesPtr candidates;
     ColumnNumbers key_positions;
-    std::vector<size_t> value_positions;
+    VectorWithMemoryTracking<size_t> value_positions;
     std::optional<size_t> condition_position;
 
     /// The 32-bit counts of the cells, allocated by the thread of the stream, with the rows they took since their
     /// last flush.
-    std::vector<UInt32> cell_counts;
+    VectorWithMemoryTracking<UInt32> cell_counts;
     UInt64 unflushed_rows = 0;
 
     PaddedPODArray<UInt32> hashes;

@@ -1,17 +1,19 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/CandidateMode.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Passes.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/TopKCandidates.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <DataTypes/IDataType.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
+#include <Common/iota.h>
 
 #include <algorithm>
-#include <numeric>
 
 namespace ProfileEvents
 {
@@ -34,22 +36,13 @@ String rowsColumnOf(const MultiPassTopKTemplate & templ)
     return templ.rows_index ? templ.aggregates[*templ.rows_index].column_name : candidate_rows_column;
 }
 
-std::vector<size_t> keyPositions(const Block & header, const Names & keys)
-{
-    std::vector<size_t> positions;
-    positions.reserve(keys.size());
-    for (const auto & key : keys)
-        positions.push_back(header.getPositionByName(key));
-    return positions;
-}
-
 /// Keeps the rows whose keys fall into the hot cells of the fallback.
 class TopKHotCellsTransform final : public ISimpleTransform
 {
 public:
     TopKHotCellsTransform(SharedHeader header, const Names & keys, std::shared_ptr<const TopKCellSet> hot_cells_)
         : ISimpleTransform(header, header, /*skip_empty_chunks_=*/true)
-        , key_positions(keyPositions(*header, keys))
+        , key_positions(bindColumnNames(keys, *header))
         , hot_cells(std::move(hot_cells_))
     {
     }
@@ -84,7 +77,7 @@ protected:
     }
 
 private:
-    const std::vector<size_t> key_positions;
+    const ColumnNumbers key_positions;
     const std::shared_ptr<const TopKCellSet> hot_cells;
     PaddedPODArray<UInt32> hashes;
     IColumn::Filter filter;
@@ -246,17 +239,13 @@ private:
     TopKNext afterCandidatePass(Block result)
     {
         const size_t num_candidates = result.rows();
-
-        /// The candidates include the best `top` keys of the sample by their rank, whose rows reach it.
-        chassert(num_candidates >= templ->top);
-        const auto & rows = countsOf(result, rowsColumnOf(*templ));
+        const auto rows = countsOf(result, rowsColumnOf(*templ));
         const auto candidates_with_rows
             = static_cast<size_t>(std::ranges::count_if(rows, [](UInt64 group_rows) { return group_rows != 0; }));
 
-        /// Candidates that an earlier run kept may hold no rows of this one, when the data or a literal of the query
-        /// changed (see `TopKMemo`). With fewer than `top` candidates holding rows, the top takes groups that no
-        /// candidate covers, at any rank: also at a rank of 0, which no bound of a cell excludes. Only the original
-        /// aggregation finds them.
+        /// A change to the data or a literal can leave cached candidates without rows. If the input
+        /// is empty, no stream even seeds its table. With fewer than `top` live candidates, a group
+        /// with rank zero can still enter the result, so the ordinary aggregation must find all groups.
         if (candidates_with_rows < templ->top)
             return {.decline = "fewer candidates than the top hold rows"};
 
@@ -283,7 +272,7 @@ private:
             LOG_DEBUG(log, "Certified {} candidates: rank {} of the {}-th best, at most {} of another key",
                 num_candidates, nth_rank, templ->top, proof.bound);
             if (!memo->startedFromMemo() && memo->cachesCandidates())
-                memo->keepCandidates(std::move(candidate_keys), /*learned=*/false);
+                memo->keepCandidates(candidate_keys, /*learned=*/false);
             return next;
         }
 
@@ -323,7 +312,7 @@ private:
     /// original aggregation, as after a decline.
     void learnCandidates(const Block & fallback)
     {
-        const auto & fallback_ranks = countsOf(fallback, rankColumnOf(*templ));
+        const auto fallback_ranks = countsOf(fallback, rankColumnOf(*templ));
         IColumn::Filter heavy(fallback.rows());
         size_t num_heavy = 0;
         for (size_t i = 0; i < fallback.rows(); ++i)
@@ -333,8 +322,8 @@ private:
         }
 
         const Block & proven = learning->proven_candidates;
-        const auto & proven_ranks = countsOf(proven, rankColumnOf(*templ));
-        std::vector<UInt64> ranks(proven_ranks.begin(), proven_ranks.end());
+        const auto proven_ranks = countsOf(proven, rankColumnOf(*templ));
+        VectorWithMemoryTracking<UInt64> ranks(proven_ranks.begin(), proven_ranks.end());
         for (size_t i = 0; i < fallback.rows(); ++i)
             if (heavy[i])
                 ranks.push_back(fallback_ranks[i]);
@@ -352,7 +341,7 @@ private:
         if (ranks.size() > max_candidates)
         {
             IColumn::Permutation best(ranks.size());
-            std::iota(best.begin(), best.end(), 0);
+            DB::iota(best.data(), best.size(), size_t{});
             keepBestCandidates(best, ranks);
             for (auto & key : keys)
                 key.column = key.column->permute(best, best.size());
@@ -361,7 +350,7 @@ private:
         if (keys.rows() < templ->top)
             memo->keepOriginal();
         else
-            memo->keepCandidates(std::move(keys), /*learned=*/true);
+            memo->keepCandidates(keys, /*learned=*/true);
     }
 };
 

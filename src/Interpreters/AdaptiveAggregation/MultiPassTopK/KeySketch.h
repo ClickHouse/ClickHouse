@@ -1,5 +1,8 @@
 #pragma once
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/BoundingKey.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/TopKCandidates.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -7,10 +10,7 @@
 #include <array>
 #include <limits>
 #include <mutex>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
-#include <vector>
 
 /// The sketch of the bounding key of a multi-pass top-K aggregation (see `TopKBoundingKey`): the rows of its values in
 /// hash cells, which bound the rows of the values that the restricted passes do not take.
@@ -36,8 +36,8 @@ constexpr UInt64 fine_rows_limit = std::numeric_limits<UInt8>::max();
 /// The rows of the fine cells of a stream: a byte per cell, and the rows that overflowed it.
 struct TopKKeySketchFineRows
 {
-    std::vector<UInt8> rows = std::vector<UInt8>(key_sketch_fine_cells);
-    std::unordered_map<UInt32, UInt64> overflow;
+    VectorWithMemoryTracking<UInt8> rows = VectorWithMemoryTracking<UInt8>(key_sketch_fine_cells);
+    UnorderedMapWithMemoryTracking<UInt32, UInt64> overflow;
 
     ALWAYS_INLINE void add(UInt32 cell, UInt64 count)
     {
@@ -83,26 +83,26 @@ struct TopKKeySketchCell
 
     /// The fewest rows that `candidate` holds: its votes when it is the candidate of the cell, which count its rows
     /// less those that the rows of other values cancelled, and none otherwise.
-    UInt64 minRowsOf(UInt64 candidate) const { return value == candidate ? votes : 0; }
+    [[nodiscard]] UInt64 minRowsOf(UInt64 candidate) const { return value == candidate ? votes : 0; }
 
     /// The most rows that a value of the cell other than the candidate holds: the cancelled votes pair the rows of
     /// different values, so another value holds at most half of the rows that the votes of the candidate miss.
-    UInt64 maxRowsOfOther() const { return (rows - votes) / 2; }
+    [[nodiscard]] UInt64 maxRowsOfOther() const { return (rows - votes) / 2; }
 
     /// The most rows that a value of the cell holds: the candidate holds at most its votes more than another value.
-    UInt64 maxRowsOfAny() const { return votes + maxRowsOfOther(); }
+    [[nodiscard]] UInt64 maxRowsOfAny() const { return votes + maxRowsOfOther(); }
 };
 
 /// The fields of a cell are together, so a run of a value touches one cache line of the cells.
-using TopKKeySketchCells = std::vector<TopKKeySketchCell>;
+using TopKKeySketchCells = VectorWithMemoryTracking<TopKKeySketchCell>;
 
 /// The bounds of the values of the bounding key other than some values that a pass took, whose rows it counted exactly
 /// (see `TopKKeySketch::boundsOfOtherValues`): the most rows that such a value of every cell may hold, the rows of the
 /// taken values in every fine cell that holds one of them, and their rows in all.
 struct TopKOtherValueBounds
 {
-    std::vector<UInt64> cells;
-    std::unordered_map<size_t, UInt64> fine_rows_of_taken;
+    VectorWithMemoryTracking<UInt64> cells;
+    UnorderedMapWithMemoryTracking<size_t, UInt64> fine_rows_of_taken;
     UInt64 rows_of_taken = 0;
 };
 
@@ -116,37 +116,37 @@ public:
     void merge(const TopKKeySketchCells & local, const TopKKeySketchFineRows & local_fine, size_t first);
 
     /// The rows of the input, which the cells partition.
-    UInt64 rows() const;
+    [[nodiscard]] UInt64 rows() const;
 
     /// The candidates of the `count` cells of the most rows, each value once. `count` is positive.
-    std::unordered_set<UInt64> candidatesOfHeaviestCells(size_t count) const;
+    [[nodiscard]] UnorderedSetWithMemoryTracking<UInt64> candidatesOfHeaviestCells(size_t count) const;
 
     /// The fewest rows that `values` hold together: the votes of those that are the candidates of their cells (see
     /// `TopKKeySketchCell::minRowsOf`).
-    UInt64 minRowsOf(const std::unordered_set<UInt64> & values) const;
+    [[nodiscard]] UInt64 minRowsOf(const UnorderedSetWithMemoryTracking<UInt64> & values) const;
 
     /// The bounds of the values other than `taken`, the values that a pass took, whose rows it counted in
     /// `rows_of_taken`. A value of a cell other than `taken` holds at most the rows of the cell less those of `taken`,
     /// and at most what the votes of the cell leave to it (see `TopKKeySketchCell::maxRowsOfOther`).
-    TopKOtherValueBounds boundsOfOtherValues(
-        const std::unordered_set<UInt64> & taken, const std::unordered_map<UInt64, UInt64> & rows_of_taken) const;
+    [[nodiscard]] TopKOtherValueBounds boundsOfOtherValues(
+        const UnorderedSetWithMemoryTracking<UInt64> & taken, const UnorderedMapWithMemoryTracking<UInt64, UInt64> & rows_of_taken) const;
 
     /// The fine cells where a value other than the taken ones may hold `min_rows` rows, and their rows less those of
     /// the taken values. Such a value is in a fine cell whose rows less those of the taken values reach `min_rows`, of
     /// a cell whose bound reaches them.
-    std::pair<std::shared_ptr<TopKCellSet>, UInt64> hotFineCells(const TopKOtherValueBounds & bounds, UInt64 min_rows) const;
+    [[nodiscard]] std::pair<std::shared_ptr<TopKCellSet>, UInt64> hotFineCells(const TopKOtherValueBounds & bounds, UInt64 min_rows) const;
 
 private:
-    std::array<std::mutex, key_sketch_stripes> mutexes;
+    std::array<std::mutex, key_sketch_stripes> mutexes{};
     TopKKeySketchCells merged = TopKKeySketchCells(key_sketch_cells);
-    std::vector<UInt64> fine_rows = std::vector<UInt64>(key_sketch_fine_cells);
+    VectorWithMemoryTracking<UInt64> fine_rows = VectorWithMemoryTracking<UInt64>(key_sketch_fine_cells);
 };
 
 using TopKKeySketchPtr = std::shared_ptr<TopKKeySketch>;
 
 /// The filter of the values of the hot fine cells, other than `excluded` (see `FunctionTopKHotFineCells`).
 TopKKeyFilter makeHotFineCellsFilter(
-    const TopKBoundingKey & key, std::shared_ptr<const TopKCellSet> hot_cells, std::shared_ptr<const std::unordered_set<UInt64>> excluded);
+    const TopKBoundingKey & key, std::shared_ptr<const TopKCellSet> hot_cells, std::shared_ptr<const UnorderedSetWithMemoryTracking<UInt64>> excluded);
 
 /// The sketch pass of the bounding mode: summarizes the values of the bounding key of the whole input into `sketch`,
 /// reading only the columns of the key and the filters.

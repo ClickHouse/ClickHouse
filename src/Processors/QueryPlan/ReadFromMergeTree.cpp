@@ -3709,6 +3709,21 @@ bool ReadFromMergeTree::hasThrowingReadRowLimit() const
             && settings[Setting::read_overflow_mode_leaf] == OverflowMode::THROW && settings[Setting::max_rows_to_read_leaf]);
 }
 
+bool ReadFromMergeTree::hasPendingMutations(const RangesInDataParts & parts) const
+{
+    /// A snapshot can retain completed mutations. Only commands newer than the part and
+    /// applicable to its partition can add columns or change values during the read.
+    if (!mutations_snapshot
+        || !(mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations() || mutations_snapshot->hasMetadataMutations()))
+        return false;
+
+    return std::ranges::any_of(parts, [&](const auto & part)
+    {
+        const auto & data_part = part.parent_part ? part.parent_part : part.data_part;
+        return !mutations_snapshot->getOnFlyMutationCommandsForPart(data_part).empty();
+    });
+}
+
 std::optional<size_t> ReadFromMergeTree::estimateBytesToRead(ReadBytesKind kind) const
 {
     const auto analysis = analyzed_result_ptr ? analyzed_result_ptr : selectRangesToRead();
@@ -3723,8 +3738,9 @@ std::optional<size_t> ReadFromMergeTree::estimateBytesToRead(ReadBytesKind kind)
     /// They are counted separately from data mutations, so a lightweight update leaves
     /// `hasDataMutations` false. Rather than under-count any of this, decline to answer - the caller
     /// reads that as "could be any size".
-    if (!index_read_tasks.empty()
-        || (mutations_snapshot && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts())))
+    if (!index_read_tasks.empty() || (mutations_snapshot && mutations_snapshot->hasPatchParts()))
+        return {};
+    if (mutations_snapshot && mutations_snapshot->hasDataMutations() && hasPendingMutations(analysis->parts_with_ranges))
         return {};
 
     /// With the range-splitting fault injection enabled, `spreadMarkRangesAmongStreams` may turn an

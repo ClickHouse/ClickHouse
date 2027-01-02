@@ -39,7 +39,7 @@ CREATE TABLE t_bounded
     t String
 )
 ENGINE = MergeTree ORDER BY (g, id)
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_bounded
 SELECT

@@ -1,5 +1,8 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/BoundingMode.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/BoundingKey.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/KeySketch.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Passes.h>
@@ -16,8 +19,6 @@
 
 #include <algorithm>
 #include <mutex>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace ProfileEvents
 {
@@ -43,7 +44,7 @@ constexpr double max_restricted_rows_share = 0.5;
 class TopKValueRows
 {
 public:
-    void add(const std::vector<std::pair<UInt64, UInt64>> & runs)
+    void add(const VectorWithMemoryTracking<std::pair<UInt64, UInt64>> & runs)
     {
         std::lock_guard lock(mutex);
         for (const auto & [value, count] : runs)
@@ -51,11 +52,11 @@ public:
     }
 
     /// The rows of every value, once the pass finished.
-    const std::unordered_map<UInt64, UInt64> & get() const { return rows; }
+    const UnorderedMapWithMemoryTracking<UInt64, UInt64> & get() const { return rows; }
 
 private:
     std::mutex mutex;
-    std::unordered_map<UInt64, UInt64> rows;
+    UnorderedMapWithMemoryTracking<UInt64, UInt64> rows;
 };
 
 using TopKValueRowsPtr = std::shared_ptr<TopKValueRows>;
@@ -87,7 +88,7 @@ protected:
 private:
     const size_t key_position;
     const TopKValueRowsPtr value_rows;
-    std::vector<std::pair<UInt64, UInt64>> runs;
+    VectorWithMemoryTracking<std::pair<UInt64, UInt64>> runs;
 };
 
 class TopKValueRowsStep final : public ITransformingStep
@@ -134,7 +135,7 @@ void filterByMinRank(QueryPlan & plan, const MultiPassTopKTemplate & templ, UInt
     ActionsDAG dag(header->getColumnsWithTypeAndName());
     const auto & rank = dag.findInOutputs(rankColumnOf(templ));
     const auto & bound = dag.addColumn(
-        ColumnConst::create(ColumnUInt64::create(1, min_rank), 1), std::make_shared<DataTypeUInt64>(), min_rank_column);
+        ColumnConst::create(ColumnUInt64::create(1, min_rank), 1), make_intrusive<DataTypeUInt64>(), min_rank_column);
     const auto & filter = dag.addFunction(FunctionFactory::instance().get("greaterOrEquals", templ.input->context), {&rank, &bound}, rank_filter_column);
     dag.getOutputs().push_back(&filter);
     plan.addStep(std::make_unique<FilterStep>(header, std::move(dag), rank_filter_column, /*remove_filter_column=*/true));
@@ -145,8 +146,8 @@ void filterByMinRank(QueryPlan & plan, const MultiPassTopKTemplate & templ, UInt
 std::shared_ptr<ReadFromMergeTree::AnalysisResult> rangesOfValues(const MultiPassTopKTemplate & templ, const FutureSetPtr & set)
 {
     const auto & key = *templ.input->bounding_key;
-    const auto & analysis = *templ.input->read->getAnalyzedResult();
-    auto ranges = std::make_shared<ReadFromMergeTree::AnalysisResult>(analysis);
+    const auto analysis = templ.input->read->getAnalyzedResult();
+    auto ranges = std::make_shared<ReadFromMergeTree::AnalysisResult>(*analysis);
     if (!key.prunes_granules)
         return ranges;
 
@@ -155,7 +156,7 @@ std::shared_ptr<ReadFromMergeTree::AnalysisResult> rangesOfValues(const MultiPas
     auto analysis_context = Context::createCopy(templ.input->context);
     analysis_context->resetSettingsToDefaultValue({"force_primary_key", "force_index_by_date", "force_data_skipping_indexes"});
     auto analysis_read = templ.input->read->cloneWithContext(analysis_context);
-    analysis_read->setAnalyzedResult(splitForAnalysis(analysis, templ.input->read->getNumStreams()));
+    analysis_read->setAnalyzedResult(splitForAnalysis(*analysis, templ.input->read->getNumStreams()));
     analysis_read->disableQueryConditionCache();
     auto filter = makeInFilter(key, set, templ.input->context);
     analysis_read->addFilter(std::move(filter.dag), filter.column);
@@ -175,7 +176,7 @@ std::shared_ptr<ReadFromMergeTree::AnalysisResult> rangesOfValues(const MultiPas
 QueryPlan makeHotFineCellsPlan(
     const MultiPassTopKTemplate & templ,
     std::shared_ptr<const TopKCellSet> hot_cells,
-    std::shared_ptr<const std::unordered_set<UInt64>> excluded,
+    std::shared_ptr<const UnorderedSetWithMemoryTracking<UInt64>> excluded,
     UInt64 min_rank,
     UInt64 hot_rows)
 {
@@ -268,7 +269,7 @@ private:
     const UInt64 min_key_rows;
     TopKKeySketchPtr sketch;
     UInt64 input_rows = 0;
-    std::unordered_set<UInt64> first_values;
+    UnorderedSetWithMemoryTracking<UInt64> first_values;
     TopKValueRowsPtr first_rows;
     UInt64 restricted_rows = 0;
 
@@ -331,7 +332,7 @@ private:
         return {
             .result = std::move(found),
             .next_pass = makeHotFineCellsPlan(
-                *templ, std::move(hot_cells), std::make_shared<const std::unordered_set<UInt64>>(first_values), nth_rank, hot_rows)};
+                *templ, std::move(hot_cells), std::make_shared<const UnorderedSetWithMemoryTracking<UInt64>>(first_values), nth_rank, hot_rows)};
     }
 
     /// After the hot pass: emits its groups, which its filter keeps to those that may outrank the n-th best group of

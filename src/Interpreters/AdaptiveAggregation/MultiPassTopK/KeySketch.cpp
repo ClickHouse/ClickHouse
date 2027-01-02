@@ -1,5 +1,8 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/KeySketch.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Passes.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
@@ -9,9 +12,9 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/iota.h>
 
 #include <algorithm>
-#include <numeric>
 
 namespace DB::MultiPassTopKImpl
 {
@@ -91,7 +94,7 @@ private:
 class FunctionTopKHotFineCells final : public IFunction
 {
 public:
-    FunctionTopKHotFineCells(std::shared_ptr<const TopKCellSet> hot_cells_, std::shared_ptr<const std::unordered_set<UInt64>> excluded_)
+    FunctionTopKHotFineCells(std::shared_ptr<const TopKCellSet> hot_cells_, std::shared_ptr<const UnorderedSetWithMemoryTracking<UInt64>> excluded_)
         : hot_cells(std::move(hot_cells_))
         , excluded(std::move(excluded_))
     {
@@ -100,7 +103,7 @@ public:
     String getName() const override { return "__topKHotFineCells"; }
     size_t getNumberOfArguments() const override { return 1; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return std::make_shared<DataTypeUInt8>(); }
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return make_intrusive<DataTypeUInt8>(); }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -119,7 +122,7 @@ public:
 
 private:
     const std::shared_ptr<const TopKCellSet> hot_cells;
-    const std::shared_ptr<const std::unordered_set<UInt64>> excluded;
+    const std::shared_ptr<const UnorderedSetWithMemoryTracking<UInt64>> excluded;
 };
 
 class TopKKeySketchStep final : public ITransformingStep
@@ -153,7 +156,7 @@ void TopKKeySketch::merge(const TopKKeySketchCells & local, const TopKKeySketchF
     constexpr size_t cells_per_stripe = key_sketch_cells / key_sketch_stripes;
     constexpr size_t fine_cells_per_stripe = key_sketch_fine_cells / key_sketch_stripes;
     /// The overflowed fine cells, in order, so each stripe merges those of its own.
-    std::vector<std::pair<UInt32, UInt64>> overflow(local_fine.overflow.begin(), local_fine.overflow.end());
+    VectorWithMemoryTracking<std::pair<UInt32, UInt64>> overflow(local_fine.overflow.begin(), local_fine.overflow.end());
     std::ranges::sort(overflow);
     for (size_t i = 0; i < key_sketch_stripes; ++i)
     {
@@ -185,23 +188,23 @@ UInt64 TopKKeySketch::rows() const
     return rows;
 }
 
-std::unordered_set<UInt64> TopKKeySketch::candidatesOfHeaviestCells(size_t count) const
+UnorderedSetWithMemoryTracking<UInt64> TopKKeySketch::candidatesOfHeaviestCells(size_t count) const
 {
-    std::vector<UInt32> order(key_sketch_cells);
-    std::iota(order.begin(), order.end(), 0);
+    VectorWithMemoryTracking<UInt32> order(key_sketch_cells);
+    DB::iota(order.data(), order.size(), UInt32{});
     const size_t num_heaviest = std::min(key_sketch_cells, count);
     std::nth_element(order.begin(), order.begin() + (num_heaviest - 1), order.end(),
         [&](UInt32 lhs, UInt32 rhs) { return merged[lhs].rows > merged[rhs].rows; });
     /// Values repeat: a cell whose streams' votes all cancelled out keeps the value 0 that it started with, which
     /// other cells may hold as well.
-    std::unordered_set<UInt64> candidates;
+    UnorderedSetWithMemoryTracking<UInt64> candidates;
     for (size_t i = 0; i < num_heaviest; ++i)
         if (const auto & cell = merged[order[i]]; cell.rows != 0)
             candidates.insert(cell.value);
     return candidates;
 }
 
-UInt64 TopKKeySketch::minRowsOf(const std::unordered_set<UInt64> & values) const
+UInt64 TopKKeySketch::minRowsOf(const UnorderedSetWithMemoryTracking<UInt64> & values) const
 {
     UInt64 rows = 0;
     for (const UInt64 value : values)
@@ -210,7 +213,7 @@ UInt64 TopKKeySketch::minRowsOf(const std::unordered_set<UInt64> & values) const
 }
 
 TopKOtherValueBounds TopKKeySketch::boundsOfOtherValues(
-    const std::unordered_set<UInt64> & taken, const std::unordered_map<UInt64, UInt64> & rows_of_taken) const
+    const UnorderedSetWithMemoryTracking<UInt64> & taken, const UnorderedMapWithMemoryTracking<UInt64, UInt64> & rows_of_taken) const
 {
     TopKOtherValueBounds bounds;
     bounds.cells.resize(key_sketch_cells);
@@ -256,12 +259,12 @@ std::pair<std::shared_ptr<TopKCellSet>, UInt64> TopKKeySketch::hotFineCells(cons
 }
 
 TopKKeyFilter makeHotFineCellsFilter(
-    const TopKBoundingKey & key, std::shared_ptr<const TopKCellSet> hot_cells, std::shared_ptr<const std::unordered_set<UInt64>> excluded)
+    const TopKBoundingKey & key, std::shared_ptr<const TopKCellSet> hot_cells, std::shared_ptr<const UnorderedSetWithMemoryTracking<UInt64>> excluded)
 {
     ActionsDAG dag;
     const auto & column = dag.addInput(key.column, key.type);
     auto function = std::make_shared<FunctionToFunctionBaseAdaptor>(
-        std::make_shared<FunctionTopKHotFineCells>(std::move(hot_cells), std::move(excluded)), DataTypes{key.type}, std::make_shared<DataTypeUInt8>());
+        std::make_shared<FunctionTopKHotFineCells>(std::move(hot_cells), std::move(excluded)), DataTypes{key.type}, make_intrusive<DataTypeUInt8>());
     const auto & hot = dag.addFunction(std::move(function), {&column}, hot_column_name);
     dag.getOutputs() = {&column, &hot};
     return {.dag = std::move(dag), .column = hot_column_name};

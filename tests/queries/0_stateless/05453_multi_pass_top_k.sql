@@ -8,6 +8,8 @@
 -- the thread fuzzer of the flaky check slows down every lock. The settings that would turn the optimization
 -- off or change the shape of the plan are pinned. The injection that splits the ranges of a read is off: the
 -- read cannot estimate its bytes with it, so a limit of the bytes to read would keep the optimization off.
+-- The sample must visit the granules chosen by the fixture in ascending key order.
+SET force_primary_key_reverse_order = 0;
 SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, enable_adaptive_aggregator = 1, adaptive_aggregator_top_k = 1;
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 64, optimize_aggregation_in_order = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, serialize_query_plan = 0;
@@ -35,7 +37,7 @@ CREATE TABLE t_top_k
     h String
 )
 ENGINE = MergeTree ORDER BY (g, id)
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_top_k
 SELECT

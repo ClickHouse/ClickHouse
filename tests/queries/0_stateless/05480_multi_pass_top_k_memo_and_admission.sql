@@ -10,6 +10,8 @@
 -- runs, which hide other heavy keys between the sampled granules. A run that keeps them falls back once
 -- instead.
 
+-- The sample must visit the granules chosen by the fixture in ascending key order.
+SET force_primary_key_reverse_order = 0;
 SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, enable_adaptive_aggregator = 1, adaptive_aggregator_top_k = 1;
 SET adaptive_aggregator_top_k_cache_candidates = 1;
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 64, optimize_aggregation_in_order = 0;
@@ -30,7 +32,7 @@ DROP TABLE IF EXISTS t_allowed;
 DROP TABLE IF EXISTS t_runs;
 
 CREATE TABLE t_memo (k String, x UInt64, ok UInt8) ENGINE = MergeTree ORDER BY x
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 -- The keys `heavy0` to `heavy4` hold 1 of every 20 rows each, and every other key one row.
 INSERT INTO t_memo SELECT if(number % 20 < 5, concat('heavy', toString(number % 5)), toString(number)), number, 1 FROM numbers(67584)
 SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0, max_insert_threads = 1;
@@ -51,7 +53,7 @@ SELECT k, uniqExactIf(x, ok) AS c FROM t_memo GROUP BY k ORDER BY c DESC LIMIT 5
 -- Without the hash table statistics, every admitted query takes its pilot.
 SET collect_hash_table_stats_during_aggregation = 0;
 CREATE TABLE t_inputs (k String, x UInt64) ENGINE = MergeTree ORDER BY x
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_inputs SELECT if(number % 20 < 5, concat('heavy', toString(number % 5)), toString(number)), number FROM numbers(67584)
 SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0, max_insert_threads = 1;
 ALTER TABLE t_inputs ADD COLUMN d Tuple(flag UInt8) DEFAULT tuple(toUInt8(rand() % 2));
@@ -64,7 +66,7 @@ SELECT k, count() AS c FROM t_inputs WHERE arrayExists(s -> s IN ('heavy0', 'hea
 SELECT k, count() AS c FROM t_inputs WHERE arrayExists(s -> s IN t_allowed, [k]) GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'inputs_04_lambda_table_set', max_block_size = 65536;
 
 CREATE TABLE t_runs (k String, x UInt64) ENGINE = MergeTree ORDER BY x
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 -- The keys `s0` to `s9` hold 24 to 33 of every 1009 rows, spread over the table. The keys `c0` to `c9` come
 -- in runs of 36 to 45 rows within sampled granules, each in one of them. The keys `h0` to `h9` come in runs
 -- of 300 to 660 rows between the sampled granules, so the sample misses them, although they make half of the

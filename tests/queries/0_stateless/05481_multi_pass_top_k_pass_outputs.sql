@@ -6,6 +6,8 @@
 -- values of the bounding key that the first restricted pass takes hold most rows, the bounding mode declines
 -- after the sketch, as that pass would repeat most of the original aggregation.
 
+-- The sample must visit the granules chosen by the fixture in ascending key order.
+SET force_primary_key_reverse_order = 0;
 SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1, enable_adaptive_aggregator = 1, adaptive_aggregator_top_k = 1;
 SET adaptive_aggregator_top_k_cache_candidates = 1;
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 64, optimize_aggregation_in_order = 0;
@@ -28,7 +30,7 @@ DROP TABLE IF EXISTS t_constant;
 -- The sample shows the large groups in single granules, so the bounding mode runs. Its first restricted pass
 -- takes 20 values of `g`, with about 8000 groups.
 CREATE TABLE t_bound (g UInt32, s Nullable(String)) ENGINE = MergeTree ORDER BY g
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_bound SELECT intDiv(number, 512) AS g, if(number % 512 < 40 + g % 100, concat('heavy', toString(g)), toString(number)) FROM numbers(67584)
 SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0, max_insert_threads = 1;
 
@@ -36,7 +38,7 @@ SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_inser
 -- 1100 to 1680 rows within the gaps between the sampled granules, so the candidate pass cannot prove the top,
 -- and the fallback aggregates their cells. Every other key holds one row.
 CREATE TABLE t_fallback (k String, x UInt64) ENGINE = MergeTree ORDER BY x
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_fallback
 SELECT
     multiIf(offset < 5, concat('s', toString(offset)),
@@ -53,7 +55,7 @@ SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_inser
 
 -- A single value of the bounding key, which holds all the rows.
 CREATE TABLE t_constant (k Int64, s Nullable(String)) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_constant SELECT 1, if(number < 64, 'heavy', toString(number)) FROM numbers(67584)
 SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0, max_insert_threads = 1;
 

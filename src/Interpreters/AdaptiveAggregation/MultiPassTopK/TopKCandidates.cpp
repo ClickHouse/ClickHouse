@@ -1,6 +1,9 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/TopKCandidates.h>
 
+#include <Common/VectorWithMemoryTracking.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
@@ -64,6 +67,12 @@ UInt32 hashString(std::string_view key)
     return static_cast<UInt32>(fold(hash, 0x9FB21C651E98DF25ULL));
 }
 
+/// The hash and run counters can use the indexes of a replicated column directly.
+ColumnPtr materializeExceptReplicated(const IColumn & column)
+{
+    return column.convertToFullColumnIfDetached()->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
+}
+
 }
 
 void TopKCandidates::hashKeys(const ColumnRawPtrs & keys, size_t rows, PaddedPODArray<UInt32> & hashes)
@@ -71,18 +80,33 @@ void TopKCandidates::hashKeys(const ColumnRawPtrs & keys, size_t rows, PaddedPOD
     hashes.assign(rows, WEAK_HASH32_INITIAL_VALUE);
     for (const auto * key : keys)
     {
-        /// A `String` key takes the hash of `hashString`, which needs the column in full. Another column
-        /// takes its weak hash, which is the same for every representation of it.
-        const ColumnPtr full = key->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
-        if (const auto * strings = typeid_cast<const ColumnString *>(full.get()))
+        /// Equal grouping keys must reach the same cell in the seed, the read and the fallback.
+        /// The aggregator maps both signs of zero to the same key.
+        const auto column = replaceNegativeZeros(materializeExceptReplicated(*key));
+        if (const auto * strings = typeid_cast<const ColumnString *>(column.get()))
         {
             for (size_t i = 0; i < rows; ++i)
                 hashes[i] = combineWeakHash32(hashString(strings->getDataAt(i)), hashes[i]);
         }
-        else
+        else if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
+                 replicated && replicated->getDataType() == TypeIndex::String)
         {
-            full->computeHashInto(0, rows, hashes.data(), /*initial=*/false);
+            /// The ordinary weak hash of a replicated string differs from `hashString`. Hash each
+            /// stored string once when the nested column is plain and has no more rows than the block.
+            const auto * nested = typeid_cast<const ColumnString *>(replicated->getNestedColumn().get());
+            if (!nested || nested->size() > rows)
+            {
+                for (size_t i = 0; i < rows; ++i)
+                    hashes[i] = combineWeakHash32(hashString(replicated->getDataAt(i)), hashes[i]);
+                continue;
+            }
+            PaddedPODArray<UInt32> nested_hashes(nested->size());
+            for (size_t i = 0; i < nested->size(); ++i)
+                nested_hashes[i] = hashString(nested->getDataAt(i));
+            replicated->getIndexes().computeHashInto(nested_hashes, 0, rows, hashes.data(), /*initial=*/false);
         }
+        else
+            column->computeHashInto(0, rows, hashes.data(), /*initial=*/false);
     }
 }
 
@@ -114,20 +138,20 @@ TopKCandidates::TopKCandidates(ConstBlockPtr seed_, size_t keys_size, std::optio
 {
 }
 
-void TopKCandidates::addCellCounts(const std::vector<UInt32> & counts)
+void TopKCandidates::addCellCounts(const VectorWithMemoryTracking<UInt32> & counts)
 {
     std::lock_guard lock(mutex);
     for (size_t i = 0; i < num_cells; ++i)
         cell_counts[i] += counts[i];
 }
 
-TopKCandidateProof TopKCandidates::prove(const ColumnRawPtrs & keys, const PaddedPODArray<UInt64> & rows, UInt64 nth_rank)
+TopKCandidateProof TopKCandidates::prove(const ColumnRawPtrs & keys, PaddedSpan<const UInt64> rows, UInt64 nth_rank)
 {
     const size_t num_candidates = rows.size();
 
     /// The counts of the other keys of every cell. Only the cells with candidates count every row (see
     /// `TopKCandidateStream::countRuns`), so only there the rows of the candidates come off.
-    std::vector<UInt64> others;
+    VectorWithMemoryTracking<UInt64> others;
     {
         std::lock_guard lock(mutex);
         others = std::move(cell_counts);
@@ -283,8 +307,12 @@ void TopKCandidateStream::markRepeats(const Columns & columns, size_t num_rows)
     Columns strings;
     const auto mark = [&](size_t position)
     {
-        auto column = columns[position]->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
-        if (typeid_cast<const ColumnString *>(column.get()))
+        auto column = materializeExceptReplicated(*columns[position]);
+
+        /// Equal indexes imply equal values. Different indexes may overcount runs, which only loosens the bound.
+        if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+            andRepeatsOfFixed(*replicated->getIndexesColumn(), repeats);
+        else if (typeid_cast<const ColumnString *>(column.get()))
             strings.push_back(std::move(column));
         else
             andRepeatsOfFixed(*column, repeats);
@@ -305,7 +333,7 @@ size_t TopKCandidateStream::countRuns(const Columns & columns, size_t num_rows)
     const UInt8 * condition = nullptr;
     if (condition_position)
     {
-        condition_column = columns[*condition_position]->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
+        condition_column = columns[*condition_position]->convertToFullIfWrapped();
         condition = assert_cast<const ColumnUInt8 &>(*condition_column).getData().data();
     }
 

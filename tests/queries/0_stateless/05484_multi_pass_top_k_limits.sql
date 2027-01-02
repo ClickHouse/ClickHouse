@@ -25,7 +25,7 @@ DROP TABLE IF EXISTS t_limits;
 
 -- The keys `heavy0` to `heavy4` hold 1 of every 20 rows each, and every other key one row.
 CREATE TABLE t_limits (k String, x UInt64) ENGINE = MergeTree ORDER BY x
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS storage_policy = 'default', index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_limits SELECT if(number % 20 < 5, concat('heavy', toString(number % 5)), toString(number)), number FROM numbers(67584)
 SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0, max_insert_threads = 1;
 

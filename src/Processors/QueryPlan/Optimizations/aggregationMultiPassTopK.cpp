@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Settings.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
@@ -59,24 +60,23 @@ bool isRepeatable(const ActionsDAG & dag)
 /// mutation applies on the fly, and no column is computed from its default in a part that lacks it.
 bool readIsRepeatable(const ReadFromMergeTree & read)
 {
-    if (const auto & mutations = read.getMutationsSnapshot();
-        mutations && (mutations->hasDataMutations() || mutations->hasMetadataMutations()))
+    /// Each pass reads the same patch parts from this snapshot.
+    if (read.hasPendingMutations(read.getParts()))
         return false;
+
     if (const auto & prewhere = read.getPrewhereInfo(); prewhere && !isRepeatable(prewhere->prewhere_actions))
         return false;
     if (const auto & filter = read.getRowLevelFilter(); filter && !isRepeatable(filter->actions))
         return false;
 
-    const auto & columns = read.getStorageMetadata()->getColumns();
+    const auto metadata = read.getStorageMetadata();
+    const auto & columns = metadata->getColumns();
     for (const auto & name : read.getAllColumnNames())
     {
-        /// A subcolumn takes the default of its column, which the reader evaluates for the parts that lack the column.
+        /// The reader evaluates the default of the storage column even for a read of a subcolumn.
         const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-        if (!column || !columns.getDefault(column->getNameInStorage()))
-            continue;
-        for (const auto & part : read.getAnalyzedResult()->parts_with_ranges)
-            if (!part.data_part->tryGetColumn(column->getNameInStorage()))
-                return false;
+        if (column && columns.getDefault(column->getNameInStorage()) && read.fillsColumnFromDefaultInSomePart(column->getNameInStorage()))
+            return false;
     }
     return true;
 }
@@ -115,7 +115,7 @@ void tryEnableMultiPassTopKAggregation(QueryPlan::Node & node)
 
     /// Every pass reads the input again, so the input must be a read of a `MergeTree` table under expressions and
     /// filters that give the same rows every time.
-    std::vector<const IQueryPlanStep *> input_steps;
+    VectorWithMemoryTracking<const IQueryPlanStep *> input_steps;
     QueryPlan::Node * child = top_k->aggregating_node.children.front();
     while (const auto * expression = expressionOfInputStep(*child->step))
     {
@@ -136,9 +136,7 @@ void tryEnableMultiPassTopKAggregation(QueryPlan::Node & node)
         return;
 
     /// The passes read the ranges of this analysis.
-    if (!read->getAnalyzedResult())
-        read->setAnalyzedResult(read->selectRangesToRead());
-    const auto & analysis = read->getAnalyzedResult();
+    const auto analysis = read->getOrCreateAnalyzedResult();
     if (!analysis->isUsable() || analysis->readFromProjection() || !readIsRepeatable(*read))
         return;
 
