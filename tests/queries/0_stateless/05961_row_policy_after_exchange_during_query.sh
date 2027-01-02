@@ -25,6 +25,8 @@ function cleanup()
     $CLICKHOUSE_CLIENT -q "DROP VIEW IF EXISTS store_mv"
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS store, store_copy, src"
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_definer, p_reader ON ${CLICKHOUSE_DATABASE}.store"
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS over_src, over_src_copy, no_tenant"
+    $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_over_src ON ${CLICKHOUSE_DATABASE}.over_src"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${DEFINER}, ${READER}"
     rm -f "${USER_FILES_PATH}/${RELEASE}"
 }
@@ -94,3 +96,21 @@ cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_direct.out"
 
 echo "Read after the rename"
 $CLICKHOUSE_CLIENT --user "${READER}" -q "SELECT countIf(tenant_id = 'A'), count() FROM store"
+
+rm "${USER_FILES_PATH}/${RELEASE}"
+
+# `count()` reads the only column of the `Merge` table to count rows, and the row policy reads its values.
+echo "Merge table, EXCHANGE TABLES during the query"
+$CLICKHOUSE_CLIENT -n -q "
+CREATE TABLE no_tenant (v UInt64) ENGINE = MergeTree ORDER BY v;
+INSERT INTO no_tenant SELECT number FROM numbers(100);
+CREATE TABLE over_src (tenant_id String) ENGINE = Merge(currentDatabase(), '^(src|no_tenant)\$');
+CREATE TABLE over_src_copy AS over_src;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${READER};
+CREATE ROW POLICY p_over_src ON ${CLICKHOUSE_DATABASE}.over_src FOR SELECT USING tenant_id = 'B' TO ${READER};
+"
+start_reader "${CLICKHOUSE_DATABASE}_merge" "SELECT count(), ${PAUSE} FROM over_src"
+$CLICKHOUSE_CLIENT -q "EXCHANGE TABLES over_src AND over_src_copy"
+echo 'released' > "${USER_FILES_PATH}/${RELEASE}"
+wait
+cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_merge.out"

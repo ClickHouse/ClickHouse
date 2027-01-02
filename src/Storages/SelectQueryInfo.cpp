@@ -1,7 +1,12 @@
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Planner/PlannerContext.h>
+#include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
+#include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
@@ -19,6 +24,31 @@ bool SelectQueryInfo::isFinal() const
         return table_expression_modifiers->hasFinal();
 
     return apply_query_level_final_if_no_modifiers && query->as<ASTSelectQuery &>().final();
+}
+
+std::optional<String> SelectQueryInfo::getRowCountOnlyColumnName(const IStorage & storage, const ContextPtr & context) const
+{
+    if (!planner_context || !table_expression)
+        return {};
+
+    /// The planner looks up the row policies by the name the analyzer resolved the table by.
+    auto storage_id = storage.getStorageID();
+    if (const auto * table_node = table_expression->as<TableNode>())
+        storage_id = table_node->getStorageID();
+    else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
+        storage_id = table_function_node->getStorageID();
+
+    if (prewhere_info || row_level_filter || additional_filter_ast || getEffectiveRowPolicyFilter(storage, storage_id, context)
+        || context->canUseParallelReplicasCustomKey())
+        return {};
+
+    const auto * data = planner_context->getTableExpressionDataOrNull(table_expression);
+    if (!data || !data->getRowCountOnlyColumnIdentifier())
+        return {};
+
+    if (const auto * column_name = data->getColumnNameOrNull(*data->getRowCountOnlyColumnIdentifier()))
+        return *column_name;
+    return {};
 }
 
 bool SelectQueryInfo::isStream() const

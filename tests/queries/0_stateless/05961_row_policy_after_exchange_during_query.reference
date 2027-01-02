@@ -4,3 +4,5 @@ Direct read, EXCHANGE TABLES during the query
 0	500	1
 Read after the rename
 0	500
+Merge table, EXCHANGE TABLES during the query
+500	1

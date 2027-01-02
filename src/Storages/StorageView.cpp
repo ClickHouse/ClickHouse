@@ -15,7 +15,9 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSampleRatio.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -24,6 +26,7 @@
 #include <Storages/StorageView.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMerge.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/SelectQueryDescription.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -153,6 +156,72 @@ bool hasJoin(const ASTSelectWithUnionQuery & ast)
             return true;
     }
     return false;
+}
+
+/// `SELECT projection FROM (query)`.
+ASTPtr wrapQueryWithProjection(ASTPtr query, ASTPtr projection)
+{
+    /// A subquery holds an `ASTSelectWithUnionQuery`.
+    if (!query->as<ASTSelectWithUnionQuery>())
+    {
+        auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
+        union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+        union_query->list_of_selects->children.push_back(std::move(query));
+        union_query->children.push_back(union_query->list_of_selects);
+        query = std::move(union_query);
+    }
+
+    auto table_expression = make_intrusive<ASTTableExpression>();
+    table_expression->children.push_back(make_intrusive<ASTSubquery>(std::move(query)));
+    table_expression->subquery = table_expression->children.back();
+
+    auto tables_element = make_intrusive<ASTTablesInSelectQueryElement>();
+    tables_element->children.push_back(std::move(table_expression));
+    tables_element->table_expression = tables_element->children.back();
+
+    auto tables = make_intrusive<ASTTablesInSelectQuery>();
+    tables->children.push_back(std::move(tables_element));
+
+    auto projection_list = make_intrusive<ASTExpressionList>();
+    projection_list->children.push_back(std::move(projection));
+
+    auto select_query = make_intrusive<ASTSelectQuery>();
+    select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
+    select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(projection_list));
+    return select_query;
+}
+
+/// Whether the query reads only tables whose rows do not depend on the columns read from them, and no table function
+/// but `merge`, whose tables the analyzer checks the same way.
+bool readsOnlyTablesWithRowsIndependentOfColumns(const IAST & ast, const ContextPtr & context)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>())
+    {
+        if (table_expression->table_function)
+        {
+            const auto * table_function = table_expression->table_function->as<ASTFunction>();
+            if (!table_function || table_function->name != "merge")
+                return false;
+        }
+
+        if (table_expression->database_and_table_name)
+        {
+            const auto * table_identifier = table_expression->database_and_table_name->as<ASTTableIdentifier>();
+            if (!table_identifier)
+                return false;
+
+            StorageID storage_id = table_identifier->getTableId();
+            if (storage_id.database_name.empty())
+                storage_id.database_name = context->getCurrentDatabase();
+
+            auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+            if (!storage || rowsMayDependOnReadColumns(storage))
+                return false;
+        }
+    }
+
+    return std::ranges::all_of(
+        ast.children, [&](const ASTPtr & child) { return readsOnlyTablesWithRowsIndependentOfColumns(*child, context); });
 }
 
 bool hasSubquery(const ASTPtr & expr)
@@ -1101,6 +1170,21 @@ void StorageView::readImpl(
         std::erase_if(
             query_column_names,
             [&](const String & name) { return (name == "_table" || name == "_database") && !query_header->has(name); });
+    }
+
+    /// The view is read only to count its rows, so the value of the column does not matter: with a default in its place the analyzer
+    /// drops the projection of the view query. `additional_result_filter` needs the real value, and over other tables
+    /// the extra subquery would change how table functions are planned.
+    if (query_column_names.size() == 1 && query_column_names == column_names
+        && query_info.getRowCountOnlyColumnName(*this, context) == column_names.front()
+        && view_context->getSettingsRef()[Setting::additional_result_filter].value.empty()
+        && readsOnlyTablesWithRowsIndependentOfColumns(*current_inner_query, view_context))
+    {
+        const auto column_type = storage_snapshot->getSampleBlockForColumns(column_names).getByPosition(0).type;
+        auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column_type->getName()));
+        default_value->setAlias(column_names.front());
+        current_inner_query = wrapQueryWithProjection(normalizeAndValidateQuery(current_inner_query, column_names), std::move(default_value));
+        query_column_names.clear();
     }
 
     {

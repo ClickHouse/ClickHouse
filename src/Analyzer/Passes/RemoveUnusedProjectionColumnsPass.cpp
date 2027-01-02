@@ -6,8 +6,10 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -20,12 +22,14 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageMerge.h>
 
 namespace DB
 {
 
 namespace Setting
 {
+    extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
 }
 
@@ -113,6 +117,18 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     }
 }
 
+/// With `analyzer_compatibility_join_using_top_level_identifier` a `USING` key may name a projection alias,
+/// which a remote server resolves again from the query text.
+bool hasJoinUsing(const QueryTreeNodePtr & join_tree_node)
+{
+    if (const auto * join_node = join_tree_node->as<JoinNode>())
+        return join_node->isUsingJoinExpression() || hasJoinUsing(join_node->getLeftTableExpressionNode())
+            || hasJoinUsing(join_node->getRightTableExpressionNode());
+    if (const auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
+        return std::ranges::any_of(cross_join_node->getTableExpressions(), [](const auto & table) { return hasJoinUsing(table); });
+    return false;
+}
+
 /// `ARRAY JOIN` and other storages can return different rows for different columns, `INTERPOLATE` needs its column
 bool canReplaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
 {
@@ -120,9 +136,13 @@ bool canReplaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_
     return std::ranges::all_of(sources, [](const auto & source)
     {
         if (const auto * table_node = source->template as<TableNode>())
-            return table_node->getStorage()->isMergeTree();
+            return !rowsMayDependOnReadColumns(table_node->getStorage());
+        if (const auto * table_function_node = source->template as<TableFunctionNode>())
+            return !rowsMayDependOnReadColumns(table_function_node->getStorage());
         if (const auto * query_node = source->template as<QueryNode>())
-            return !query_node->hasInterpolate();
+            return !query_node->hasInterpolate()
+                && !(query_node->getContext()->getSettingsRef()[Setting::analyzer_compatibility_join_using_top_level_identifier]
+                     && hasJoinUsing(query_node->getJoinTreeNode()));
         return source->getNodeType() == QueryTreeNodeType::UNION;
     });
 }
