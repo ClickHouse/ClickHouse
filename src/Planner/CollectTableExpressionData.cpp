@@ -489,7 +489,6 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     }
 }
 
-/// Finds the values of `PREWHERE` that the clauses above the read have to reuse, see `PrewhereSharedValues`.
 class PrewhereSharedValuesCollector
 {
 public:
@@ -563,9 +562,8 @@ private:
         }
         else if (in_join_condition && collectReferencedColumnNames(inlined_node, table_expression).empty())
         {
-            /// A call without columns (`rand()`) belongs to no side of the JOIN. With the value of this table in its place,
-            /// a key of the other side would depend on both sides and could not be a key. The same is true for the functions
-            /// in its arguments.
+            /// A call without columns (`rand()`) belongs to no side of the JOIN. As a value of this table, it would make
+            /// a key of the other side depend on both sides, so it could not be a key.
             if (auto it = values.find(name_in_read); it != values.end())
                 it->second.clear();
             return false;

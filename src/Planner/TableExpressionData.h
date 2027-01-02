@@ -23,9 +23,8 @@ using ColumnIdentifierSet = std::unordered_set<ColumnIdentifier>;
 using AliasColumnExpression = std::pair<std::string, ActionsDAG>;
 using AliasColumnExpressions = std::vector<AliasColumnExpression>;
 
-/// The values computed by `PREWHERE` that the rest of the query has to reuse, because it would get another value if it
-/// computed them again (e.g. `rand`): the name in the read -> the names above the read. There are no names above the read
-/// if only ALIAS columns use the value.
+/// Values of `PREWHERE` that are not the same when computed again (e.g. `rand`): the name in the read -> the names above
+/// the read (none if only ALIAS columns use the value).
 using PrewhereSharedValues = std::unordered_map<std::string, std::vector<std::string>>;
 
 struct PrewhereInfo;
