@@ -1,0 +1,56 @@
+Experimental
+default_disabled_uses_initiator_set_op
+2	1
+positive_localized_plans
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+negative_guards_keep_initiator_set_op
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+0	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+2	1
+row_policy_skips_localization
+query_log_check
+160
+80
+1
+0
+1	1
+1	1
+1	1
+1

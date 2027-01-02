@@ -25,6 +25,13 @@ public:
     {
     }
 
+    /// Capture another session's default without making the time zone part of the type name.
+    explicit TimezoneMixin(const DateLUTImpl & implicit_time_zone)
+        : has_explicit_time_zone(false)
+        , time_zone(implicit_time_zone)
+    {
+    }
+
     [[nodiscard]] const DateLUTImpl & getTimeZone() const { return time_zone; }
     [[nodiscard]] bool hasExplicitTimeZone() const { return has_explicit_time_zone; }
 

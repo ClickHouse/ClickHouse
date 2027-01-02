@@ -253,6 +253,8 @@ struct FunctionConvertSettings
         hash.update(reader_format_settings.has_value());
         if (reader_format_settings)
             hash.update(reader_format_settings->source_settings_hash.value_or(0));
+        if (format_settings.initiator_time_zone)
+            hash.update(getDateLUTTimeZone(*format_settings.initiator_time_zone));
     }
 };
 
@@ -6784,6 +6786,15 @@ private:
 
 }
 
+
+/// Apply the same context-aware conversion as `castColumn` to the types a remote read would reconstruct.
+ColumnPtr castColumnWithInitiatorTimeZone(
+    ColumnWithTypeAndName source,
+    const DataTypePtr & result_type,
+    std::string_view time_zone,
+    const FunctionConvertSettingsPtr & convert_settings);
+
+void updateFunctionConvertSettingsHash(const FunctionConvertSettingsPtr & settings, SipHash & hash);
 
 /// `context` may be nullptr.
 FunctionConvertSettingsPtr createFunctionConvertSettings(
