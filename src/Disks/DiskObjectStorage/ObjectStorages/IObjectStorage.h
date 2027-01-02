@@ -597,6 +597,9 @@ public:
         /// Inputs of the anonymous fallback in `getClient` for a table loaded from metadata.
         bool is_loading_from_existing_metadata = false;
         bool force_anonymous_load_fallback = false;
+
+        /// A forbidden header of a stored definition does not stop the rebuild: the client refuses its requests.
+        bool is_replayed_definition = false;
     };
     virtual void applyNewSettings(
         const Poco::Util::AbstractConfiguration & /* config */,

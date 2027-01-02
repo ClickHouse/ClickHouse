@@ -1702,13 +1702,27 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         # A table function lists its glob at load, and on first use when that listing fails.
         "s3_restart_hive_function": f"AS s3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', 'x UInt64', {auth})",
         "s3_restart_truncate": f"(x UInt64) ENGINE = S3('{minio_url}/truncate.tsv', {minio}, 'TSV', {probe})",
+        # Without keys the client is built again at load, because `<s3>` and the profile give different values of `s3_max_get_rps`.
+        "s3_restart_rebuilt": f"(x UInt64) AS s3('http://resolver:8087/data/2025/part1.tsv', 'TSV', 'x UInt64', {auth})",
     }
+    server_config = "/etc/clickhouse-server/config.d/s3_max_get_rps.xml"
+    user_config = "/etc/clickhouse-server/users.d/s3_max_get_rps.xml"
     if node1.with_remote_database_disk:
         # Its definition is edited in its metadata file, which a remote database disk does not keep locally.
         del tables["s3_restart_auto"]
     for x in [1, 2]:
         node1.query(f"INSERT INTO FUNCTION s3('{minio_url}/glob/part{x}', {minio}, 'TSV', 'x UInt64') VALUES ({x})")
     try:
+        node1.replace_config(
+            server_config,
+            "<clickhouse><s3><use_environment_credentials>0</use_environment_credentials>"
+            "<s3_max_get_rps>1000</s3_max_get_rps></s3></clickhouse>",
+        )
+        node1.replace_config(
+            user_config,
+            "<clickhouse><profiles><default><s3_max_get_rps>2000</s3_max_get_rps></default></profiles></clickhouse>",
+        )
+        node1.query("SYSTEM RELOAD CONFIG")
         for name, definition in tables.items():
             node1.query(f"DROP TABLE IF EXISTS {name}")
             node1.query(f"CREATE TABLE {name} {definition}")
@@ -1754,6 +1768,8 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
             assert node1.query(f"SELECT * FROM {name} ORDER BY ALL") == "1\n2\n"
         assert node1.query("SELECT x, date FROM s3_restart_hive ORDER BY ALL") == "1\t2025-01-01\n2\t2025-01-02\n"
     finally:
+        node1.exec_in_container(["rm", "-f", server_config, user_config])
+        node1.query("SYSTEM RELOAD CONFIG")
         for name in tables:
             node1.query(f"DROP TABLE IF EXISTS {name}")
 

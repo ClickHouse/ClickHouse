@@ -143,6 +143,7 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
     options.explicit_request_settings = getExplicitRequestSettings();
     options.is_loading_from_existing_metadata = is_loading_from_existing_metadata;
     options.force_anonymous_load_fallback = force_anonymous_load_fallback;
+    options.is_replayed_definition = is_replayed_definition || arguments_from_stored_definition;
     object_storage_ptr->applyNewSettings(context->getConfigRefSlow(), getTypeName() + ".", context, options);
 }
 

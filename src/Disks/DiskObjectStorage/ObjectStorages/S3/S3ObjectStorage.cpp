@@ -1006,7 +1006,7 @@ void S3ObjectStorage::applyNewSettings(
     {
         auto new_client = getClient(
             uri, *modified_settings, client_context, for_disk_s3, disk_name, credentials_provider,
-            options.is_loading_from_existing_metadata, options.force_anonymous_load_fallback);
+            options.is_loading_from_existing_metadata, options.force_anonymous_load_fallback, options.is_replayed_definition);
         client.set(std::move(new_client));
         client_restricts_server_credentials = restricts_now;
     }
