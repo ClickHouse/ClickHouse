@@ -1,12 +1,12 @@
 #include <Parsers/ASTCreateIcebergWarehouseQuery.h>
 #include <Parsers/HiddenSecretsCollector.h>
 
-#include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
 #include <Common/quoteString.h>
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <IO/Operators.h>
 #include <Parsers/formatSettingName.h>
+#include <Parsers/formatSettingValue.h>
 
 #include <algorithm>
 
@@ -52,7 +52,7 @@ void ASTCreateIcebergWarehouseQuery::formatImpl(WriteBuffer & ostr, const Format
 
         formatSettingName(change.name, ostr);
         if (settings.show_secrets || !isSecretSetting(change.name))
-            ostr << " = " << applyVisitor(FieldVisitorToString(), change.value);
+            ostr << " = " << formatSettingValue(change.value);
         else
         {
             ostr << " = " << HIDDEN_SECRET_LITERAL;
