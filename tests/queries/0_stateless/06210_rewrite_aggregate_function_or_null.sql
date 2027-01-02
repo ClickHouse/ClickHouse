@@ -8,6 +8,8 @@ SET enable_analyzer = 1, optimize_rewrite_aggregate_function_or_null = 1;
 SET enable_parallel_replicas = 0;
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 SET optimize_syntax_fuse_functions = 0, optimize_arithmetic_operations_in_aggregate_functions = 1;
+-- The checked plans keep `count(column)`, which `optimize_normalize_count_variants` turns into `count()` for a non-nullable column.
+SET optimize_normalize_count_variants = 0;
 SET optimize_aggregation_in_order = 0, force_aggregation_in_order = 0;
 SET aggregate_functions_null_for_empty = 0;
 -- `sum` and `avg` are answered from the `basic` statistics of the data parts.

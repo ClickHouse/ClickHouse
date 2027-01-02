@@ -1,5 +1,6 @@
 SET optimize_arithmetic_operations_in_aggregate_functions=1;
 SET optimize_syntax_fuse_functions=0;
+SET optimize_normalize_count_variants=0;
 
 -- { echoOn }
 Select sum(number + 1) from numbers(10);
