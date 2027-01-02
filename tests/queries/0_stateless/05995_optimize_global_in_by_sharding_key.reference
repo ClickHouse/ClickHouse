@@ -1,0 +1,50 @@
+default_disabled_enforces_transfer_limit
+direct_sharding_key_localized
+300	223500
+100	174500
+300	223500
+300	223500
+300	223500
+100	174500
+300	223500
+280	222600
+hash_sharding_key_localized
+300	223500
+string_hash_sharding_key_localized
+160	6320
+negative_guards_keep_global_materialization
+shared_subquery_prewhere_and_select_equivalence
+300
+300
+alias_reuse_across_clauses
+1	300
+1	300
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1	300
+1	300
+1	100
+1	100
+row_policy_skips_localization
+key_declared_type_conversion_preserved
+6
+6
+context_independent_cast_column_preserved
+2020-01-01 00:00:00.100
+2020-01-01 00:00:00.100
+empty_remote_db_resolves_on_shard
+6
+6
+query_log_check
+300
+300
+1	1
+1

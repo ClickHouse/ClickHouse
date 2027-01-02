@@ -1,0 +1,8 @@
+-- denied without SELECT on right table (direct table operand)
+ACCESS_DENIED
+-- denied without SELECT on right table (subquery operand)
+ACCESS_DENIED
+-- allowed and localized after granting SELECT on right table (direct table operand)
+300
+-- allowed and localized after granting SELECT on right table (subquery operand)
+300
