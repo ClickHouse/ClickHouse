@@ -165,7 +165,7 @@ TEST(GlueSchemaColumns, CurrentSchemaSelection)
     auto v1_no_id_metadata = parseObject(R"json({"format-version": 1, "schema": {"fields": [{"id": 1, "name": "stale", "required": false, "type": "int"}]},
         "current-schema-id": 3, "schemas": [{"schema-id": 3, "fields": [{"id": 1, "name": "x", "required": false, "type": "long"}]}]})json");
     auto v1_no_id_schema = GlueCatalog::getCurrentSchema(v1_no_id_metadata);
-    DB::Iceberg::IcebergSchemaProcessor processor(/*allow_geo_parser=*/false);
+    DB::Iceberg::IcebergSchemaProcessor processor;
     processor.addIcebergTableSchema(v1_no_id_schema);
     auto v1_no_id_columns = processor.getClickHouseTableSchemaById(3);
     ASSERT_EQ(v1_no_id_columns->size(), 1u);
@@ -190,7 +190,7 @@ TEST(GlueSchemaColumns, CurrentSchemaLegacyV1WithoutSchemaId)
         "schema": {"type": "struct", "fields": [{"id": 1, "name": "ts", "required": false, "type": "timestamptz"}]}})json");
 
     auto schema = GlueCatalog::getCurrentSchema(metadata);
-    DB::Iceberg::IcebergSchemaProcessor processor(/*allow_geo_parser=*/false);
+    DB::Iceberg::IcebergSchemaProcessor processor;
     processor.addIcebergTableSchema(schema);
     auto columns = processor.getClickHouseTableSchemaById(schema->getValue<Int32>("schema-id"));
     ASSERT_EQ(columns->size(), 1u);

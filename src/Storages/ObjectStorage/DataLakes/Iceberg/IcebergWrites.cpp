@@ -280,7 +280,7 @@ bool typesMatchThroughIcebergMapping(const DataTypePtr & input, const DataTypePt
         /// Reparse so the reconstruction sees what a metadata file stores, not an in-memory Var.
         Poco::JSON::Parser parser;
         auto reparsed = parser.parse(stringifyJSON(field)).extract<Poco::JSON::Object::Ptr>();
-        auto normalized = Iceberg::IcebergSchemaProcessor::getFieldTypeFromIcebergField(reparsed, /*allow_geo_parser=*/true);
+        auto normalized = Iceberg::IcebergSchemaProcessor::getFieldTypeFromIcebergField(reparsed);
         return normalized->equals(*expected);
     }
     catch (const Exception &)

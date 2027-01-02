@@ -130,9 +130,8 @@ public:
         ManifestFile,
     };
 
-    explicit IcebergSchemaProcessor(bool allow_geo_parser_ = false, String timezone_for_timestamptz_ = "UTC")
-        : allow_geo_parser(allow_geo_parser_)
-        , timezone_for_timestamptz(std::move(timezone_for_timestamptz_))
+    explicit IcebergSchemaProcessor(String timezone_for_timestamptz_ = "UTC")
+        : timezone_for_timestamptz(std::move(timezone_for_timestamptz_))
     {
     }
 
@@ -165,11 +164,11 @@ public:
     bool hasClickHouseTableSchemaById(Int32 id) const;
     bool isSchemaRegisteredFromMetadata(Int32 id) const;
 
-    static DataTypePtr getSimpleType(const String & type_name, bool allow_geo_parser = true, const String & timezone_for_timestamptz = "UTC");
+    static DataTypePtr getSimpleType(const String & type_name, const String & timezone_for_timestamptz = "UTC");
 
     /// Reconstructs one schema field's ClickHouse type exactly as the read path does, so the
     /// write-side schema check can compare Iceberg-equivalent types instead of raw ones.
-    static DataTypePtr getFieldTypeFromIcebergField(const Poco::JSON::Object::Ptr & field, bool allow_geo_parser);
+    static DataTypePtr getFieldTypeFromIcebergField(const Poco::JSON::Object::Ptr & field);
 
     /// The first Iceberg spec violation in `schema`, or nullopt: a field, list element, map key or value without the members
     /// its type needs, or invalid geo type parameters. With `is_table_schema`, also a non-`struct` schema or an
@@ -328,7 +327,6 @@ private:
         const Poco::JSON::Object::Ptr & old_schema, const Poco::JSON::Object::Ptr & new_schema, Int32 old_id, Int32 new_id);
 
     mutable SharedMutex mutex;
-    bool allow_geo_parser = true;
     String timezone_for_timestamptz = "UTC";
 };
 
