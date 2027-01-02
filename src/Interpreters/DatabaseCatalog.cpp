@@ -1915,7 +1915,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         /// but the queue will remain fair for multiple sync drop queries.
         tables_marked_dropped.emplace(
             first_async_drop_in_queue,
-            TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time, skip_disk_cleanup});
+            TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time, skip_disk_cleanup, false});
     }
     else
     {
@@ -1926,7 +1926,8 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
              dropped_metadata_path,
              drop_time
                  + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_atomic_delay_before_drop_table_sec]),
-             skip_disk_cleanup});
+             skip_disk_cleanup,
+             false});
         if (first_async_drop_in_queue == tables_marked_dropped.end())
             --first_async_drop_in_queue;
     }
@@ -1937,6 +1938,19 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
     /// If ignore_delay is set, schedule drop task as soon as possible.
     if (drop_task && (tables_marked_dropped.size() == 1 || ignore_delay))
         (*drop_task)->schedule();
+}
+
+void DatabaseCatalog::markDroppedTableShutdown(const StoragePtr & table, bool is_shutdown)
+{
+    std::lock_guard lock(tables_marked_dropped_mutex);
+    for (auto & entry : tables_marked_dropped)
+    {
+        if (entry.table == table)
+        {
+            entry.is_shutdown = is_shutdown;
+            break;
+        }
+    }
 }
 
 void DatabaseCatalog::undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled)
@@ -2221,6 +2235,11 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
 
     if (table.table)
     {
+        /// Ensure background tasks and replica activity are shut down before dropping storage data,
+        /// e.g. if `flushAndShutdown` threw after `DatabaseAtomic::dropTable` detached the table or
+        /// when cleaning up a partially dropped table reloaded during startup.
+        if (!table.is_shutdown)
+            table.table->flushAndShutdown(/*is_drop=*/ true);
         table.table->drop();
     }
 

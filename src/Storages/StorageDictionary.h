@@ -103,7 +103,7 @@ private:
     mutable std::mutex dictionary_config_mutex;
     LoadablesConfigurationPtr configuration TSA_GUARDED_BY(dictionary_config_mutex);
 
-    scope_guard remove_repository_callback;
+    scope_guard remove_repository_callback TSA_GUARDED_BY(dictionary_config_mutex);
 
     void removeDictionaryConfigurationFromRepository();
 
