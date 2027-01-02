@@ -6223,6 +6223,8 @@ Makes the [CHECK TABLE](/reference/statements/check-table) query verify the proj
 
 Every projection of a part with a lightweight delete mask is calculated again from the part, once from its existing rows and once from all of its rows, and compared with the projection part. A projection part which matches the calculation from all rows instead of the existing rows holds lightweight-deleted rows. The check fails for such a part and marks the projection part as broken, so queries read the parent part instead, and the next mutation of the part, for example `ALTER TABLE ... MATERIALIZE PROJECTION`, or a merge rebuilds it. Until then, every `CHECK TABLE` reports it. The broken mark is not persistent: a restart of the server clears it, and the check finds the projection part again.
 
+On a `ReplicatedMergeTree` table, the projection part is marked as broken only on the replica which runs the query, and the next mutation can leave it unchanged. To rebuild it on every replica, run `ALTER TABLE ... CLEAR PROJECTION` and then `ALTER TABLE ... MATERIALIZE PROJECTION`.
+
 A normal projection part which matches neither calculation fails the check too. An aggregate projection part which matches neither calculation is reported in the message of a passed check, because aggregate states can legitimately differ (for example, floating-point sums added in a different order, or functions which sample their input). Such projections can be rebuilt with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
 
 The check reads the columns required by the projections from every checked part with a lightweight delete mask.
