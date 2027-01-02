@@ -11,6 +11,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./transactions.lib
 . "$CURDIR"/transactions.lib
 
+# `COMMIT` waits until a new transaction on this replica can see its changes.
+TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS t_concurrent_removal;
     CREATE TABLE t_concurrent_removal (n Int64)

@@ -93,7 +93,8 @@ $CLICKHOUSE_CLIENT -q "DROP USER $user"
 
 $CLICKHOUSE_CLIENT -q "CREATE TABLE mt (x UInt64) ENGINE = MergeTree ORDER BY x"
 
-$CLICKHOUSE_CLIENT --reattach_tables_before_query_execution_probability 1 --async_insert 0 --enable_parallel_replicas 0 --max_execution_time 60 -q "
+# The implicit transaction below must see the committed row.
+$CLICKHOUSE_CLIENT --wait_changes_become_visible_after_commit_mode wait_visible --reattach_tables_before_query_execution_probability 1 --async_insert 0 --enable_parallel_replicas 0 --max_execution_time 60 -q "
     BEGIN TRANSACTION;
     INSERT INTO mt VALUES (1);
     COMMIT;

@@ -41,7 +41,9 @@ fi
 # Each iteration starts a transaction, issues a mutation, and commits immediately
 # The commit happens before the mutation finishes applying to all parts
 for i in {1..3}; do
+    # The next iteration must see the parts of this one.
     $CLICKHOUSE_CLIENT -q "
+        SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
         BEGIN TRANSACTION;
         ALTER TABLE t_txn_mutation_race UPDATE value = value + 1 WHERE 1;
         COMMIT;

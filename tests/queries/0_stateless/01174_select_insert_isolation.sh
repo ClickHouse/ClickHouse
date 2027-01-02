@@ -24,7 +24,9 @@ function thread_insert_commit()
 {
     for i in {1..50}; do
         [[ $SECONDS -ge $TIMEOUT ]] && break
+        # The final check in a new transaction must see all committed rows.
         $CLICKHOUSE_CLIENT --query "
+        SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
         BEGIN TRANSACTION;
         INSERT INTO mt VALUES /* ($i, $1) */ ($i, $1);
         INSERT INTO mt VALUES /* (-$i, $1) */ (-$i, $1);
