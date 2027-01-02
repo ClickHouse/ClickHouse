@@ -3162,6 +3162,7 @@ The plan carries a `ShapeHash`: a hash of its steps and expressions that is equa
 
 See also:
 
+- [Query plan logging](/concepts/features/performance/query-plan-logging)
 - [`system.query_log`](/reference/system-tables/query_log)
 - [`EXPLAIN PLAN`](/reference/statements/explain#explain-plan)
 - [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time)
