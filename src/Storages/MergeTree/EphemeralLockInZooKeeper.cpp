@@ -359,4 +359,27 @@ void PartitionBlockNumbersHolder::getUnlockOps(Coordination::Requests & ops) con
         single_partition_holder->getUnlockOp(ops);
 }
 
+void PartitionBlockNumbersHolder::getCheckLockOp(const String & partition_id, Coordination::Requests & ops) const
+{
+    if (multiple_partitions_holder)
+    {
+        for (const auto & lock : multiple_partitions_holder->getLocks())
+        {
+            if (lock.partition_id == partition_id)
+            {
+                ops.emplace_back(zkutil::makeCheckRequest(lock.path, -1));
+                return;
+            }
+        }
+    }
+
+    if (single_partition_holder && block_numbers.contains(partition_id))
+    {
+        ops.emplace_back(zkutil::makeCheckRequest(single_partition_holder->getPath(), -1));
+        return;
+    }
+
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Block number in partition {} is not locked", partition_id);
+}
+
 }

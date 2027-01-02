@@ -18,6 +18,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
+#include <Columns/CompressBlock.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 #include <Columns/IColumnImpl.h>
@@ -150,7 +151,7 @@ void ColumnDecimal<T>::deserializeAndInsertFromArena(ReadBuffer & in, const ICol
 }
 
 template <is_decimal T>
-UInt64 ColumnDecimal<T>::get64([[maybe_unused]] size_t n) const
+UInt64 ColumnDecimal<T>::get64(size_t n) const
 {
     if constexpr (sizeof(T) > sizeof(UInt64))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method get64 is not supported for {}", getFamilyName());
@@ -504,26 +505,33 @@ ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size
     static constexpr size_t SIMD_BYTES = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_BYTES * SIMD_BYTES;
 
-    while (filt_pos < filt_end_aligned)
+#if defined(__SSSE3__) || CH_SIMD_ARM
+    if constexpr (sizeof(T) <= 8)
+        doFilterAlignedShuffle<T, Container, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
+    else
+#endif
     {
-        UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
+        while (filt_pos < filt_end_aligned)
+        {
+            UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
 
-        if (0xffffffffffffffff == mask)
-        {
-            res_data.insert(data_pos, data_pos + SIMD_BYTES);
-        }
-        else
-        {
-            while (mask)
+            if (0xffffffffffffffff == mask)
             {
-                size_t index = std::countr_zero(mask);
-                res_data.push_back(data_pos[index]);
-                mask = mask & (mask - 1);
+                res_data.insert(data_pos, data_pos + SIMD_BYTES);
             }
-        }
+            else
+            {
+                while (mask)
+                {
+                    size_t index = std::countr_zero(mask);
+                    res_data.push_back(data_pos[index]);
+                    mask = mask & (mask - 1);
+                }
+            }
 
-        filt_pos += SIMD_BYTES;
-        data_pos += SIMD_BYTES;
+            filt_pos += SIMD_BYTES;
+            data_pos += SIMD_BYTES;
+        }
     }
 
     while (filt_pos < filt_end)
@@ -559,33 +567,44 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
     static constexpr size_t SIMD_BYTES = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_BYTES * SIMD_BYTES;
 
-    while (filt_pos < filt_end_aligned)
+#if defined(__SSSE3__) || CH_SIMD_ARM
+    if constexpr (sizeof(T) <= 8)
+        res_size = doFilterAlignedShuffleInPlace<T, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
+    else
+#endif
     {
-        UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
+        while (filt_pos < filt_end_aligned)
+        {
+            UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
 
-        if (0xffffffffffffffff == mask)
-        {
-            memmove(res_data + res_size, data_pos, SIMD_BYTES * sizeof(T));
-            res_size += SIMD_BYTES;
-        }
-        else
-        {
-            while (mask)
+            if (0xffffffffffffffff == mask)
             {
-                size_t index = std::countr_zero(mask);
-                res_data[res_size++] = data_pos[index];
-                mask = mask & (mask - 1);
+                memmove(res_data + res_size, data_pos, SIMD_BYTES * sizeof(T));
+                res_size += SIMD_BYTES;
             }
-        }
+            else
+            {
+                while (mask)
+                {
+                    size_t index = std::countr_zero(mask);
+                    res_data[res_size] = data_pos[index];
+                    ++res_size;
+                    mask = mask & (mask - 1);
+                }
+            }
 
-        filt_pos += SIMD_BYTES;
-        data_pos += SIMD_BYTES;
+            filt_pos += SIMD_BYTES;
+            data_pos += SIMD_BYTES;
+        }
     }
 
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-            res_data[res_size++] = *data_pos;
+        {
+            res_data[res_size] = *data_pos;
+            ++res_size;
+        }
 
         ++filt_pos;
         ++data_pos;

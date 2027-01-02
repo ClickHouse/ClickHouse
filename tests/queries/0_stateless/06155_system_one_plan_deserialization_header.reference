@@ -23,4 +23,24 @@ IntersectOrExcept a UInt8 executed 0
 IntersectOrExcept other name INCORRECT_DATA
 IntersectOrExcept other type INCORRECT_DATA
 IntersectOrExcept two columns INCORRECT_DATA
+Join Comma UNSPECIFIED executed 0
+Join Paste ALL executed 0
+Join Full ALL with a key executed 1
+Join Right ANTI with a key executed 1
+Join Cross ASOF INCORRECT_DATA
+Join Comma ASOF INCORRECT_DATA
+Join Paste ASOF INCORRECT_DATA
+Join Inner UNSPECIFIED INCORRECT_DATA
+Join Left UNSPECIFIED INCORRECT_DATA
+Join Right UNSPECIFIED INCORRECT_DATA
+Join Full UNSPECIFIED INCORRECT_DATA
+Join Full ANTI with a key INCORRECT_DATA
+Join Cross ASOF secondary INCORRECT_DATA
+Join Comma ASOF secondary INCORRECT_DATA
+Join Paste ASOF secondary INCORRECT_DATA
+Join Inner UNSPECIFIED secondary INCORRECT_DATA
+Join Left UNSPECIFIED secondary INCORRECT_DATA
+Join Right UNSPECIFIED secondary INCORRECT_DATA
+Join Full UNSPECIFIED secondary INCORRECT_DATA
+Join Full ANTI with a key secondary INCORRECT_DATA
 server alive	1

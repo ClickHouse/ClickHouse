@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for string functions'
 sidebarTitle: 'String'
-slug: /sql-reference/functions/string-functions
 title: 'Functions for working with strings'
 doc_type: 'reference'
 ---
@@ -2765,9 +2764,9 @@ SELECT repeat('abc', 10)
 
 Introduced in: v1.1.0
 
-Reverses a sequence of Unicode code points in a string.
-Assumes that the string contains valid UTF-8 encoded text.
-If this assumption is violated, no exception is thrown and the result is undefined.
+Reverses the order of the Unicode code points in a UTF-8 encoded string.
+If the string is not valid UTF-8, each run of bytes that are not part of a UTF-8 sequence is moved as a whole.
+Since version 27.1, applying the function twice returns the original string for any input.
 
 **Syntax**
 
@@ -2777,7 +2776,7 @@ reverseUTF8(s)
 
 **Arguments**
 
-- `s` — String containing valid UTF-8 encoded text. [`String`](/reference/data-types/string)
+- `s` — UTF-8 encoded text. [`String`](/reference/data-types/string)
 
 **Returned value**
 
