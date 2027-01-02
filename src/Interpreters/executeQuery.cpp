@@ -2794,6 +2794,12 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
 }
 
 
+namespace
+{
+struct FramingQueues;
+void syncFramingQueuesWithSettings(const ContextMutablePtr & context, FramingQueues & queues);
+}
+
 static BlockIO executeQueryImpl(
     const char * begin,
     const char * end,
@@ -2806,7 +2812,8 @@ static BlockIO executeQueryImpl(
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
     std::function<void(const Block &)> result_header_callback,
-    QueryResultDetails & result_details)
+    QueryResultDetails & result_details,
+    FramingQueues * framing_queues = nullptr)
 {
     if (flags.internal)
         context->getClientInfo().is_internal = true;
@@ -4018,6 +4025,11 @@ static BlockIO executeQueryImpl(
                         span = std::make_unique<OpenTelemetry::SpanHolder>(class_name + "::execute()");
                     }
 
+                    /// Some interpreters, including synchronous `BACKUP`, do the work here
+                    /// before returning a pipeline. Capture their logs with the SQL settings.
+                    if (framing_queues)
+                        syncFramingQueuesWithSettings(context, *framing_queues);
+
                     res = interpreter->execute();
                     /// If it is a non-internal SELECT query, and active (write) use of the query cache is enabled, then add a processor on
                     /// top of the pipeline which stores the result in the query cache.
@@ -5080,6 +5092,7 @@ struct FramingQueues
 ///  - before the query is interpreted, so the logs and profile events emitted during parsing,
 ///    planning and analysis are captured (matching the native protocol) when framing is requested
 ///    from the session or the URL;
+///  - before the interpreter executes, to capture logs from synchronous operations such as BACKUP;
 ///  - before the plan of a `SELECT` is optimized, if the output format is created there;
 ///  - after `executeQueryImpl`, to reconcile the queues with the effective settings - so a framing
 ///    format (or `send_logs_level` / `send_profile_events`) enabled only by the query's `SETTINGS`
@@ -5645,7 +5658,7 @@ void executeQuery(
     {
         streams = executeQueryImpl(
             begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor,
-            http_continue_callback, create_output_format_before_execution, result_details);
+            http_continue_callback, create_output_format_before_execution, result_details, &framing_queues);
         output_format_for_progress->finishPlanning();
     }
     catch (...)

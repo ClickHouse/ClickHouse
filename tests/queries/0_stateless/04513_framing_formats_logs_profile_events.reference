@@ -68,3 +68,4 @@ finalization failure delivered as a framed exception packet: OK
 partial packet write not duplicated: OK
 --- a failed payload reset is not retried into a duplicated packet
 failed payload reset not duplicated: OK
+SQL backup logs: OK
