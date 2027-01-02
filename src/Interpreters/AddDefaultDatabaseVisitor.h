@@ -1,9 +1,12 @@
 #pragma once
 
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
@@ -22,6 +25,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
@@ -93,6 +97,16 @@ public:
 
     void visit(ASTPtr & ast) const
     {
+        /// An expression does not see its own alias, only the same name of an enclosing scope.
+        const String alias = alias_scopes.empty() ? String() : ast->tryGetAlias();
+        const bool hides_own_alias = !alias.empty() && alias_scopes.back().erase(alias);
+        visitNode(ast);
+        if (hides_own_alias)
+            alias_scopes.back().insert(alias);
+    }
+
+    void visitNode(ASTPtr & ast) const
+    {
         if (auto * subquery = ast->as<ASTSubquery>(); subquery && isCopyOfWithElementBody(*subquery))
         {
             visitCopyOfWithElementBody(*subquery, [&](ASTPtr & node) { visit(node); });
@@ -121,7 +135,35 @@ public:
     void visit(ASTColumns & columns) const
     {
         for (auto & child : columns.children)
-            visit(child);
+        {
+            auto * declarations = child->as<ASTExpressionList>();
+            if (!declarations)
+            {
+                visit(child);
+                continue;
+            }
+
+            /// A default expression sees the default expressions of the other columns as if they were aliases.
+            auto & defaults = alias_scopes.emplace_back();
+            if (keep_ambiguous_names)
+            {
+                for (const auto & declaration : declarations->children)
+                    if (const auto * column = declaration->as<ASTColumnDeclaration>(); column && column->getDefaultExpression())
+                        defaults.insert(column->name);
+            }
+
+            for (auto & declaration : declarations->children)
+            {
+                const auto * column = declaration->as<ASTColumnDeclaration>();
+                const bool hides_own_name = column && alias_scopes.back().erase(column->name);
+                addAliasScope(*declaration);
+                visit(declaration);
+                alias_scopes.pop_back();
+                if (hides_own_name)
+                    alias_scopes.back().insert(column->name);
+            }
+            alias_scopes.pop_back();
+        }
     }
 
     void visit(ASTRefreshStrategy & refresh) const
@@ -147,6 +189,9 @@ public:
     /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
     void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
 
+    /// Leave the names that may be something else: an expression, a name declared by `WITH` and, after `IN`, a column.
+    void keepAmbiguousNames() { keep_ambiguous_names = true; }
+
 private:
 
     ContextPtr context;
@@ -154,6 +199,7 @@ private:
     const String database_name;
     std::set<String> external_tables;
     bool reject_temporary_table_refresh_dependencies = true;
+    bool keep_ambiguous_names = false;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -169,6 +215,10 @@ private:
     mutable std::unordered_map<String, std::vector<WithDeclaration>> with_aliases;
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
+    mutable UnorderedSetWithMemoryTracking<String> table_aliases;
+    /// The aliases of expressions and the arguments of lambdas in each enclosing select query, lambda and column declaration,
+    /// and the columns with a default expression, the nearest last.
+    mutable VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<String>> alias_scopes;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
     /// common table expression with `USING KEY`. In the scope of a recursive member they have
@@ -216,6 +266,12 @@ private:
         for (const auto & child : select.children)
             collectAliases(child);
 
+        auto enclosing_table_aliases = std::move(table_aliases);
+        table_aliases.clear();
+        addAliasScope(select);
+        if (keep_ambiguous_names && select.tables())
+            collectTableAliases(*select.tables());
+
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
 
@@ -227,6 +283,8 @@ private:
                 visit(child);
         }
 
+        alias_scopes.pop_back();
+        table_aliases = std::move(enclosing_table_aliases);
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
     }
@@ -244,7 +302,7 @@ private:
                 const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
                 with_aliases[with_element->name].push_back(
                 {
-                    .hides_table = select.recursive_with,
+                    .hides_table = select.recursive_with || keep_ambiguous_names,
                     .is_recursive = is_recursive,
                     .is_keyed = is_recursive && with_element->key_columns,
                 });
@@ -267,12 +325,30 @@ private:
     void visitWithList(ASTSelectQuery & select, Visit && visit_child) const
     {
         const auto with = select.with();
+
+        /// With `analyzer_compatibility_allow_cte_redefinition` a name can be declared several times.
+        UnorderedMapWithMemoryTracking<String, size_t> declarations_left;
+        for (const auto & child : with->children)
+            if (const auto * with_element = typeid_cast<const ASTWithElement *>(child.get()))
+                ++declarations_left[with_element->name];
+
         for (auto & child : with->children)
         {
-            if (auto * with_element = typeid_cast<ASTWithElement *>(child.get()))
-                visitWithElementBody(with_element->name, with_element->subquery, child, visit_child);
-            else
+            auto * with_element = typeid_cast<ASTWithElement *>(child.get());
+            if (!with_element)
+            {
                 visit_child(child);
+                continue;
+            }
+
+            /// A body does not see the later declarations of its name.
+            auto & declarations = with_aliases[with_element->name];
+            const auto all_declarations = declarations;
+            size_t & later_declarations = declarations_left[with_element->name];
+            --later_declarations;
+            declarations.resize(declarations.size() - later_declarations);
+            visitWithElementBody(with_element->name, with_element->subquery, child, visit_child);
+            with_aliases[with_element->name] = all_declarations;
         }
     }
 
@@ -372,6 +448,70 @@ private:
 
         for (const auto & child : ast->children)
             collectAliases(child);
+    }
+
+    void collectTableAliases(const IAST & tables) const
+    {
+        for (const auto & element : tables.children)
+        {
+            const auto * tables_element = element->as<ASTTablesInSelectQueryElement>();
+            if (!tables_element || !tables_element->table_expression)
+                continue;
+
+            for (const auto & child : tables_element->table_expression->children)
+            {
+                /// In `FROM src AS src` the name is the table, not the alias.
+                const auto * identifier = child->as<ASTTableIdentifier>();
+                const String alias = child->tryGetAlias();
+                if (!alias.empty() && !(identifier && identifier->name() == alias))
+                    table_aliases.insert(alias);
+            }
+        }
+    }
+
+    /// Like in `QueryExpressionsAliasVisitor`, the aliases of a nested lambda or select query are not visible outside of it.
+    static void collectScopeAliases(const IAST & ast, UnorderedSetWithMemoryTracking<String> & aliases)
+    {
+        const bool is_table_expression = ast.as<ASTTableExpression>();
+        for (const auto & child : ast.children)
+        {
+            if (child->as<ASTSelectQuery>() || child->as<ASTSelectWithUnionQuery>())
+                continue;
+            if (const auto * function = child->as<ASTFunction>(); function && isASTLambdaFunction(*function))
+                continue;
+
+            if (const String alias = child->tryGetAlias(); !alias.empty() && !is_table_expression)
+                aliases.insert(alias);
+            collectScopeAliases(*child, aliases);
+        }
+    }
+
+    void addAliasScope(const IAST & scope) const
+    {
+        auto & aliases = alias_scopes.emplace_back();
+        if (!keep_ambiguous_names)
+            return;
+
+        if (const auto * function = scope.as<ASTFunction>(); function && isASTLambdaFunction(*function))
+        {
+            for (const auto & argument : function->arguments->children[0]->as<ASTFunction &>().arguments->children)
+            {
+                if (auto argument_name = tryGetIdentifierName(argument))
+                    aliases.insert(*argument_name);
+            }
+        }
+        collectScopeAliases(scope, aliases);
+    }
+
+    /// The analyzer looks for an expression before it takes the name for a dictionary, see `QueryAnalyzer::tryResolveIdentifier`.
+    bool isNameOfExpression(const String & name) const
+    {
+        if (!keep_ambiguous_names)
+            return false;
+        if (std::ranges::any_of(alias_scopes, [&](const auto & aliases) { return aliases.contains(name); }))
+            return true;
+        const auto function = FunctionFactory::instance().tryGet(name, context);
+        return function && function->allowsOmittingParentheses();
     }
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
@@ -490,6 +630,8 @@ private:
         /// There is temporary table with such name, should not be rewritten.
         if (external_tables.contains(identifier.shortName()))
             return;
+        if (table_aliases.contains(identifier.name()))
+            return;
         /// This is a common table expression of an enclosing select query.
         if (isWithAlias(identifier.name()))
             return;
@@ -505,6 +647,14 @@ private:
 
     void visit(ASTFunction & function, ASTPtr &) const
     {
+        if (isASTLambdaFunction(function))
+        {
+            addAliasScope(function);
+            visitChildren(function);
+            alias_scopes.pop_back();
+            return;
+        }
+
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
         bool is_dict_get = functionIsDictGet(function.name);
 
@@ -516,7 +666,12 @@ private:
                 {
                     if (is_dict_get && i == 0)
                     {
-                        if (auto * identifier = child->children[i]->as<ASTIdentifier>())
+                        auto * identifier = child->children[i]->as<ASTIdentifier>();
+                        /// `MarkTableIdentifiersVisitor` may have marked a name in the body of a function.
+                        if (!identifier && keep_ambiguous_names)
+                            identifier = child->children[i]->as<ASTTableIdentifier>();
+
+                        if (identifier)
                         {
                             /// Identifier already qualified
                             if (identifier->compound())
@@ -527,14 +682,25 @@ private:
                             if (identifier->isParam())
                                 continue;
 
+                            if (isNameOfExpression(identifier->name()))
+                                continue;
+
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
-                            child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                            /// An expression named like the database would capture the identifier `database.dictionary`.
+                            if (keep_ambiguous_names)
+                                child->children[i] = make_intrusive<ASTLiteral>(qualified_dictionary_name.getFullName());
+                            else
+                                child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
                         }
                         else if (auto * literal = child->children[i]->as<ASTLiteral>())
                         {
                             auto & literal_value = literal->value;
 
                             if (literal_value.getType() != Field::Types::String)
+                                continue;
+
+                            /// The value of an aliased literal is also used elsewhere.
+                            if (keep_ambiguous_names && !literal->alias.empty())
                                 continue;
 
                             auto dictionary_name = literal_value.safeGet<String>();
@@ -544,6 +710,9 @@ private:
                     }
                     else if (is_operator_in && i == 1)
                     {
+                        if (keep_ambiguous_names && dynamic_cast<const ASTIdentifier *>(child->children[i].get()))
+                            continue;
+
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
                         {
                             /// The argument may be an alias of an expression defined elsewhere in the query,

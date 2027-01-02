@@ -1,0 +1,32 @@
+t_alias	42	42
+t_default	99
+view_no_parentheses	42
+view_alias	42
+view_alias_constant	42
+view_alias_string	(42,'d')
+view_argument	42
+view_alias_table	6
+view_case	99
+t_case	6
+view_argument_marked	99
+mv_marked	99
+mv_marked	100
+t	1	42
+t	2	0
+t_own_name	42
+view_table	42
+view_cte	1042
+view_cte_twice	1043
+view_outer_cte	1	1
+mv	42
+view_dict_alias	42
+view_dict	42
+view_database	42	42
+view_columns	42
+view_columns	42
+rmv	42
+t_in	1	1
+t_in	2	0
+t_marked	1	42	1	99
+t_marked	2	0	0	0
+left	2

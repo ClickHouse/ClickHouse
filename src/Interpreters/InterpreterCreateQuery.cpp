@@ -2908,6 +2908,18 @@ void checkTableCanBeAddedWithNoCyclicDependencies(const ASTCreateQuery & create,
     DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(qualified_name, ref_dependencies.dependencies, loading_dependencies);
 }
 
+/// Such a query ignores the case of aliases.
+bool hasCaseInsensitiveQuery(const IAST & ast)
+{
+    if (const auto * set_query = ast.as<ASTSetQuery>())
+    {
+        for (const auto & change : set_query->changes)
+            if (change.name == "enable_case_insensitive_syntax" && SettingFieldBool(change.value))
+                return true;
+    }
+    return std::ranges::any_of(ast.children, [](const auto & child) { return hasCaseInsensitiveQuery(*child); });
+}
+
 bool isReplicated(const ASTStorage & storage)
 {
     if (!storage.engine)
@@ -3283,7 +3295,16 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     // substitute possible UDFs with their definitions
     if (!UserDefinedSQLFunctionFactory::instance().empty())
+    {
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
+
+        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        visitor.keepAmbiguousNames();
+        if (create.select && create.isView() && !hasCaseInsensitiveQuery(*create.select))
+            visitor.visit(*create.select);
+        if (create.columns_list && !hasCaseInsensitiveQuery(*create.columns_list))
+            visitor.visit(*create.columns_list);
+    }
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
