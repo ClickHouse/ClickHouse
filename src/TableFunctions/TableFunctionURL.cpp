@@ -148,8 +148,8 @@ void TableFunctionURL::setResolvedSubqueryOfWrapper(const String & function_name
 ASTPtr TableFunctionURL::getTableEngineDefinition(bool columns_inferred_from_this_call) const
 {
     /// For another backend the `URL` engine needs its own grant; a relative URL and a `*` path are another table there.
-    /// The engine refuses a `Range` header.
-    if (!columns_inferred_from_this_call || delegate || is_relative_url
+    /// The engine refuses a `Range` header. The function itself refuses to create a table with a `body(...)`.
+    if (!columns_inferred_from_this_call || delegate || is_relative_url || !configuration.body.empty()
         || (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
         || std::ranges::any_of(configuration.headers, [](const HTTPHeaderEntry & header) { return header.name == "Range"; }))
         return nullptr;

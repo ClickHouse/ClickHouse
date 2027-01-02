@@ -16,5 +16,6 @@ CREATE TABLE t_url_create_as_body AS urlCluster('test_shard_localhost', 'http://
 -- With an explicit structure there is no schema-inference request; the rejection then comes from
 -- the storage-creation guard, still before any connection.
 CREATE TABLE t_url_create_as_body AS url('http://localhost:11111/test/data', 'JSONEachRow', 'x UInt8', body('payload')); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_url_create_as_body AS url('http://localhost:11111/test/data', 'JSONEachRow', body('payload'), 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE IF EXISTS t_url_create_as_body;
