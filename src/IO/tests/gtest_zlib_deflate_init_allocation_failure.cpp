@@ -16,7 +16,8 @@ struct FailingAllocator
 void * failingAlloc(void * opaque, unsigned items, unsigned size)
 {
     auto & allocator = *static_cast<FailingAllocator *>(opaque);
-    if (++allocator.count == allocator.fail_at)
+    ++allocator.count;
+    if (allocator.count == allocator.fail_at)
         return nullptr;
     return malloc(static_cast<size_t>(items) * size);
 }

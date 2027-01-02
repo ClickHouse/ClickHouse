@@ -2,6 +2,7 @@
 
 #include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActionsSettings.h>
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -83,6 +84,7 @@ public:
 
 private:
     AdaptivePrewhereStepOrder(
+        const ExpressionActionsSettings & actions_settings_,
         PrewhereInfoPtr split_prewhere_info_,
         PrewhereExprInfo planned_prewhere_,
         VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_);
@@ -92,6 +94,8 @@ private:
     /// The plan of the steps `prewhere`; `segments` give the order each segment runs in.
     [[nodiscard]] PlanPtr makePlan(PrewhereExprInfo prewhere, MeasuredSegments segments) const;
 
+    /// The query's: the split, and how the steps evaluate short-circuit functions, depend on them.
+    const ExpressionActionsSettings actions_settings;
     /// A copy of the `PrewhereInfo` given to `create`, which the planned steps were split from.
     const PrewhereInfoPtr split_prewhere_info;
     const PrewhereExprInfo planned_prewhere;

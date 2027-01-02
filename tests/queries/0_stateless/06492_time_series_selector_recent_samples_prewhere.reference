@@ -1,0 +1,37 @@
+-- one condition without `bucket`, the primary key is used with `id` and `bucket`
+1	1	1
+1	1	1
+1	1	1
+1	1	1
+-- no such condition if `optimize_move_to_prewhere` is set, and for the samples table
+0
+0
+0
+-- the same samples as in the samples table
+ts, whole bucket	[3,4,5]	1
+ts, samples at both bounds	[2,3,4,5]	1
+ts, inside one bucket	[4]	1
+ts, several buckets	[1,2,3,4,5,6,11,12]	1
+ts, only min_time	[4,5,6]	1
+ts, no samples in the range	[]	1
+ts, no time series	[]	1
+ts_v12, whole bucket	[3,4,5]	1
+ts_v12, samples at both bounds	[2,3,4,5]	1
+ts_v12, inside one bucket	[4]	1
+ts_v12, several buckets	[1,2,3,4,5,6,11,12]	1
+ts_v12, only min_time	[4,5,6]	1
+ts_v12, no samples in the range	[]	1
+ts_v12, no time series	[]	1
+-- the row of the bucket matches the range by min_time and max_time, but has no samples in it
+0
+0
+-- histograms
+ts, histograms	[2]	1
+ts, samples_and_histograms	([2],[4,5])	1
+ts_v12, histograms	[2]	1
+ts_v12, samples_and_histograms	([2],[4,5])	1
+-- without min_time, and without both bounds
+1	1	1
+[1,2]	1
+1	0
+[1,2,3]	1

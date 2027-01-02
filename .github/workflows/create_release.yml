@@ -109,7 +109,7 @@ jobs:
   create_release:
     runs-on: [self-hosted, amd-release-maker]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Create Release"
     outputs:
       data: ${{ steps.run.outputs.DATA }}

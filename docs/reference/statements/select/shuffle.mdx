@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for SHUFFLE Clause'
 sidebarTitle: 'SHUFFLE'
-slug: /sql-reference/statements/select/shuffle
 title: 'SHUFFLE'
 doc_type: 'reference'
 ---
@@ -12,10 +11,6 @@ The `SHUFFLE` clause returns the rows of the query result in a uniformly random 
 It returns the same result as `ORDER BY rand()`, but works in O(n) time instead of O(n * log(n)).
 
 `SHUFFLE` can be used without `LIMIT`, to randomize the order of all rows, or with `LIMIT n`, to take a uniformly random sample of `n` rows (also returned in a random order). With `LIMIT n`, every stream keeps only `n` rows, so the memory usage is O(n) regardless of the number of rows in the query result. `OFFSET` and `LIMIT BY` can be used as with `ORDER BY`.
-
-<Note>
-This is an experimental feature. Enable it with the setting [`allow_experimental_shuffle_query`](/reference/settings/session-settings#allow_experimental_shuffle_query).
-</Note>
 
 ## Implementation details {#implementation-details}
 
@@ -28,8 +23,6 @@ Without `LIMIT`, `SHUFFLE` keeps all rows in memory. Unlike `ORDER BY`, it does 
 ## Examples {#examples}
 
 ```sql
-SET allow_experimental_shuffle_query = 1;
-
 SELECT number FROM numbers(5) SHUFFLE;
 ```
 

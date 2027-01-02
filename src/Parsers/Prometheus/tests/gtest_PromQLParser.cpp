@@ -9,8 +9,17 @@
 #include <tuple>
 #include <utility>
 
+#include "config.h"
+
 using namespace DB;
 
+TEST(PromQLParser, TimeSeriesNumberFormatsRemainDecimal)
+{
+    EXPECT_EQ(parseTimeSeriesTimestamp(String{"0755"}, 3).value, 755000);
+    EXPECT_EQ(parseTimeSeriesDuration(String{"0755"}, 3).value, 755000);
+}
+
+#if USE_ANTLR4_GRAMMARS
 namespace
 {
     String parse(std::string_view input)
@@ -1487,13 +1496,6 @@ TEST(PromQLParser, OctalTimestampOverflow)
 }
 
 
-TEST(PromQLParser, TimeSeriesNumberFormatsRemainDecimal)
-{
-    EXPECT_EQ(parseTimeSeriesTimestamp(String{"0755"}, 3).value, 755000);
-    EXPECT_EQ(parseTimeSeriesDuration(String{"0755"}, 3).value, 755000);
-}
-
-
 TEST(PromQLParser, OctalRangesAndOffsets)
 {
     EXPECT_EQ(parse("up[0755]"), R"(
@@ -2371,3 +2373,5 @@ PrometheusQueryTree(INSTANT_VECTOR):
         expectRoundTrip(fmt::format(R"({}{{job="x"}})", function_name), fmt::format(R"({}{{job="x"}})", function_name));
     }
 }
+
+#endif

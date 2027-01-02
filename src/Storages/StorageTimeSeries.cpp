@@ -38,8 +38,11 @@
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
 #include <Storages/TimeSeries/makeASTSelectFromTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
 #include <mutex>
+#include <unordered_map>
+#include <unordered_set>
 #include <boost/algorithm/string.hpp>
 #include <base/EnumReflection.h>
 #include <fmt/ranges.h>
@@ -65,6 +68,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_time_series_table;
 }
 
@@ -91,6 +95,24 @@ namespace ErrorCodes
 
 namespace
 {
+    /// The `TimeSeries` tables of the server by the UUIDs of their inner target tables.
+    /// A `TimeSeries` table finds an inner target by its UUID (in a database which has UUIDs), so the target stays its target
+    /// under any name: it can be renamed, moved to another database or exchanged with another table. The name of a table
+    /// therefore doesn't tell which `TimeSeries` table writes to it, and this is the way back from the table to that table.
+    /// A table adds itself at the end of its constructor and removes itself at the beginning of its destructor, so the tables
+    /// found here stay usable while the mutex is held. Only their names are taken under the mutex.
+    struct InnerTargetOwners
+    {
+        std::mutex mutex;
+        std::unordered_multimap<UUID, StorageTimeSeries *> owners TSA_GUARDED_BY(mutex);
+    };
+
+    InnerTargetOwners & getInnerTargetOwners()
+    {
+        [[clang::no_destroy]] static InnerTargetOwners inner_target_owners;
+        return inner_target_owners;
+    }
+
     /// Normalizes the create query.
     boost::intrusive_ptr<const ASTCreateQuery> makeNormalizedCreateQuery(
         const ASTCreateQuery & query, const ContextPtr & local_context, LoadingStrictnessLevel mode, bool is_restore_from_backup)
@@ -285,6 +307,9 @@ StorageTimeSeries::StorageTimeSeries(
         storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
+
+    /// It's the last step: the table is found by other threads from now on, and it must not fail after that.
+    registerInnerTargets();
 }
 
 
@@ -294,7 +319,51 @@ UInt64 StorageTimeSeries::getVersion() const
 }
 
 
-StorageTimeSeries::~StorageTimeSeries() = default;
+StorageTimeSeries::~StorageTimeSeries()
+{
+    unregisterInnerTargets();
+}
+
+
+void StorageTimeSeries::registerInnerTargets()
+{
+    try
+    {
+        auto & inner_target_owners = getInnerTargetOwners();
+        std::lock_guard lock{inner_target_owners.mutex};
+        for (const auto & target : targets)
+        {
+            if (target.is_inner_table && target.table_id.hasUUID())
+                inner_target_owners.owners.emplace(target.table_id.uuid, this);
+        }
+    }
+    catch (...)
+    {
+        /// The destructor isn't called for a table whose constructor failed.
+        unregisterInnerTargets();
+        throw;
+    }
+}
+
+void StorageTimeSeries::unregisterInnerTargets()
+{
+    auto & inner_target_owners = getInnerTargetOwners();
+    std::lock_guard lock{inner_target_owners.mutex};
+    for (const auto & target : targets)
+    {
+        if (!target.is_inner_table || !target.table_id.hasUUID())
+            continue;
+
+        auto [begin, end] = inner_target_owners.owners.equal_range(target.table_id.uuid);
+        for (auto it = begin; it != end;)
+        {
+            if (it->second == this)
+                it = inner_target_owners.owners.erase(it);
+            else
+                ++it;
+        }
+    }
+}
 
 
 const StorageTimeSeries::Target * StorageTimeSeries::tryGetTarget(ViewTarget::Kind target_kind) const
@@ -512,6 +581,65 @@ void StorageTimeSeries::clearCaches()
     createOrDropMetricFamiliesDeduplicationCache();
 }
 
+void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context)
+{
+    std::vector<StorageID> tables_to_visit{table_id};
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+
+    while (!tables_to_visit.empty())
+    {
+        auto id = std::move(tables_to_visit.back());
+        tables_to_visit.pop_back();
+
+        if (!visited.insert(id).second)
+            continue;
+
+        auto [database, table] = DatabaseCatalog::instance().tryGetDatabaseAndTable(id, local_context);
+        if (!table)
+            continue;
+
+        /// The casts don't load a table which is not loaded yet (see the `lazy_load_tables` database setting):
+        /// `TimeSeries` and `Alias` tables are never loaded lazily.
+        if (auto time_series = castStorage<StorageTimeSeries>(table, DeferredTable::Skip))
+        {
+            /// No grants are checked: clearing the caches removes nothing, the next inserts just write their rows again.
+            /// A table of an unsupported version has no caches, and `clearCaches` refuses it.
+            if (isTimeSeriesVersionSupported(time_series->getVersion()))
+                time_series->clearCaches();
+
+            /// The search goes on from this table as from any other one: a `TimeSeries` table can be a target
+            /// of another `TimeSeries` table, which then has the rows of this one in its caches too.
+        }
+
+        /// An inner target is written to by the table owning it. The owner knows the target by its UUID, whatever its name is now.
+        if (auto uuid = table->getStorageID().uuid; uuid != UUIDHelpers::Nil)
+        {
+            auto & inner_target_owners = getInnerTargetOwners();
+            std::lock_guard lock{inner_target_owners.mutex};
+            auto [begin, end] = inner_target_owners.owners.equal_range(uuid);
+            for (auto it = begin; it != end; ++it)
+                tables_to_visit.push_back(it->second->getStorageID());
+        }
+
+        /// The owner of an inner table is also found by the name of the table: this is how a `TimeSeries` table knows its
+        /// inner targets in a database without UUIDs. A materialized view found this way is followed too, it can be a target.
+        if (auto owner = tryGetOwnerStorage(database, id.table_name, local_context))
+            tables_to_visit.push_back(owner->getStorageID());
+
+        /// An `Alias` passes `TRUNCATE` on to its target, which can be a target of other `TimeSeries` tables.
+        if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Skip))
+        {
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+                tables_to_visit.emplace_back(target_database, target_table);
+        }
+
+        /// A `TimeSeries` table refers to its external targets. Such a target can keep its rows in the table it refers to
+        /// (an `Alias` does), so the tables referring to this one are followed too, whatever they are: clearing the caches
+        /// of a table which doesn't write here costs only a repeated write of its rows.
+        insertAtEnd(tables_to_visit, DatabaseCatalog::instance().getReferentialDependents(id));
+    }
+}
+
 
 void StorageTimeSeries::drop()
 {
@@ -555,6 +683,11 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
         if (auto inner_table = tryGetTargetTable(target_kind, query_context))
             inner_table->checkTableSizeBelowDropLimit(query_context);
     }
+}
+
+bool StorageTimeSeries::supportsTruncate() const
+{
+    return hasInnerRequiredTables();
 }
 
 void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
@@ -869,6 +1002,20 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
     }
 }
 
+String StorageTimeSeries::getTargetDataPathInBackup(const IBackup & backup, const String & data_path_in_backup, ViewTarget::Kind target_kind)
+{
+    String kind_str{magic_enum::enum_name(target_kind)};
+    boost::algorithm::to_lower(kind_str);
+    String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
+    /// Support legacy backups where the samples folder was named "data" instead of "samples".
+    if (target_kind == ViewTarget::Samples && !backup.hasFiles(target_data_path))
+        target_data_path = joinBackupPath(data_path_in_backup, "data");
+    /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
+    if (target_kind == ViewTarget::MetricFamilies && !backup.hasFiles(target_data_path))
+        target_data_path = joinBackupPath(data_path_in_backup, "metrics");
+    return target_data_path;
+}
+
 void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> &)
 {
     checkTimeSeriesVersionIsSupported(*this);
@@ -882,16 +1029,7 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
         if (isInnerTable(target_kind))
         {
             auto table = getTargetTable(target_kind, restorer.getContext());
-            String kind_str{magic_enum::enum_name(target_kind)};
-            boost::algorithm::to_lower(kind_str);
-            String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
-            /// Support legacy backups where the samples folder was named "data" instead of "samples".
-            if (target_kind == ViewTarget::Samples && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = joinBackupPath(data_path_in_backup, "data");
-            /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
-            if (target_kind == ViewTarget::MetricFamilies && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = joinBackupPath(data_path_in_backup, "metrics");
-            table->restoreDataFromBackup(restorer, target_data_path, {});
+            table->restoreDataFromBackup(restorer, getTargetDataPathInBackup(*restorer.getBackup(), data_path_in_backup, target_kind), {});
         }
     }
 }
@@ -921,6 +1059,8 @@ void StorageTimeSeries::readImpl(
     auto read_context = Context::createCopy(local_context);
     /// The generated query names resolved tables: they are read as written.
     read_context->setAllowCompoundTableIdentifierQualification(false);
+    if (read_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        read_context->setSetting("enable_case_insensitive_syntax", false);
     read_context->applySettingsChanges(getSettingsForSelectFromTimeSeries(*getStorageSettings(), query_info.isFinal()));
 
     NameSet requested_columns{column_names.begin(), column_names.end()};
@@ -997,6 +1137,8 @@ void registerStorageTimeSeries(StorageFactory & factory)
     const String plain_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID);
     const String last_low_cardinality_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID - 1);
     const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
+    const String small_tags_granules_version = std::to_string(TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES);
+    const String last_large_tags_granules_version = std::to_string(TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES - 1);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1017,6 +1159,7 @@ void registerStorageTimeSeries(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .has_builtin_setting_fn = TimeSeriesSettings::hasBuiltin,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = String{R"DOCS_MD(
@@ -1240,6 +1383,7 @@ Near-monotonic timestamps barely compress under generic codecs and can otherwise
 creates itself get the codec of the timestamps, `CODEC(Delta, T64, ZSTD(3))`: they dominate the size of the rows with few samples.
 Tables of [version](#schema-versioning) 10 and earlier store one sample per row in the columns `timestamp` and `value`, and the columns the engine
 created itself got the codecs `timestamp CODEC(Delta, T64, ZSTD(3))` and `value CODEC(ALP, ZSTD(3))`.
+An inner table whose engine doesn't apply column codecs, such as `File` or `Memory`, gets no generated codecs.
 The engine enables the codecs for subcolumns for its inner samples and recent samples tables without requiring the setting
 [enable_subcolumn_codecs](/reference/settings/session-settings/enable#enable_subcolumn_codecs) to be set.
 See also [Adjusting types of columns](#adjusting-column-types).
@@ -1400,7 +1544,7 @@ SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 720, index_granularity_bytes = 262144
 RECENT SAMPLES INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID),
@@ -1422,7 +1566,7 @@ TAGS INNER COLUMNS
     `bucket` DateTime64(3),
     INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000
 )
-TAGS INNER ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
+TAGS INNER ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024
 METRIC FAMILIES INNER COLUMNS
 (
     `metric_family` String,
@@ -1460,7 +1604,7 @@ CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 ORDER BY (id, bucket)
-SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SETTINGS index_granularity = 720, index_granularity_bytes = 262144
 ```
 
 ```sql
@@ -1496,7 +1640,7 @@ ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 PRIMARY KEY (bucket, metric_name)
 ORDER BY (bucket, metric_name, id)
-SETTINGS index_granularity = 8192
+SETTINGS index_granularity = 1024
 ```
 
 ```sql
@@ -1725,7 +1869,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | `tags_deduplication_cache_expiration_seconds` | UInt64 | 108000 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
 | `tags_bucket_step_seconds` | UInt64 | 86400 | The length in seconds of the time buckets of the [tags](#tags-table) table: the table contains a row of a time series for each bucket with samples of the series, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. An inner table is ordered by `bucket` and partitioned by it (see `tags_partition_by`), and the time series are filtered by time with this column. The default is 1 day; the effective value is pinned into the table definition at CREATE time. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
 | `tags_partition_by` | Expression | `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` | Partition key of the inner [tags](#tags-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used, the same as the default partition key of the [samples](#samples-table) table. A partition of the tags table must not be dropped while the samples table still has samples of its time range, otherwise those samples become invisible to queries. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
-| `samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row |
+| `samples_index_granularity` | UInt64 | 720 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 256 for tables of [versions](#schema-versioning) 11 to )DOCS_MD" + last_large_tags_granules_version + R"DOCS_MD(, and 32768 for tables of version 10 or earlier, which store one sample per row |
 | `samples_index_granularity_bytes` | UInt64 | 262144 | Sets `index_granularity_bytes` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine |
 | `recent_samples_ttl_seconds` | UInt64 | 345600 | Retention of the additional [recent samples](#recent-samples-table) target table, which every inserted sample is written to as well. An inner recent samples table always gets `TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds)` derived from this setting (overriding any TTL from the engine declaration): a row expires when all its samples are older than the TTL. Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting `time_series_prefer_recent_samples_table`). The default is 4 days; the effective value is pinned into the table definition at CREATE time. Set to 0 to disable the recent samples table |
 | `samples_downsampling_periods` | String | empty | Downsampling levels of the inner [samples](#samples-table) table, a comma-separated list of `offset:interval` with the durations in whole seconds in the PromQL syntax, for example `30d:5m,180d:1h`. Every interval must divide `samples_bucket_step_seconds` and be a multiple of the previous one, the offsets must increase, and the first offset must be at least `recent_samples_ttl_seconds` + `recent_samples_bucket_step_seconds`. The primary key of the inner table must be `(id, bucket)` or `(bucket, id)`, and the inner table can't declare `TTL ... GROUP BY` rules itself. An empty value keeps every sample. Requires [version](#schema-versioning) )DOCS_MD" + downsampling_version + R"DOCS_MD( or later |
@@ -1734,7 +1878,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | `recent_samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [recent samples](#recent-samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 8192 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `recent_samples_index_granularity_bytes` | UInt64 | 131072 | Sets `index_granularity_bytes` of the inner [recent samples](#recent-samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `native_histogram_bucket_limit` | UInt64 | 0 | The maximum number of buckets (positive and negative together) a single native histogram sample may have. Unlike the Prometheus scrape option of the same name, it doesn't reduce the number of buckets of a bigger histogram by lowering its resolution: an insert with such a histogram is rejected. 0 means no limit. Requires `version` to be at least 12. Can be changed with `ALTER TABLE ... MODIFY SETTING` (see [Altering settings](#altering-settings)) |
-| `tags_index_granularity` | UInt64 | 8192 | Sets `index_granularity` of the inner [tags](#tags-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine |
+| `tags_index_granularity` | UInt64 | 1024 | Sets `index_granularity` of the inner [tags](#tags-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 8192 for tables of [version](#schema-versioning) )DOCS_MD" + last_large_tags_granules_version + R"DOCS_MD( or earlier |
 
 ### Settings of the earlier versions {#settings-of-earlier-versions}
 
@@ -1761,8 +1905,7 @@ An explicit `version` is accepted if the server supports that version; then the 
 `CREATE TABLE ... AS other_table` doesn't copy the version of the other table, see [Creating a table AS existing table](#create-as).
 
 A server supports a range of versions, and the minimum version can differ for reading with `SELECT`, for writing with `INSERT`
-or the Prometheus remote-write protocol, and for evaluating PromQL (the [prometheusQuery](/reference/functions/table-functions/prometheusQuery),
-[prometheusQueryRange](/reference/functions/table-functions/prometheusQueryRange),
+or the Prometheus remote-write protocol, and for evaluating PromQL (the [prometheusQuery](/reference/functions/table-functions/prometheusQuery)
 and [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table functions,
 the `promql` dialect, and the Prometheus HTTP query API):
 
@@ -1778,7 +1921,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | 0 | Tables created before the `version` setting was introduced, including "prealpha" tables (which declared the columns of the target tables as [outer columns](#outer-columns)) and tables without the [recent samples](#recent-samples-table) table |
 | 1 | The `version` setting was introduced |
 | 2 | The [`id_type`](#settings) setting was introduced: a table with an external tags table records the type of the `id` column in `id_type` and the expression generating identifiers in [`id_generator`](#settings), so its definition doesn't depend on the external table. `id_type` is also recorded when `id_generator` is set (see [The `id` column](#id-column)) |
-| 3 | The outer column `time_series` was renamed to `samples` (see [Outer columns](#outer-columns)). Tables of earlier versions keep the old name of the column, and the [prometheusQuery](/reference/functions/table-functions/prometheusQuery) and [prometheusQueryRange](/reference/functions/table-functions/prometheusQueryRange) table functions return the column under the name the table uses. The stored data didn't change |
+| 3 | The outer column `time_series` was renamed to `samples` (see [Outer columns](#outer-columns)). Tables of earlier versions keep the old name of the column, and the [prometheusQuery](/reference/functions/table-functions/prometheusQuery) table function returns the column under the name the table uses. The stored data didn't change |
 | 4 | The `metrics` target table was renamed to `metric families`: the inner table is named `.inner_id.metricfamilies.<uuid>` instead of `.inner_id.metrics.<uuid>`, and the definition is written with the keyword `METRIC FAMILIES` instead of `METRICS`. The stored data didn't change |
 | 5 | New inner tags tables with a `MergeTree` family engine get a `keyValuePairs` text index on the `tags` map by default (see [Tags table](#tags-table)) |
 | 6 | The column `metric_family_name` of the [metric families](#metric-families-table) table was renamed to `metric_family`, the name of the corresponding outer column. Tables of earlier versions keep the old name of the column, and the [timeSeriesMetricFamilies](/reference/functions/table-functions/timeSeriesMetricFamilies) table function returns the column under the name the table uses. An external metric families table must name the column the way the version of the `TimeSeries` table does |
@@ -1786,12 +1929,13 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | 8 | The columns `min_time` and `max_time` were moved from the [tags](#tags-table) table to the new optional [time ranges](#time-ranges-table) table (the inner table `.inner_id.timeranges.<uuid>`, the keyword `TIME RANGES`), which is enabled by the [`store_time_ranges`](#settings) setting. The time ranges are always aggregated and always used to filter time series by time. The settings `store_min_time_and_max_time`, `aggregate_min_time_and_max_time` and `filter_by_min_time_and_max_time` apply to the earlier versions only. The inner tags table of a new table uses `ReplacingMergeTree` |
 | 9 | The default partition key of an inner [recent samples](#recent-samples-table) table names the timezone: `toStartOfInterval(toDateTime(timestamp, 'UTC'), toIntervalHour(5))`. Earlier versions generate it without one, and `toStartOfInterval` counts hours from local midnight, so a change of the server timezone moves the meaning of the partition values they have already written. Existing tables keep the key they were created with, which no `ALTER` can change |
 | 10 | External target tables are not supported for new tables: every target of a table of this version is an inner table. The settings `id_type` and `id_generator` are not supported either: the type of the `id` column and the expression generating identifiers are declared in `TAGS INNER COLUMNS` (see [The `id` column](#id-column)). Tables of earlier versions keep their external target tables and these settings. The stored data didn't change |
-| 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of the length of the buckets. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'timestamp_and_value'` |
+| 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of the length of the buckets. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'id_timestamp_value'` |
 | )DOCS_MD" + histograms_version + R"DOCS_MD( | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store native histogram samples in the column `histograms` of the same rows as the float samples (integer and float histograms with their own count types, the buckets as pairs of the bucket index and the count), with counter reset hints updated as described [above](#samples-table), and merged by `timeSeriesGroupArray`; the outer column `histograms` and the setting [`native_histogram_bucket_limit`](#settings) were introduced. Tables of earlier versions store no histograms: the Prometheus remote-write protocol drops the native histograms sent to them with a warning |
 | )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( | The [tags](#tags-table) table stores a row of a time series for each time bucket with samples of the series (the column `bucket`, the setting [`tags_bucket_step_seconds`](#settings)). The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of that setting. An inner table is partitioned by the month of `bucket` (the setting [`tags_partition_by`](#settings)) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time with the `bucket` column, so there is no [time ranges](#time-ranges-table) table and no `store_time_ranges` setting |
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
 | )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
+| )DOCS_MD" + small_tags_granules_version + R"DOCS_MD( | The default of [`tags_index_granularity`](#settings) is 1024 instead of 8192: a row of the inner [tags](#tags-table) table is one time series in one time bucket, so a selector matching a few of the time series of a bucket reads fewer rows. The default of [`samples_index_granularity`](#settings) is 720 instead of 256, which reduces the CPU time of remote-write inserts into the inner [samples](#samples-table) table and of its merges. Tables of earlier versions keep their defaults. New tables get this version since ClickHouse 27.1 |
 
 # Functions {#functions}
 
