@@ -126,7 +126,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     /// node to see the same set. ARRAY_JOIN is always a root there.
     auto roots = plan.neededDAGOutputs(old_outputs);
     for (const auto & node : dag.getNodes())
-        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
 
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
@@ -364,7 +364,7 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
 {
     return allReachableNodes({atom}, [](const ActionsDAG::Node * node)
     {
-        if (node->type == ActionsDAG::ActionType::ARRAY_JOIN || node->type == ActionsDAG::ActionType::PLACEHOLDER)
+        if (node->isArrayJoin() || node->type == ActionsDAG::ActionType::PLACEHOLDER)
             return false;
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && !node->column)
@@ -498,7 +498,7 @@ static bool canGroupAndArguments(const ActionsDAG::NodeRawConstPtrs & arguments)
 /// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
 static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node, bool force_lazy)
 {
-    if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+    if (node.isArrayJoin() || node.type == ActionsDAG::ActionType::PLACEHOLDER)
         return false;
     if (node.result_type && WhichDataType(node.result_type).isFunction())
         return false;
@@ -713,6 +713,15 @@ struct AndChainSplitState
 /// places of its outputs do not change.
 static std::optional<AndAtom> trySplitNextAndFilter(ActionsDAG & dag, size_t filter_output, AndChainSplitMode mode, AndChainSplitState & state)
 {
+    /// A filter that is split from the chain removes rows from the block of the conditions after it, and it can change
+    /// the representation of a column (see `optimize_constant_columns_after_filter`).
+    /// A block-dependent function (`blockSize`, `rowNumberInBlock`, `isConstant`) would then return another result.
+    /// So such a chain stays one `and`, as a chain with a stateful function always did: without short-circuit evaluation,
+    /// every condition of it is evaluated on all rows, also on the ones that the conditions before it reject.
+    /// For the same reason `tryMergeFilters` does not merge such a filter with another one.
+    if (state.filters == 0 && dag.hasBlockDependentFunctions())
+        return {};
+
     /// Each split copies the remaining DAG, so splitting every condition takes quadratic time.
     /// The first conditions get a filter each to discard rows early. Then the conditions that can run
     /// on rows an earlier condition would discard are split in groups: a group is evaluated in one expression,
@@ -928,7 +937,7 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
     /// The atoms are reordered only with short-circuit evaluation, like the arguments of `and`.
-    if (settings.enable_multiple_filters_transforms_for_and_chain && !actions.dag.hasStatefulFunctions())
+    if (settings.enable_multiple_filters_transforms_for_and_chain)
     {
         const auto & actions_settings = settings.getActionsSettings();
         const auto mode = getAndChainSplitMode(
@@ -1006,7 +1015,7 @@ void FilterStep::describeActions(FormatSettings & settings) const
     auto cloned_dag = actions.dag.clone();
 
     VectorWithMemoryTracking<ActionsDAG> and_atoms;
-    if (!settings.pretty && !actions.dag.hasStatefulFunctions())
+    if (!settings.pretty)
         and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_output, andChainSplitModeForDescription());
 
     for (auto & and_atom : and_atoms)
@@ -1047,9 +1056,7 @@ void FilterStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto cloned_dag = actions.dag.clone();
 
-    VectorWithMemoryTracking<ActionsDAG> and_atoms;
-    if (!actions.dag.hasStatefulFunctions())
-        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_output, andChainSplitModeForDescription());
+    auto and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_output, andChainSplitModeForDescription());
 
     for (auto & and_atom : and_atoms)
     {
