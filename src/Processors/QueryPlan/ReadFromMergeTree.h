@@ -760,6 +760,7 @@ public:
     static void buildOffsetAndSkipIndexConditions(
         ReadFromMergeTree::Indexes & indexes,
         const IndexAnalysisFilter & filter,
+        const IndexAnalysisFilter & text_index_filter,
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeSettings & data_settings,
         const std::optional<VectorSearchParameters> & vector_search_parameters,
