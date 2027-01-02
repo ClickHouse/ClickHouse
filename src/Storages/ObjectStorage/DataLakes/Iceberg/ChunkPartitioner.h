@@ -4,6 +4,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
 #include <Core/Range.h>
 #include <Processors/Chunk.h>
@@ -50,7 +51,7 @@ private:
     SharedHeader sample_block;
 
     std::vector<FunctionOverloadResolverPtr> functions;
-    std::vector<std::optional<size_t>> function_params;
+    std::vector<std::optional<Iceberg::TransformArgument>> function_params;
     std::vector<String> columns_to_apply;
     std::vector<bool> source_is_binary;
     std::vector<String> partition_field_names;

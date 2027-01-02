@@ -170,10 +170,15 @@ ManifestListPruner::ManifestListPruner(
             require_ready_sets);
         auto int32_truncate_wraparounds
             = getInt32TruncateWraparounds(partition_key.partition_specification, schema_processor_, partition_schema_id_);
+        auto binary_truncates = getBinaryTruncates(partition_key.partition_specification, schema_processor_, partition_schema_id_);
         conditions_by_spec_id.emplace(
             spec_id,
             SpecCondition{
-                *partition_key.key_description, std::move(condition), std::move(int32_truncate_wraparounds), std::move(unbound_fields)});
+                *partition_key.key_description,
+                std::move(condition),
+                std::move(int32_truncate_wraparounds),
+                std::move(binary_truncates),
+                std::move(unbound_fields)});
     }
 }
 
@@ -211,6 +216,14 @@ bool ManifestListPruner::canBePruned(Int32 partition_spec_id, const PartitionFie
             hyperrectangle.emplace_back(bounds->first, true, POSITIVE_INFINITY, true);
         else
             hyperrectangle.emplace_back(bounds->first, true, bounds->second, true);
+    }
+
+    for (const auto & binary_truncate : condition_it->second.binary_truncates)
+    {
+        if (binary_truncate.tuple_index >= hyperrectangle.size())
+            continue;
+        binary_truncate.restore(hyperrectangle[binary_truncate.tuple_index].left);
+        binary_truncate.restore(hyperrectangle[binary_truncate.tuple_index].right);
     }
 
     /// A summary that covers a wrapped value may hold it for rows whose key is the unwrapped one.
