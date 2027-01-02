@@ -1,0 +1,5 @@
+<clickhouse>
+    <!-- The test writes the files before the first use of the embedded dictionaries. -->
+    <path_to_regions_hierarchy_file>/etc/clickhouse-server/geo_fast_start/regions_hierarchy.txt</path_to_regions_hierarchy_file>
+    <path_to_regions_names_files>/etc/clickhouse-server/geo_fast_start/</path_to_regions_names_files>
+</clickhouse>

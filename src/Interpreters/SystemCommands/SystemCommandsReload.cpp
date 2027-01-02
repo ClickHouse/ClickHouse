@@ -2,6 +2,7 @@
 
 #include <Access/AccessControl.h>
 #include <Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader.h>
+#include <Interpreters/ActionLocksManager.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/EmbeddedDictionaries.h>
@@ -29,6 +30,12 @@ namespace ErrorCodes
     extern const int DELTA_KERNEL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
+}
+
+namespace ActionLocks
+{
+    extern const StorageActionBlockType ReloadExternalDictionaries;
+    extern const StorageActionBlockType ReloadEmbeddedDictionaries;
 }
 
 namespace
@@ -121,6 +128,25 @@ void registerSystemCommandsReload(SystemCommandFactory & factory)
         auto & external_dictionaries_loader = context.system_context->getExternalDictionariesLoader();
         external_dictionaries_loader.unloadAllDictionaries();
         ExternalDictionariesLoader::resetAll();
+    });
+
+    factory.registerSimpleCommand(Type::STOP_RELOAD_DICTIONARIES, AccessType::SYSTEM_RELOAD_DICTIONARY, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        auto manager = context.getContext()->getActionLocksManager();
+        manager->add(ActionLocks::ReloadExternalDictionaries, context.system_context->getExternalDictionariesLoader().getActionLock());
+        manager->add(ActionLocks::ReloadEmbeddedDictionaries, context.system_context->stopEmbeddedDictionariesReload());
+    });
+
+    factory.registerSimpleCommand(Type::START_RELOAD_DICTIONARIES, AccessType::SYSTEM_RELOAD_DICTIONARY, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        auto manager = context.getContext()->getActionLocksManager();
+        manager->remove(ActionLocks::ReloadExternalDictionaries);
+        manager->remove(ActionLocks::ReloadEmbeddedDictionaries);
+        /// Requeue config-driven reloads and eager initial loads that were skipped while stopped:
+        /// they won't be retried on their own, since the periodic updater only reacts to a changed config.
+        context.system_context->getExternalDictionariesLoader().reloadBlockedObjects();
+        /// The periodic reload of embedded dictionaries can be up to `builtin_dictionaries_reload_interval` away.
+        context.system_context->reloadEmbeddedDictionariesSkippedWhileStopped();
     });
 
     factory.registerSimpleCommand(Type::RELOAD_FUNCTION, AccessType::SYSTEM_RELOAD_FUNCTION, [](ASTSystemQuery & query, SystemCommandContext & context)

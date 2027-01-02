@@ -1,0 +1,7 @@
+initial	100	100	100
+start	[('a','LOADED'),('b','LOADED'),('d','LOADED')]	1	1
+start	100	100	100
+bulk reload returned: 1
+reload	[('a','LOADED'),('b','LOADED'),('d','LOADED')]	1	1
+reload	100	100	100
+first load returned: 1, circular dependency: 1

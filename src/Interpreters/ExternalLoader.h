@@ -9,6 +9,7 @@
 #include <Interpreters/IExternalLoadable.h>
 #include <Interpreters/IExternalLoaderConfigRepository.h>
 #include <base/scope_guard.h>
+#include <Common/ActionBlocker.h>
 #include <Common/ExternalLoaderStatus.h>
 #include <Common/Logger.h>
 #include <Core/Types.h>
@@ -177,8 +178,9 @@ public:
     /// Loads a specified object.
     /// The function does nothing if it's already loaded.
     /// The function throws an exception if it's failed to load.
+    /// `check_cancelled`, if set, is called about once a second while waiting, and can throw to stop the wait.
     template <typename ReturnType = LoadablePtr, typename = std::enable_if_t<is_scalar_load_result_type<ReturnType>, void>> // NOLINT
-    ReturnType load(const String & name) const; /// NOLINT(modernize-use-nodiscard): often called only for its side effect
+    ReturnType load(const String & name, const std::function<void()> & check_cancelled = {}) const; /// NOLINT(modernize-use-nodiscard): often called only for its side effect
 
     /// Loads objects by filter.
     /// The function does nothing for already loaded objects, it just returns them.
@@ -234,6 +236,11 @@ public:
 
     /// Reload only a specified path in a specified config repository.
     void reloadConfig(const String & repository_name, const String & path) const;
+
+    ActionLock getActionLock();
+
+    /// Retries objects whose last load was skipped due to SYSTEM STOP RELOAD DICTIONARIES.
+    void reloadBlockedObjects();
 
 protected:
     [[nodiscard]] virtual LoadableMutablePtr createObject(
