@@ -1422,6 +1422,10 @@ def main():
                         f"cp -- {stripped_binary} {smoke_binary}",
                         f"{smoke_binary} --version",
                         f'{smoke_binary} local --query "SELECT 1"',
+                        # Two first launches at once: one of them unpacks the
+                        # binary, the other one waits and then runs it.
+                        f"cp -- {stripped_binary} {smoke_binary}",
+                        f'test "$( ({smoke_binary} --version & {smoke_binary} --version; wait) | grep -c version )" = 2',
                         f"rm -rf -- {smoke_dir}",
                     ],
                 )

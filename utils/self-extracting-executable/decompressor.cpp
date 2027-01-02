@@ -461,13 +461,6 @@ int main(int/* argc*/, char* argv[])
     else
         name = file_path.data();
 
-    struct stat input_info{};
-    if (0 != stat(self, &input_info))
-    {
-        perror("stat");
-        return 1;
-    }
-
 #if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
     /// get inode of this executable
     uint64_t inode = getInode(self);
@@ -496,7 +489,17 @@ int main(int/* argc*/, char* argv[])
         perror("lockf");
         return 1;
     }
+#endif
 
+    /// another process can replace the file while this one waits for the lock
+    struct stat input_info{};
+    if (0 != stat(self, &input_info))
+    {
+        perror("stat");
+        return 1;
+    }
+
+#if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
     /// inconsistency in WSL1 Ubuntu - inode reported in /proc/self/maps is a 64bit to
     /// 32bit conversion of input_info.st_ino
     if (input_info.st_ino & 0xFFFFFFFF00000000 && !(inode & 0xFFFFFFFF00000000))
@@ -515,7 +518,13 @@ int main(int/* argc*/, char* argv[])
 
         /// size 1 of lock file indicates that another decompressor has found active executable
         if (lock_info.st_size == 1)
+        {
             execv(self, argv);  // NOLINT(clang-analyzer-optin.taint.GenericTaint)
+
+            /// This part of code will be reached only if error happened
+            perror("execv");
+            return 1;
+        }
 
         printf("No target executable - decompression only was performed.\n"); // NOLINT(modernize-use-std-print)
         return 0;
@@ -545,6 +554,17 @@ int main(int/* argc*/, char* argv[])
 
     if (0 != close(input_fd))
         perror("close");
+
+#if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
+    /// set the size of the lock to 1 to tell the waiting copies to execute the new file;
+    /// before the replacement, because a copy that finds a new file and an empty lock executes nothing;
+    /// not with a write, which fails if /tmp is full
+    if (has_exec && 0 != ftruncate(lock, 1))
+    {
+        perror("ftruncate");
+        return 1;
+    }
+#endif
 
     if (unlink(self))
     {
@@ -594,11 +614,6 @@ int main(int/* argc*/, char* argv[])
 
         if (has_exec)
         {
-#if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
-            /// write one byte to the lock in case other copies of compressed are running to indicate that
-            /// execution should be performed
-            write(lock, "1", 1);
-#endif
             execv(self, argv); // NOLINT(clang-analyzer-optin.taint.GenericTaint)
 
             /// This part of code will be reached only if error happened
