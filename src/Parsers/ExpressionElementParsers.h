@@ -621,6 +621,9 @@ struct LiteralAsText
     /// It holds a round bracket, which the text keeps as a tuple even where the expression parser reads it as a
     /// parenthesized expression: `[(1)]` is the array `[1]` in an expression.
     bool has_round_bracket = false;
+    /// A number in it written in hexadecimal, binary or with digit separators is held as a plain decimal
+    /// numeral, which not every type reads as that number: `255` is not an `IPv4` the way `0xFF` is.
+    bool rewritten = false;
 };
 
 /** Reads a literal - a number, or an array or a tuple of numbers, strings and `NULL`s - as text, leaving
@@ -629,11 +632,11 @@ struct LiteralAsText
   * it on the way to the `Decimal`.
   *
   * Returns false, leaving `pos` where it was, if there is no such literal ahead, or if it holds a
-  * number written in a form that no type reads back - see `isPlainDecimalNumeral`.
+  * number written in a form that no type reads back - see `rewriteAsPlainDecimalNumeral`.
   */
 bool parseLiteralAsText(IParser::Pos & pos, LiteralAsText & literal);
 
-/** The text of a literal that was not written as one `parseLiteralAsText` reads - `(0.1)`, `0xFF`,
+/** The text of a literal that was not written as one `parseLiteralAsText` reads - `(0.1)`, `(0xFF)`,
   * `+1` - taken from the literal as it is formatted, which is how it is written back into a query:
   * `255` for `0xFF`. Nothing if the formatted literal is not something `parseLiteralAsText` reads,
   * such as a string or a `Bool`. `outer_pos` only lends its recursion limits.

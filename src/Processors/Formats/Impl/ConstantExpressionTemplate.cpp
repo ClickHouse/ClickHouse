@@ -789,6 +789,10 @@ bool ConstantExpressionTemplate::parseLiteralAndAssertType(
         if (pos_double == buf || errno == ERANGE || float_value < 0)
             return false;
 
+        /// musl does not set errno when a hexadecimal number rounds to infinity.
+        if (hex_like && !std::isfinite(float_value))
+            return false;
+
         if (negative)
             float_value = -float_value;
 

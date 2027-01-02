@@ -9,8 +9,10 @@
 
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 
 #include <Common/BinStringDecodeHelper.h>
+#include <Common/Hex.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
 #include <Common/likePatternToRegexp.h>
@@ -1185,6 +1187,61 @@ static bool isPlainDecimalNumeral(std::string_view text)
     return pos == text.size();
 }
 
+static String binaryToHexadecimal(const char * digits, size_t size)
+{
+    String hex = "0x";
+    size_t nibble = 0;
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (digits[i] != '0' && digits[i] != '1')
+            return {};
+        nibble = nibble * 2 + (digits[i] == '1');
+        if ((size - i) % 4 == 1)
+        {
+            hex += "0123456789abcdef"[nibble];
+            nibble = 0;
+        }
+    }
+    return hex;
+}
+
+/// The number as a plain decimal numeral, or nothing for a form such as a hexadecimal float or an integer wider than 512 bits.
+static std::optional<String> rewriteAsPlainDecimalNumeral(std::string_view token)
+{
+    String text;
+    for (char c : token)
+        if (c != '_')
+            text += c;
+
+    String binary_as_hex;
+    std::string_view hex;
+    if (text.starts_with("0b"))
+    {
+        binary_as_hex = binaryToHexadecimal(text.data() + 2, text.size() - 2);
+        if (binary_as_hex.empty())
+            return {};
+        hex = std::string_view(binary_as_hex).substr(2);
+    }
+    else if (text.starts_with("0x") || text.starts_with("0X"))
+        hex = std::string_view(text).substr(2);
+    else if (isPlainDecimalNumeral(text))
+        return text;
+    else
+        return {};
+
+    if (hex.empty())
+        return {};
+
+    UInt512 value = 0;
+    for (char c : hex)
+    {
+        if (!isHexDigit(c) || (value >> 508) != 0)
+            return {};
+        value = (value << 4) | UInt512(unhex(c));
+    }
+    return toString(value);
+}
+
 /// True if a plain decimal numeral is written without a fractional part and without an exponent.
 /// That is the only form an integer type reads: `1e3` stands for an integer, but `readIntText` stops
 /// at the `e`.
@@ -1206,6 +1263,18 @@ static bool isIntegerZeroNumeral(std::string_view text)
 static std::string_view tokenText(IParser::Pos pos)
 {
     return std::string_view(pos->begin, pos->end - pos->begin);
+}
+
+static std::optional<String> numeralText(IParser::Pos pos, LiteralAsText & literal)
+{
+    if (pos->type != TokenType::Number)
+        return {};
+    const std::string_view token = tokenText(pos);
+    if (isPlainDecimalNumeral(token))
+        return String(token);
+    auto text = rewriteAsPlainDecimalNumeral(token);
+    literal.rewritten |= text.has_value();
+    return text;
 }
 
 /// The `NULL` keyword in any case, which the lexer leaves as a bare word.
@@ -1352,12 +1421,15 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
         {
             if (!isOneOf<OpeningSquareBracket, OpeningRoundBracket, Comma, Minus>(last_token))
                 return fail();
-            const std::string_view text = tokenText(pos);
-            if (!isPlainDecimalNumeral(text))
+            const auto text = numeralText(pos, literal);
+            if (!text)
                 return fail();
-            literal.all_integers &= isIntegerNumeral(text);
+            literal.all_integers &= isIntegerNumeral(*text);
             stack.back().holds_scalar = true;
-            if (last_token == Minus && !isIntegerZeroNumeral(text))
+            /// A number written in another form is rewritten as a plain decimal numeral.
+            if (verbatim && *text != tokenText(pos))
+                *verbatim = false;
+            if (last_token == Minus && !isIntegerZeroNumeral(*text))
             {
                 literal.all_non_negative = false;
                 if constexpr (build_text)
@@ -1369,7 +1441,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
                 *verbatim = false;
             }
             if constexpr (build_text)
-                literal.text += text;
+                literal.text += *text;
         }
         else if (isOneOf<StringLiteral, Minus>(pos->type))
         {
@@ -1443,30 +1515,30 @@ bool parseLiteralAsText(IParser::Pos & pos, LiteralAsText & literal)
     if (pos->type == Minus)
     {
         ++pos;
-        if (pos->type != Number || !isPlainDecimalNumeral(tokenText(pos)))
+        const auto text = numeralText(pos, result);
+        if (!text)
         {
             pos = begin;
             return false;
         }
 
-        const std::string_view text = tokenText(pos);
-        result.all_integers = isIntegerNumeral(text);
-        if (!isIntegerZeroNumeral(text))
+        result.all_integers = isIntegerNumeral(*text);
+        if (!isIntegerZeroNumeral(*text))
         {
             result.all_non_negative = false;
             result.text += '-';
         }
-        result.text += text;
+        result.text += *text;
         ++pos;
     }
     else if (pos->type == Number)
     {
-        const std::string_view text = tokenText(pos);
-        if (!isPlainDecimalNumeral(text))
+        const auto text = numeralText(pos, result);
+        if (!text)
             return false;
 
-        result.all_integers = isIntegerNumeral(text);
-        result.text += text;
+        result.all_integers = isIntegerNumeral(*text);
+        result.text += *text;
         ++pos;
     }
     else if (isOneOf<OpeningSquareBracket, OpeningRoundBracket>(pos->type))
@@ -1685,11 +1757,15 @@ bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     if (!type_text)
         return false;
 
-    /// A literal holding a `NULL` goes as text only when the target type provably reads it back -
+    /// A literal holding a `NULL` or a rewritten number goes as text only when the target type provably reads it back -
     /// see `typeReadsLiteralExactly`. Everything else falls back to the ordinary expression path,
     /// where a `NULL` converts, or fails to, the way it always did: the text parsers of some types
     /// would silently turn it into a default value instead.
-    if (literal.has_null && !typeReadsLiteralExactly(*type_text, literal, pos))
+    if ((literal.has_null || literal.rewritten) && !typeReadsLiteralExactly(*type_text, literal, pos))
+        return false;
+
+    /// None of those types reads the round bracket of `[(0x1)]`, which is the array `[1]` in an expression.
+    if (literal.rewritten && literal.has_round_bracket)
         return false;
 
     /// The text is a literal only together with the type that reads it, so it is not recorded in the
@@ -1778,10 +1854,10 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     {
         std::string buf(it, end); /// Copying is needed to ensure the string is 0-terminated.
         char * str_end = nullptr;
-        errno = 0;    /// Functions strto* don't clear errno.
         /// The usage of strtod is needed, because we parse hex floating point literals as well.
         Float64 float_value = std::strtod(buf.c_str(), &str_end);
-        bool overflow = (errno == ERANGE && !std::isfinite(float_value));
+        /// musl does not set errno when a hexadecimal number rounds to infinity.
+        bool overflow = pos->type == TokenType::Number && !std::isfinite(float_value);
         if (str_end == buf.c_str() + buf.size() && !overflow)
         {
             if (float_value < 0)
@@ -1830,12 +1906,15 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         return false;
     }
 
-    /** Maximum length of number. 319 symbols is enough to write maximum double in decimal form.
+    /** Maximum length of number. 319 symbols is enough to write maximum double in decimal form,
+      * and 1026 symbols with the `0b` prefix in binary form.
       * Copy is needed to use strto* functions, which require 0-terminated string.
       */
     static constexpr size_t MAX_LENGTH_OF_NUMBER = 319;
+    static constexpr size_t MAX_LENGTH_OF_BINARY_NUMBER = 1026;
 
-    char buf[MAX_LENGTH_OF_NUMBER + 1];
+    const size_t max_length = tokenText(pos).starts_with("0b") ? MAX_LENGTH_OF_BINARY_NUMBER : MAX_LENGTH_OF_NUMBER;
+    char buf[MAX_LENGTH_OF_BINARY_NUMBER + 1];
 
     size_t buf_size = 0;
     for (const auto * it = pos->begin; it != pos->end; ++it)
@@ -1845,7 +1924,7 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             buf[buf_size] = *it;
             ++buf_size;
         }
-        if (unlikely(buf_size > MAX_LENGTH_OF_NUMBER))
+        if (unlikely(buf_size > max_length))
         {
             expected.add(pos, name);
             return false;
@@ -1875,7 +1954,10 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
                 return true;
             }
-            return false;
+            String hex = binaryToHexadecimal(start_pos, size);
+            if (hex.empty())
+                return false;
+            return try_read_float(hex.data(), hex.data() + hex.size());
         }
 
         /// hexadecimal
