@@ -16,14 +16,6 @@ SELECT table, length(name) FROM system.projections WHERE database = currentDatab
 CREATE TABLE t_rejected (x Int, PROJECTION {{ too_long }} (SELECT x ORDER BY x)) ENGINE = MergeTree ORDER BY x; -- { serverError ARGUMENT_OUT_OF_BOUND }
 ALTER TABLE t_add ADD PROJECTION {{ too_long }} (SELECT x ORDER BY x); -- { serverError ARGUMENT_OUT_OF_BOUND }
 
--- `ATTACH` accepts the longer name, and in a `Memory` database it needs no UUID.
-CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
-USE {CLICKHOUSE_DATABASE_1:Identifier};
-ATTACH TABLE t_source (x Int, PROJECTION {{ too_long }} (SELECT x ORDER BY x)) ENGINE = MergeTree ORDER BY x;
-CREATE TABLE t_rejected AS t_source; -- { serverError ARGUMENT_OUT_OF_BOUND }
-USE {CLICKHOUSE_DATABASE:Identifier};
-DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
-
 DROP TABLE t_create, t_create_as, t_add;
 
 {% for engine in ['Log', 'TinyLog'] -%}

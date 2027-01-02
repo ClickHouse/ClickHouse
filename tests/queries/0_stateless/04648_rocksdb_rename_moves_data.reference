@@ -24,6 +24,4 @@
 12 key lookup refuses 1
 12 optimize refuses 1
 12 reloaded 3
-13 concurrent read excluded 1
-13 attach from count 5
-13 attach from reloaded 5
+13 attach from refused 1

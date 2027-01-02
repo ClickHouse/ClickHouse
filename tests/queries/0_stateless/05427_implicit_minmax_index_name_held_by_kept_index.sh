@@ -35,13 +35,9 @@ function create_stored_with_reserved_names()
 }
 
 echo "-- a new definition cannot use a reserved name"
-# An `Atomic` or `Replicated` database attaches a table with a full definition only with its UUID; `Ordinary` has none.
-UUID_CLAUSE=""
-if [ "$(${CLICKHOUSE_CLIENT} --query "SELECT engine FROM system.databases WHERE name = currentDatabase()")" != "Ordinary" ]; then
-    UUID_CLAUSE="UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")'"
-fi
-$CLICKHOUSE_CLIENT --query "
-    ATTACH TABLE t_held_attach ${UUID_CLAUSE} (id UInt64, b UInt64, INDEX auto_minmax_index_b b TYPE set(100) GRANULARITY 1)
+$CLICKHOUSE_LOCAL --query "
+    CREATE DATABASE d ENGINE = Memory;
+    ATTACH TABLE d.t_held_attach (id UInt64, b UInt64, INDEX auto_minmax_index_b b TYPE set(100) GRANULARITY 1)
     ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_numeric_columns = 1; -- { serverError BAD_ARGUMENTS }
 "
 

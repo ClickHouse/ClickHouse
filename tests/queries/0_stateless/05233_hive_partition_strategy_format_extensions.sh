@@ -231,7 +231,7 @@ ENGINE = S3('$path/gz_lake', 'test', 'testtest', format = 'JSONEachRow', compres
 PARTITION BY key;
 " 2>&1 | grep -cm1 "Unknown compression method 'not_a_codec'"
 
-# A full-definition ATTACH is a new definition as well.
+# A full-definition ATTACH is refused.
 echo 'invalid compression method on a full-definition ATTACH:'
 attach_db="${CLICKHOUSE_DATABASE}_attach"
 attach_uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
@@ -240,7 +240,7 @@ CREATE DATABASE $attach_db ENGINE = Atomic;
 ATTACH TABLE $attach_db.bad_codec UUID '$attach_uuid' (id UInt64, key UInt64)
 ENGINE = S3('$path/gz_lake', 'test', 'testtest', format = 'JSONEachRow', compression_method = 'not_a_codec', partition_strategy = 'hive')
 PARTITION BY key;
-" 2>&1 | grep -cm1 "Unknown compression method 'not_a_codec'"
+" 2>&1 | grep -cm1 "SUPPORT_IS_DISABLED"
 
 # The check is for new definitions only: stored metadata (short `ATTACH`, server startup) must still
 # load, and the misspelled codec surfaces when the table is read, `count()` included. The table is stored

@@ -89,9 +89,10 @@ ${CLICKHOUSE_CLIENT} --query "
 #    before this validation landed must still load after an upgrade. The
 #    format-specific error must be absent (`grep -c` returns 0); the statement
 #    may still fail because the path holds no Iceberg metadata, which does not
-#    print that message.
+#    print that message. A server refuses a full definition in `ATTACH`, so
+#    clickhouse-local runs it.
 mkdir -p "${USER_FILES_PATH:?}/${TABLE_PREFIX}_attach_rowbinary"
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_LOCAL} --query "
     ATTACH TABLE ${TABLE_PREFIX}_attach_rowbinary
     FROM '${USER_FILES_PATH}/${TABLE_PREFIX}_attach_rowbinary'
     (c0 Int)

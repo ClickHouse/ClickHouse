@@ -44,14 +44,13 @@ echo '-- CREATE still rejects an Alias target'
 $CLICKHOUSE_CLIENT -q "CREATE TABLE rejected_at_create ENGINE = Alias(currentDatabase(), inner_alias);" 2>&1 | grep -m 1 -o -F 'BAD_ARGUMENTS'
 
 echo '-- a full-definition ATTACH still rejects an Alias target'
-# `send_logs_level=fatal` suppresses the "full table definition is not recommended" warning.
-$CLICKHOUSE_CLIENT --send_logs_level fatal -q "ATTACH TABLE rejected_at_full_attach UUID '${UUID_ALIAS_TARGET}' ENGINE = Alias(currentDatabase(), inner_alias);" 2>&1 | grep -m 1 -o -F 'BAD_ARGUMENTS'
+$CLICKHOUSE_CLIENT --send_logs_level fatal -q "ATTACH TABLE rejected_at_full_attach UUID '${UUID_ALIAS_TARGET}' ENGINE = Alias(currentDatabase(), inner_alias);" 2>&1 | grep -m 1 -o -F 'SUPPORT_IS_DISABLED'
 
 echo '-- CREATE still rejects a self-reference'
 $CLICKHOUSE_CLIENT -q "CREATE TABLE self_ref ENGINE = Alias(currentDatabase(), self_ref);" 2>&1 | grep -m 1 -o -F 'BAD_ARGUMENTS'
 
 echo '-- a full-definition ATTACH still rejects a self-reference'
-$CLICKHOUSE_CLIENT --send_logs_level fatal -q "ATTACH TABLE self_ref_attach UUID '${UUID_SELF_REF}' ENGINE = Alias(currentDatabase(), self_ref_attach);" 2>&1 | grep -m 1 -o -F 'BAD_ARGUMENTS'
+$CLICKHOUSE_CLIENT --send_logs_level fatal -q "ATTACH TABLE self_ref_attach UUID '${UUID_SELF_REF}' ENGINE = Alias(currentDatabase(), self_ref_attach);" 2>&1 | grep -m 1 -o -F 'SUPPORT_IS_DISABLED'
 
 echo '-- reading through the chain reaches the target'
 $CLICKHOUSE_CLIENT -q "SELECT * FROM outer_alias ORDER BY a;"

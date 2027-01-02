@@ -1,6 +1,6 @@
 -- a second writable table on the same root is refused
 can hold the data of only one table, use a read-only disk for the other tables. (BAD_ARGUMENTS)
-can hold the data of only one table, use a read-only disk for the other tables. (BAD_ARGUMENTS)
+SUPPORT_IS_DISABLED
 -- a read-only table on the same root is allowed
 1
 -- the same table can be attached again after a detach

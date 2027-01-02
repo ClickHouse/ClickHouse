@@ -94,18 +94,18 @@ DROP TABLE events_date_04872;
 DROP TABLE events_dt64_04872;
 DROP TABLE keys_04872;
 
--- A key expression must be deterministic, so this function is refused for one on every path,
--- including a full-definition `ATTACH TABLE` (which an Ordinary database accepts without a UUID).
+-- A key expression must be deterministic, so this function is refused for one on every path.
+-- A full-definition `ATTACH TABLE` is refused as a whole (an Ordinary database needs no UUID for it).
 SET allow_deprecated_database_ordinary = 1;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
 
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy_sorting_key
     (a UInt64, s DateTime, e DateTime) ENGINE = MergeTree
-    ORDER BY runningConcurrency(s, e); -- { serverError BAD_ARGUMENTS }
+    ORDER BY runningConcurrency(s, e); -- { serverError SUPPORT_IS_DISABLED }
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy_partition_key
     (a UInt64, s DateTime, e DateTime) ENGINE = MergeTree
-    PARTITION BY runningConcurrency(s, e) ORDER BY a; -- { serverError BAD_ARGUMENTS }
+    PARTITION BY runningConcurrency(s, e) ORDER BY a; -- { serverError SUPPORT_IS_DISABLED }
 
 -- A secondary index in a new definition is refused as well. Unlike a key, it is exempt in a stored
 -- definition, so a table an earlier version created still loads (see the
@@ -114,7 +114,7 @@ ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy_partition_key
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy_index
     (a UInt64, s DateTime, e DateTime,
      INDEX i runningConcurrency(s, e) TYPE minmax GRANULARITY 1)
-    ENGINE = MergeTree ORDER BY a; -- { serverError BAD_ARGUMENTS }
+    ENGINE = MergeTree ORDER BY a; -- { serverError SUPPORT_IS_DISABLED }
 
 -- A text index transform is validated on attach, unlike the index expression above, so a table
 -- an earlier version accepted does not come back. The transform is wrapped in `toString` because
@@ -125,20 +125,12 @@ ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy_text_preprocessor
     (a UInt64, val String,
      INDEX i(val) TYPE text(tokenizer = 'splitByNonAlpha',
         preprocessor = toString(runningConcurrency(toDateTime(val), toDateTime(val)))))
-    ENGINE = MergeTree ORDER BY a; -- { serverError INCORRECT_QUERY }
+    ENGINE = MergeTree ORDER BY a; -- { serverError SUPPORT_IS_DISABLED }
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy_text_postprocessor
     (a UInt64, val String,
      INDEX i(val) TYPE text(tokenizer = 'splitByNonAlpha',
         postprocessor = toString(runningConcurrency(toDateTime(val), toDateTime(val)))))
-    ENGINE = MergeTree ORDER BY a; -- { serverError INCORRECT_QUERY }
-
--- Negative control: a deterministic transform still attaches, so the two rows above are refused
--- for the function they name and not for using a transform at all.
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy_text_plain
-    (a UInt64, val String,
-     INDEX i(val) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(val)))
-    ENGINE = MergeTree ORDER BY a;
-SELECT 'legacy text index attaches', count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.legacy_text_plain;
+    ENGINE = MergeTree ORDER BY a; -- { serverError SUPPORT_IS_DISABLED }
 
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.rejected
     (a UInt64, s DateTime, e DateTime) ENGINE = MergeTree

@@ -1,8 +1,18 @@
--- Tags: no-parallel, no-ordinary-database
--- no-parallel: full-definition ATTACH uses fixed UUIDs, which collide across concurrent runs of this test.
--- no-ordinary-database: an Ordinary database rejects the UUID clause of ATTACH.
+#!/usr/bin/env bash
+# Tags: no-parallel, no-ordinary-database
+# no-parallel: full-definition ATTACH uses fixed UUIDs, which collide across concurrent runs of this test.
+# no-ordinary-database: an Ordinary database rejects the UUID clause of ATTACH.
 
--- An ATTACH that states the whole definition is validated like the equivalent CREATE.
+# An ATTACH that states the whole definition is validated like the equivalent CREATE.
+# The server does not support such an ATTACH, so it runs in clickhouse-local here.
+
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+$CLICKHOUSE_LOCAL --param_CLICKHOUSE_DATABASE_1="${CLICKHOUSE_DATABASE_1}" --queries-file /dev/stdin <<'EOF'
+CREATE DATABASE d ENGINE = Atomic;
+USE d;
 
 SET allow_suspicious_codecs = 0;
 SET allow_suspicious_low_cardinality_types = 0;
@@ -68,10 +78,6 @@ ATTACH TABLE t UUID '05621000-0000-0000-0000-000000000011' (x Float64) ENGINE = 
 -- Deprecated MergeTree syntax
 CREATE TABLE t (d Date, x UInt8) ENGINE = MergeTree(d, (d, x), 8192); -- { serverError BAD_ARGUMENTS }
 ATTACH TABLE t UUID '05621000-0000-0000-0000-000000000012' (d Date, x UInt8) ENGINE = MergeTree(d, (d, x), 8192); -- { serverError BAD_ARGUMENTS }
-
--- Distributed table looking at itself
-CREATE TABLE t (x UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t); -- { serverError INFINITE_LOOP }
-ATTACH TABLE t UUID '05621000-0000-0000-0000-000000000013' (x UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t); -- { serverError INFINITE_LOOP }
 
 -- Alias table with explicit columns
 CREATE TABLE src (x UInt8) ENGINE = MergeTree ORDER BY x;
@@ -139,3 +145,11 @@ ATTACH TABLE src;
 SELECT count() FROM src;
 
 DROP TABLE src;
+EOF
+
+# The `test_shard_localhost` cluster exists only on the server.
+$CLICKHOUSE_CLIENT --queries-file /dev/stdin <<'EOF'
+-- Distributed table looking at itself
+CREATE TABLE t (x UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t); -- { serverError INFINITE_LOOP }
+ATTACH TABLE t UUID '05621000-0000-0000-0000-000000000013' (x UInt8) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t); -- { serverError SUPPORT_IS_DISABLED }
+EOF

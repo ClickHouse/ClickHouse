@@ -95,12 +95,12 @@ OPTIMIZE TABLE t_alter FINAL;
 SELECT 'alter', * FROM t_alter ORDER BY k;
 DROP TABLE t_alter;
 
--- A full-definition ATTACH states a new definition and is refused like CREATE.
+-- A server refuses a full-definition ATTACH whatever its TTL.
 SET allow_deprecated_database_ordinary = 1;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
 ENGINE = MergeTree ORDER BY k
 TTL toDateTime('2000-01-01 00:00:00', 'UTC') + k GROUP BY k SET `n.a` = groupArray(d)
-SETTINGS share_nested_offsets = 1; -- { serverError BAD_TTL_EXPRESSION }
+SETTINGS share_nested_offsets = 1; -- { serverError SUPPORT_IS_DISABLED }
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

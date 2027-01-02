@@ -9,6 +9,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A failed DROP of a MaterializedPostgreSQL table, then the same DROP again, must neither crash
 # nor drop or shut down another table that took the name of its nested table in between, and must drop
 # the nested table if it is still there.
+# The server refuses a full-definition `ATTACH`, so the test runs in clickhouse-local.
 
 DB="${CLICKHOUSE_DATABASE}_1"
 UUID=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
@@ -16,7 +17,7 @@ NESTED="${UUID}_nested"
 UUID2=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 NESTED2="${UUID2}_nested"
 
-$CLICKHOUSE_CLIENT -nm -q "
+$CLICKHOUSE_LOCAL -nm -q "
 SET enable_materialized_postgresql_table = 1, check_referential_table_dependencies = 1, database_atomic_wait_for_drop_and_detach_synchronously = 0, ignore_drop_queries_probability = 0;
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB ENGINE = Atomic;

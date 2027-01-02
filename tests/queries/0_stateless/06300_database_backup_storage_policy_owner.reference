@@ -9,7 +9,7 @@ BAD_ARGUMENTS
 0
 --- ATTACH TABLE with its storage policy
 ok
-BAD_ARGUMENTS
+SUPPORT_IS_DISABLED
 0
 --- a custom disk with the name of its storage policy
 ok

@@ -8,6 +8,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A read of a MaterializedPostgreSQL table throws when a requested column resolves
 # to another column or another type in its nested table.
+# The server refuses a full-definition `ATTACH`, so the test runs in clickhouse-local.
 
 DB="${CLICKHOUSE_DATABASE}_1"
 UUID_A=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
@@ -20,7 +21,7 @@ UUID_G=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_H=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 ENGINE="ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'x', 'y', 'u', 'p') ORDER BY key"
 
-$CLICKHOUSE_CLIENT -nm -q "
+$CLICKHOUSE_LOCAL -nm -q "
 SET enable_materialized_postgresql_table = 1, ignore_drop_queries_probability = 0;
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB ENGINE = Atomic;

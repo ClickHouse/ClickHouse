@@ -1,4 +1,4 @@
--- In a `Memory` database the name of a detached table, view or dictionary stays reserved: `CREATE`, `CREATE OR REPLACE` and a full `ATTACH` are refused before anything is built, `RENAME` and `EXCHANGE` into it are refused, and a short `ATTACH` restores the original definition.
+-- In a `Memory` database the name of a detached table, view or dictionary stays reserved: `CREATE` and `CREATE OR REPLACE` are refused before anything is built, `RENAME` and `EXCHANGE` into it are refused, and a short `ATTACH` restores the original definition.
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
@@ -27,7 +27,7 @@ SHOW CREATE TABLE mv;
 
 CREATE VIEW w AS SELECT 1 AS a;
 DETACH TABLE w;
-ATTACH TABLE w (x UInt64) ENGINE = MergeTree ORDER BY x; -- { serverError TABLE_ALREADY_EXISTS }
+ATTACH TABLE w (x UInt64) ENGINE = MergeTree ORDER BY x; -- { serverError SUPPORT_IS_DISABLED }
 ATTACH TABLE w;
 DROP TABLE w;
 CREATE TABLE w (x UInt64) ENGINE = MergeTree ORDER BY x;
@@ -35,8 +35,6 @@ DROP TABLE w;
 
 CREATE TABLE u (a Int32) ENGINE = Null;
 DETACH TABLE u;
-ATTACH TABLE u (b String) ENGINE = Null; -- { serverError TABLE_ALREADY_EXISTS }
-ATTACH TABLE IF NOT EXISTS u (b String) ENGINE = Null;
 CREATE TABLE r (b String) ENGINE = Null;
 RENAME TABLE r TO u; -- { serverError NOT_IMPLEMENTED }
 CREATE TABLE {CLICKHOUSE_DATABASE_2:Identifier}.r (b String) ENGINE = Null;

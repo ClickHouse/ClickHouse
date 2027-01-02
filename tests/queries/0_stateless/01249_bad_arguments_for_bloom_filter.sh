@@ -11,11 +11,20 @@ $CLICKHOUSE_CLIENT --send_logs_level=fatal --allow_deprecated_database_ordinary=
 columns='`u64` UInt64, `i32` Int32, `f64` Float64, `d` Decimal(10, 2), `s` String, `e` Enum8('\''a'\'' = 1, '\''b'\'' = 2, '\''c'\'' = 3), `dt` Date'
 storage='ENGINE = MergeTree() ORDER BY u64 SETTINGS index_granularity = 8192'
 
-# A new definition with bad arguments is rejected, also by a full-definition ATTACH.
+# A new definition with bad arguments is rejected, also by a full-definition ATTACH, which runs in clickhouse-local.
+function run()
+{
+    if [ "$1" = CREATE ]; then
+        $CLICKHOUSE_CLIENT -q "$2"
+    else
+        $CLICKHOUSE_LOCAL --allow_deprecated_database_ordinary=1 -q "CREATE DATABASE test_01249 ENGINE = Ordinary; $2"
+    fi
+}
+
 for statement in CREATE ATTACH; do
-    $CLICKHOUSE_CLIENT -q "$statement TABLE test_01249.bloom_filter_idx_good($columns, INDEX bloom_filter_a i32 TYPE bloom_filter(0, 1) GRANULARITY 1) $storage; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }"
-    $CLICKHOUSE_CLIENT -q "$statement TABLE test_01249.bloom_filter_idx_good($columns, INDEX bloom_filter_a i32 TYPE bloom_filter(-0.1) GRANULARITY 1) $storage; -- { serverError BAD_ARGUMENTS }"
-    $CLICKHOUSE_CLIENT -q "$statement TABLE test_01249.bloom_filter_idx_good($columns, INDEX bloom_filter_a i32 TYPE bloom_filter(1.01) GRANULARITY 1) $storage; -- { serverError BAD_ARGUMENTS }"
+    run "$statement" "$statement TABLE test_01249.bloom_filter_idx_good($columns, INDEX bloom_filter_a i32 TYPE bloom_filter(0, 1) GRANULARITY 1) $storage; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }"
+    run "$statement" "$statement TABLE test_01249.bloom_filter_idx_good($columns, INDEX bloom_filter_a i32 TYPE bloom_filter(-0.1) GRANULARITY 1) $storage; -- { serverError BAD_ARGUMENTS }"
+    run "$statement" "$statement TABLE test_01249.bloom_filter_idx_good($columns, INDEX bloom_filter_a i32 TYPE bloom_filter(1.01) GRANULARITY 1) $storage; -- { serverError BAD_ARGUMENTS }"
 done
 
 # A stored definition with bad arguments still loads. It is emulated in a clickhouse-local data directory:

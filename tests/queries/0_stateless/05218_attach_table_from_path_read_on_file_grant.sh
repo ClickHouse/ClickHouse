@@ -9,10 +9,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# `ATTACH TABLE ... FROM '<dir>'` reads a directory in `user_files` as the data of the new table and moves it to
-# the data path of the table, so it needs `READ ON FILE` like the `file` function and `WRITE ON FILE` like
-# renaming files after processing. Without that check `CREATE TABLE` on a table of their own is enough for a
-# user to read and consume data that somebody else staged in `user_files`.
+# A server refuses `ATTACH TABLE ... FROM '<dir>'` with a full definition: it creates no table and leaves the
+# directory staged in `user_files` in place.
 
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 staged_root="${CLICKHOUSE_TEST_UNIQUE_NAME}_staged"
@@ -36,13 +34,13 @@ EOF
 
 attach_query="ATTACH TABLE stolen FROM '${staged_table_dir}/' (id UInt64, secret UInt64) ENGINE = MergeTree ORDER BY id"
 
-# The query is denied before it touches the directory: with no grant on the FILE source, and with `READ` alone.
-check_denied_and_untouched()
+# The query is refused before it touches the directory.
+check_refused_and_untouched()
 {
     if ${CLICKHOUSE_CLIENT} --user "$user" --query "$attach_query" 2>&1 | grep -qF "$1"; then
-        echo "ACCESS_DENIED: $1"
+        echo "refused: $1"
     else
-        echo "UNEXPECTED: the attach was not denied with: $1"
+        echo "UNEXPECTED: the attach was not refused with: $1"
     fi
     ${CLICKHOUSE_CLIENT} --query "SELECT 'tables named stolen:', count() FROM system.tables WHERE database = currentDatabase() AND name = 'stolen'"
     if [ -d "${USER_FILES_PATH}/${staged_table_dir}" ]; then
@@ -51,17 +49,9 @@ check_denied_and_untouched()
         echo "UNEXPECTED: the staged directory is gone"
     fi
 }
-check_denied_and_untouched "necessary to have the grant READ, WRITE ON FILE"
-${CLICKHOUSE_CLIENT} --query "GRANT READ ON FILE TO $user"
-check_denied_and_untouched "Missing permissions: WRITE ON FILE"
-
-# With both grants the same query attaches the data.
-${CLICKHOUSE_CLIENT} --query "GRANT WRITE ON FILE TO $user"
-${CLICKHOUSE_CLIENT} --user "$user" --query "$attach_query"
-${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT secret FROM stolen"
+check_refused_and_untouched "(SUPPORT_IS_DISABLED)"
 
 ${CLICKHOUSE_CLIENT} <<EOF
-DROP TABLE stolen;
 DROP USER $user;
 EOF
 rm -rf "${USER_FILES_PATH:?}/${staged_root}"

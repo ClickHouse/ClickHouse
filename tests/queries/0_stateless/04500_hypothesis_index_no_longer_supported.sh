@@ -31,15 +31,12 @@ $CLICKHOUSE_CLIENT --query "SET send_logs_level = 'fatal'; ALTER TABLE t_alter A
 $CLICKHOUSE_CLIENT --query "SET send_logs_level = 'fatal'; CREATE INDEX i0 ON t_alter (90 % a) TYPE hypothesis;" 2>&1 | grep -oE "no longer supported|ILLEGAL_INDEX"
 $CLICKHOUSE_CLIENT --query "DROP TABLE t_alter;"
 
-# A full-definition ATTACH is validated like CREATE, so it is rejected too.
-# An `Atomic` or `Replicated` database attaches a table with a full definition only with its UUID; `Ordinary` has none.
-UUID_CLAUSE=""
-if [ "$(${CLICKHOUSE_CLIENT} --query "SELECT engine FROM system.databases WHERE name = currentDatabase()")" != "Ordinary" ]; then
-    UUID_CLAUSE="UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")'"
-fi
-$CLICKHOUSE_CLIENT --query "
+# A full-definition ATTACH is validated like CREATE, so it is rejected too. It runs in clickhouse-local,
+# which accepts the form; a `Memory` database attaches it without a UUID.
+$CLICKHOUSE_LOCAL --query "
     SET allow_suspicious_low_cardinality_types = 1, send_logs_level = 'fatal';
-    ATTACH TABLE t_attach ${UUID_CLAUSE} (c0 LowCardinality(UInt128), INDEX i0 90 % c0 TYPE hypothesis, c1 Bool)
+    CREATE DATABASE d ENGINE = Memory;
+    ATTACH TABLE d.t_attach (c0 LowCardinality(UInt128), INDEX i0 90 % c0 TYPE hypothesis, c1 Bool)
     ENGINE = MergeTree() PRIMARY KEY tuple();
 " 2>&1 | grep -oE "no longer supported|ILLEGAL_INDEX"
 

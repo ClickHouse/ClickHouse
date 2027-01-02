@@ -12,14 +12,13 @@ A="${CLICKHOUSE_DATABASE}_a"
 B="${CLICKHOUSE_DATABASE}_b"
 ATOMIC="${CLICKHOUSE_DATABASE}_atomic"
 MACRO="${CLICKHOUSE_DATABASE}_macro"
-LAZY="${CLICKHOUSE_DATABASE}_lazy"
 ZK="/clickhouse/databases/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/${CLICKHOUSE_DATABASE}"
 
 client=(${CLICKHOUSE_CLIENT} --send_logs_level=error --distributed_ddl_output_mode=none)
 
 function cleanup()
 {
-    "${client[@]}" -q "DROP DATABASE IF EXISTS ${ATOMIC}; DROP DATABASE IF EXISTS ${ATOMIC}_2; DROP DATABASE IF EXISTS ${MACRO}; DROP DATABASE IF EXISTS ${LAZY}; DROP DATABASE IF EXISTS ${A}; DROP DATABASE IF EXISTS ${B}" 2>/dev/null ||:
+    "${client[@]}" -q "DROP DATABASE IF EXISTS ${ATOMIC}; DROP DATABASE IF EXISTS ${MACRO}; DROP DATABASE IF EXISTS ${A}; DROP DATABASE IF EXISTS ${B}" 2>/dev/null ||:
 }
 trap cleanup EXIT
 cleanup
@@ -77,22 +76,26 @@ echo "-- refused"
     CREATE DATABASE ${MACRO} ENGINE = Replicated('${ZK}/{database}', 's1', 'r1');
     EXCHANGE DATABASES ${MACRO} AND ${A}; -- { serverError NOT_IMPLEMENTED }
     EXCHANGE DATABASES ${A} AND ${MACRO}; -- { serverError NOT_IMPLEMENTED }
+"
 
-    -- The same for a table. A full ATTACH query keeps the macro in the definition of the table.
-    ATTACH TABLE ${ATOMIC}.t UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")' (x UInt64)
-        ENGINE = ReplicatedMergeTree('${ZK}/tables/{database}/t', 'r1') ORDER BY x;
-    CREATE DATABASE ${ATOMIC}_2 ENGINE = Atomic;
-    EXCHANGE DATABASES ${ATOMIC} AND ${ATOMIC}_2; -- { serverError NOT_IMPLEMENTED }
-    EXCHANGE DATABASES ${ATOMIC}_2 AND ${ATOMIC}; -- { serverError NOT_IMPLEMENTED }
+# The same for a table. A full ATTACH query keeps the macro in the definition of the table. A server refuses that query,
+# so clickhouse-local runs it. Without Keeper the table is read-only.
+${CLICKHOUSE_LOCAL} -m -q "
+    CREATE DATABASE atomic ENGINE = Atomic;
+    ATTACH TABLE atomic.t UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")' (x UInt64)
+        ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY x;
+    CREATE DATABASE atomic_2 ENGINE = Atomic;
+    EXCHANGE DATABASES atomic AND atomic_2; -- { serverError NOT_IMPLEMENTED }
+    EXCHANGE DATABASES atomic_2 AND atomic; -- { serverError NOT_IMPLEMENTED }
 
     -- The same for a table that is not loaded after the database is attached.
-    CREATE DATABASE ${LAZY} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
-    ATTACH TABLE ${LAZY}.t UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")' (x UInt64)
-        ENGINE = ReplicatedMergeTree('${ZK}/tables/{database}/lazy', 'r1') ORDER BY x;
-    DETACH DATABASE ${LAZY};
-    ATTACH DATABASE ${LAZY};
-    EXCHANGE DATABASES ${LAZY} AND ${ATOMIC}_2; -- { serverError NOT_IMPLEMENTED }
-    EXCHANGE DATABASES ${ATOMIC}_2 AND ${LAZY}; -- { serverError NOT_IMPLEMENTED }
+    CREATE DATABASE lazy ENGINE = Atomic SETTINGS lazy_load_tables = 1;
+    ATTACH TABLE lazy.t UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")' (x UInt64)
+        ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/lazy', 'r1') ORDER BY x;
+    DETACH DATABASE lazy;
+    ATTACH DATABASE lazy;
+    EXCHANGE DATABASES lazy AND atomic_2; -- { serverError NOT_IMPLEMENTED }
+    EXCHANGE DATABASES atomic_2 AND lazy; -- { serverError NOT_IMPLEMENTED }
 "
 
 echo "-- reattached"
@@ -107,4 +110,4 @@ echo "-- reattached"
 keeper_state a
 keeper_state b
 
-"${client[@]}" -q "DROP DATABASE ${ATOMIC}; DROP DATABASE ${ATOMIC}_2; DROP DATABASE ${MACRO}; DROP DATABASE ${LAZY}; DROP DATABASE ${A}; DROP DATABASE ${B}"
+"${client[@]}" -q "DROP DATABASE ${ATOMIC}; DROP DATABASE ${MACRO}; DROP DATABASE ${A}; DROP DATABASE ${B}"

@@ -41,7 +41,7 @@ statement: CREATE TABLE test1601_detach_permanently_ordinary.test_name_reuse
 ENGINE = MergeTree
 ORDER BY tuple()
 SETTINGS index_granularity = 8192
-can attach with full syntax
+can attach and detach permanently again
 can attach with short syntax
 can not detach permanently the table which is already detached (temporary)
 After database reattachement the table is back (it was detached temporary)

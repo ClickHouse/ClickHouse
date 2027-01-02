@@ -78,7 +78,7 @@ def test_attach_part(
     set send_logs_level='error';
 
     -- BACKUP writes Ordinary like structure
-    -- but what is more important that you cannot ATTACH directly from Atomic
+    -- but what is more important that you cannot CREATE over it directly from Atomic
     -- so Memory engine will work (to avoid using allow_deprecated_database_ordinary).
     create database ordinary_db engine=Memory;
 
@@ -89,7 +89,7 @@ def test_attach_part(
     backup table ordinary_db.{table_name} TO Disk('{storage_policy}', '{backup_name}') settings deduplicate_files=0;
 
     drop table ordinary_db.{table_name};
-    attach table ordinary_db.{table_name} (part UInt8, key UInt64)
+    create table ordinary_db.{table_name} (part UInt8, key UInt64)
     engine=MergeTree()
     order by key partition by part
     settings

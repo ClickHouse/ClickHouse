@@ -79,7 +79,8 @@ echo "11 collection created by SQL changed under an existing table"
 # the test stops before the path is deleted again: the changed collection would make them fail to load.
 ${CLICKHOUSE_CLIENT} -q "CREATE DATABASE ${MUT_DATABASE} ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${MUT_COLLECTION} AS ${DESTINATION}"
-run "ATTACH TABLE ${MUT_DATABASE}.t11 (key UInt64) ENGINE = RabbitMQ(${MUT_COLLECTION})"
+# With `rabbitmq_queue_consume` the CREATE does not connect to the broker.
+run "CREATE TABLE ${MUT_DATABASE}.t11 (key UInt64) ENGINE = RabbitMQ(${MUT_COLLECTION}) SETTINGS rabbitmq_queue_consume = 1"
 run "DETACH TABLE ${MUT_DATABASE}.t11"
 ${CLICKHOUSE_CLIENT} -q "ALTER NAMED COLLECTION ${MUT_COLLECTION} SET rabbitmq_secure = '1', rabbitmq_ca_file = '${CA}'"
 run "ATTACH TABLE ${MUT_DATABASE}.t11"
