@@ -1156,6 +1156,17 @@ std::vector<Document> executeSelectIntoCursor(
 
             for (size_t i = 0; i < columns.size(); ++i)
             {
+                /** The tree is built, emitted and destroyed recursively, one level per component of
+                  * a dotted name, and a computed field can be named by a path of any length. Mongo
+                  * nests documents at most `MAX_BSON_NESTING_DEPTH` levels deep, so a deeper name
+                  * is refused before the tree is built rather than exhausting the stack.
+                  */
+                if (static_cast<size_t>(std::count(columns[i].first.begin(), columns[i].first.end(), '.')) >= MAX_BSON_NESTING_DEPTH)
+                    throw Exception(
+                        ErrorCodes::LIMIT_EXCEEDED,
+                        "The result column '{}...' names a field nested more than {} levels deep",
+                        std::string_view(columns[i].first).substr(0, 100),
+                        MAX_BSON_NESTING_DEPTH);
                 /// A column name that repeats in the result conflicts with itself only in the tree,
                 /// and is kept as the literal key it was as well.
                 if (is_conflicting(columns[i].first) || !insertColumnPath(tree, columns[i].first, i))

@@ -79,8 +79,14 @@ std::vector<Document> DeleteHandler::handle(const std::vector<OpMessageSection> 
         rejectUnsupportedFields(json_representation, supported_fields, "delete statement", "delete");
         validateHintOption(json_representation, "delete");
 
+        /// `q` and `limit` are required fields of a statement, as in Mongo: a statement without a
+        /// `limit` does not ask for `deleteMany`, and taking it for one would delete every match.
+        if (!json_representation.HasMember("q"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A statement of the 'delete' command must contain the 'q' filter");
         auto limit_it = json_representation.FindMember("limit");
-        if (limit_it != json_representation.MemberEnd() && !(limit_it->value.IsNumber() && limit_it->value.GetDouble() == 0))
+        if (limit_it == json_representation.MemberEnd())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A statement of the 'delete' command must contain the 'limit' field");
+        if (!(limit_it->value.IsNumber() && limit_it->value.GetDouble() == 0))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The 'delete' command supports only 'limit: 0' (deleteMany); deleting a limited number of documents is not "

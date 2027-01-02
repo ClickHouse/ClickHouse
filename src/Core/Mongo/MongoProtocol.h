@@ -47,6 +47,8 @@ static constexpr UInt32 MAX_MESSAGE_SIZE = 48000000;
 /// that does not fit must be rejected rather than sent: there is no cursor to continue
 /// from - every reply carries the whole result and a cursor id of 0.
 static constexpr UInt32 MAX_BSON_OBJECT_SIZE = 16777216;
+/// The deepest a document may nest subdocuments in Mongo.
+static constexpr size_t MAX_BSON_NESTING_DEPTH = 100;
 
 /// The smallest possible BSON document: a 4-byte length and the terminating zero byte.
 static constexpr UInt32 MIN_DOCUMENT_SIZE = 5;
