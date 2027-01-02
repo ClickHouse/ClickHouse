@@ -7,6 +7,7 @@
 #include <numeric>
 #include <utility>
 
+#include <base/arithmeticOverflow.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Arena.h>
@@ -335,6 +336,68 @@ namespace
             }).skipped;
     }
 
+    /// When most keys occur once, keep only a tag and a one-based group index in the randomly
+    /// accessed slots. Append the counts in order and borrow the keys until the end of the pass.
+    /// A tag match still needs a comparison of the entire key, even for identical routing hashes.
+    class CompactCountTable
+    {
+        struct Group
+        {
+            const char * key;
+            UInt64 count;
+        };
+
+    public:
+        /// Twenty bits cover a typical unit with room to spare. Even at the largest size the
+        /// slot number uses only the low 21 hash bits, below the partition bits.
+        static constexpr UInt32 index_mask = (1U << 20) - 1;
+
+        void reset(size_t inputs)
+        {
+            chassert(inputs > 0 && inputs <= index_mask);
+            slots.clear();
+            slots.resize_fill(std::bit_ceil(2 * inputs));
+            groups.resize(inputs);
+            num_groups = 0;
+        }
+
+        [[nodiscard]] size_t size() const { return num_groups; }
+        void prefetchByHash(UInt64 hash) const { __builtin_prefetch(&slots[position(hash)], /*rw=*/1); }
+
+        template <typename Key>
+        UInt64 & ALWAYS_INLINE add(const StagedFixedKey<Key> & format, const char * key, UInt64 hash, UInt64 rows)
+        {
+            /// The upper hash bits select the partition. Mix the remaining bits into the tag.
+            const UInt32 tag = common::mulIgnoreOverflow(static_cast<UInt32>(hash), 0x9E3779B1U) & ~index_mask;
+            size_t pos = position(hash);
+            while (const UInt32 slot = slots[pos])
+            {
+                if ((slot & ~index_mask) == tag)
+                {
+                    auto & group = groups[(slot & index_mask) - 1];
+                    if (format.read(group.key) == format.read(key))
+                    {
+                        group.count += rows;
+                        return group.count;
+                    }
+                }
+                pos = position(pos + 1);
+            }
+            auto & group = groups[num_groups];
+            ++num_groups;
+            group = {key, rows};
+            slots[pos] = tag | num_groups;
+            return group.count;
+        }
+
+    private:
+        [[nodiscard]] size_t position(UInt64 hash) const { return hash & (slots.size() - 1); }
+
+        PODArray<UInt32> slots;
+        PODArray<Group> groups;
+        UInt32 num_groups = 0;
+    };
+
     /// Counts the records of a claim before the merge splits it into units. Each producer stores the
     /// counts of consecutive partitions together, so the loop visits one producer at a time.
     VectorWithMemoryTracking<size_t> recordsPerPartition(AdaptiveAggregationSession & session, size_t first_partition, size_t partitions)
@@ -560,6 +623,11 @@ public:
 
         Table table;
         std::optional<TopK> top_k;
+        CompactCountTable compact;
+
+        /// The compact pass of `walkStagedRecords` uses the same routing hash as the second pass.
+        [[nodiscard]] size_t hash(const typename Table::key_type & key) const { return table.hash(key); }
+        void prefetchByHash(UInt64 hash_value) const { compact.prefetchByHash(hash_value); }
     };
 
     /// The group count precedes top-K truncation. A count-first merge counts pruned records in
@@ -773,6 +841,9 @@ private:
     /// Returns the number of records skipped by the selection.
     template <typename Filter>
     size_t countGroups(CountFirst & counts, Arena * arena, const Filter & filter, bool keep_null_key) const;
+
+    /// When the heap alone selects the winners, the compact pass needs to return only the group count.
+    std::optional<size_t> countCompact(CountFirst & counts) const;
 
     /// The hashes in the filter belong to the task and stay valid until its next count-first pass.
     struct CountFirstSelection
@@ -1172,19 +1243,71 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
 }
 
 template <typename Method>
+auto Aggregator::AdaptiveMergeUnit<Method>::countCompact(CountFirst & counts) const -> std::optional<size_t>
+{
+    using Key = AdaptiveRecordKey<Method>;
+    const auto & layout = *aggregator.adaptive_argument_layout;
+    /// Reserve by input size only for large units where even the K-th count is still at most one.
+    /// With frequent repeats the ordinary table grows with the much smaller number of groups.
+    if (record_count < adaptive_merge_unit_records || session.top_k_threshold->current() > 1
+        || session.spill_streams.hasSpilled() || !layout.variable_fields.empty() || layout.divergence_offset)
+        return std::nullopt;
+
+    size_t inputs = record_count + routed.size();
+    for (const auto & source : sources)
+        if (!source->isTwoLevel())
+            inputs += source->cellIndex().cellCount(first_partition, end_partition);
+    auto & table = counts.compact;
+    if (inputs > CompactCountTable::index_mask)
+        return std::nullopt;
+
+    table.reset(inputs);
+    auto & top = *counts.top_k;
+    top.clear();
+    const StagedFixedKeyFixedArgumentRecord<Key, StagedMultiplicity::from_layout, NoStagedRecordSlots> format(
+        layout, stagedFixedKeyBytes<Method>(aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys));
+    const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()];
+    /// The indexed cells and the routed copies both own their fixed-width keys through this pass.
+    using IteratedKey = decltype(Table::template iteratedKey<0>(std::declval<const typename Table::cell_type &>()));
+    static_assert(std::is_same_v<IteratedKey, const Key &>);
+    forEachCell([&](const Key & key, AggregateDataPtr * mapped, size_t hash)
+    {
+        auto & count = table.add(format.fixed_key, reinterpret_cast<const char *>(&key), hash, getCountState(*mapped + rank_offset));
+        top.template update</*copy_key=*/false>(count, key, hash);
+    });
+    forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
+    {
+        walkStagedRecords(format, counts, ranges, AllStagedRecords{}, /*prefetch=*/true, [&](const char * record, UInt64 hash) ALWAYS_INLINE
+        {
+            auto & count = table.add(format.fixed_key, record + format.key_offset, hash, format.multiplicity(record));
+            top.template update</*copy_key=*/false>(count, format.readKey(record, hash), hash);
+        });
+    });
+    return table.size();
+}
+
+template <typename Method>
 auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
     const Selection & selection, CountFirst & counts, Arena * arena) const -> std::optional<CountFirstSelection>
 {
-    const size_t pruned_records = selection.withFilter([&](const auto & filter)
+    auto & counting_table = counts.table;
+    auto & top_k = counts.top_k;
+    const auto & order = aggregator.params.bucket_top_k;
+    std::optional<size_t> compact_groups;
+    if constexpr (std::is_same_v<AdaptiveRecordKey<Method>, UInt128> || std::is_same_v<AdaptiveRecordKey<Method>, UInt256>)
+    {
+        if (top_k && !order.keepsTies() && !selection.alive_bins)
+            compact_groups = countCompact(counts);
+    }
+
+    const size_t pruned_records = compact_groups ? 0 : selection.withFilter([&](const auto & filter)
     {
         return countGroups(counts, arena, filter, selection.keeps_null_key);
     });
-    auto & [counting_table, top_k] = counts;
     const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound(BucketTopK::Bound::Count)} : std::nullopt;
-    const auto & order = aggregator.params.bucket_top_k;
     const size_t limit = order.getLimit();
     const UInt64 threshold = session.top_k_threshold->current();
-    const size_t group_count = counting_table.size() + null_key_count.has_value();
+    const size_t group_count = compact_groups.value_or(counting_table.size()) + null_key_count.has_value();
 
     const auto by_count = [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; };
     auto & best = task.best_counts_and_hashes;
