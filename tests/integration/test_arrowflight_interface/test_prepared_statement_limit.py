@@ -8,9 +8,16 @@ import string
 import decimal
 import datetime
 
-from .flight_sql_client import CommandPreparedStatementQuery, FlightSQLClient, PreparedStatement, flight_descriptor
+from .flight_sql_client import (
+    ActionCreatePreparedStatementRequest,
+    CommandPreparedStatementQuery,
+    FlightSQLClient,
+    PreparedStatement,
+    flight_descriptor,
+)
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -70,6 +77,26 @@ def test_prepared_statement_limit_exceeded():
     # Clean up
     for stmt in stmts:
         stmt.close()
+
+
+def test_cancelled_prepare_releases_capacity():
+    client = get_client(session_id="")
+    # The scalar subquery runs during schema inference, before the handle can be returned.
+    query = "SELECT * FROM numbers(assumeNotNull((SELECT sleep(2))))"
+    request = ActionCreatePreparedStatementRequest(query=query)
+    action = flight.Action("CreatePreparedStatement", request.SerializeToString())
+    options = flight.FlightCallOptions(headers=list(dict(client.headers).items()), timeout=0.5)
+    try:
+        with pytest.raises(flight.FlightTimedOutError):
+            list(client.client.do_action(action, options))
+
+        # Let the cancelled handler finish before checking all three slots for this user.
+        assert_eq_with_retry(node, f"SELECT count() FROM system.processes WHERE query = '{query}'", "0")
+        statements = [client.prepare(f"SELECT {i}") for i in range(3)]
+        for statement in statements:
+            statement.close()
+    finally:
+        client.close_all_prepared_statements()
 
 
 def test_prepared_statement_limit_after_close():

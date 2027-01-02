@@ -64,6 +64,7 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
     extern const int UNKNOWN_SETTING;
     extern const int SYNTAX_ERROR;
+    extern const int QUERY_WAS_CANCELLED;
 }
 
 namespace Setting
@@ -669,7 +670,7 @@ public:
 
     grpc::Status DoAction(grpc::ServerContext * context, const protocol::Action * request, grpc::ServerWriter<protocol::Result> * writer) override
     {
-        return server.handleCall(*context, "DoAction", [&](AuthMiddleware & auth) { return server.doAction(auth, *request, *writer); });
+        return server.handleCall(*context, "DoAction", [&](AuthMiddleware & auth) { return server.doAction(auth, *context, *request, *writer); });
     }
 
     grpc::Status ListActions(grpc::ServerContext * context, const protocol::Empty *, grpc::ServerWriter<protocol::ActionType> *) override
@@ -1585,11 +1586,19 @@ Status ArrowFlightServer::tryRunAndLogIfError(std::string_view method_name, cons
 }
 
 
-Status ArrowFlightServer::doAction(AuthMiddleware & auth, const protocol::Action & action, grpc::ServerWriter<protocol::Result> & writer)
+Status ArrowFlightServer::doAction(
+    AuthMiddleware & auth, grpc::ServerContext & context, const protocol::Action & action, grpc::ServerWriter<protocol::Result> & writer)
 {
     LOG_INFO(log, "DoAction is called for action {}", action.type());
 
     const auto & session = auth.getSession();
+
+    /// The client cannot close a statement whose handle we failed to send.
+    String pending_handle;
+    SCOPE_EXIT({
+        if (!pending_handle.empty())
+            calls_data->closePreparedStatement(pending_handle, auth.getUserID());
+    });
 
     std::vector<String> results; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
@@ -1831,6 +1840,9 @@ Status ArrowFlightServer::doAction(AuthMiddleware & auth, const protocol::Action
             }
             catch (...)
             {
+                if (getCurrentExceptionCode() == ErrorCodes::QUERY_WAS_CANCELLED)
+                    throw;
+
                 LOG_DEBUG(log, "CreatePreparedStatement: schema inference failed for query '{}', "
                     "the prepared statement will be created without dataset_schema: {}",
                     ast->formatForLogging(), getCurrentExceptionMessage(/* with_stacktrace = */ false));
@@ -1841,13 +1853,16 @@ Status ArrowFlightServer::doAction(AuthMiddleware & auth, const protocol::Action
         if (calls_data->usesSessionTimeoutForPsLifetime() && auth.getSessionTimeout().count() > 0)
             session_timeout_for_ps = std::chrono::duration_cast<ArrowFlight::Duration>(auth.getSessionTimeout());
 
-        FLIGHT_ASSIGN_OR_RAISE(auto handle, calls_data->createPreparedStatement(std::move(info), auth.getUserID(), auth.getSessionId(), session_timeout_for_ps))
+        if (context.IsCancelled())
+            return Status::FlightError(Status::FlightCode::Cancelled, "CreatePreparedStatement cancelled");
+
+        FLIGHT_ASSIGN_OR_RAISE(pending_handle, calls_data->createPreparedStatement(std::move(info), auth.getUserID(), auth.getSessionId(), session_timeout_for_ps))
 
         /// Build the protobuf result.
         protocol::sql::ActionCreatePreparedStatementResult result;
-        result.set_prepared_statement_handle(handle);
+        result.set_prepared_statement_handle(pending_handle);
 
-        if (auto ps_res = calls_data->getPreparedStatement(handle, auth.getUserID()); ps_res.ok())
+        if (auto ps_res = calls_data->getPreparedStatement(pending_handle, auth.getUserID()); ps_res.ok())
         {
             const auto & ps_info = ps_res.ValueUnsafe();
             if (ps_info.dataset_schema)
@@ -1903,6 +1918,7 @@ Status ArrowFlightServer::doAction(AuthMiddleware & auth, const protocol::Action
         if (!writer.Write(result))
             return Status::IOError("DoAction: the client closed the stream");
     }
+    pending_handle.clear();
     return Status::OK();
 }
 

@@ -56,7 +56,7 @@ private:
         grpc::ServerWriter<arrow::flight::protocol::FlightData> & writer);
     Status doPut(const AuthMiddleware & auth,
         grpc::ServerReaderWriter<arrow::flight::protocol::PutResult, arrow::flight::protocol::FlightData> & stream);
-    Status doAction(AuthMiddleware & auth, const arrow::flight::protocol::Action & action,
+    Status doAction(AuthMiddleware & auth, grpc::ServerContext & context, const arrow::flight::protocol::Action & action,
         grpc::ServerWriter<arrow::flight::protocol::Result> & writer);
 
     using DecodeResult = std::tuple<std::string, ArrowFlight::SchemaModifier, ArrowFlight::BlockModifier, ArrowFlight::TablePtr, bool>;
