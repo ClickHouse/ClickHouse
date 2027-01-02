@@ -62,10 +62,10 @@ SELECT sum(y + 1 AS id) FROM (SELECT 1 AS x) t1 JOIN (SELECT 2 AS id, 3 AS y) t2
 SET analyzer_compatibility_join_using_top_level_identifier = 1;
 SELECT sum(x + 1 AS id) + sum(x + 2 AS id) FROM (SELECT 1 AS x) t1 JOIN (SELECT 2 AS id) t2 USING (id); -- { serverError UNKNOWN_IDENTIFIER }
 
--- case 6b: with the setting on, the nested alias takes priority even when a real left
--- column exists; its expression must resolve from the left table, so this throws
--- (old-analyzer-compatible), while without the setting the column resolves.
+-- case 6b: the nested alias reads a column of the right table, so it cannot be a key of the
+-- left table. The real left column is the key, with and without the setting
+-- (the old analyzer threw UNKNOWN_IDENTIFIER).
 SET analyzer_compatibility_join_using_top_level_identifier = 1;
-SELECT sum(y + 1 AS id) FROM (SELECT 1 AS x, 5 AS id) t1 JOIN (SELECT 2 AS id, 3 AS y) t2 USING (id); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT sum(y + 1 AS id) FROM (SELECT 1 AS x, 5 AS id) t1 JOIN (SELECT 2 AS id, 3 AS y) t2 USING (id);
 SET analyzer_compatibility_join_using_top_level_identifier = 0;
 SELECT sum(y + 1 AS id) FROM (SELECT 1 AS x, 5 AS id) t1 JOIN (SELECT 2 AS id, 3 AS y) t2 USING (id);
