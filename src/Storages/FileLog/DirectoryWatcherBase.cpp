@@ -195,6 +195,7 @@ void DirectoryWatcherBase::onPairingTimeout()
 
 void DirectoryWatcherBase::onWatchRemoved()
 {
+    owner.watch_removed = true;
     owner.onError(Exception(ErrorCodes::IO_SETUP_ERROR, "Directory {} is not watched anymore: it was deleted or unmounted", path));
 }
 

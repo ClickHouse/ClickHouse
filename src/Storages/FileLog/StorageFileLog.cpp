@@ -81,6 +81,7 @@ namespace ErrorCodes
     extern const int CANNOT_SELECT;
     extern const int QUERY_NOT_ALLOWED;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int IO_SETUP_ERROR;
 }
 
 namespace
@@ -139,7 +140,7 @@ private:
         file_log.updateFileInfos();
 
         /// No files to parse
-        if (file_log.file_infos.file_names.empty())
+        if (file_log.file_infos.file_names.empty() || file_log.isDirectoryReplaced() || !file_log.openFilesAndSetPos())
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
             return Pipe(
@@ -149,9 +150,6 @@ private:
         auto modified_context = configureContext(getContext(), *file_log.filelog_settings);
 
         auto max_streams_number = std::min<UInt64>((*file_log.filelog_settings)[FileLogSetting::max_threads], file_log.file_infos.file_names.size());
-
-        /// Each stream responsible for closing it's files and store meta
-        file_log.openFilesAndSetPos();
 
         Pipes pipes;
         pipes.reserve(max_streams_number);
@@ -300,10 +298,7 @@ void StorageFileLog::loadPath()
     /// Readers must not see the files of an attempt that failed half-way.
     SCOPE_EXIT({
         if (!path_loaded)
-        {
-            file_infos.context_by_name.clear();
-            file_infos.file_names.clear();
-        }
+            unloadPath();
     });
 
     loadFiles();
@@ -322,16 +317,47 @@ void StorageFileLog::loadPath()
     path_loaded = true;
 }
 
+void StorageFileLog::unloadPath()
+{
+    path_loaded = false;
+    directory_watch.reset();
+    file_infos.context_by_name.clear();
+    file_infos.file_names.clear();
+}
+
 bool StorageFileLog::tryLoadPath()
 {
     try
     {
         std::lock_guard lock(file_infos_mutex);
+        if (running_streams)
+            return false;
+
+        if (path_loaded)
+        {
+            LOG_INFO(log, "Directory {} was replaced, loading its files again", directory_watch->getPath());
+
+            /// Offsets are stored by inode, and a file of the new directory can have the inode of an old one.
+            for (const auto & [inode, meta] : file_infos.meta_by_inode)
+                disk->removeFileIfExists(getFullMetaPath(meta.file_name));
+            file_infos.meta_by_inode.clear();
+            unloadPath();
+        }
+
         loadPath();
+
+        if (directory_watch)
+        {
+            if (auto error = directory_watch->getErrorAndReset(); error.has_error)
+            {
+                unloadPath();
+                throw Exception(ErrorCodes::IO_SETUP_ERROR, "{}", error.error_msg);
+            }
+        }
     }
     catch (...)
     {
-        /// The path is still missing, which the constructor has reported.
+        /// The path is missing, which is in the log already.
         if (getCurrentExceptionCode() == ErrorCodes::BAD_ARGUMENTS)
             LOG_DEBUG(log, "Will retry: {}", getCurrentExceptionMessage(/*with_stacktrace=*/ false));
         else
@@ -342,6 +368,29 @@ bool StorageFileLog::tryLoadPath()
     LOG_INFO(log, "Found {}, reading it", path);
     milliseconds_to_wait = (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds();
     return true;
+}
+
+std::optional<StorageFileLog::DirectoryIdentity> StorageFileLog::getDirectoryIdentity(const String & directory)
+{
+    struct stat directory_stat{};
+    if (stat(directory.c_str(), &directory_stat) != 0 || !S_ISDIR(directory_stat.st_mode))
+        return std::nullopt;
+    return DirectoryIdentity{directory_stat.st_dev, directory_stat.st_ino};
+}
+
+bool StorageFileLog::isDirectoryReplaced() const
+{
+#if defined(OS_LINUX)
+    if (!directory_watch)
+        return false;
+
+    /// The new directory can have the inode of the deleted one, and a renamed directory is still watched.
+    const auto current_directory = getDirectoryIdentity(directory_watch->getPath());
+    return current_directory && (directory_watch->isWatchRemoved() || current_directory != listed_directory);
+#else
+    /// The watcher lists the directory by its path.
+    return false;
+#endif
 }
 
 void StorageFileLog::loadFiles()
@@ -385,6 +434,9 @@ void StorageFileLog::loadFiles()
             file_name_matcher = std::move(matcher);
             root_data_path = directory;
         }
+
+        /// Before the listing, so that a directory replaced during the load is noticed.
+        listed_directory = getDirectoryIdentity(root_data_path);
 
         /// Just consider file with depth 1
         for (const auto & dir_entry : std::filesystem::directory_iterator{root_data_path})
@@ -658,7 +710,7 @@ bool StorageFileLog::isTrackedByDirectoryEvents(const String & file_name) const
     return directory_watch && !FS::isSymlinkNoThrow(getFullDataPath(file_name));
 }
 
-void StorageFileLog::openFilesAndSetPos()
+bool StorageFileLog::openFilesAndSetPos()
 {
     bool any_open_failed = false;
     for (const auto & file : file_infos.file_names)
@@ -759,6 +811,7 @@ void StorageFileLog::openFilesAndSetPos()
     }
     has_files_to_reopen = any_open_failed;
     serialize();
+    return !isDirectoryReplaced();
 }
 
 void StorageFileLog::closeFilesAndStoreMeta(size_t start, size_t end)
@@ -885,7 +938,7 @@ void StorageFileLog::increaseWaitTime()
 
 void StorageFileLog::threadFunc()
 {
-    if (!path_loaded && !tryLoadPath())
+    if ((!path_loaded || isDirectoryReplaced()) && !tryLoadPath())
     {
         increaseWaitTime();
         if (!task->stream_cancelled)
@@ -908,7 +961,7 @@ void StorageFileLog::threadFunc()
             // Keep streaming as long as there are attached views and streaming is not cancelled
             while (!task->stream_cancelled)
             {
-                if (!checkDependencies(table_id))
+                if (!checkDependencies(table_id) || isDirectoryReplaced())
                 {
                     /// For this case, we can not wait for watch thread to wake up
                     reschedule = true;
@@ -948,14 +1001,21 @@ void StorageFileLog::threadFunc()
     {
         if (path_is_directory)
         {
+            const auto path_check_interval = std::clamp<UInt64>(
+                (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds(), 100, 3600 * 1000);
+
             if (!getTableDependentCount() || reschedule || has_files_to_reopen)
                 task->holder->scheduleAfter(milliseconds_to_wait);
             else
             {
-                std::unique_lock<std::mutex> lock(mutex);
-                /// Waiting for watch directory thread to wake up
-                cv.wait(lock, [this] { return has_new_events; });
-                has_new_events = false;
+                bool woken_up = false;
+                do
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    /// Waiting for watch directory thread to wake up
+                    woken_up = cv.wait_for(lock, std::chrono::milliseconds(path_check_interval), [this] { return has_new_events; });
+                    has_new_events = false;
+                } while (!woken_up && !isDirectoryReplaced());
 
                 if (task->stream_cancelled)
                     return;
@@ -1030,7 +1090,11 @@ bool StorageFileLog::streamToViews()
 
     read_more_after_skipped_records = false;
     /// Each stream responsible for closing it's files and store meta
-    openFilesAndSetPos();
+    if (!openFilesAndSetPos())
+    {
+        block_io.resetPipeline(/*cancel=*/ true);
+        return false;
+    }
 
     Pipes pipes;
     pipes.reserve(max_streams_number);
@@ -1224,6 +1288,8 @@ The delivered records are tracked automatically, so each record in a log file is
 
 A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it. Since version 27.1, a table whose file or directory does not exist when the server starts waits for it, and starts reading once it appears. A file that is found at that moment and that the table has read before continues from its saved offset.
 
+On Linux, since version 27.1, a table notices when the path of its directory leads to another directory. This happens when the directory is deleted or renamed and then created again, or when a symlink in the path is switched. The table checks the path about every `poll_directory_watch_events_backoff_max`. It reads all files of the new directory from the start, even a file that it has already read.
+
 `SELECT` is not particularly useful for reading records (except for debugging), because each record can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
 
 1.  Use the engine to create a FileLog table and consider it a data stream.
@@ -1381,6 +1447,9 @@ bool StorageFileLog::updateFileInfos()
     /// These file infos should always have same size(one for one) before update and after update
     chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
     chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
+
+    if (isDirectoryReplaced())
+        return false;
 
     auto events = directory_watch->getEventsAndReset();
 
@@ -1595,6 +1664,11 @@ void StorageFileLog::resetReadPosition(const std::optional<String> & file_name, 
         }
         else
         {
+            if (isDirectoryReplaced())
+                throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                    "Cannot reset file '{}' of table {}: directory {} was replaced and its files are not loaded yet. Try again later",
+                    *file_name, getStorageID().getNameForLogs(), directory_watch->getPath());
+
             auto it = file_infos.context_by_name.find(*file_name);
             if (it == file_infos.context_by_name.end())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} does not read a file named '{}'", getStorageID().getNameForLogs(), *file_name);

@@ -16,6 +16,9 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <utility>
+
+#include <sys/types.h>
 
 namespace re2
 {
@@ -118,7 +121,8 @@ public:
 
     static UInt64 getInode(const String & file_name);
 
-    void openFilesAndSetPos();
+    /// Returns false if the directory was replaced meanwhile.
+    bool openFilesAndSetPos();
 
     /// Used in FileLogSource when finish generating all blocks.
     /// Each stream responsible for close its files and store meta.
@@ -211,14 +215,23 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
-    /// Written under `file_infos_mutex`. The background task, its only writer after the constructor, reads it without the mutex.
+    /// Like `directory_watch` and `listed_directory`: written under `file_infos_mutex`, read without it only by the writer, the background task.
     bool path_loaded = false;
+
+    using DirectoryIdentity = std::pair<dev_t, ino_t>;
+
+    std::optional<DirectoryIdentity> listed_directory;
 
     /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
     void loadPath();
+    void unloadPath();
     bool tryLoadPath();
 
     void loadFiles();
+
+    static std::optional<DirectoryIdentity> getDirectoryIdentity(const String & directory);
+
+    bool isDirectoryReplaced() const;
 
     void loadMetaFiles(bool attach);
 
