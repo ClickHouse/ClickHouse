@@ -1,0 +1,18 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>allow_simdjson</name>
+            <values>
+                <value>0</value>
+                <value>1</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <query>SELECT count() FROM numbers(5000000) WHERE NOT ignore(JSONExtractInt(concat('{{', arrayStringConcat(arrayMap(i -> concat('"k', toString(i), '":', toString(i)), range(3)), ','), '}}'), concat('k', toString(number % 3)))) SETTINGS allow_simdjson = {allow_simdjson}</query>
+    <query>SELECT count() FROM numbers(5000000) WHERE NOT ignore(JSONExtractInt(concat('{{', arrayStringConcat(arrayMap(i -> concat('"k', toString(i), '":', toString(i)), range(40)), ','), '}}'), concat('k', toString(number % 40)))) SETTINGS allow_simdjson = {allow_simdjson}</query>
+    <query>SELECT count() FROM numbers(5000000) WHERE NOT ignore(JSONExtractInt(concat('{{', arrayStringConcat(arrayMap(i -> concat('"k', toString(i), '":', toString(i)), range(1000)), ','), '}}'), concat('k', toString(number % 1000)))) SETTINGS allow_simdjson = {allow_simdjson}</query>
+
+    <!-- One row per block: the hash table is built for a single lookup. -->
+    <query>SELECT count() FROM numbers(20000) WHERE NOT ignore(JSONExtractInt(concat('{{', arrayStringConcat(arrayMap(i -> concat('"k', toString(i), '":', toString(i)), range(1000)), ','), '}}'), concat('k', toString(number % 1000)))) SETTINGS allow_simdjson = {allow_simdjson}, max_block_size = 1</query>
+</test>
