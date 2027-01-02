@@ -37,6 +37,7 @@
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
@@ -48,6 +49,7 @@
 #include <Storages/TimeSeries/tryGetLiteralAlternatives.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/getTimeSeriesBucket.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
@@ -1424,6 +1426,16 @@ namespace
 }
 
 
+/// An external tags target needs the grant too, and an `Alias` one also on the table it points to.
+static void checkTagsTargetAccess(
+    const StorageTimeSeries & time_series_storage, const StoragePtr & tags_target, AccessType access_type, const ContextPtr & context)
+{
+    if (time_series_storage.isInnerTable(ViewTarget::Tags))
+        return;
+    context->checkAccess(access_type, tags_target->getStorageID());
+    StorageAlias::checkTargetGrantedIfAlias(tags_target, context, access_type, tags_target->getStorageID());
+}
+
 void StorageTimeSeriesSelector::readImpl(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -1434,8 +1446,12 @@ void StorageTimeSeriesSelector::readImpl(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
+    /// Checked on every read: the configuration needs only SHOW COLUMNS, and a table created AS this function is read later by other users.
+    context->checkAccess(AccessType::SELECT, config.time_series_storage_id);
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(config.time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
+    checkTimeSeriesSelectorSource(config.time_series_storage_id, context);
+    checkTagsTargetAccess(*time_series_storage, time_series_storage->getTargetTable(ViewTarget::Tags, context), AccessType::SELECT, context);
     auto time_series_settings = time_series_storage->getStorageSettings();
 
     if (config.selectors.empty())

@@ -110,6 +110,9 @@ UInt32 getTimeScale(UInt32 table_timestamp_scale, const DataTypePtr & min_time_t
 /// Parses the value of the argument `return_columns` of the table function (see `StorageTimeSeriesSelector::ReturnColumns`).
 StorageTimeSeriesSelector::ReturnColumns parseReturnColumns(std::string_view str, std::string_view function_name)
 {
+    /// Distributed reads request `id_timestamp_value_checked` so shards without the source policy check refuse the query.
+    if (str == "id_timestamp_value_checked")
+        return StorageTimeSeriesSelector::ReturnColumns::IDTimestampValue;
     for (auto return_columns : magic_enum::enum_values<StorageTimeSeriesSelector::ReturnColumns>())
     {
         if (str == toString(return_columns))

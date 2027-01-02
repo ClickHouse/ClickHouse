@@ -11,6 +11,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Server/PrometheusMetricsWriter.h>
+#include <Storages/IStorage.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
@@ -29,6 +30,7 @@
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <Interpreters/executeQuery.h>
@@ -192,10 +194,16 @@ String unescapePrometheusLabelName(const String & name)
 
 PrometheusHTTPProtocolAPI::PrometheusHTTPProtocolAPI(ConstStoragePtr time_series_storage_, const ContextMutablePtr & context_)
     : WithMutableContext{context_}
-    , time_series_storage(storagePtrToTimeSeries(time_series_storage_))
+    , time_series_storage(std::move(time_series_storage_))
     , log(getLogger("PrometheusHTTPProtocolAPI"))
 {
-    checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
+    distributed_target = resolvePrometheusQueryTarget(*time_series_storage, context_);
+    /// The shard-local tables' versions are checked by the selector on each shard.
+    if (!distributed_target)
+        checkTimeSeriesVersionSupportedByPromQL(*storagePtrToTimeSeries(time_series_storage));
+
+    const auto metadata = time_series_storage->getInMemoryMetadataPtr(context_, false);
+    time_series_version = outerSamplesVersion(*time_series_storage, *metadata);
 }
 
 PrometheusHTTPProtocolAPI::~PrometheusHTTPProtocolAPI() = default;
@@ -205,8 +213,11 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     const Params & params,
     QueryFinishCallback query_finish_callback)
 {
+    if (distributed_target)
+        checkPrometheusQueryDistributedRead(time_series_storage->getStorageID(), getContext());
+
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), /* bypass_metadata_cache = */ false);
-    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
+    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_version);
     auto table_timestamp_type = splitTimeSeriesType(time_series_metadata->columns.get(samples_column_name).type).first;
     const UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
 
@@ -525,7 +536,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseInstantVectorBlock(WriteBuffer
 void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer & response, const Block & result_block, bool first)
 {
     const auto & time_series_column_with_type
-        = result_block.getByName(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion()));
+        = result_block.getByName(TimeSeriesColumnNames::getOuterSamples(time_series_version));
     const auto & time_series_column = time_series_column_with_type.column;
     const auto & array_column = typeid_cast<const ColumnArray &>(*time_series_column);
     const auto & offsets = array_column.getOffsets();
@@ -669,7 +680,7 @@ void PrometheusHTTPProtocolAPI::getSeries(
             "The Prometheus /api/v1/series endpoint requires at least one 'match[]' series selector");
 
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_storage->getVersion());
+    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_version);
 
     /// SELECT DISTINCT tags FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'id_tags') [LIMIT <limit> + 1]
     /// The table function returns the tags (including `__name__`) of each matched time series once; `DISTINCT` dedups
@@ -695,6 +706,8 @@ void PrometheusHTTPProtocolAPI::getMetadata(
     QueryFinishCallback query_finish_callback)
 {
     const auto time_series_storage_id = time_series_storage->getStorageID();
+    /// Reads the inner metric families table directly, so refuses a row policy or a table filter on the source.
+    checkTimeSeriesSelectorSource(time_series_storage_id, getContext());
 
     /// `timeSeriesFindMetricFamilies` returns each metadata entry of a metric family once, and groupArray() collects them.
     /// With `limit_per_metric` set it also caps the number of entries per family, choosing an arbitrary subset like Prometheus does.
@@ -801,7 +814,7 @@ void PrometheusHTTPProtocolAPI::getLabels(
         selectors.push_back(SELECTOR_OF_ANY_NAME);
 
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_storage->getVersion());
+    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_version);
 
     /// SELECT tag_name
     /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'tag_name')
@@ -845,7 +858,7 @@ void PrometheusHTTPProtocolAPI::getLabelValues(
         selectors.push_back(SELECTOR_OF_ANY_NAME);
 
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_storage->getVersion());
+    auto time_range = parseTimeRange(start_param, end_param, *time_series_metadata, time_series_version);
 
     /// SELECT tag_value
     /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'tag_value', tag_name = <label_name>)

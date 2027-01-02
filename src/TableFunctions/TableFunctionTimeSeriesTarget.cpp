@@ -1,12 +1,15 @@
 #include <TableFunctions/TableFunctionTimeSeriesTarget.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
@@ -84,6 +87,25 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTable(const Cont
     return time_series_storage->getTargetTable(target_kind, context);
 }
 
+template <ViewTarget::Kind target_kind>
+StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTableWithAccess(const ContextPtr & context, AccessType access_type) const
+{
+    context->checkAccess(access_type, time_series_storage_id);
+    /// The planner applies the filters of the returned target, not those of the TimeSeries table, so a read refuses them.
+    if (access_type == AccessType::SELECT)
+        checkTimeSeriesSelectorSource(time_series_storage_id, context);
+    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
+    auto target_table = time_series_storage->getTargetTable(target_kind, context);
+    /// An inner target belongs to the TimeSeries table, like the inner table of a materialized view. An external target
+    /// is a table of its own and needs the grant too, and an `Alias` one also on the table it points to.
+    if (!time_series_storage->isInnerTable(target_kind))
+    {
+        context->checkAccess(access_type, target_table->getStorageID());
+        StorageAlias::checkTargetGrantedIfAlias(target_table, context, access_type, target_table->getStorageID());
+    }
+    return target_table;
+}
+
 
 template <ViewTarget::Kind target_kind>
 std::optional<String> TableFunctionTimeSeriesTarget<target_kind>::getParallelReplicasReadID() const
@@ -97,15 +119,15 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::executeImpl(
         ContextPtr context,
         const String & /* table_name */,
         ColumnsDescription /* cached_columns */,
-        bool /* is_insert_query */) const
+        bool is_insert_query) const
 {
-    return getTargetTable(context);
+    return getTargetTableWithAccess(context, is_insert_query ? AccessType::INSERT : AccessType::SELECT);
 }
 
 template <ViewTarget::Kind target_kind>
 ColumnsDescription TableFunctionTimeSeriesTarget<target_kind>::getActualTableStructure(ContextPtr context, bool /* is_insert_query */) const
 {
-    auto metadata_snapshot = getTargetTable(context)->getInMemoryMetadataPtr(context, false);
+    auto metadata_snapshot = getTargetTableWithAccess(context, AccessType::SHOW_COLUMNS)->getInMemoryMetadataPtr(context, false);
     return metadata_snapshot->columns;
 }
 

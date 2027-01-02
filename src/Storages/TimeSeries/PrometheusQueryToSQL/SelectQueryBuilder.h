@@ -28,6 +28,8 @@ public:
     ASTPtr join_on;
     String union_table;
     SQLSubqueries with;
+    /// An optional SETTINGS clause attached to the built SELECT.
+    ASTPtr settings;
 
     ASTPtr getSelectQuery();
 };
