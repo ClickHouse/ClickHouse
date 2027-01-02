@@ -24,10 +24,9 @@ static bool isReplicationSafe(const IQueryPlanStep & step)
     if (const auto * join_step = typeid_cast<const JoinStepLogical *>(&step))
     {
         const auto & join = join_step->getJoinOperator();
-        /// An ANY join keeps one arbitrary matching row per key when the build side has
-        /// duplicate keys; which row wins depends on the parallel build order, so two nodes
-        /// can produce different rows from identical inputs.
-        if (join.strictness == JoinStrictness::Any || join.strictness == JoinStrictness::RightAny)
+        /// With duplicate keys, `ANY` and `SEMI` joins can pick different matching rows
+        /// on different nodes because the parallel build or probe order can vary.
+        if (join.strictness == JoinStrictness::Any || join.strictness == JoinStrictness::RightAny || join.strictness == JoinStrictness::Semi)
             return false;
         /// A hash join is otherwise deterministic; only a function in the join condition or
         /// residual filter could make per-node results differ.
