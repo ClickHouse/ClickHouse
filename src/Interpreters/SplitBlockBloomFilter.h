@@ -7,6 +7,7 @@
 #include <boost/container/vector.hpp>
 
 #include <bit>
+#include <span>
 #include <utility>
 
 namespace DB
@@ -74,6 +75,8 @@ public:
 
     [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
     [[nodiscard]] size_t getBlockCount() const { return blocks.size(); }
+    [[nodiscard]] std::span<const Block> getBlocks() const { return blocks; }
+    [[nodiscard]] std::span<Block> getBlocks() { return blocks; }
 
 private:
     boost::container::vector<Block, AllocatorWithMemoryTracking<Block>> blocks;

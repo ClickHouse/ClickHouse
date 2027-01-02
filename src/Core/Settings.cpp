@@ -13147,7 +13147,7 @@ The join can build that bloom filter itself, see `join_runtime_bloom_filter_buil
     DECLARE(UInt64, join_runtime_bloom_filter_bytes, 512_KiB, R"(
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
 
-A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
+A runtime filter rounds the size down to a multiple of 32 bytes, but not below 32 bytes. A filter sent between servers in a query from an initiator of version 26.12 or older keeps the size as it is.
 
 A bloom filter that the join builds itself is sized for its build side, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
@@ -13156,7 +13156,7 @@ A bloom filter that the join builds itself is sized for its build side, see `joi
     DECLARE(UInt64, join_runtime_bloom_filter_hash_functions, 3, R"(
 Number of hash functions in a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
 
-It applies only to a runtime filter sent between servers (see `distributed_plan_join_runtime_filters`). Any other runtime filter sets one bit in each of the 8 words of a 32-byte block.
+A runtime filter sets one bit in each of the 8 words of a 32-byte block, so this setting only maps `join_runtime_bloom_filter_max_ratio_of_set_bits` to a false positive rate. A filter sent between servers in a query from an initiator of version 26.12 or older still uses this number of hash functions.
 )", 0, \
         {"26.9", 3, 3, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 3, 3, "New setting"}) \
@@ -13173,7 +13173,7 @@ Number of blocks that are skipped before trying to dynamically re-enable a runti
     DECLARE(Double, join_runtime_bloom_filter_max_ratio_of_set_bits, 0.7, R"(
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
 
-A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
+A runtime filter sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings). A filter sent between servers in a query from an initiator of version 26.12 or older is disabled at this ratio itself.
 
 A bloom filter that the join builds itself uses the same limit, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
