@@ -12009,9 +12009,8 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
 
         format = response.headers.get('X-ClickHouse-Format') ?? default_format;
 
-        /// An image is detected by the content type of the output format: with a framing format the
-        /// `Content-Type` is `text/event-stream`, so it comes in the `X-ClickHouse-Format-Content-Type`
-        /// header, and from a server without this header, by the name of the format (`PNG`).
+        /// With framing, `Content-Type` describes the stream. The inner format's MIME type comes
+        /// from `X-ClickHouse-Format-Content-Type` or, on older servers, the format name (`PNG`).
         image_mime = imageMimeOfResponse(format, response.headers.get('X-ClickHouse-Format-Content-Type'));
 
         /// The trailing exception marker (if any) that a raw NDJSON stream shown via `updateRaw` (the
@@ -12207,9 +12206,11 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
 
             return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
-        } else if ((content_type.startsWith('image/') || image_mime) && !content_type.startsWith('text/event-stream')) {
-            /// A non-framed image response: the whole body is the image. (A framed image response is
-            /// an event stream and is handled below, where the base64 payload is decoded to bytes.)
+        } else if ((content_type.startsWith('image/') || image_mime)
+            && !content_type.startsWith('text/event-stream')
+            && !content_type.startsWith('application/x-ndjson')) {
+            /// Only an unframed response contains the image itself. Decode `EventStream` below and
+            /// keep explicit `JSONEachPacket*` framing as raw text so we see exception packets too.
             is_image = true;
             const bytes = new Uint8Array(await response.arrayBuffer());
             if (posted_request_num != tab.reqNum) { return { cancelled: true }; }

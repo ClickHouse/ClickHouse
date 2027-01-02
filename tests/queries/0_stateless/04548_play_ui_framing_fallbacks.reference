@@ -15,6 +15,7 @@ lexer forward-progress guard: OK
 request-path detectors fall back on lexer failure: OK
 restore replays ndjson packets raw: OK
 non-200 ndjson dispatched as packets: OK
+image results respect ndjson framing: OK
 retry keys off the exception packet: OK
 settings walk understands shorthand entries: OK
 shorthand-opened list is validated: OK
