@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/resolveStorages.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -46,6 +47,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -65,6 +67,7 @@ namespace ErrorCodes
     extern const int PARAMETER_OUT_OF_BOUND;
     extern const int UNKNOWN_TABLE;
     extern const int CANNOT_PARSE_TEXT;
+    extern const int ILLEGAL_PREWHERE;
 }
 
 Identifier parseTableIdentifier(const std::string & str, const ContextPtr & context)
@@ -272,6 +275,28 @@ static QueryPlanResourceHolder replaceReadingFromTable(
     /// and re-analyzed below; the rest read the storage directly.
     const bool read_via_interpreter = storage->readRequiresAnalyzedQuery();
 
+    /// A plan of the query plan cache (`expected_identities` is passed) may read a storage that re-analyzes the query
+    /// (e.g. `Merge`): the interpreter applies the row policy of the table by itself, and the filter is repeated on top
+    /// of that read below. A plan received from another node has no such guarantee, so it must push the filter down.
+    const bool row_level_filter_on_top_of_interpreter = read_via_interpreter && expected_identities;
+    if (reading_from_table && reading_from_table->getRowLevelFilter() && !row_level_filter_on_top_of_interpreter)
+    {
+        const auto & row_level_filter = reading_from_table->getRowLevelFilter();
+        const auto required_columns = row_level_filter->actions.getRequiredColumnsNames();
+        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
+            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                "Table {} cannot apply the row policy filter of the serialized query plan", storage->getStorageID().getNameForLogs());
+
+        checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
+
+        for (const auto & name : required_columns)
+            if (!header->has(name))
+                column_names.push_back(name);
+
+        select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
+            row_level_filter->actions.clone(), row_level_filter->column_name, row_level_filter->do_remove_column);
+    }
+
     ASTPtr query;
     if (read_via_interpreter)
     {
@@ -325,6 +350,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         {
             auto as_written_context = Context::createCopy(context);
             as_written_context->setAllowCompoundTableIdentifierQualification(false);
+            if (as_written_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                as_written_context->setSetting("enable_case_insensitive_syntax", false);
             analysis_context = std::move(as_written_context);
         }
 
@@ -361,14 +388,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(
                 = reading_from_table->getReadShape().trivialLimit(storage_limits->back().local_limits.size_limits.max_rows);
         select_query_info.storage_limits = std::move(storage_limits);
         select_query_info.query = std::move(query);
-        /// The planner put the row policy here only for a storage that applies it inside the read (see
-        /// `ReadFromTableStep::getRowLevelFilter`), and the identity check above pins that very storage.
-        if (reading_from_table && reading_from_table->getRowLevelFilter())
-        {
-            const auto & row_level_filter = *reading_from_table->getRowLevelFilter();
-            select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
-                FilterDAGInfo{row_level_filter.actions.clone(), row_level_filter.column_name, row_level_filter.do_remove_column});
-        }
 
         bool use_parallel_replicas = false;
         if (reading_from_table)
@@ -377,13 +396,13 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
-        /// A direct read bypasses the planner, which checks `SELECT` on the columns. A plan of the
-        /// query plan cache (`expected_identities` is passed) was checked already: by the planner when
-        /// it was built, and by `validateQueryPlanCacheEntry` on a hit, both with the columns the query
-        /// selects. The columns read here are the physical ones (the column behind an `ALIAS` column,
-        /// the column picked for `count`), and checking them would deny what the planner allows.
+        /// A direct read bypasses the planner, which checks `SELECT` on the columns. Like the planner, skip the
+        /// columns that only the row policy reads. A plan of the query plan cache (`expected_identities` is passed)
+        /// was checked already: by the planner when it was built, and by `validateQueryPlanCacheEntry` on a hit,
+        /// both with the columns the query selects. The columns read here are the physical ones (the column behind
+        /// an `ALIAS` column, the column picked for `count`), and checking them would deny what the planner allows.
         if (storage_id_to_check && !expected_identities)
-            checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
+            checkAccessRights(storage, *storage_id_to_check, snapshot, header->getNames(), context);
 
         const auto & settings = context->getSettingsRef();
         const ReadFromTableStep::ReadShape read_shape = reading_from_table ? reading_from_table->getReadShape() : ReadFromTableStep::ReadShape{};

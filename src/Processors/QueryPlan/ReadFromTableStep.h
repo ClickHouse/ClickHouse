@@ -13,8 +13,13 @@ using FilterDAGInfoPtr = std::shared_ptr<FilterDAGInfo>;
 class ReadFromTableStep : public ISourceStep
 {
 public:
+    /// `header` is the header after `row_level_filter_`.
     ReadFromTableStep(
-        SharedHeader header, String table_name_, TableExpressionModifiers table_expression_modifiers_, bool use_parallel_replicas_ = false);
+        SharedHeader header,
+        String table_name_,
+        TableExpressionModifiers table_expression_modifiers_,
+        FilterDAGInfoPtr row_level_filter_ = nullptr,
+        bool use_parallel_replicas_ = false);
 
     [[nodiscard]] String getName() const override { return "ReadFromTable"; }
 
@@ -26,6 +31,7 @@ public:
 
     [[nodiscard]] const String & getTable() const { return table_name; }
     [[nodiscard]] TableExpressionModifiers getTableExpressionModifiers() const { return table_expression_modifiers; }
+    [[nodiscard]] const FilterDAGInfoPtr & getRowLevelFilter() const { return row_level_filter; }
     [[nodiscard]] bool useParallelReplicas() const { return use_parallel_replicas; }
     bool & useParallelReplicas() { return use_parallel_replicas; }
 
@@ -55,15 +61,14 @@ public:
     [[nodiscard]] const Names & getAccessCheckedColumns() const { return access_checked_columns; }
     void setAccessCheckedColumns(Names value) { access_checked_columns = std::move(value); }
 
-    /** The row-level security filter of the table, set only in a plan built for the query plan cache.
-      * Regular planning hands the policy to `IStorage::read` as `SelectQueryInfo::row_level_filter`, so a
+    /** The row-level security filter of the table (see `getRowLevelFilter`). A plan built for the query plan cache sets it
+      * after construction. Regular planning hands the policy to `IStorage::read` as `SelectQueryInfo::row_level_filter`, so a
       * storage that supports it (e.g. `MergeTree`) applies it inside the read, before any user expression.
       * An explicit `FilterStep` above the read would not be such a boundary: plan optimizations may merge
       * it with the user's filters (`mergeFilters`), so a user expression such as `throwIf` could be evaluated
       * on the rows the policy hides. The filter is carried here and pushed into the read when the plan is
       * materialized (see `QueryPlan::resolveStorages`).
       */
-    [[nodiscard]] const FilterDAGInfoPtr & getRowLevelFilter() const { return row_level_filter; }
     void setRowLevelFilter(FilterDAGInfoPtr value) { row_level_filter = std::move(value); }
 
     /** The shape of the read chosen by the planner from the query itself, which a direct read of the
@@ -102,10 +107,10 @@ public:
 private:
     String table_name;
     TableExpressionModifiers table_expression_modifiers;
+    FilterDAGInfoPtr row_level_filter;
     bool use_parallel_replicas = false;
     bool reads_only_injected_column = false;
     Names access_checked_columns;
-    FilterDAGInfoPtr row_level_filter;
     ReadShape read_shape;
 };
 

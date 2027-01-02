@@ -29,4 +29,8 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(
 /// or `throw_on_unmatched_row_policies` refuses the user because no row policy of the table is for them.
 bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context);
 
+/// The context to analyze a row policy filter in: its names are read as written, whatever the settings of the reader.
+/// The plan that uses the filter must own it (`QueryPlan::addInterpreterContext`): functions keep their context weakly.
+ContextPtr makeContextForRowPolicyFilter(const ContextPtr & context);
+
 }

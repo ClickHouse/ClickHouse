@@ -1,10 +1,10 @@
 #include <Processors/QueryPlan/ReadFromTableStep.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
-#include <Storages/SelectQueryInfo.h>
-#include <Core/QueryPlanProtocolDefines.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Core/QueryPlanProtocolDefines.h>
+#include <Storages/SelectQueryInfo.h>
 
 namespace DB
 {
@@ -20,10 +20,12 @@ ReadFromTableStep::ReadFromTableStep(
     SharedHeader header,
     String table_name_,
     TableExpressionModifiers table_expression_modifiers_,
+    FilterDAGInfoPtr row_level_filter_,
     bool use_parallel_replicas_)
     : ISourceStep(std::move(header))
     , table_name(std::move(table_name_))
     , table_expression_modifiers(std::move(table_expression_modifiers_))
+    , row_level_filter(std::move(row_level_filter_))
     , use_parallel_replicas(use_parallel_replicas_)
 {
 }
@@ -48,13 +50,10 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
         flags |= 8;
     if (row_level_filter)
     {
-        /// Version 0 of the step has no room for the row-level filter, and its payload is not length-delimited,
-        /// so an older peer would misparse the following bytes. Dropping the filter instead would bypass the row policy.
+        /// An older peer ignores the filter and returns the rows that the policy excludes.
         if (ctx.step_version < 1)
-            throw Exception(
-                ErrorCodes::SUPPORT_IS_DISABLED,
-                "Serializing a `ReadFromTable` step with a row-level filter requires query plan serialization version >= {}",
-                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER);
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The peer cannot apply the row policy of table {}: upgrade all nodes", table_name);
         flags |= 16;
     }
     /// A read shape that cannot be serialized is dropped: the read then follows the settings, as before version 1.
@@ -125,15 +124,15 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
     }
 
     TableExpressionModifiers table_expression_modifiers(has_final, sample_size_ratio, sample_offset_ratio);
-    auto step = std::make_unique<ReadFromTableStep>(ctx.output_header, table_name, table_expression_modifiers, use_parallel_replicas);
-    step->setRowLevelFilter(std::move(row_level_filter));
+    auto step = std::make_unique<ReadFromTableStep>(
+        ctx.output_header, table_name, table_expression_modifiers, std::move(row_level_filter), use_parallel_replicas);
     step->setReadShape(read_shape);
     return step;
 }
 
 QueryPlanStepPtr ReadFromTableStep::clone() const
 {
-    auto cloned = std::make_unique<ReadFromTableStep>(getOutputHeader(), table_name, table_expression_modifiers, use_parallel_replicas);
+    auto cloned = std::make_unique<ReadFromTableStep>(getOutputHeader(), table_name, table_expression_modifiers, nullptr, use_parallel_replicas);
     cloned->setReadsOnlyInjectedColumn(reads_only_injected_column);
     cloned->setAccessCheckedColumns(access_checked_columns);
     cloned->setReadShape(read_shape);
@@ -146,9 +145,12 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 void registerReadFromTableStep(QueryPlanStepRegistry & registry);
 void registerReadFromTableStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 adds the row-level filter (flag `16`) of a plan built for the query plan cache and the read shape (flag `32`).
-    const QueryPlanStepRegistry::StepVersions versions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER}};
-    registry.registerStep("ReadFromTable", &ReadFromTableStep::deserialize, versions);
+    /// Version 1 carries the row policy filter (bit 16 of the flags byte) and the read shape of a plan built for the
+    /// query plan cache (bit 32).
+    registry.registerStep(
+        "ReadFromTable",
+        &ReadFromTableStep::deserialize,
+        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER}});
 }
 
 }

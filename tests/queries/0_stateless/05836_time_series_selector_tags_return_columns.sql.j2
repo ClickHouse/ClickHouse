@@ -6,8 +6,8 @@
 --     without reading the samples; the tags are the same as `timeSeriesIdToTags(id)` gives for the same time series read with 'id_samples';
 --   the other values return the samples: 'id_samples', 'id_histograms', 'id_samples_histograms', 'id_timestamp_value'.
 -- `store_tags_in_context` (false by default) tells whether the tags of the time series are registered for `timeSeriesIdToTags`.
--- The positional arguments are `table, selector` or `database, table, selector`; every argument can be given by name after them,
---   and `min_time`, `max_time`, `return_columns`, `store_tags_in_context` are given by name only; an absent `min_time` or `max_time` bound is unlimited.
+-- The positional arguments are `table, selector` or `database, table, selector`; the other arguments `min_time`, `max_time`,
+--   `return_columns`, `store_tags_in_context` are given by name after them; an absent `min_time` or `max_time` bound is unlimited.
 
 SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
@@ -42,11 +42,10 @@ SELECT '-- the returned columns';
 DESCRIBE timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'id_tags');
 DESCRIBE timeSeriesSelector(ts_cols, 'http_requests', min_time = 0, max_time = 5000, return_columns = 'id_tags', store_tags_in_context = false);
 
-SELECT '-- the database, the table and the selector by name';
-SELECT count() FROM timeSeriesSelector(table = 'ts_cols', selector = 'up', return_columns = 'id_tags');
-SELECT count() FROM timeSeriesSelector(database = currentDatabase(), table = 'ts_cols', selector = 'http_requests', return_columns = 'id_tags');
+SELECT '-- the table given with its database, as a string, without a time range';
 SELECT count() FROM timeSeriesSelector(currentDatabase(), 'ts_cols', 'http_requests', min_time = 0, max_time = 5000, return_columns = 'id_tags');
-SELECT count() FROM timeSeriesSelector('ts_cols', 'http_requests', database = currentDatabase(), min_time = 0, max_time = 5000, return_columns = 'id_tags');
+SELECT count() FROM timeSeriesSelector('ts_cols', 'http_requests', return_columns = 'id_tags');
+SELECT count() FROM timeSeriesSelector('ts_cols', 'up', return_columns = 'id_tags');
 
 SELECT '-- the series with their tags: metric name and tag columns';
 SELECT tags FROM timeSeriesSelector(ts_cols, '{__name__=~"http_.*"}', min_time = 0, max_time = 5000, return_columns = 'id_tags') ORDER BY tags;

@@ -3,12 +3,18 @@
 #include <Access/Common/RowPolicyDefs.h>
 #include <Common/Exception.h>
 #include <Core/Names.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/StorageID.h>
 #include <Storages/IStorage.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -89,6 +95,16 @@ bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & s
             return true;
         throw;
     }
+}
+
+ContextPtr makeContextForRowPolicyFilter(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        return context;
+
+    auto policy_context = Context::createCopy(context);
+    policy_context->setSetting("enable_case_insensitive_syntax", false);
+    return policy_context;
 }
 
 }

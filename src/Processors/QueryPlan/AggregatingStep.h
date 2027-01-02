@@ -22,7 +22,7 @@ Block generateOutputHeader(const Block & aggregated_header, size_t keys_size, bo
 /// Whether an aggregation over `keys` - or, when `grouping_sets_params` is not empty, over any of its grouping sets -
 /// can dispatch to the methods of fixed-width keys and one `String` key (see
 /// `AggregatedDataVariants::isKeysAndPackedString`), i.e. whether `enable_fixed_and_packed_string_keys_in_aggregation`
-/// can affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
+/// can affect the aggregation. See `AggregationMethods::enable_fixed_and_packed_string_keys`.
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
@@ -200,10 +200,13 @@ public:
     /// Argument input_stream would be the second input (from projection).
     [[nodiscard]] std::unique_ptr<AggregatingProjectionStep> convertToAggregatingProjection(const SharedHeader & input_header) const;
 
+    /// `in_header` has the keys of the grouping set `group` and then the aggregates, `out_header` has all `keys_size` keys
+    /// and then the aggregates.
     static ActionsDAG makeCreatingMissingKeysForGroupingSetDAG(
         const Block & in_header,
         const Block & out_header,
-        const GroupingSetsParamsList & grouping_sets_params,
+        size_t keys_size,
+        const GroupingSetsKeys & grouping_sets,
         UInt64 group,
         bool group_by_use_nulls);
 
@@ -269,7 +272,7 @@ private:
         size_t max_threads,
         size_t new_temporary_data_merge_threads,
         const StatsCollectingParams & stats_collecting_params,
-        bool spill_on_request) const;
+        bool spill_on_request);
 
     AggregationDescription description;
     AggregationSettings aggregation_settings;
