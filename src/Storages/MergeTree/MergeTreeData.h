@@ -1385,6 +1385,11 @@ public:
     static void checkSimpleAggregateFunctionArraysInNested(
         MergingParams::Mode mode, const ColumnsDescription & columns, const ColumnsDescription * old_columns);
 
+    /// The error message if a stored column `n` is next to stored arrays `n.*`. With `share_nested_offsets` a data part has these
+    /// arrays as one structure `n`, so it cannot have the column `n` too.
+    /// With `old_columns`, an array that already was next to `n` is skipped.
+    static std::optional<String> findColumnNextToNestedArrays(const ColumnsDescription & columns, const ColumnsDescription * old_columns);
+
     /// Throws if an element of the sorting, primary or sampling key, of a skip index or of the sorting key of a projection that
     /// stores the column is not the column itself but has the name of a stored column: writes and key analysis address columns
     /// by name, so one would be used for the other.

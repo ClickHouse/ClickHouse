@@ -361,7 +361,8 @@ Escape special symbols in filenames created for subcolumns of Variant data type 
 When enabled (default), Array columns with dotted names that share a common prefix (e.g. n.a and n.b)
 are treated as part of a Nested structure: they share a single offsets file on disk (e.g. n.size0),
 and their array sizes are validated to be equal during INSERT. As n.size0 names the shared array sizes,
-no Array column can be named n.size0 then.
+no Array column can be named n.size0 then. Since version 27.1, a stored column n next to such an array n.a
+is refused by CREATE TABLE and ALTER TABLE.
 
 Since version 27.1, a projection is rejected if two of its array or map expressions would share such a file,
 e.g. splitByChar('.', host) and splitByChar('.', ver): both have the same text before the first dot.

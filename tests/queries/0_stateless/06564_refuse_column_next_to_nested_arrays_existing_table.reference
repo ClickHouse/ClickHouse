@@ -1,0 +1,4 @@
+Column n cannot be in one table with the array `n.a`
+restored	['k','n','n.a','x']
+t	['k','n','n.a','x']
+1	2	[3]	4
