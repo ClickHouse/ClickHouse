@@ -27,6 +27,19 @@ SELECT max(k) FROM (SELECT if(v < 100, v, 0) + 100 * isConstant(materialize(1)) 
 SELECT 'aggregate projection, constant of a function that reads a column';
 SELECT max(k) FROM (SELECT v + 100 * isConstant(materialize(ignore(v))) AS k, count() FROM t_aggregate GROUP BY k);
 
+SELECT 'aggregate projection, IN with an empty subquery';
+SELECT max(k) FROM (SELECT v + 100 * isConstant(materialize(v IN (SELECT number FROM numbers(0)))) AS k, count() FROM t_aggregate GROUP BY k);
+
+-- The filter makes the index analysis of the projection build the set while the plan is made.
+SELECT 'normal projection, IN with an empty subquery';
+SELECT count(), sum(x)
+FROM
+(
+    SELECT if(v < 1000, v, intDiv(v, materialize(v IN (SELECT number FROM numbers(0))))) AS x
+    FROM t_normal
+    WHERE v < 10 OR v IN (SELECT number FROM numbers(0))
+);
+
 SELECT '_minmax_count_projection';
 SELECT count(), sum(c) FROM (SELECT if(p < 100, p, toUInt32(materialize('abc'))) AS k, count() AS c FROM t_partition GROUP BY k);
 SELECT count() > 0

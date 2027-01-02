@@ -4,6 +4,10 @@ aggregate projection, value
 9
 aggregate projection, constant of a function that reads a column
 9
+aggregate projection, IN with an empty subquery
+9
+normal projection, IN with an empty subquery
+100	450
 _minmax_count_projection
 5	100
 1

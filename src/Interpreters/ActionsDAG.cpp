@@ -90,6 +90,18 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
     ReplacementLookup && replacement_lookup,
     bool single_output_condition_node);
 
+/// Whether the column is the set of an `IN` that is not built yet.
+bool isNotReadySet(const IColumn & column)
+{
+    const auto * column_const = typeid_cast<const ColumnConst *>(&column);
+    const auto * column_set = column_const ? typeid_cast<const ColumnSet *>(&column_const->getDataColumn()) : nullptr;
+    if (!column_set)
+        return false;
+
+    auto future_set = column_set->getData();
+    return !future_set || !future_set->get();
+}
+
 std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::NodeRawConstPtrs & children)
 {
     size_t num_arguments = children.size();
@@ -110,14 +122,10 @@ std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::N
         /// unset, so the `column_const == nullptr` branch below catches them.
         if (const auto * column_const = typeid_cast<const ColumnConst *>(argument.column.get()))
         {
-            if (const auto * column_set = typeid_cast<const ColumnSet *>(&column_const->getDataColumn()))
-            {
-                /// A ColumnSet with an unready set should not be constant-folded,
-                /// because the set will be built later during execution.
-                auto future_set = column_set->getData();
-                if (!future_set || !future_set->get())
-                    all_const = false;
-            }
+            /// A ColumnSet with an unready set should not be constant-folded,
+            /// because the set will be built later during execution.
+            if (isNotReadySet(*column_const))
+                all_const = false;
 
             /// Not every function is implemented correctly for size-0 constant arguments
             /// (e.g. `moduloOrNull`). Resize to size 1 here so each function sees a
@@ -3090,12 +3098,15 @@ void ActionsDAG::removeTrivialWrappers()
 
     /// A function can fail or return another value when an argument becomes a constant, so `materialize` stays over a constant
     /// of the header. It can come from a function of a full column, e.g. `length` of a `FixedString`.
+    /// Over an unknown argument it stays too: `IN` returns a constant when its set is empty, and the set can be built later.
     if (!materialize_nodes.empty())
     {
         IntermediateExecutionResult node_to_column;
         for (const auto & node : nodes)
         {
-            if (node.column)
+            if (node.column && isNotReadySet(*node.column))
+                node_to_column[&node] = {nullptr, node.result_type, node.result_name};
+            else if (node.column)
                 node_to_column[&node] = {node.column->cloneResized(0), node.result_type, node.result_name};
             else if (node.type == ActionType::INPUT)
                 node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
@@ -3103,7 +3114,7 @@ void ActionsDAG::removeTrivialWrappers()
 
         const auto argument_columns = evaluatePartialResult(node_to_column, materialize_arguments, /* input_rows_count= */ 0);
         for (size_t i = 0; i < materialize_nodes.size(); ++i)
-            if (const auto & column = argument_columns[i].column; !column || !isColumnConst(*column))
+            if (const auto & column = argument_columns[i].column; column && !isColumnConst(*column))
                 trivial_wrappers.insert(materialize_nodes[i]);
     }
 
