@@ -3512,7 +3512,7 @@ struct RestartedFollower
     }
 
     /// An append request with the entries (`last_log_idx`, `last_log_idx` + `entries_count`]. Returns whether it was accepted.
-    bool append(uint64_t last_log_idx, uint64_t last_log_term, uint64_t commit_idx, uint64_t entries_count = 0)
+    bool append(uint64_t last_log_idx, uint64_t last_log_term, uint64_t commit_idx, uint64_t entries_count = 0) const
     {
         nuraft::req_msg request(
             leader_term, nuraft::msg_type::append_entries_request, /*src=*/ 2, /*dst=*/ 1, last_log_term, last_log_idx, commit_idx);
