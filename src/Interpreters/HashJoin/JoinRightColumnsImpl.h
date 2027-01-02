@@ -176,10 +176,13 @@ public:
             added_columns.offsets_to_replicate.resize(rows);
             offsets = added_columns.offsets_to_replicate.data();
         }
-        if constexpr (Handling::used_flag_action != UsedFlagAction::None)
-            offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::can_mark_rows)
-            row_flags = data.used_flags.rowFlagsOfKeys();
+        {
+            offset_flags = data.used_flags.per_offset_flags.data();
+            row_offsets = data.used_flags.rowOffsets();
+        }
+        else if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+            offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added_columns.leftAsofKey();
     }
@@ -203,8 +206,8 @@ public:
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
         {
-            if (Handling::can_mark_rows && row_flags)
-                JoinStuff::JoinUsedFlags::setUsedRow(row_flags, word_of_key());
+            if (Handling::can_mark_rows && row_offsets)
+                JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, JoinStuff::JoinUsedFlags::offsetOfRow(row_offsets, word_of_key()));
             else
                 JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
         }
@@ -396,7 +399,7 @@ private:
     const bool record_row_refs;
     const bool need_filter_at_run_time;
     UInt8 * offset_flags = nullptr;
-    JoinStuff::JoinUsedFlags::UsedFlagsForColumns * row_flags = nullptr;
+    const size_t * row_offsets = nullptr;
     UInt8 * filter = nullptr;
     UInt64 * matched = nullptr;
     IColumn::Offset * offsets = nullptr;
@@ -450,21 +453,29 @@ public:
             added.matched_rows.resize(rows);
             matched = added.matched_rows.data();
         }
-        if constexpr (Handling::used_flag_action != UsedFlagAction::None)
-            offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::can_mark_rows)
-            row_flags = data.used_flags.rowFlagsOfKeys();
+        {
+            offset_flags = data.used_flags.per_offset_flags.data();
+            row_offsets = data.used_flags.rowOffsets();
+        }
+        else if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+            offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added.leftAsofKey();
     }
 
     template <typename Result>
+    [[nodiscard]] ALWAYS_INLINE size_t usedFlagOffset(const Result & result) const
+    {
+        if (Handling::can_mark_rows && row_offsets)
+            return JoinStuff::JoinUsedFlags::offsetOfRow(row_offsets, matchWordOf<typename Handling::Maps>(result));
+        return result.getOffset();
+    }
+
+    template <typename Result>
     ALWAYS_INLINE void prefetchUsedFlag(const Result & result) const
     {
-        if (Handling::can_mark_rows && row_flags)
-            __builtin_prefetch(&JoinStuff::JoinUsedFlags::flagOfRow(row_flags, matchWordOf<typename Handling::Maps>(result)), 0, 3);
-        else
-            __builtin_prefetch(offset_flags + result.getOffset(), 0, 3);
+        __builtin_prefetch(offset_flags + usedFlagOffset(result), 0, 3);
     }
 
     template <typename Result>
@@ -477,12 +488,7 @@ public:
                 return addMiss(i);
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
-        {
-            if (Handling::can_mark_rows && row_flags)
-                JoinStuff::JoinUsedFlags::setUsedRow(row_flags, matchWordOf<typename Handling::Maps>(result));
-            else
-                JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, result.getOffset());
-        }
+            JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, usedFlagOffset(result));
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
@@ -589,7 +595,7 @@ private:
     const bool record_row_refs;
     const bool need_filter;
     UInt8 * offset_flags = nullptr;
-    JoinStuff::JoinUsedFlags::UsedFlagsForColumns * row_flags = nullptr;
+    const size_t * row_offsets = nullptr;
     const IColumn * asof_key = nullptr;
     MatchWord * words = nullptr;
     UInt8 * filter = nullptr;
@@ -986,7 +992,7 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
     if constexpr (prefetch_used_flags)
     {
         const auto & table = *data.tables[0];
-        const size_t flag_bytes = data.used_flags.marks_rows_of_keys ? table.keys() : table.bufferSizeInCells();
+        const size_t flag_bytes = data.used_flags.rowOffsets() ? table.keys() : table.bufferSizeInCells();
 #if defined(__aarch64__)
         prefetch_pays = flag_bytes >= getMinBytesForPrefetchInJoin();
 #else

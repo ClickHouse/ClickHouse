@@ -382,7 +382,9 @@ IMPLEMENT_SETTING_ENUM(ChartType, ErrorCodes::BAD_ARGUMENTS,
      {"line", FormatSettings::ChartType::Line},
      {"bar", FormatSettings::ChartType::Bar},
      {"scatter", FormatSettings::ChartType::Scatter},
-     {"heatmap", FormatSettings::ChartType::Heatmap}})
+     {"heatmap", FormatSettings::ChartType::Heatmap},
+     {"sparkline", FormatSettings::ChartType::Sparkline},
+     {"horizon", FormatSettings::ChartType::Horizon}})
 
 IMPLEMENT_SETTING_ENUM(ChartOutput, ErrorCodes::BAD_ARGUMENTS,
     {{"auto", FormatSettings::ChartOutput::Auto},
@@ -581,7 +583,8 @@ IMPLEMENT_SETTING_ENUM(
     MergeTreeNullableSerializationVersion,
     ErrorCodes::BAD_ARGUMENTS,
     {{"basic", MergeTreeNullableSerializationVersion::BASIC},
-     {"allow_sparse", MergeTreeNullableSerializationVersion::ALLOW_SPARSE}})
+     {"allow_sparse", MergeTreeNullableSerializationVersion::ALLOW_SPARSE},
+     {"compact_null_map", MergeTreeNullableSerializationVersion::COMPACT_NULL_MAP}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreeObjectSerializationVersion,
