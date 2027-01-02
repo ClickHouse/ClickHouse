@@ -188,6 +188,8 @@ public:
 
     Block getHeader() const { return result_header; }
 
+    bool hasVirtualRowConversions() const { return virtual_row_conversions != nullptr; }
+
     /// Whether this is the second pass of lazy materialization over rows that the main read has already counted.
     bool readsCountedRows() const;
 
