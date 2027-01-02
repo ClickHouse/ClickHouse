@@ -146,3 +146,14 @@ TEST(RegexpUtils, extractPerfectPrefix)
     checkPerfectPrefix("^abc)$", {});
     checkPerfectPrefix("^(abc-xx|abc-yy)", {});
 }
+
+TEST(RegexpUtils, AnchorRepeatedUnterminatedNamedClasses)
+{
+    /// Exercise anchoring alone, without passing the pattern to the regular expression engine.
+    String pattern = "[[:alpha:]][";
+    for (size_t i = 0; i < 100000; ++i)
+        pattern += "[:";
+    pattern += "x]|other";
+    EXPECT_EQ(DB::anchorRegexpToMatchWholeString(pattern), "^(?:" + pattern + ")$");
+    EXPECT_EQ(DB::anchorRegexpToMatchWholeString("[[:digit:][:alpha:]]"), "^[[:digit:][:alpha:]]$");
+}
