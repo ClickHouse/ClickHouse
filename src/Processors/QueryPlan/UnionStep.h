@@ -31,7 +31,16 @@ public:
 
     [[nodiscard]] size_t getMaxThreads() const { return max_threads; }
     [[nodiscard]] bool isNarrowingAllowed() const { return allow_narrowing; }
-    void disableNarrowing() { allow_narrowing = false; }
+    void disableNarrowing()
+    {
+        allow_narrowing = false;
+        resize_to_max_threads = false;
+    }
+
+    /// Always resize the output to `max_threads` streams. For a union that replaced a scatter above its
+    /// exchange-receiver branches: no consumer relies on per-branch streams, and keeping them would
+    /// multiply the parallel states of a downstream aggregation.
+    void resizeToMaxThreads() { resize_to_max_threads = true; }
 
     /// Makes the union concatenate the streams of every input with a set flag. They are consecutive ranges of one data part
     /// read in order, and the sorting above then merges one stream of that input. See `useConcatForReadInOrderOfSinglePart`.
@@ -56,6 +65,7 @@ private:
 
     size_t max_threads;
     bool allow_narrowing;
+    bool resize_to_max_threads = false;
 
     /// See `concatStreamsOfInputs`. Not copied by `clone` and not serialized: without it the sorting above merges all the streams.
     VectorWithMemoryTracking<bool> inputs_to_concat;

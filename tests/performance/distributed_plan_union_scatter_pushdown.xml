@@ -1,0 +1,28 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: `make_distributed_plan` cannot run `ReadFromObjectStorage` remotely.
+         Compare `distributed_plan_optimize_exchanges` on and off for an empty-key aggregation over `UNION ALL`,
+         where the empty-key shuffle is removed; settings stay on the query so inserts are not distributed. -->
+
+    <substitutions>
+        <substitution>
+            <name>opt</name>
+            <values><value>1</value><value>0</value></values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE union_scatter_pushdown_l (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE union_scatter_pushdown_r (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <fill_query>INSERT INTO union_scatter_pushdown_l SELECT number, number FROM numbers(5000000)</fill_query>
+    <fill_query>INSERT INTO union_scatter_pushdown_r SELECT number * 2, number FROM numbers(5000000)</fill_query>
+
+    <query>
+        SELECT sum(c) FROM (SELECT k, count() AS c FROM (SELECT k, v FROM union_scatter_pushdown_l UNION ALL SELECT k, v FROM union_scatter_pushdown_r) GROUP BY k)
+        SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0,
+            distributed_plan_optimize_exchanges = {opt}, enable_parallel_replicas = 0, distributed_plan_max_rows_to_broadcast = 0,
+            distributed_plan_default_reader_bucket_count = 4, distributed_plan_default_shuffle_join_bucket_count = 4,
+            max_rows_to_group_by = 0, max_threads = 4
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS union_scatter_pushdown_l</drop_query>
+    <drop_query>DROP TABLE IF EXISTS union_scatter_pushdown_r</drop_query>
+</test>

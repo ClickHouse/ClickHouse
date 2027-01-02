@@ -97,6 +97,9 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
 
 [[nodiscard]] bool dagContainsNonDeterministicFunction(const ActionsDAG & dag);
 
+/// The `ActionsDAG` of an `ExpressionStep` or `FilterStep`, otherwise `nullptr`.
+[[nodiscard]] const ActionsDAG * tryGetActionsDAG(const IQueryPlanStep * step);
+
 /// Whether every server that runs the expression over the same rows gets the same values. Stricter than
 /// `!dagContainsNonDeterministicFunction`: `queryID` or `randConstant` with a column has one value in a server, but another
 /// server creates the function again from the plan and gets another value.
