@@ -91,11 +91,18 @@ struct LowCardinalityKeyGetterForJoin
         saved_hash = dictionary.tryGetSavedHash();
         size_of_index_type = low_cardinality_column->getSizeOfIndexType();
         positions = low_cardinality_column->getIndexesPtr().get();
+    }
 
-        const size_t dictionary_size = dictionary.getNestedNotNullableColumn()->size();
-        visit_cache.assign(dictionary_size, static_cast<UInt8>(0));
-        mapped_cache.assign(dictionary_size, static_cast<Mapped *>(nullptr));
-        offset_cache.assign(dictionary_size, static_cast<size_t>(0));
+    /// Sketching and insertion never look up a cached result.
+    void initLookupCache()
+    {
+        if (!dictionary_holder)
+            return;
+        const size_t size = dictionary_holder->size();
+        visit_cache.assign(size, static_cast<UInt8>(0));
+        if constexpr (has_mapped)
+            mapped_cache.resize_exact(size);
+        offset_cache.resize_exact(size);
     }
 
     /// True when the current column is LowCardinality (dictionary path); false for a plain column.
@@ -160,6 +167,7 @@ struct LowCardinalityKeyGetterForJoin
             return base.findKey(data, row_, pool);
 
         const size_t row = getIndexAt(row_);
+        chassert(row < visit_cache.size());
 
         if (visit_cache[row] != 0)
         {
@@ -197,14 +205,14 @@ struct LowCardinalityKeyGetterForJoin
 ///   key of row `i` for the rows [begin, end). `skip` is the skip bytes of the block: the keys of the rows `i` with
 ///   `skip[i] != 0` may be left unset.
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
-/// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the slot scatter of a parallel build routed.
-///   The scatter calls `buildAllKeys`, and the slot inserts pass the keys it built to `usePrebuiltKeys`;
+/// - after `buildAllKeys`, the keys of all the rows that the skip bytes do not mark. The slot scatter of a parallel
+///   build calls it, and the slot inserts read the same keys;
 /// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
-///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
-///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
-///   with `prepareAscendingRows`. A search that is likely to stop early at `max_joined_block_rows` starts with chunks of
-///   8 rows that double up to 256, so that it pays only for the chunks it reached. `prepareAscendingRows` builds the keys
-///   of all the listed rows at once.
+///   built ones. Each serial insert of the build and each key search of the probe prepares its rows before it creates
+///   its prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row
+///   list with `prepareAscendingRows`. A search that is likely to stop early at `max_joined_block_rows` starts with
+///   chunks of 8 rows that double up to 256, so that it pays only for the chunks it reached. `prepareAscendingRows`
+///   builds the keys of all the listed rows at once.
 /// The caller must not read the key of a row that the skip bytes mark, not even to prefetch it.
 template <typename Derived>
 struct PreparedJoinKeys
@@ -214,19 +222,15 @@ struct PreparedJoinKeys
     /// The rows that `SipHashStrings` hashes as one group.
     static constexpr size_t min_chunk_rows = 8;
 
-    /// Keys built ahead of the lookups, those of the rows [ready_begin, ready_begin + ready_keys.size()). While
-    /// `ready_keys` is empty, each key is built where it is read.
+    /// Keys built ahead of the lookups, those of the rows [ready_begin, ready_begin + prepared_keys.size()). While
+    /// `prepared_keys` is empty, each key is built where it is read.
     size_t ready_begin = 0;
-    std::span<const UInt128> ready_keys;
-    /// After `prepareRange` or `prepareAscendingRows`: the buffer that `ready_keys` views, the end of the rows to prepare,
-    /// the rows of the next chunk (`prepareRange` only), and the skip bytes.
     PaddedPODArray<UInt128> prepared_keys;
+    /// After `prepareRange` or `prepareAscendingRows`: the end of the rows to prepare, the rows of the next chunk
+    /// (`prepareRange` only), and the skip bytes.
     size_t prepare_end = 0;
     size_t next_chunk_rows = max_chunk_rows;
     const UInt8 * skip_rows = nullptr;
-    /// A caller can build the skip bytes for `prepareRange` and `prepareAscendingRows` here. They must stay valid while the
-    /// key getter reads keys.
-    IColumn::Filter skip_buffer;
     /// See `skipUnlisted`.
     IColumn::Filter unlisted_skip;
     /// See `skipOrAllSelected`.
@@ -244,6 +248,7 @@ struct PreparedJoinKeys
     {
         if (skip)
             return skip;
+        all_selected.reserve_exact(num_rows);
         all_selected.resize_fill(num_rows, 0);
         return all_selected.data();
     }
@@ -259,39 +264,19 @@ struct PreparedJoinKeys
         return unlisted_skip.data();
     }
 
-    /// Builds the key of every row that `selector` lists into `keys[row]`, and reads the keys from there. The other rows
-    /// of the block get no key.
-    void buildAllKeys(const ScatteredBlock::Selector & selector, PaddedPODArray<UInt128> & keys)
+    /// Builds the key of every row that `skip` does not mark. The slot scatter of a parallel insert and the slot inserts
+    /// read them.
+    void buildAllKeys(const UInt8 * skip)
     {
-        keys.resize(num_rows);
-        /// The scatter routes every listed row by its key, including the rows that the slot inserts skip.
-        const UInt8 * skip = skipOrAllSelected(nullptr);
-        size_t begin = 0;
-        size_t end = num_rows;
-        if (selector.isContinuousRange())
-            std::tie(begin, end) = selector.getRange();
-        else
-            skip = skipUnlisted(selector.getIndexes().getData(), 0, num_rows, skip);
-        derived().buildKeys(begin, end, keys.data() + begin, skip);
+        prepared_keys.resize_exact(num_rows);
+        derived().buildKeys(0, num_rows, prepared_keys.data(), skip);
         ready_begin = 0;
-        ready_keys = {keys.data(), keys.size()};
-    }
-
-    /// `keys[row]` is the key of each row that `buildAllKeys` listed. The key of `check_row`, a listed row, is built again
-    /// to check that they are the keys of this column.
-    void usePrebuiltKeys(std::span<const UInt128> keys, size_t check_row)
-    {
-        if (check_row >= keys.size() || keys[check_row] != derived().buildKey(check_row))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
-        ready_begin = 0;
-        ready_keys = keys;
     }
 
     /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.
     void prepareAscendingRows(std::span<const UInt64> rows, const UInt8 * skip)
     {
         prepared_keys.clear();
-        ready_keys = {};
         skip_rows = nullptr;
         if (rows.empty() || !std::is_sorted(rows.begin(), rows.end()))
             return;
@@ -302,7 +287,6 @@ struct PreparedJoinKeys
         /// prefetching loop can span more rows than `buildNextKeys` keeps.
         prepared_keys.resize(prepare_end - ready_begin);
         derived().buildKeys(ready_begin, prepare_end, prepared_keys.data(), skip_rows);
-        ready_keys = {prepared_keys.data(), prepared_keys.size()};
     }
 
     /// Drops the keys prepared before. With an empty range, each key is built where it is read again.
@@ -315,7 +299,6 @@ struct PreparedJoinKeys
         next_chunk_rows = small_first_chunks ? min_chunk_rows : max_chunk_rows;
         skip_rows = skip;
         prepared_keys.clear();
-        ready_keys = {};
         if (range.first < range.second)
             buildNextKeys(range.first);
     }
@@ -324,40 +307,35 @@ struct PreparedJoinKeys
     /// into the join loops that call `getKeyHolder`.
     NO_INLINE void buildNextKeys(size_t row)
     {
-        const size_t begin = ready_begin + prepared_keys.size();
+        size_t begin = ready_begin + prepared_keys.size();
         if (row < begin || row >= prepare_end)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key of row {} was not prepared", row);
 
-        /// A join loop reads the rows in order, except that its lookups trail its prefetch reads by at most the look-ahead,
-        /// see `JoinPrefetcher`. So the buffer keeps only the last `kept_rows` keys built before.
-        static constexpr size_t kept_rows = PrefetchingHelper::getMaxLookAheadValue();
-        if (prepared_keys.size() > kept_rows)
-        {
-            const size_t dropped = prepared_keys.size() - kept_rows;
-            memmove(prepared_keys.data(), prepared_keys.data() + dropped, kept_rows * sizeof(UInt128));
-            prepared_keys.resize(kept_rows);
-            ready_begin += dropped;
-        }
-
-        /// After a run of `next_chunk_rows` or more skipped rows, the chunk grows to cover the whole run, up to `row`.
+        /// A lookup can trail its prefetch by at most this many rows. After a long run
+        /// of skipped rows, start a new window instead of allocating space for the gap.
+        constexpr size_t look_ahead = PrefetchingHelper::getMaxLookAheadValue();
+        const size_t first = row - std::min(row - ready_begin, look_ahead);
+        const size_t old_size = begin > first ? begin - first : 0;
+        if (old_size && first > ready_begin)
+            memmove(prepared_keys.data(), prepared_keys.data() + (first - ready_begin), old_size * sizeof(UInt128));
+        ready_begin = first;
+        begin = first + old_size;
         const size_t end = std::min(prepare_end, std::max(row + 1, begin + next_chunk_rows));
         next_chunk_rows = std::min(max_chunk_rows, 2 * next_chunk_rows);
-        const size_t old_size = prepared_keys.size();
-        prepared_keys.resize(old_size + (end - begin));
+        prepared_keys.resize(end - first);
         derived().buildKeys(begin, end, prepared_keys.data() + old_size, skip_rows);
-        ready_keys = {prepared_keys.data(), prepared_keys.size()};
     }
 
     ALWAYS_INLINE UInt128 getKeyHolder(size_t row, Arena &)
     {
         /// The prepared keys of skipped rows are not built.
         chassert(!skip_rows || !skip_rows[row]);
-        if (ready_keys.empty())
+        if (prepared_keys.empty())
             return derived().buildKey(row);
 
-        if (row - ready_begin >= ready_keys.size()) [[unlikely]]
+        if (row - ready_begin >= prepared_keys.size()) [[unlikely]]
             buildNextKeys(row);
-        return ready_keys[row - ready_begin];
+        return prepared_keys[row - ready_begin];
     }
 
 private:
@@ -370,20 +348,7 @@ concept PreparedKeyGetter = std::derived_from<KeyGetter, PreparedJoinKeys<KeyGet
 /// The key of a row in the `hashed` and `two_level_hashed` maps: `ColumnsHashing::hash128` of its key columns. The build
 /// and the probe of one map can see different column types for one key, for example `Tuple(LowCardinality(String))` and
 /// `Tuple(String)`, so every way of building a key must give exactly `hash128`.
-class HashedJoinKey
-{
-public:
-    explicit HashedJoinKey(const ColumnRawPtrs & key_columns) : rows(key_columns) {}
-
-    [[nodiscard]] UInt128 build(size_t row) const { return rows.build(row); }
-
-    /// Sets `keys[i - begin]` to `build(i)` for the rows [begin, end). The keys of the rows `i` with `skip[i] != 0` may be
-    /// left unset.
-    void buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip) { rows.buildRange(begin, end, keys, skip); }
-
-private:
-    ColumnsHashing::Hash128ManyRows rows;
-};
+using HashedJoinKey = ColumnsHashing::Hash128ManyRows;
 
 /// Key getter of `hashed` and `two_level_hashed`. It builds the `HashedJoinKey` of a row, or reads keys built ahead, see
 /// `PreparedJoinKeys`.

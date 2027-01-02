@@ -9,7 +9,8 @@ namespace DB
 
 std::optional<size_t> ArchiveEntryPositions::onEntry(const std::string & name)
 {
-    const size_t current_position = position++;
+    const size_t current_position = position;
+    ++position;
 
     HashSet<UInt128, UInt128TrivialHash>::LookupResult it = nullptr;
     bool inserted = false;

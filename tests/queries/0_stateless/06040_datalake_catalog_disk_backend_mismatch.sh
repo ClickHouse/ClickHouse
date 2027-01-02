@@ -5,6 +5,9 @@
 # A `DataLakeCatalog` database with `disk` set refuses a table that the catalog places in another storage than the
 # disk's backend (here the local `default` disk), instead of building the table's configuration from that disk.
 # `on_local` is in the disk's own storage: it passes this check and fails later, because a catalog location is absolute.
+# Creating a table in such a database refuses a disk that is not in `allowed_disks_for_table_engines` before the disk is
+# looked up, so the error does not tell whether the disk exists, and before the catalog is asked to create the table
+# (this mock cannot create one).
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -47,6 +50,8 @@ class Handler(BaseHTTPRequestHandler):
         name = path.rpartition("/")[2]
         if path == "/v1/config":
             body = {"defaults": {}, "overrides": {}}
+        elif path == "/v1/namespaces/ns":
+            body = {"namespace": ["ns"], "properties": {"location": "s3://bucket/ns"}}
         elif path.startswith("/v1/namespaces/ns/tables/") and name in LOCATIONS:
             body = table(LOCATIONS[name])
         else:
@@ -81,4 +86,22 @@ do
         DESCRIBE mismatch.\`ns.${table}\`" -- --allowed_disks_for_table_engines=default 2>&1)
     code=$(grep -oE '\([A-Z][A-Z_0-9]+\)' <<< "$output" | tail -1 | tr -d '()')
     echo -e "${table}\t${code}\t$(grep -c 'cannot read a table that the catalog places in' <<< "$output")"
+done
+
+for disk in default "nonexistent_disk_${CLICKHOUSE_DATABASE}"
+do
+    for engine in "IcebergS3('http://127.0.0.1:1/bucket/explicit/', 'key', 'secret') SETTINGS disk = '${disk}'" "IcebergS3"
+    do
+        output=$($CLICKHOUSE_LOCAL -q "
+            SET allow_database_iceberg = 1;
+            CREATE DATABASE fresh ENGINE = DataLakeCatalog('http://127.0.0.1:${PORT}/v1', 'unused-key', 'unused-secret')
+            SETTINGS catalog_type = 'rest', warehouse = 'warehouse', disk = '${disk}';
+            CREATE TABLE fresh.\`ns.new\` (x Int32) ENGINE = ${engine}" -- --allowed_disks_for_table_engines=s3_disk 2>&1)
+        if grep -q "is not allowed for usage in storage engines" <<< "$output" && ! grep -qE "UNKNOWN_DISK|Local" <<< "$output"
+        then
+            echo "refused"
+        else
+            echo "unexpected: $output"
+        fi
+    done
 done

@@ -105,7 +105,10 @@ struct RemoveDiacriticsImpl
                     if (u_charType(code_point) != U_NON_SPACING_MARK)
                     {
                         for (int32_t i = prev; i < read_pos; ++i)
-                            buf_in.data()[write_pos++] = buf_in.data()[i];
+                        {
+                            buf_in.data()[write_pos] = buf_in.data()[i];
+                            ++write_pos;
+                        }
                     }
                 }
                 len = write_pos;
