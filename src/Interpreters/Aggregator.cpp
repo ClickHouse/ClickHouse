@@ -3207,7 +3207,36 @@ bool Aggregator::tryExecuteByRuns(
     const size_t num_keys = speculation.narrow_keys ? 1 : params.keys_size;
     const ColumnRawPtrs compared_columns(key_columns.begin(), key_columns.begin() + num_keys);
 
+    const auto reject = [&]
+    {
+        ++speculation.runs_failures_in_a_row;
+        speculation.runs_blocks_to_skip
+            = std::min<size_t>((1ULL << std::min<size_t>(speculation.runs_failures_in_a_row, 6)) - 1, max_blocks_to_skip);
+        return false;
+    };
+
     IColumn::Filter run_starts;
+
+    /// The first rows of a large block are looked at before all of it: a block whose keys change on almost every row
+    /// is rejected at the cost of these rows, not of the whole block. It matters when the aggregation is short-lived
+    /// and its backoff starts anew with every block, as in the materialization of an aggregate projection, which
+    /// aggregates every block of the part by a new aggregation. The sample rejects only the runs that are several times
+    /// shorter than those that are needed, so a block with long enough runs on average is rarely rejected by it.
+    static constexpr size_t sample_rows = 256;
+    static constexpr size_t min_average_run_length_in_sample = min_average_run_length / 4;
+    if (rows >= 4 * sample_rows)
+    {
+        const size_t num_runs_in_sample = findRunsOfEqualKeys(compared_columns, row_begin, row_begin + sample_rows, run_starts);
+        if (num_runs_in_sample == 0)
+        {
+            /// The types of the keys are not supported.
+            speculation.runs_blocks_to_skip = std::numeric_limits<size_t>::max();
+            return false;
+        }
+        if (num_runs_in_sample * min_average_run_length_in_sample > sample_rows)
+            return reject();
+    }
+
     const size_t num_runs = findRunsOfEqualKeys(compared_columns, row_begin, row_end, run_starts);
     if (num_runs == 0)
     {
@@ -3216,12 +3245,7 @@ bool Aggregator::tryExecuteByRuns(
         return false;
     }
     if (num_runs * min_average_run_length > rows)
-    {
-        ++speculation.runs_failures_in_a_row;
-        speculation.runs_blocks_to_skip
-            = std::min<size_t>((1ULL << std::min<size_t>(speculation.runs_failures_in_a_row, 6)) - 1, max_blocks_to_skip);
-        return false;
-    }
+        return reject();
     speculation.runs_failures_in_a_row = 0;
 
     /// The keys of the runs, and where the runs end.
