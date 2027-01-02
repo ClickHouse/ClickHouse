@@ -607,8 +607,7 @@ void convertFromDecimal128OfWideScaleBatch(
     /// at least 20, fits in Int64.
     auto whole_part = [multiplier, second_divisor](const Decimal128 & decimal) -> Decimal64
     {
-        /// The values are read in order, but with a division in each row few of their loads are in flight at a time, so the loop
-        /// waits for them where the hardware does not prefetch. The address is computed as an integer, since it can be past the column.
+        /// A division per row leaves few loads in flight. The address can be past the column, so it is computed as an integer.
         prefetchAddress(reinterpret_cast<const void *>(reinterpret_cast<uintptr_t>(&decimal) + 1024));
 
         const Int128 value = decimal.value;
