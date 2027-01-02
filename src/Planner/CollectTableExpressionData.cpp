@@ -2,6 +2,9 @@
 
 #include <unordered_set>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/quoteString.h>
+
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageSnapshot.h>
@@ -52,6 +55,12 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
+        if (node->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
+        {
+            addExpressionArgumentSource(*node);
+            return;
+        }
+
         if (isIndexHintFunction(node))
         {
             is_inside_index_hint_function = true;
@@ -61,6 +70,21 @@ public:
         auto * column_node = node->as<ColumnNode>();
         if (!column_node)
             return;
+
+        /// The virtual `__grouping_set` column has no source, but an argument can have the same name.
+        auto column_source_or_null = column_node->getColumnSourceOrNull();
+        if (column_source_or_null
+            && (column_source_or_null->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS
+                || column_source_or_null->getNodeType() == QueryTreeNodeType::INTERPOLATE))
+        {
+            /// Actions are built by name, so a column that this query does not have could be taken for a node with the same name.
+            if (!expression_argument_sources.contains(column_source_or_null.get()))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Reading {} {} from a subquery is not supported",
+                    column_source_or_null->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS ? "lambda argument" : "INTERPOLATE column",
+                    backQuote(column_node->getColumnName()));
+            return;
+        }
 
         if (column_node->getColumnName() == "__grouping_set")
             return;
@@ -82,9 +106,6 @@ public:
 
         auto column_source_node = column_node->getColumnSource();
         auto column_source_node_type = column_source_node->getNodeType();
-
-        if (column_source_node_type == QueryTreeNodeType::LAMBDA_ARGS || column_source_node_type == QueryTreeNodeType::INTERPOLATE)
-            return;
 
         /// JOIN using expression
         if (column_node->hasExpression() && column_source_node_type == QueryTreeNodeType::JOIN)
@@ -275,6 +296,11 @@ public:
         keep_alias_columns = keep_alias_columns_;
     }
 
+    void addExpressionArgumentSource(const IQueryTreeNode & source)
+    {
+        expression_argument_sources.insert(&source);
+    }
+
 private:
     PlannerContextPtr & planner_context;
 
@@ -296,6 +322,9 @@ private:
 
     /// Expressions that replaced ALIAS columns while `keep_alias_columns` is false; their columns are already collected.
     std::unordered_set<const IQueryTreeNode *> inlined_alias_expressions;
+
+    /// Lambda arguments and INTERPOLATE targets of the visited tree. A column of any other one belongs to an outer query.
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> expression_argument_sources;
 };
 
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
@@ -482,6 +511,14 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
     }
 
     CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context);
+
+    /// Registered before the visit, because an INTERPOLATE expression may read the target of a later one.
+    if (query_node_typed.hasInterpolate())
+    {
+        for (const auto & interpolate_node : query_node_typed.getInterpolate()->as<ListNode &>().getNodes())
+            collect_source_columns_visitor.addExpressionArgumentSource(*interpolate_node);
+    }
+
     for (auto & node : query_node_typed.getChildren())
     {
         if (!node || node == query_node_typed.getPrewhere())
