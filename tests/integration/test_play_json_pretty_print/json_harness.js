@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/// Executable regression harness for the pretty-printing of a selected `JSON` cell in `/play`.
+/// Executable regression harness for the pretty-printing of selected `JSON` and `Map` cells in `/play`.
 ///
 /// Runs the REAL `prettyPrintJSON` extracted from the served `play.html` against a minimal stand-in for
 /// the three `document` methods it uses, and asserts the contracts the selected-cell view rests on:
@@ -12,7 +12,7 @@
 ///    come out exactly as they went in (a round trip through `JSON.parse` changes every one of them);
 ///  - the highlighting: keys, strings, numbers and literals are the spans the stylesheet colors, and
 ///    the punctuation stays plain text;
-///  - text that is not JSON throws instead of being shown as something else.
+///  - ClickHouse text syntax is accepted for `Map` cells while `JSON` parsing stays strict.
 ///
 /// Driven by `test.py` inside the `clickhouse/mysql-js-client` container (node:22-alpine),
 /// against the `/play` page served by a real ClickHouse server. Can also be run standalone
@@ -122,12 +122,34 @@ async function main() {
             ['json-key', '"a"'], ['json-literal', 'true'], ['json-literal', 'false'], ['json-literal', 'null'],
         ]);
 
-    /// Contract 4: text that is not JSON throws.
-    for (const json of ['', '{', '{"a":1,}', '[1 2]', '{"a" 1}', '01', 'nul', 'NaN', '{"a":1}x', '"\t"', '{a:1}']) {
+    /// Contract 4: the ClickHouse syntax accepted for a Map must not leak into JSON.
+    for (const json of ['', '{', '{"a":1,}', '[1 2]', '{"a" 1}', '01', 'nul', 'NaN', '{"a":1}x', '"\t"', '{a:1}',
+        "{'k':1}", '{1:2}', '{"k":NULL}', '(1,2)']) {
         let threw = false;
         try { prettyPrintJSON(json); } catch (e) { threw = e instanceof SyntaxError || e.name === 'SyntaxError'; }
         check('invalid', `${JSON.stringify(json)} throws a SyntaxError`, threw, true);
     }
+
+    /// The default `JSONCompactStrings…` format sends `Map` cells in ClickHouse text syntax.
+    const map = (value) => prettyPrintJSON(value, true);
+    check('map', 'escaped delimiters, repeated keys and exact integers',
+        textOf(map("{'it\\'s,}':9007199254740993,'it\\'s,}':'a\\\\b'}")),
+        "{\n  'it\\'s,}': 9007199254740993,\n  'it\\'s,}': 'a\\\\b'\n}");
+    check('map', 'nested maps, arrays, tuples and empty containers',
+        textOf(map("{1:({'k':[NULL,2]},[])}")),
+        "{\n  1: (\n    {\n      'k': [\n        NULL,\n        2\n      ]\n    },\n    []\n  )\n}");
+    check('map', 'an empty map stays compact', textOf(map('{}')), '{}');
+    check('map', 'tuple and array keys',
+        textOf(map("{(1,[2,3]):'x'}")),
+        "{\n  (\n    1,\n    [\n      2,\n      3\n    ]\n  ): 'x'\n}");
+    check('map', 'keys and values are highlighted without interpreting markup',
+        spansOf(map("{'key':'<b>',42:[true,NULL,-1.5e3,nan,inf,-inf]}")),
+        [
+            ['json-key', "'key'"], ['json-string', "'<b>'"], ['json-key', '42'],
+            ['json-literal', 'true'], ['json-literal', 'NULL'], ['json-number', '-1.5e3'],
+            ['json-number', 'nan'], ['json-number', 'inf'], ['json-number', '-inf'],
+        ]);
+    check('map', 'a Map received as a JSON object', textOf(map('{"k":"v"}')), '{\n  "k": "v"\n}');
 
     if (failures) {
         console.log(`${failures} check(s) failed`);
