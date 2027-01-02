@@ -682,6 +682,18 @@ MergeTreeReadTaskColumns getReadTaskColumns(
 
     const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
+    auto get_columns = [&](const Names & names)
+    {
+        NamesAndTypesList columns;
+        for (const auto & name : names)
+        {
+            /// `injectRequiredColumns` adds a column that is `EPHEMERAL` by now if the part stores no other to know the number of rows.
+            auto column = storage_snapshot->tryGetColumn(options, name);
+            columns.push_back(column ? *column : storage_snapshot->metadata->getColumns().getColumn(GetColumnsOptions::Ephemeral, name));
+        }
+        return columns;
+    };
+
     auto add_step = [&](const PrewhereExprStep & step)
     {
         /// Computation results from previous steps might be used in the current step as well. In such a case these
@@ -731,7 +743,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
                 columns_from_previous_steps.insert(name);
         }
 
-        result.pre_columns.push_back(storage_snapshot->getColumnsByNames(options, columns_to_read_in_step));
+        result.pre_columns.push_back(get_columns(columns_to_read_in_step));
     };
 
     for (const auto & step : mutation_steps)
@@ -760,7 +772,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
             post_column_names.push_back(name);
     }
 
-    result.columns = storage_snapshot->getColumnsByNames(options, post_column_names);
+    result.columns = get_columns(post_column_names);
     return result;
 }
 
