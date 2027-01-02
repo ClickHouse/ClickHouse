@@ -134,13 +134,15 @@ void buildSubquerySets(
     reuseBuiltSets(plan, built_sets);
     forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
     {
-        std::vector<ReadFromMergeTree *> reads;
         if (estimated_in_set && set.getQueryPlan())
+        {
+            std::vector<ReadFromMergeTree *> reads;
             collectReadSteps(set.getQueryPlan()->getRootNode(), reads, /* skip_sets */ false);
-        /// only the sets inside it come before the estimates
-        const auto reads_estimated = [&](const auto * read) { return read->getMergeTreeData().getStorageID() == estimated_in_set->getStorageID(); };
-        if (std::ranges::any_of(reads, reads_estimated))
-            return true;
+            /// only the sets inside it come before the estimates
+            const auto estimated_id = estimated_in_set->getStorageID();
+            if (std::ranges::any_of(reads, [&](const auto * read) { return read->getMergeTreeData().getStorageID() == estimated_id; }))
+                return true;
+        }
         /// the scope of each read decides later if its index analysis uses the set
         set.buildSetInplace(context, SizeLimits{});
         if (const auto set_and_key = set.getSetAndKey(); set_and_key && set_and_key->set && set_and_key->set->isCreated())
