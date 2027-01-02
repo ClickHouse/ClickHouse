@@ -1359,8 +1359,7 @@ private:
     }
 
     /// The bytes of a number of a type that has no branch of its own in `executeAny`: `DateTime64`, `Time`, `Time64`,
-    /// intervals, `BFloat16`, the decimals and the big integers. The hash is the one of `executeGeneric`.
-    /// Without `in_register`: with it, `xxHash32` is slower on 8 bytes.
+    /// intervals, `BFloat16`, the decimals and the big integers. The hash is the one of `executeGeneric`. `in_register` makes `xxHash32` slower on 8 bytes.
     /// Returns whether the column is one of numbers.
     template <bool first>
     bool executeNumberBytes(
@@ -2048,11 +2047,9 @@ private:
                 column->getName(), getName());
     }
 
-    /// Not if the key can be different in every row, and not if the function throws for some values:
-    /// a dictionary can have values that no row uses.
+    /// A dictionary can have values that no row uses, and `javaHashUTF16LE` throws for some values. A key can be different in every row.
     static constexpr bool can_hash_dictionary = !Keyed && !std::is_same_v<Impl, JavaHashUTF16LEImpl>;
 
-    /// A block can have a dictionary with more values than it has rows, or with large values that no row uses.
     static bool isCheaperToHashDictionary(const ColumnLowCardinality & column)
     {
         const size_t rows = column.size();
@@ -2063,13 +2060,11 @@ private:
         if (!strings)
             return true;
 
-        /// To hash a row costs more than to hash these bytes, even if its value is short.
         const size_t min_bytes_of_rows = rows * 4;
         const size_t dictionary_bytes = strings->getChars().size();
         if (dictionary_bytes <= min_bytes_of_rows)
             return true;
 
-        /// Estimated from a sample, because to read the size of every value takes a noticeable part of the time of a cheap hash function.
         const IColumn & positions = column.getIndexes();
         const size_t step = rows / 256 + 1;
         size_t bytes_of_rows = 0;
@@ -2078,7 +2073,6 @@ private:
         return dictionary_bytes <= bytes_of_rows + min_bytes_of_rows;
     }
 
-    /// The hash of a value does not depend on its row, so the values of the dictionary are hashed once, and the rows take these hashes.
     template <bool first>
     void executeLowCardinality(const KeyColumnsType & key_cols, const IDataType * from_type, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
     {

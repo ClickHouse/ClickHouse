@@ -119,10 +119,8 @@ protected:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
-    /** True if `executeImpl` also accepts `LowCardinality` columns, including those inside of arrays, tuples and maps.
-      * Then the default implementation for `LowCardinality` does not convert the arguments to full columns, except for
-      * `LowCardinality(Nullable)` arguments, because the default implementation for `Nullable` does not look into a dictionary.
-      */
+    /// True if `executeImpl` also accepts `LowCardinality` columns, including those inside of arrays, tuples and maps.
+    /// Arguments of type `LowCardinality(Nullable)` are converted anyway: the default implementation for `Nullable` does not look into a dictionary.
     [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityColumns() const { return false; }
 
     /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
@@ -856,10 +854,7 @@ public:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
-    /** True if `executeImpl` also accepts `LowCardinality` columns, including those inside of arrays, tuples and maps.
-      * Then the default implementation for `LowCardinality` does not convert the arguments to full columns, except for
-      * `LowCardinality(Nullable)` arguments, because the default implementation for `Nullable` does not look into a dictionary.
-      */
+    /// See `IExecutableFunction::canBeExecutedOnLowCardinalityColumns`.
     [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityColumns() const { return false; }
 
     /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
