@@ -49,11 +49,11 @@ Key	L	R	Q
 1	l1	r1	q1
 key	l	r	q
 1	l1	r1	q1
--- a column of one side stays qualified
-mixed_l.key	l	r
+-- a qualified column has the values of its side
+key	l	r
 0		r3
 1	l1	r1
-lower_l.key	l	r
+key	l	r
 0		r3
 1	l1	r1
 -- a key with an alias, an ARRAY JOIN key, a key of a subquery

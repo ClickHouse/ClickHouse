@@ -128,6 +128,7 @@ namespace Setting
     extern const SettingsBool group_by_unwrap_nested_tuples;
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool analyzer_compatibility_multiple_joins_qualify_column_names;
+    extern const SettingsBool analyzer_compatibility_qualify_ambiguous_column_names;
     extern const SettingsBool analyzer_inline_views;
     extern const SettingsBool asterisk_include_alias_columns;
     extern const SettingsBool asterisk_include_materialized_columns;
@@ -260,6 +261,103 @@ String getTupleElementName(const QueryTreeNodePtr & tuple_element_node)
 {
     const auto & arguments = tuple_element_node->as<FunctionNode &>().getArguments().getNodes();
     return arguments[1]->as<ConstantNode &>().getValue().safeGet<String>();
+}
+
+/// Whether an `APPLY` transformer of the matcher names its output columns itself, by a prefix or an alias of the lambda body.
+bool hasNamingApplyTransformer(const MatcherNode & matcher_node)
+{
+    for (const auto & transformer : matcher_node.getColumnTransformers().getNodes())
+    {
+        const auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>();
+        if (!apply_transformer)
+            continue;
+
+        if (!apply_transformer->getColumnNamePrefix().empty())
+            return true;
+
+        if (apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::LAMBDA
+            && apply_transformer->getExpressionNode()->as<const LambdaNode &>().getExpression()->hasAlias())
+            return true;
+    }
+
+    return false;
+}
+
+/// Whether both nodes are the same column of the same source, as a column and its `Nullable` copy.
+bool isSameColumn(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
+{
+    const auto * lhs_column = lhs->as<ColumnNode>();
+    const auto * rhs_column = rhs->as<ColumnNode>();
+    return lhs_column && rhs_column && lhs_column->getColumnName() == rhs_column->getColumnName()
+        && lhs_column->getColumnSourceOrNull() == rhs_column->getColumnSourceOrNull();
+}
+
+/// The column that the node reads and its name: a column, a subcolumn `tup.x` of a source that cannot read it directly
+/// (`getSubcolumn(tup, 'x')`), or a `Nested` prefix `n` of flattened arrays `n.x` and `n.y` (`nested(['x', 'y'], n.x, n.y)`).
+const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, const IdentifierResolveScope & scope, String & column_name_key)
+{
+    if (const auto * column_node = node->as<ColumnNode>())
+    {
+        column_name_key = CaseInsensitiveResolution::getNameKey(column_node->getColumnName(), scope);
+        return column_node;
+    }
+
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node)
+        return nullptr;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (function_node->getFunctionName() == "getSubcolumn")
+    {
+        const auto * subcolumn_name_node = arguments.size() == 2 ? arguments[1]->as<ConstantNode>() : nullptr;
+        const auto * column_node = subcolumn_name_node ? arguments[0]->as<ColumnNode>() : nullptr;
+        if (!column_node || subcolumn_name_node->getValue().getType() != Field::Types::String)
+            return nullptr;
+
+        column_name_key = CaseInsensitiveResolution::getNameKey(
+            column_node->getColumnName() + "." + subcolumn_name_node->getValue().safeGet<String>(), scope);
+        return column_node;
+    }
+
+    if (function_node->getFunctionName() == "nested")
+    {
+        const auto * field_names_node = arguments.empty() ? nullptr : arguments[0]->as<ConstantNode>();
+        if (!field_names_node || field_names_node->getValue().getType() != Field::Types::Array)
+            return nullptr;
+
+        const auto & field_names = field_names_node->getValue().safeGet<Array>();
+        if (field_names.empty() || arguments.size() != field_names.size() + 1)
+            return nullptr;
+
+        /// Every array must be the column `<prefix>.<field>` of the same source, with one prefix.
+        const ColumnNode * first_column_node = nullptr;
+        String prefix;
+        for (size_t i = 0; i < field_names.size(); ++i)
+        {
+            const auto * column_node = arguments[i + 1]->as<ColumnNode>();
+            if (!column_node || field_names[i].getType() != Field::Types::String)
+                return nullptr;
+
+            auto field_suffix = CaseInsensitiveResolution::getNameKey("." + field_names[i].safeGet<String>(), scope);
+            auto name = CaseInsensitiveResolution::getNameKey(column_node->getColumnName(), scope);
+            if (!name.ends_with(field_suffix))
+                return nullptr;
+
+            std::string_view column_prefix(name.data(), name.size() - field_suffix.size());
+            if (!first_column_node)
+            {
+                first_column_node = column_node;
+                prefix = column_prefix;
+            }
+            else if (column_prefix != prefix || column_node->getColumnSourceOrNull() != first_column_node->getColumnSourceOrNull())
+                return nullptr;
+        }
+
+        column_name_key = std::move(prefix);
+        return first_column_node;
+    }
+
+    return nullptr;
 }
 
 /// True for a `WITH` element declared `AS MATERIALIZED`, before or after its replacement by a `TableNode`.
@@ -3486,7 +3584,7 @@ static bool isInAggregateOrGroupingFunctionScope(const IdentifierResolveScope & 
   * 2. Apply column transformers to matched expression nodes. For strict column transformers save used column names.
   * 3. Validate strict column transformers.
   */
-ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope)
+ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope, VectorWithMemoryTracking<bool> * is_unchanged_matched_column)
 {
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
 
@@ -3643,6 +3741,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     ProjectionNames result_projection_names;
     ProjectionNames node_projection_names;
 
+    bool has_naming_apply_transformer = is_unchanged_matched_column && hasNamingApplyTransformer(matcher_node_typed);
+
     /** The matched columns before the transformers replaced them, in the same order as `result_projection_names`.
       * A transformer turns the matched column into an arbitrary expression over it (`APPLY`) or into an unrelated
       * expression (`REPLACE`), but the projection name of the result is usually still derived from the matched column, so
@@ -3659,9 +3759,16 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         bool execute_apply_transformer = false;
         bool execute_replace_transformer = false;
 
+        QueryTreeNodePtr matched_node = node;
+        std::optional<String> resolved_projection_name;
+
         auto projection_name_it = node_to_projection_name.find(node);
         if (projection_name_it != node_to_projection_name.end())
+        {
             result_projection_names.push_back(projection_name_it->second);
+            if (is_unchanged_matched_column && !has_naming_apply_transformer)
+                resolved_projection_name = projection_name_it->second;
+        }
         else
             result_projection_names.push_back(column_name);
 
@@ -4007,6 +4114,12 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         if (node)
         {
             list->getNodes().push_back(node);
+            if (is_unchanged_matched_column)
+            {
+                is_unchanged_matched_column->resize(result_projection_names.size(), false);
+                is_unchanged_matched_column->back() = resolved_projection_name && isSameColumn(node, matched_node)
+                    && result_projection_names.back() == *resolved_projection_name;
+            }
         }
         else
         {
@@ -4491,7 +4604,8 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
     bool allow_table_expression,
     bool ignore_alias,
     bool allow_niladic_functions,
-    bool is_top_level_projection)
+    bool is_top_level_projection,
+    VectorWithMemoryTracking<bool> * is_unchanged_matched_column)
 {
     checkStackSize();
 
@@ -4890,7 +5004,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         }
         case QueryTreeNodeType::MATCHER:
         {
-            result_projection_names = resolveMatcher(node, scope);
+            result_projection_names = resolveMatcher(node, scope, is_unchanged_matched_column);
             is_resolved_from_expression_arguments = true;
             break;
         }
@@ -5163,7 +5277,8 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
     bool allow_lambda_expression,
     bool allow_table_expression,
     bool allow_niladic_functions,
-    bool is_top_level_projection
+    bool is_top_level_projection,
+    Names * bare_column_names
 )
 {
     auto & node_list_typed = node_list->as<ListNode &>();
@@ -5176,8 +5291,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
 
     for (auto & node : node_list_typed.getNodes())
     {
+        const auto * matcher_node = bare_column_names ? node->as<MatcherNode>() : nullptr;
+        const auto * identifier_node = bare_column_names && !node->hasAlias() ? node->as<IdentifierNode>() : nullptr;
+        VectorWithMemoryTracking<bool> is_unchanged_matched_column;
+
         auto node_to_resolve = node;
-        auto expression_node_projection_names = resolveExpressionNode(node_to_resolve, scope, allow_lambda_expression, allow_table_expression, false /*ignore_alias*/, allow_niladic_functions, is_top_level_projection);
+        auto expression_node_projection_names = resolveExpressionNode(node_to_resolve, scope, allow_lambda_expression, allow_table_expression, false /*ignore_alias*/, allow_niladic_functions, is_top_level_projection, matcher_node ? &is_unchanged_matched_column : nullptr);
         size_t expected_projection_names_size = 1;
         if (auto * expression_list = node_to_resolve->as<ListNode>())
         {
@@ -5195,6 +5314,34 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
                 "Expression nodes list expected {} projection names. Actual: {}",
                 expected_projection_names_size,
                 expression_node_projection_names.size());
+
+        if (bare_column_names)
+        {
+            const size_t first_result_index = result_nodes.size() - expected_projection_names_size;
+            for (size_t i = 0; i < expected_projection_names_size; ++i)
+            {
+                auto & bare_column_name = bare_column_names->emplace_back();
+                const bool is_column_reference = matcher_node
+                    ? i < is_unchanged_matched_column.size() && is_unchanged_matched_column[i]
+                    : identifier_node && identifier_node->getIdentifier().isCompound();
+                if (!is_column_reference)
+                    continue;
+
+                String column_name_key;
+                const auto * column_node = getReadColumn(result_nodes[first_result_index + i], scope, column_name_key);
+                auto column_source = column_node ? column_node->getColumnSourceOrNull() : nullptr;
+                if (!column_source || !scope.table_expression_node_to_data.contains(column_source))
+                    continue;
+
+                /// The name must be `<qualifier>.<column name>`, with the written qualifier for an identifier.
+                const auto & name = expression_node_projection_names[i];
+                auto name_key = CaseInsensitiveResolution::getNameKey(name, scope);
+                if (name_key.ends_with("." + column_name_key)
+                    && (matcher_node
+                        || CaseInsensitiveResolution::getNameKey("." + identifier_node->getIdentifier().getFullName(), scope).ends_with("." + name_key)))
+                    bare_column_name = name.substr(name.size() - column_name_key.size());
+            }
+        }
 
         result_projection_names.insert(result_projection_names.end(), expression_node_projection_names.begin(), expression_node_projection_names.end());
         expression_node_projection_names.clear();
@@ -6086,11 +6233,123 @@ void QueryAnalyzer::resolveWindowNodeList(QueryTreeNodePtr & window_node_list, I
         resolveWindow(node, scope);
 }
 
+/// Column references whose bare column name can replace the qualified one. An outer `s.x.y` resolves through any result column whose
+/// name starts with `x` (`tup.x` before a subcolumn of `tup`, `n.x` and `n.y` as `n`), so a bare name `x.y` needs all of these to be
+/// columns of the same table that change their names too.
+VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
+    const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names, const IdentifierResolveScope & scope)
+{
+    chassert(projection_nodes.size() == bare_column_names.size() && projection_columns.size() == bare_column_names.size());
+
+    /// The names as `enable_case_insensitive_syntax` compares them.
+    VectorWithMemoryTracking<String> names(projection_nodes.size());
+    VectorWithMemoryTracking<String> bare_names(projection_nodes.size());
+    for (size_t i = 0; i < projection_nodes.size(); ++i)
+    {
+        names[i] = CaseInsensitiveResolution::getNameKey(projection_columns[i].name, scope);
+        bare_names[i] = CaseInsensitiveResolution::getNameKey(bare_column_names[i], scope);
+    }
+
+    auto first_part = [](std::string_view name) { return name.substr(0, name.find('.')); };
+
+    /// The table read by every result column with a name of this first part, nullptr if several or one is not a column under its name.
+    UnorderedMapWithMemoryTracking<std::string_view, const IQueryTreeNode *> first_part_sources;
+    /// The current name of the result columns that have or would get this name. Empty if they differ, as a rename must not add a duplicate
+    /// name, or if this is the first part of a name that does not change.
+    UnorderedMapWithMemoryTracking<std::string_view, std::string_view> current_names;
+    VectorWithMemoryTracking<const IQueryTreeNode *> sources(projection_nodes.size());
+    VectorWithMemoryTracking<String> read_column_names(projection_nodes.size());
+    for (size_t i = 0; i < projection_nodes.size(); ++i)
+    {
+        std::string_view name = names[i];
+        auto & read_column_name = read_column_names[i];
+        const auto * column_node = getReadColumn(projection_nodes[i], scope, read_column_name);
+        if (!column_node || (name != read_column_name && !name.ends_with("." + read_column_name)))
+            read_column_name.clear();
+
+        /// An alias `id.x` of column `x` claims both names for no table: only `x` or a verified qualified `a.x` names the column.
+        if (!read_column_name.empty() && (name == read_column_name || !bare_names[i].empty()))
+            sources[i] = column_node->getColumnSourceOrNull().get();
+
+        for (std::string_view claimed_name : {name, std::string_view(read_column_name)})
+        {
+            if (claimed_name.empty())
+                continue;
+
+            auto [it, inserted] = first_part_sources.emplace(first_part(claimed_name), sources[i]);
+            if (!inserted && it->second != sources[i])
+                it->second = nullptr;
+        }
+
+        if (bare_names[i].empty())
+        {
+            current_names[first_part(name)] = {};
+            continue;
+        }
+
+        for (std::string_view result_name : {name, std::string_view(bare_names[i])})
+        {
+            auto [it, inserted] = current_names.emplace(result_name, name);
+            if (!inserted && it->second != name)
+                it->second = {};
+        }
+    }
+
+    auto is_own_first_part = [&](std::string_view name, const IQueryTreeNode * source)
+    {
+        auto it = first_part_sources.find(first_part(name));
+        return it != first_part_sources.end() && it->second == source;
+    };
+
+    /// Whether an outer reference to a bare name `tup.x` can already resolve through `tup`.
+    auto has_taken_prefix = [&](std::string_view name)
+    {
+        for (size_t pos = name.find('.'); pos != std::string_view::npos; pos = name.find('.', pos + 1))
+        {
+            auto it = current_names.find(name.substr(0, pos));
+            if (it != current_names.end() && (it->second.empty() || it->second == it->first))
+                return true;
+        }
+        return false;
+    };
+
+    VectorWithMemoryTracking<size_t> result;
+    for (size_t i = 0; i < projection_nodes.size(); ++i)
+        if (!bare_names[i].empty())
+            result.push_back(i);
+
+    /// A column that is dropped here keeps its name too, which can drop others.
+    auto drop_if_not_unique = [&](size_t i)
+    {
+        std::string_view name = names[i];
+        const auto & bare_name = bare_names[i];
+        if (sources[i] && is_own_first_part(name, sources[i]) && is_own_first_part(bare_name, sources[i])
+            && current_names.at(bare_name) == name && !has_taken_prefix(bare_name))
+            return false;
+
+        current_names[first_part(name)] = {};
+        return true;
+    };
+
+    while (std::erase_if(result, drop_if_not_unique))
+        ;
+
+    return result;
+}
+
 NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope)
 {
-    ProjectionNames projection_names = resolveExpressionNodeList(projection_node_list, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/);
+    const auto & settings = scope.context->getSettingsRef();
+    const auto * query_node = scope.scope_node->as<QueryNode>();
+    /// `INTERPOLATE` matches its targets with the result columns by name, so a query with it keeps the qualified names.
+    const bool use_bare_column_names = !settings[Setting::analyzer_compatibility_qualify_ambiguous_column_names]
+        && !(scope.joins_count >= 2 && settings[Setting::analyzer_compatibility_multiple_joins_qualify_column_names])
+        && !(query_node && query_node->hasInterpolate());
 
-    auto projection_nodes = projection_node_list->as<ListNode &>().getNodes();
+    Names bare_column_names;
+    ProjectionNames projection_names = resolveExpressionNodeList(projection_node_list, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/, use_bare_column_names ? &bare_column_names : nullptr);
+
+    auto & projection_nodes = projection_node_list->as<ListNode &>().getNodes();
     size_t projection_nodes_size = projection_nodes.size();
 
     NamesAndTypes projection_columns;
@@ -6105,6 +6364,22 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePt
                 "Projection node must be constant, function, column, query or union");
 
         projection_columns.emplace_back(projection_names[i], projection_node->getResultType());
+    }
+
+    if (!use_bare_column_names)
+        return projection_columns;
+
+    for (size_t i : findUniqueBareProjectionNames(projection_nodes, projection_columns, bare_column_names, scope))
+    {
+        projection_columns[i].name = bare_column_names[i];
+
+        /// `ORDER BY ALL` and positional arguments read the output name from `resolved_expressions`. A resolved node is
+        /// shared by all of its occurrences, so this position gets a node of its own to carry its name.
+        if (resolved_expressions.contains(projection_nodes[i]))
+        {
+            projection_nodes[i] = projection_nodes[i]->clone();
+            resolved_expressions[projection_nodes[i]] = ProjectionNames{projection_columns[i].name};
+        }
     }
 
     return projection_columns;
