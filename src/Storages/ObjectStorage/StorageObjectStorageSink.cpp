@@ -8,6 +8,7 @@
 #include <Common/isValidUTF8.h>
 #include <Core/Settings.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Storages/SizeSplittingSink.h>
 #include <base/defines.h>
 #include <Interpreters/Context.h>
 
@@ -56,6 +57,51 @@ namespace
     }
 }
 
+static std::unique_ptr<WriteBuffer> openObjectForWrite(
+    const String & path, const ObjectStoragePtr & object_storage, const ContextPtr & context, bool fail_if_exists)
+{
+    auto write_settings = context->getWriteSettings();
+    /// `HDFS` rejects conditional writes, so it keeps writing unconditionally.
+    if (fail_if_exists && object_storage->getType() != ObjectStorageType::HDFS)
+    {
+        write_settings.object_storage_write_if_none_match = "*";
+        write_settings.object_storage_write_if_none_match_best_effort = true;
+    }
+
+    return object_storage->writeObject(
+        StoredObject(path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+}
+
+SinkPtr createSplitObjectSink(
+    size_t limit, const ObjectStoragePtr & storage, const StorageObjectStorageConfigurationPtr & configuration,
+    const StorageObjectStorageQuerySettings & settings, const std::optional<FormatSettings> & format_settings,
+    const SharedHeader & header, const ContextPtr & context, const PartitionedWriteAccessCheck & write_access_check)
+{
+    if (configuration->partition_strategy)
+        validateNamespace(configuration->getNamespace(), configuration);
+    auto open_file = [storage, configuration, settings, context, write_access_check](const String & key) -> SplitFileOutput::File
+    {
+        validateKey(key);
+        if (storage->getType() == ObjectStorageType::S3 && !configuration->supportsFullyQualifiedPaths() && trySplitFullyQualifiedObjectPath(key))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The key {} refers to another bucket, which is not allowed", key);
+        /// A grant on the template or the first key need not cover the next key. Check before probing it.
+        if (write_access_check)
+            write_access_check(context, configuration->getURIForAccessCheck(key));
+
+        if (!settings.truncate_on_insert && storage->exists(StoredObject(key)))
+        {
+            if (settings.create_new_file_on_insert)
+                return {};
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Object in bucket {} with key {} already exists", configuration->getNamespace(), key);
+        }
+        return {openObjectForWrite(key, storage, context, settings.create_new_file_on_insert && !settings.truncate_on_insert)};
+    };
+    const auto path = configuration->getRawPath().path;
+    const auto compression = chooseCompressionMethod(path, configuration->compression_method);
+    return SplitFileOutput{limit, configuration->format, compression, format_settings, context, std::move(open_file)}
+        .createSink(header, path, configuration->partition_strategy);
+}
+
 StorageObjectStorageSink::StorageObjectStorageSink(
     const std::string & path_,
     ObjectStoragePtr object_storage,
@@ -73,16 +119,7 @@ StorageObjectStorageSink::StorageObjectStorageSink(
     const auto & settings = context->getSettingsRef();
     const auto chosen_compression_method = chooseCompressionMethod(path, compression_method);
 
-    auto write_settings = context->getWriteSettings();
-    /// HDFS rejects conditional writes, so it keeps writing unconditionally.
-    if (fail_if_exists && object_storage->getType() != ObjectStorageType::HDFS)
-    {
-        write_settings.object_storage_write_if_none_match = "*";
-        write_settings.object_storage_write_if_none_match_best_effort = true;
-    }
-
-    auto buffer = object_storage->writeObject(
-        StoredObject(path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+    auto buffer = openObjectForWrite(path, object_storage, context, fail_if_exists);
 
     write_buf = wrapWriteBufferWithCompressionMethod(
         std::move(buffer),

@@ -48,6 +48,11 @@ private:
     void cancelBuffers();
 };
 
+SinkPtr createSplitObjectSink(
+    size_t limit, const ObjectStoragePtr & storage, const StorageObjectStorageConfigurationPtr & configuration,
+    const StorageObjectStorageQuerySettings & settings, const std::optional<FormatSettings> & format_settings,
+    const SharedHeader & header, const ContextPtr & context, const PartitionedWriteAccessCheck & write_access_check);
+
 class PartitionedStorageObjectStorageSink final : public PartitionedSink
 {
 public:

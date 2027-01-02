@@ -10973,6 +10973,22 @@ Enables delta-kernel writes feature.
 Allow usage of deprecated error prone window functions (neighbor, runningAccumulate, runningDifferenceStartingWithFirstValue, runningDifference)
 )", FEATURE_GATE, \
         {"24.5", true, false, "Allow usage of deprecated error prone window functions (neighbor, runningAccumulate, runningDifferenceStartingWithFirstValue, runningDifference)"}) \
+    DECLARE(UInt64, output_file_size_limit, 0, R"(
+Target size in bytes for each file written by `INSERT INTO FUNCTION` with `file`, `url`, `s3`, `azureBlobStorage`, `hdfs` and compatible object storage functions. Zero disables splitting. Inserts into tables are unaffected.
+
+ClickHouse checks the size after writing each block. Once the file reaches the target, the next block starts a new file. The size includes existing bytes when appending and counts bytes after compression. A whole block, compression buffers, buffered formats such as `Parquet`, and file footers can make files larger than the target. Splitting disables parallel output formatting.
+
+By default, `data.tsv.gz` produces `data.tsv.gz`, `data.1.tsv.gz`, and so on. Use `{_file_id}` to choose where the number goes and number every file starting at zero. With `{_partition_id}`, `{_file_id}` is required and numbering restarts for each partition. Choose a pattern that gives each partition and file a distinct path.
+
+ClickHouse applies the usual insert rules separately to each file as it reaches it.
+
+- Local files can be appended to if the format supports it. Settings such as `s3_create_new_file_on_insert` and `engine_file_allow_create_multiple_files` skip occupied numbers when a new file is needed.
+- Truncation replaces only files reached by this insert. A shorter export leaves later files in place. A failed insert can leave completed files.
+- For `url`, use placeholders only in the path. Each file is a separate HTTP request and the server decides how to handle existing files.
+
+Reads use the specified path or glob. A glob over a reused prefix can include old data. Concurrent writers targeting the same names can race as for a single file. Use a fresh prefix for each export. See [Splitting files by size](/reference/statements/insert-into#splitting-files-by-size).
+)", 0, \
+        {"27.1", 0, 0, "New setting to split file and object storage exports by size."}) \
     DECLARE(FileLikeEngineDefaultPartitionStrategy, file_like_engine_default_partition_strategy, FileLikeEngineDefaultPartitionStrategy::HIVE, R"(
 Default partition strategy for file like engines. Applied only to `CREATE` queries with a path that has no glob or `{_partition_id}` placeholder. A path with `{_partition_id}` always uses `wildcard`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. If this setting is `wildcard` but the path has no `{_partition_id}`, no partition strategy is used; table engines that can not persist this decision in their engine arguments (e.g. `HDFS`) reject such a `CREATE` instead.
 )", 0, \

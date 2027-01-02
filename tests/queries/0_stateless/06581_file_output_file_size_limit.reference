@@ -1,0 +1,22 @@
+data.1.tsv	300	300	599
+data.2.tsv	300	600	899
+data.3.tsv	100	900	999
+data.tsv	300	0	299
+300
+data.1.tsv	400
+data.2.tsv	300
+data.3.tsv	100
+data.tsv	400
+data.1.tsv	400	100
+data.2.tsv	300	600
+data.3.tsv	100	900
+data.tsv	1	42
+p_0_0.tsv	50	0	98
+p_0_1.tsv	50	100	198
+p_1_0.tsv	50	1	99
+p_1_1.tsv	50	101	199
+501	124751	1
+500	1
+400	1
+300	1
+300

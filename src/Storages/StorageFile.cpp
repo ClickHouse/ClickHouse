@@ -5,6 +5,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/PartitionedSink.h>
+#include <Storages/SizeSplittingSink.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/Distributed/DistributedAsyncInsertSource.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -141,6 +142,7 @@ namespace Setting
     extern const SettingsMaxThreads max_parsing_threads;
     extern const SettingsNonZeroUInt64 max_read_buffer_size;
     extern const SettingsBool optimize_count_from_files;
+    extern const SettingsUInt64 output_file_size_limit;
     extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsUInt64 output_format_compression_zstd_window_log;
     extern const SettingsBool parallelize_output_from_storages;
@@ -1109,10 +1111,10 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
     String pattern = pathToGenericString(pattern_path);
     bool can_be_directory = true;
 
-    if (pattern.contains(PartitionedSink::PARTITION_ID_WILDCARD))
+    if (pattern.contains(PartitionedSink::PARTITION_ID_WILDCARD)
+        || (context->getSettingsRef()[Setting::output_file_size_limit] && pattern.contains(SplitFileOutput::FILE_ID_WILDCARD)))
     {
-        /// Patterns containing "{_partition_id}" are not used for reading and require special handling for writing
-        /// so we don't make a list of files here.
+        /// Write placeholders must reach the sink without being expanded as globs.
         paths.push_back(pattern);
     }
     else if (pattern.find_first_of("*?{") == std::string::npos)
@@ -4554,6 +4556,36 @@ private:
     RWLockImpl::LockHolder lock;
 };
 
+static SinkPtr createSplitFileSink(
+    const StorageMetadataPtr & metadata, const String & path, size_t limit, const String & format, CompressionMethod compression,
+    const std::optional<FormatSettings> & format_settings, const ContextPtr & context, int flags, const std::shared_ptr<IPartitionStrategy> & strategy)
+{
+    const bool can_append = FormatFactory::instance().checkIfFormatSupportAppend(format, context, format_settings);
+    auto open_file = [context, flags, can_append, format](const String & name) -> SplitFileOutput::File
+    {
+        PartitionedSink::validatePartitionKey(name, true);
+        checkCreationIsAllowedResolvingDotDot(context, context->getUserFilesPath(), name, /*can_be_directory=*/ true);
+        const auto file_path = pathFromString(name);
+        const auto status = fs::status(file_path);
+        if (fs::exists(status) && !fs::is_regular_file(status))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot split output into a non-regular file {}", name);
+
+        if (!(flags & O_TRUNC) && !can_append && fs::exists(status) && fs::file_size(file_path))
+        {
+            if (context->getSettingsRef()[Setting::engine_file_allow_create_multiple_files])
+                return {};
+            throw Exception(ErrorCodes::CANNOT_APPEND_TO_FILE, "Cannot append to {} in format {}", name, format);
+        }
+
+        fs::create_directories(file_path.parent_path());
+        auto buffer = std::make_unique<WriteBufferFromFile>(name, DBMS_DEFAULT_BUFFER_SIZE, flags | O_WRONLY | O_APPEND | O_CREAT);
+        const auto size = static_cast<size_t>(buffer->size());
+        return {std::move(buffer), size};
+    };
+    return SplitFileOutput{limit, format, compression, format_settings, context, std::move(open_file)}
+        .createSink(std::make_shared<const Block>(metadata->getSampleBlock()), path, strategy);
+}
+
 class PartitionedStorageFileSink : public PartitionedSink
 {
 public:
@@ -4663,12 +4695,19 @@ SinkToStoragePtr StorageFile::write(
     const auto * insert_query = dynamic_cast<const ASTInsertQuery *>(query.get());
     bool is_partitioned_implementation = insert_query && insert_query->partition_by && has_wildcards;
 
+    const size_t file_size_limit = getOutputFileSizeLimit(query, context);
+    if (file_size_limit && use_table_fd)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot split output to a file descriptor");
+    if (file_size_limit && (is_path_with_globs || paths.empty()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Splitting output requires a single file path");
+
+    std::shared_ptr<IPartitionStrategy> partition_strategy;
     if (is_partitioned_implementation)
     {
         if (path_for_partitioned_write.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty path for partitioned write");
 
-        auto partition_strategy = PartitionStrategyFactory::get(
+        partition_strategy = PartitionStrategyFactory::get(
             PartitionStrategyFactory::StrategyType::WILDCARD,
             insert_query->partition_by,
             metadata_snapshot->getColumns().getAll(),
@@ -4677,7 +4716,15 @@ SinkToStoragePtr StorageFile::write(
             is_path_with_globs,
             has_wildcards,
             /* partition_columns_in_data_file */true);
+    }
 
+    if (file_size_limit)
+        return createSplitFileSink(
+            metadata_snapshot, paths.front(), file_size_limit, format_name, chooseCompressionMethod(paths.front(), compression_method),
+            format_settings, context, flags, partition_strategy);
+
+    if (is_partitioned_implementation)
+    {
         return std::make_shared<PartitionedStorageFileSink>(
             partition_strategy,
             metadata_snapshot,

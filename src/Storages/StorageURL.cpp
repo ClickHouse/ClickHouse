@@ -12,6 +12,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Columns/ColumnConst.h>
 #include <Storages/PartitionedSink.h>
+#include <Storages/SizeSplittingSink.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -1920,11 +1921,10 @@ StorageURLSink::StorageURLSink(
 }
 
 
-void StorageURLSink::initBuffers()
+static std::unique_ptr<WriteBuffer> openURLForWrite(
+    const String & uri, const String & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context,
+    const ConnectionTimeouts & timeouts, CompressionMethod compression_method, const HTTPHeaderEntries & headers, const String & http_method)
 {
-    if (write_buf)
-        return;
-
     /// Per request: the table keeps its headers, and <http_forbid_headers> can change after it was created.
     context->getHTTPHeaderFilter().checkHeaders(headers);
 
@@ -1933,7 +1933,7 @@ void StorageURLSink::initBuffers()
 
     auto poco_uri = parseURI(uri);
 
-    auto write_buffer = BuilderWriteBufferFromHTTP(poco_uri)
+    return BuilderWriteBufferFromHTTP(poco_uri)
         .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
         .withMethod(http_method)
         .withContentType(content_type)
@@ -1942,7 +1942,14 @@ void StorageURLSink::initBuffers()
         .withTimeouts(timeouts)
         .withBufferSize(DBMS_DEFAULT_BUFFER_SIZE)
         .create();
+}
 
+void StorageURLSink::initBuffers()
+{
+    if (write_buf)
+        return;
+
+    auto write_buffer = openURLForWrite(uri, format, format_settings, context, timeouts, compression_method, headers, http_method);
     const auto & settings = context->getSettingsRef();
     write_buf = wrapWriteBufferWithCompressionMethod(
         std::move(write_buffer),
@@ -2009,6 +2016,39 @@ void StorageURLSink::cancelBuffers()
 
 namespace
 {
+SinkPtr createSplitURLSink(
+    const String & uri, size_t limit, const String & format, const std::optional<FormatSettings> & format_settings,
+    const Block & sample_block, const ContextPtr & context, const ConnectionTimeouts & timeouts, CompressionMethod compression,
+    const HTTPHeaderEntries & headers, const String & method, const PartitionedWriteAccessCheck & write_access_check,
+    const std::shared_ptr<IPartitionStrategy> & strategy)
+{
+    /// Number only the path, leaving the authority, escapes and query string as supplied.
+    const auto scheme = uri.find("://");
+    const auto begin = uri.find_first_of("/?#", scheme == String::npos ? 0 : scheme + 3);
+    if (begin == String::npos || uri[begin] != '/')
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Splitting URL output requires a file path");
+    const auto end = uri.find_first_of("?#", begin);
+    const String prefix = uri.substr(0, begin);
+    const String suffix = end == String::npos ? String{} : uri.substr(end);
+    const String path = uri.substr(begin, end == String::npos ? String::npos : end - begin);
+    if (path.ends_with('/') || prefix.contains(SplitFileOutput::FILE_ID_WILDCARD) || suffix.contains(SplitFileOutput::FILE_ID_WILDCARD)
+        || prefix.contains(PartitionedSink::PARTITION_ID_WILDCARD) || suffix.contains(PartitionedSink::PARTITION_ID_WILDCARD))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Splitting URL output requires a file name and only accepts placeholders in the path");
+
+    auto open_file = [=](const String & name) -> SplitFileOutput::File
+    {
+        if (name.contains('#'))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A URL partition value must not introduce a fragment");
+        const String destination = prefix + name + suffix;
+        if (write_access_check)
+            write_access_check(context, destination);
+        context->getRemoteHostFilter().checkURL(parseURI(destination));
+        return {openURLForWrite(destination, format, format_settings, context, timeouts, compression, headers, method)};
+    };
+    return SplitFileOutput{limit, format, compression, format_settings, context, std::move(open_file)}
+        .createSink(std::make_shared<const Block>(sample_block), path, strategy);
+}
+
 class PartitionedStorageURLSink : public PartitionedSink
 {
 public:
@@ -3000,9 +3040,10 @@ SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetad
     auto partition_by_ast = insert_query ? (insert_query->partition_by ? insert_query->partition_by : partition_by) : nullptr;
     bool is_partitioned_implementation = partition_by_ast && has_wildcards;
 
+    std::shared_ptr<IPartitionStrategy> partition_strategy;
     if (is_partitioned_implementation)
     {
-        auto partition_strategy = PartitionStrategyFactory::get(
+        partition_strategy = PartitionStrategyFactory::get(
             PartitionStrategyFactory::StrategyType::WILDCARD,
             partition_by_ast,
             metadata_snapshot->getColumns().getAll(),
@@ -3011,7 +3052,15 @@ SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetad
             urlWithGlobs(uri),
             has_wildcards,
             /* partition_columns_in_data_file */true);
+    }
 
+    if (const size_t limit = getOutputFileSizeLimit(query, context))
+        return createSplitURLSink(
+            uri, limit, format_name, format_settings, metadata_snapshot->getSampleBlock(), context, getHTTPTimeouts(context),
+            compression_method, headers, write_method, getPartitionedWriteAccessCheck(), partition_strategy);
+
+    if (is_partitioned_implementation)
+    {
         return std::make_shared<PartitionedStorageURLSink>(
             partition_strategy,
             uri,
