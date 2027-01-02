@@ -530,6 +530,25 @@ ProcessList::EntryPtr ProcessList::insert(
 }
 
 
+void ProcessList::releaseConcurrencySlot(const QueryStatus & query)
+{
+    --non_internal_processes;
+    --query.user_process_list->non_internal_queries;
+    decreaseQueryKindAmount(query.query_kind);
+    have_space.notify_all();
+}
+
+
+void ProcessListEntry::releaseConcurrencySlot()
+{
+    if (!holds_concurrency_slot.exchange(false))
+        return;
+
+    LockAndOverCommitTrackerBlocker<std::unique_lock, ProcessList::Mutex> lock(parent.getMutex());
+    parent.releaseConcurrencySlot(**it);
+}
+
+
 ProcessListEntry::~ProcessListEntry()
 {
     /// The teardown allocates, and an exception must not leave a destructor.
@@ -547,10 +566,11 @@ ProcessListEntry::~ProcessListEntry()
 
     const String user = (*it)->getClientInfo().current_user;
     const String query_id = (*it)->getClientInfo().current_query_id;
-    const IAST::QueryKind query_kind = (*it)->query_kind;
-    const bool is_internal = (*it)->isInternal();
 
     const QueryStatusPtr process_list_element_ptr = *it;
+
+    if (holds_concurrency_slot.exchange(false))
+        parent.releaseConcurrencySlot(*process_list_element_ptr);
 
     auto user_process_list_it = parent.user_to_queries.find(user);
     if (user_process_list_it == parent.user_to_queries.end())
@@ -568,10 +588,6 @@ ProcessListEntry::~ProcessListEntry()
         if (running_query->second == process_list_element_ptr)
         {
             user_process_list.queries.erase(running_query->first);
-            if (!is_internal)
-            {
-                --user_process_list.non_internal_queries;
-            }
             found = true;
         }
     }
@@ -584,12 +600,6 @@ ProcessListEntry::~ProcessListEntry()
 
     /// This removes the memory_tracker of one request.
     parent.processes.erase(it);
-
-    if (!is_internal)
-    {
-        --parent.non_internal_processes;
-        parent.decreaseQueryKindAmount(query_kind);
-    }
 
     if (!found)
     {

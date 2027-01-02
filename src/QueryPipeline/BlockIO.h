@@ -89,7 +89,8 @@ struct BlockIO
     /// Only safe once the pipeline has been stopped (see `releaseMemoryReservation`).
     void releaseWorkloadResources() const;
 
-    /// Release the query slot early to allow the client to reuse it for its next query.
+    /// Release the query slot early to allow the client to reuse it for its next query,
+    /// and stop counting the query in the limits on the number of simultaneous queries.
     /// Safe while the pipeline is still running: pipeline threads do not access the query slot.
     void releaseQuerySlot() const;
 

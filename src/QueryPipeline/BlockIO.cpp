@@ -155,7 +155,10 @@ void BlockIO::releaseWorkloadResources() const
     for (const auto & entry : process_list_entries)
     {
         if (entry)
+        {
             entry->getQueryStatus()->releaseWorkloadResources();
+            entry->releaseConcurrencySlot();
+        }
     }
 }
 
@@ -164,7 +167,10 @@ void BlockIO::releaseQuerySlot() const
     for (const auto & entry : process_list_entries)
     {
         if (entry)
+        {
             entry->getQueryStatus()->releaseQuerySlot();
+            entry->releaseConcurrencySlot();
+        }
     }
 }
 
