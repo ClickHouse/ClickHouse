@@ -2494,11 +2494,18 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 std::vector<std::pair<FilterDAGInfo, DescriptionHolderPtr>> where_filters;
                 bool row_policy_filter_not_pushed = false;
 
+                /// A plan over `StorageDummy` applies the filters in the same steps as the plan over the table it replaces.
+                const auto * storage_dummy = typeid_cast<const StorageDummy *>(storage.get());
+                const auto * replaced_storage = storage_dummy ? storage_dummy->tryGetOriginalStorage() : nullptr;
+                const IStorage & original_storage = replaced_storage ? *replaced_storage : *storage;
+
                 /// A view does not execute `PREWHERE` itself. The condition is a filter step above the plan of the view,
                 /// which is then moved into the read of its table, see `QueryPlan::tryMoveRootFilterToPrewhere`.
-                const bool is_prewhere_on_view = prewhere_actions && typeid_cast<const StorageView *>(storage.get());
+                const bool is_prewhere_on_view = prewhere_actions && typeid_cast<const StorageView *>(&original_storage);
+                /// Not set for a `StorageDummy`: its plan has no read to move the condition into.
+                const auto * prewhere_view = prewhere_actions ? typeid_cast<const StorageView *>(storage.get()) : nullptr;
                 /// The other replicas would read the table of the view by a query that does not have the condition.
-                if (is_prewhere_on_view && !select_query_options.build_logical_plan && query_context->canUseParallelReplicasOnInitiator())
+                if (prewhere_view && !select_query_options.build_logical_plan && query_context->canUseParallelReplicasOnInitiator())
                     planner_context->getMutableQueryContext()->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
 
                 if (prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view))
@@ -2600,7 +2607,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                     table_expression_data.setRowLevelFilterActions(row_policy_filter_info->actions.clone());
 
-                    const bool can_push_down_filter = canPushDownRowPolicyFilter(
+                    const bool can_push_down_filter = original_storage.supportsPrewhere() && canPushDownRowPolicyFilter(
                         *storage, storage_snapshot->metadata->getColumns(), row_policy_filter_info->actions.getRequiredColumnsNames());
 
                     /// A logical plan (a serialized query plan or a parallel replicas plan) reads through a
@@ -3491,8 +3498,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                 /// A logical plan keeps the `PREWHERE` of a view as a filter step, like for any other storage.
                 /// So does the plan of a view sealed only for `EXPLAIN`: it has no read to move the condition into.
-                const auto * prewhere_view = is_prewhere_on_view ? typeid_cast<const StorageView *>(storage.get()) : nullptr;
-                bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan
+                bool move_prewhere_into_view = prewhere_view && !select_query_options.build_logical_plan
                     && !prewhere_view->isSealedOnlyForExplain(*storage_snapshot->metadata, query_context);
                 for (auto && [filter_info, description] : where_filters)
                 {

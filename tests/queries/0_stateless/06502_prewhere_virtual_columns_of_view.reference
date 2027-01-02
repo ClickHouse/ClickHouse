@@ -1,0 +1,96 @@
+PREWHERE on a column, a virtual column is selected
+v_virtual	v_virtual	100
+v_virtual_of_view	v_virtual_of_view	100
+v_virtual_memory	v_virtual_memory	100
+mv_virtual	mv_virtual	100
+rmv_virtual	rmv_virtual	100
+memory_virtual	memory_virtual	100
+buffer_virtual	memory_virtual	100
+merge_virtual	memory_virtual	100
+view()	view	100
+1	100
+1	100
+0	100
+v_virtual	100	49600
+memory_virtual	1	1
+memory_virtual	11	1
+PREWHERE on a virtual column of a view
+v_virtual	1000
+v_virtual	0
+v_virtual	50	37300
+v_virtual_of_view	1000
+v_virtual_of_view	0
+v_virtual_of_view	50	37300
+v_virtual_memory	1000
+v_virtual_memory	0
+v_virtual_memory	50	37300
+v_virtual	100
+0
+100
+PREWHERE in a join
+v_virtual	100
+v_virtual_memory	100
+1000
+1000
+memory_virtual	100
+1000
+0
+0
+PREWHERE on two shards
+v_virtual	200
+2000
+0
+WHERE on a column, a virtual column is selected
+v_virtual	v_virtual	100
+v_virtual_of_view	v_virtual_of_view	100
+v_virtual_memory	v_virtual_memory	100
+mv_virtual	mv_virtual	100
+rmv_virtual	rmv_virtual	100
+memory_virtual	memory_virtual	100
+buffer_virtual	memory_virtual	100
+merge_virtual	memory_virtual	100
+view()	view	100
+1	100
+1	100
+0	100
+v_virtual	100	49600
+memory_virtual	1	1
+memory_virtual	11	1
+WHERE on a virtual column of a view
+v_virtual	1000
+v_virtual	0
+v_virtual	50	37300
+v_virtual_of_view	1000
+v_virtual_of_view	0
+v_virtual_of_view	50	37300
+v_virtual_memory	1000
+v_virtual_memory	0
+v_virtual_memory	50	37300
+v_virtual	100
+0
+100
+WHERE in a join
+v_virtual	100
+v_virtual_memory	100
+1000
+1000
+memory_virtual	100
+1000
+0
+0
+WHERE on two shards
+v_virtual	200
+2000
+0
+PREWHERE with parallel replicas
+100	49600
+1
+a row policy on a column, a virtual column is selected
+v_virtual	100
+memory_virtual	100
+mv_virtual	100
+a row policy on a virtual column
+1000
+v_virtual	100
+0
+100

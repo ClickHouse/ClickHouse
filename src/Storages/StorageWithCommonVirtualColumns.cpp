@@ -9,6 +9,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/getHeaderForProcessingStage.h>
 
 #include <Analyzer/TableNode.h>
 
@@ -109,9 +110,10 @@ void StorageWithCommonVirtualColumns::read(
     }
 
     /// Match column_names sequence
+    /// A read that applies `PREWHERE` or a row-level filter does not return the columns that only the filter needs.
     if (query_plan.isInitialized())
         if (filtered_columns != column_names)
-            convertToHeader(query_plan, storage_snapshot->getSampleBlockForColumns(column_names), context);
+            convertToHeader(query_plan, *getHeaderForProcessingStage(column_names, storage_snapshot, query_info, context, processed_stage), context);
 }
 
 void StorageWithCommonVirtualColumns::readImpl(

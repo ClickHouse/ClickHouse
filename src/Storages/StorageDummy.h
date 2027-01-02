@@ -66,6 +66,11 @@ public:
 
     bool supportsReplication() const override { return supports_replication; }
 
+    [[nodiscard]] const IStorage * tryGetOriginalStorage() const
+    {
+        return original_storage_snapshot ? &original_storage_snapshot->storage : nullptr;
+    }
+
 private:
     /// The original storage snapshot which is replaced during planning. See collectFiltersForAnalysis for example.
     StorageSnapshotPtr original_storage_snapshot;
