@@ -1438,18 +1438,23 @@ QValue QCompiler::compileList(const QNodePtr & node, QEnvironment & env, QScope 
 
 QValue QCompiler::compileTableLiteral(const QNode & node, QEnvironment & env, QScope * scope)
 {
-    Names names;
-    std::vector<QValue> values;
-    for (const auto * columns : {&node.key_columns, &node.columns})
+    std::vector<const QColumn *> columns;
+    for (const auto * list : {&node.key_columns, &node.columns})
+        for (const auto & column : *list)
+            columns.push_back(&column);
+
+    /// The columns are evaluated from the last one to the first one, as the items of a general list:
+    /// `a:0; ([] x:enlist a; y:enlist (a:1))` has `x` = 1.
+    Names names(columns.size());
+    std::vector<QValue> values(columns.size());
+    for (size_t i = columns.size(); i > 0; --i)
     {
-        for (const auto & column : *columns)
-        {
-            QValue value = toScalar(compile(column.expression, env, scope), column.expression->offset);
-            if (value.kind != QValueKind::Scalar || value.aggregated)
-                throwQError(ErrorCodes::NOT_IMPLEMENTED, column.expression->offset, "The columns of a table literal must be lists or atoms");
-            names.push_back(column.name.empty() ? deriveColumnName(column.expression) : column.name);
-            values.push_back(std::move(value));
-        }
+        const auto & column = *columns[i - 1];
+        QValue value = toScalar(compile(column.expression, env, scope), column.expression->offset);
+        if (value.kind != QValueKind::Scalar || value.aggregated)
+            throwQError(ErrorCodes::NOT_IMPLEMENTED, column.expression->offset, "The columns of a table literal must be lists or atoms");
+        names[i - 1] = column.name.empty() ? deriveColumnName(column.expression) : column.name;
+        values[i - 1] = std::move(value);
     }
     makeNamesUnique(names);
 
@@ -1743,7 +1748,11 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
                 return makeASTFunction("if", in_bounds, makeASTFunction("arrayElement", list.ast, position), missingItem(list));
             },
             scope);
-        if (result.kind == QValueKind::Scalar)
+        /// The captured list makes a column result windowed when it is broadcast (the column of `x[i]` is a window of the
+        /// collected column), so that an aggregate or a uniform function of it computes it before: `sum x[i]`, `sums x[i]`.
+        if (result.kind == QValueKind::Column)
+            result.windowed |= list.windowed;
+        else
             result.aggregated |= list.aggregated;
         result.depth += target.depth - 1;
         result.is_string = target.is_string;
@@ -2236,6 +2245,18 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         QValue list = toScalar(args.back(), offset);
         if (list.kind != QValueKind::Scalar || list.depth == 0)
             throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "Over and scan of this function are supported only for lists");
+
+        /// The general empty list `()` has no type of items (`Array(Nothing)`), so a step cannot be analyzed for it, and
+        /// none is applied: the over with a seed is the seed itself, `f:{x+y}; f/[42;()]` is 42, and the scan is empty.
+        const auto * list_function = list.ast->as<ASTFunction>();
+        bool untyped_empty_list = list.depth == 1 && !list.is_string && !list.qtype && list_function && list_function->name == "array"
+            && (!list_function->arguments || list_function->arguments->children.empty());
+        if (args.size() == 2 && untyped_empty_list)
+        {
+            if (over)
+                return toScalar(args[0], offset);
+            return list;
+        }
 
         String accumulator = newLambdaParameter();
         String item = newLambdaParameter();

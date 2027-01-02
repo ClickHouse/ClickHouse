@@ -43,6 +43,7 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int UNKNOWN_IDENTIFIER;
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
 namespace QCompilerInternals
@@ -1655,7 +1656,8 @@ QValue columnToList(Call & call, const QValue & column)
 }
 
 /// The list functions that make a list per group from a column (`distinct`, `asc`, ...).
-QValue listFunction(Call & call, const std::function<ASTPtr(ASTPtr)> & over_list)
+/// `returns_items`: the result is made of the items of the list (`distinct`, `asc`), not of indices (`iasc`).
+QValue listFunction(Call & call, const std::function<ASTPtr(ASTPtr)> & over_list, bool returns_items = true)
 {
     call.expectArgs(1);
     QValue value = call.scalarArg(0);
@@ -1663,6 +1665,22 @@ QValue listFunction(Call & call, const std::function<ASTPtr(ASTPtr)> & over_list
     {
         QValue result = columnToList(call, value);
         result.ast = over_list(result.ast);
+        return result;
+    }
+    /// A string is a list of characters, although it has no depth: `distinct "abac"` is "abc", and `iasc "bac"` is
+    /// `1 0 2`. The function takes the list of its characters, and the characters it gives make a string again.
+    if (value.is_string && value.depth == 0)
+    {
+        ASTPtr list = over_list(fn("splitByString", lit(Field(String())), value.ast));
+        QValue result = value;
+        if (returns_items)
+        {
+            result.ast = fn("arrayStringConcat", std::move(list));
+            return result;
+        }
+        result.ast = std::move(list);
+        result.depth = 1;
+        result.is_string = false;
         return result;
     }
     if (value.depth == 0)
@@ -1932,6 +1950,37 @@ QValue bangValue(Call & call)
         values.ast = fn("arrayWithConstant", fn("length", keys.ast), values.ast);
         values.depth = 1;
     }
+    else
+    {
+        /// The keys and the values must have the same count, as in q, or a lookup of a key without a value would give
+        /// the default of the type: `1 2!enlist 10` is an error. The counts of literals are checked here, and the other
+        /// lists are checked when the dictionary is used, without touching the literals (`flip` needs them as they are).
+        auto static_length = [](const QValue & list) -> std::optional<size_t>
+        {
+            if (const auto * function = list.ast->as<ASTFunction>(); function && function->name == "array")
+                return function->arguments->children.size();
+            if (const auto * literal = list.ast->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::Array)
+                return literal->value.safeGet<Array>().size();
+            return std::nullopt;
+        };
+        auto keys_length = static_length(keys);
+        auto values_length = static_length(values);
+        if (keys_length && values_length)
+        {
+            if (*keys_length != *values_length)
+                call.fail(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                    fmt::format("the dictionary has {} keys and {} values ('length)", *keys_length, *values_length));
+        }
+        else
+        {
+            ASTPtr check = fn("throwIf", fn("notEquals", fn("length", keys.ast), fn("length", values.ast)),
+                lit(Field(String("The keys and the values of a dictionary have different counts in the q dialect ('length)"))));
+            ASTPtr keys_ast = keys.ast;
+            ASTPtr values_ast = values.ast;
+            keys.ast = fn("arraySlice", keys_ast, fn("plus", one(), check));
+            values.ast = fn("arraySlice", values_ast, fn("plus", one(), check->clone()));
+        }
+    }
     QValue result;
     result.kind = QValueKind::Dictionary;
     result.dictionary = std::make_shared<std::pair<QValue, QValue>>(keys, values);
@@ -2028,7 +2077,9 @@ QValue movingWindow(Call & call, const String & function)
     QValue moving = uniform(call,
         [&](ASTPtr column)
         {
-            ASTPtr result = call.compiler.makeWindowFunction(function, {column}, call.scope, size - 1, 0);
+            /// The moving sum takes a null for zero, as `sums` does: a window of nothing but nulls is zero, not a null.
+            ASTPtr argument = function == "sum" ? fn("ifNull", column, lit(Field(static_cast<UInt64>(0)))) : column;
+            ASTPtr result = call.compiler.makeWindowFunction(function, {argument}, call.scope, size - 1, 0);
             if (null_is_minimum)
                 result = null_if_any(call.compiler.makeWindowFunction("sum", {fn("isNull", column)}, call.scope, size - 1, 0), result);
             return result;
@@ -3030,6 +3081,10 @@ const std::unordered_map<String, Handler> & handlers()
             QValues numerator_args{product};
             Call numerator_call{c.compiler, c.name, numerator_args, c.env, c.scope, c.offset};
             QValue numerator = simpleAggregate(numerator_call, "sum");
+            /// The sum of nothing but null products is zero, as for `sum` and `wsum`: `0w 0w wavg 0 0f` is 0, as
+            /// `(sum (0w 0w)*0 0f)%sum 0w 0w`. The product of two atoms is not summed, and stays a null.
+            if (numerator.ast != product.ast && numerator.depth == 0)
+                numerator.ast = fn("ifNull", numerator.ast, lit(Field(0.0)));
             QValues denominator_args{paired_weights};
             Call denominator_call{c.compiler, c.name, denominator_args, c.env, c.scope, c.offset};
             QValue denominator = simpleAggregate(denominator_call, "sum");
@@ -3147,7 +3202,7 @@ const std::unordered_map<String, Handler> & handlers()
                             makeLambda({index, item}, key), fn("arrayEnumerate", list), list);
                         String position = c.compiler.newLambdaParameter();
                         return fn("arrayMap", makeLambda({position}, fn("minus", ident(position), one())), sorted);
-                    });
+                    }, /* returns_items = */ false);
                 if (result.depth > 0 || result.kind == QValueKind::Column)
                 {
                     result.is_string = false;
