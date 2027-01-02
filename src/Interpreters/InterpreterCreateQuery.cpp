@@ -5211,6 +5211,7 @@ BlockIO InterpreterCreateQuery::execute()
         && !isExternalEngineReplacedWithNull(*create.storage, settings[Setting::restore_replace_external_engines_to_null])
         && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
     {
+        /// The expressions are checked before they are replaced with their values, see `createTable`.
         StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, getContext());
         TableFunctionRemote::evaluateArgumentsOfRemoteEngine(
             *create.storage->engine, /* secure = */ create.storage->engine->name == "RemoteSecure", getContext());

@@ -5,8 +5,8 @@
 # A query to a table defined by `remote` over a local shard can come back to this server with the credentials of the
 # function, which no row policy of the user filters. So `CREATE TABLE ... AS remote(...)` is refused when a row policy
 # of the user filters a table that the target reads: in a `FROM` clause or on the right of `IN` in `view`, through an
-# `INVOKER` view, through `loop` or `merge`. The definition keeps the computed arguments of `loop` and `merge` that
-# were checked.
+# `INVOKER` view (also behind an `Alias`), through `loop` or `merge`. The definition keeps the computed arguments of
+# `loop`, `merge` and `mergeTreeProjection` that were checked, and the current database of the tables named without one.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -20,6 +20,7 @@ secret="${CLICKHOUSE_DATABASE}_secret"
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_${CLICKHOUSE_DATABASE} ON ${src}.t"
+    $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS c_${CLICKHOUSE_DATABASE} ON ${secret}.confidential"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}, ${free_user}"
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${src}"
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${secret}"
@@ -34,6 +35,12 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${src}.free (s String) ENGINE = Memory;
     INSERT INTO ${src}.free VALUES ('free'), ('hidden');
     CREATE VIEW ${src}.v SQL SECURITY INVOKER AS SELECT * FROM ${src}.t;
+    CREATE TABLE ${src}.a ENGINE = Alias('${src}', 'v');
+    CREATE TABLE ${src}.mt (s String, PROJECTION p (SELECT s ORDER BY s)) ENGINE = MergeTree ORDER BY tuple();
+    INSERT INTO ${src}.mt VALUES ('free');
+    CREATE TABLE ${secret}.mt (s String, PROJECTION p (SELECT s ORDER BY s)) ENGINE = MergeTree ORDER BY tuple();
+    INSERT INTO ${secret}.mt VALUES ('secret');
+    CREATE TABLE ${secret}.confidential (s String) ENGINE = Memory;
     CREATE TABLE ${secret}.free (s String) ENGINE = Memory;
     INSERT INTO ${secret}.free VALUES ('secret');
 
@@ -42,10 +49,12 @@ $CLICKHOUSE_CLIENT -q "
     GRANT SELECT, INSERT ON ${src}.* TO ${user};
     GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${user};
     CREATE ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${src}.t FOR SELECT USING s = 'visible' TO ${user};
+    CREATE ROW POLICY c_${CLICKHOUSE_DATABASE} ON ${secret}.confidential FOR SELECT USING 0 TO ${user};
 
     CREATE USER ${free_user} IDENTIFIED WITH no_password;
     GRANT CREATE TABLE, SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${free_user};
     GRANT SELECT, INSERT ON ${src}.free TO ${free_user};
+    GRANT SELECT ON ${src}.mt TO ${free_user};
     GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${free_user};
 "
 
@@ -53,7 +62,7 @@ $CLICKHOUSE_CLIENT -q "
 function as()
 {
     local output
-    output=$($CLICKHOUSE_CLIENT --user "$1" -q "$2" 2>&1)
+    output=$($CLICKHOUSE_CLIENT --user "$1" -q "$2" "${@:3}" 2>&1)
     if [[ "${output}" == *"Exception"* ]]
     then
         echo "${output}" | grep -o -m1 -E "ACCESS_DENIED|BAD_ARGUMENTS" | head -n1
@@ -76,6 +85,11 @@ as "${user}" "CREATE TABLE in_loop (s String) AS remote('127.0.0.1', loop(${src}
 as "${user}" "CREATE TABLE in_loop_two_arguments (s String) AS remote('127.0.0.1', loop(${src}, t))"
 as "${user}" "CREATE TABLE in_merge (s String) AS remote('127.0.0.1', merge('${src}', '^t\$'))"
 as "${user}" "CREATE TABLE in_engine_loop (s String) ENGINE = Remote('127.0.0.1', loop(${src}.t))"
+as "${user}" "CREATE TABLE in_alias_of_invoker_view (s String) AS remote('127.0.0.1', view(SELECT * FROM ${src}.a))"
+as "${user}" "CREATE TABLE in_cte (s String) AS remote('127.0.0.1', view(WITH c AS (SELECT * FROM ${src}.t) SELECT * FROM c))"
+# The name of a table that the user cannot see is not disclosed.
+$CLICKHOUSE_CLIENT --user "${user}" -q "CREATE TABLE in_invisible (s String) AS remote('127.0.0.1', merge('${secret}', '.*'))" 2>&1 \
+    | grep -c -F "confidential"
 
 echo "--- nothing was created"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase()"
@@ -92,13 +106,26 @@ as "${user}" "CREATE TABLE free_values AS remote('127.0.0.1', values('s String',
 as "${user}" "SELECT * FROM free_values"
 as "${user}" "CREATE TABLE free_values_qualified AS remote('127.0.0.1', values('s String', '${src}', 't'))"
 as "${user}" "SELECT count() FROM free_values_qualified"
+# A common table expression is not the table of the same name, which a row policy filters.
+as "${user}" "USE ${src}; CREATE TABLE ${CLICKHOUSE_DATABASE}.free_cte (s String) AS remote('127.0.0.1', view(WITH t AS (SELECT 'free' AS s) SELECT * FROM t))"
+as "${user}" "SELECT * FROM free_cte SETTINGS prefer_localhost_replica = 0"
 
 echo "--- the definition keeps the arguments of loop and merge that were checked"
 as "${free_user}" "CREATE TABLE free_loop_computed (s String) AS remote('127.0.0.1', view(SELECT * FROM loop(if(currentUser() = '${free_user}', '${src}', '${secret}'), 'free') WHERE s = 'free' LIMIT 1))"
 as "${free_user}" "CREATE TABLE free_merge_computed (s String) AS remote('127.0.0.1', view(SELECT * FROM merge(if(currentUser() = '${free_user}', '${src}', '${secret}'), '^free\$') WHERE s = 'free'))"
+as "${free_user}" "CREATE TABLE free_projection_computed (s String) AS remote('127.0.0.1', view(SELECT * FROM mergeTreeProjection(if(currentUser() = '${free_user}', '${src}', '${secret}'), 'mt', 'p')))"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'free_%_computed' AND create_table_query LIKE '%currentUser%'"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM free_projection_computed SETTINGS prefer_localhost_replica = 0"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM free_loop_computed SETTINGS prefer_localhost_replica = 0"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM free_merge_computed SETTINGS prefer_localhost_replica = 0"
+
+echo "--- the definition keeps the current database of the tables named without one"
+as "${free_user}" "USE ${src}; CREATE TABLE ${CLICKHOUSE_DATABASE}.implicit_loop (s String) AS remote('127.0.0.1', view(SELECT * FROM loop(free) WHERE s = 'free' LIMIT 1))"
+as "${free_user}" "USE ${src}; CREATE TABLE ${CLICKHOUSE_DATABASE}.implicit_merge (s String) AS remote('127.0.0.1', view(SELECT * FROM merge('^free\$') WHERE s = 'free'))"
+as "${free_user}" "USE ${src}; CREATE TABLE ${CLICKHOUSE_DATABASE}.implicit_from (s String) AS remote('127.0.0.1', view(SELECT * FROM free WHERE s = 'free'))"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM implicit_loop SETTINGS prefer_localhost_replica = 0"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM implicit_merge SETTINGS prefer_localhost_replica = 0"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM implicit_from SETTINGS prefer_localhost_replica = 0"
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE free_direct;
@@ -106,6 +133,11 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE free_loop;
     DROP TABLE free_values;
     DROP TABLE free_values_qualified;
+    DROP TABLE free_cte;
     DROP TABLE free_loop_computed;
     DROP TABLE free_merge_computed;
+    DROP TABLE free_projection_computed;
+    DROP TABLE implicit_loop;
+    DROP TABLE implicit_merge;
+    DROP TABLE implicit_from;
 "

@@ -11,6 +11,9 @@ ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+0
 --- nothing was created
 0
 --- a user with a row policy, a target that does not read a table filtered by it
@@ -20,7 +23,13 @@ free
 free
 t
 2
+free
 --- the definition keeps the arguments of loop and merge that were checked
 0
+free
+free
+free
+--- the definition keeps the current database of the tables named without one
+free
 free
 free

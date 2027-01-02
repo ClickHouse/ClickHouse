@@ -47,6 +47,7 @@ $CLICKHOUSE_CLIENT -q "
 function as_user()
 {
     local output
+    # The test computes the arguments of `remote` from `currentUser`, which is rejected by default.
     output=$($CLICKHOUSE_CLIENT --user "${user}" --allow_nondeterministic_engine_arguments 1 -q "$1" 2>&1)
     if [[ "${output}" == *"Exception"* ]]
     then
