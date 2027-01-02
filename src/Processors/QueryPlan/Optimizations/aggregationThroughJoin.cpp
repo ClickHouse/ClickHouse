@@ -226,18 +226,20 @@ std::expected<void, String> AggregationThroughJoin::trace()
     }
 
     /// The aggregation reads the keys, and the arguments of the aggregate functions, which the states replace.
-    const auto params = aggregating.makeAggregatorParams();
+    const auto & description = aggregating.getDescription();
+    const Names key_names = description.getKeyNames();
+    const AggregateDescriptions aggregates = description.getAggregateDescriptions();
     const auto & top_header = *path.steps.front().node->step->getOutputHeader();
     auto & top = infos.front();
     top.needed.assign(top_header.columns(), false);
-    for (const auto & key : params.keys)
+    for (const auto & key : key_names)
     {
         if (!top_header.has(key))
             return std::unexpected(fmt::format("the key {} of the aggregation is not found in its input", key));
         top.needed[top_header.getPositionByName(key)] = true;
     }
 
-    for (const auto & aggregate : params.aggregates)
+    for (const auto & aggregate : aggregates)
     {
         if (used_names.contains(aggregate.column_name))
             return std::unexpected(fmt::format("a step under the aggregation already has a column named {}", aggregate.column_name));
@@ -649,12 +651,14 @@ bool AggregationThroughJoin::mayThrowBeforeAggregationByGroupKeys() const
 
 std::expected<void, String> AggregationThroughJoin::prepare(const SharedHeader & replacement_header)
 {
-    const auto params = aggregating.makeAggregatorParams();
-    const size_t added = moved_keys.size() + params.aggregates.size();
+    const auto & description = aggregating.getDescription();
+    const Names key_names = description.getKeyNames();
+    const AggregateDescriptions aggregates = description.getAggregateDescriptions();
+    const size_t added = moved_keys.size() + aggregates.size();
 
     {
         const auto expected = getExpectedHeader({});
-        if (replacement_header->columns() != expected.columns() + params.aggregates.size())
+        if (replacement_header->columns() != expected.columns() + aggregates.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "The replacement of a table under a join has columns [{}], while the group keys are [{}]",
                 replacement_header->dumpNames(), expected.dumpNames());
@@ -669,13 +673,13 @@ std::expected<void, String> AggregationThroughJoin::prepare(const SharedHeader &
                     column.name, column.type->getName(), expected_column.name, expected_column.type->getName());
         }
 
-        for (size_t i = 0; i < params.aggregates.size(); ++i)
+        for (size_t i = 0; i < aggregates.size(); ++i)
         {
             const auto & column = replacement_header->getByPosition(expected.columns() + i);
-            if (column.name != params.aggregates[i].column_name)
+            if (column.name != aggregates[i].column_name)
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "The replacement of a table under a join has column {} in place of the states of {}",
-                    column.name, params.aggregates[i].column_name);
+                    column.name, aggregates[i].column_name);
         }
     }
 
@@ -721,8 +725,8 @@ std::expected<void, String> AggregationThroughJoin::prepare(const SharedHeader &
 
     /// The aggregation that merges the states takes the keys by position, then the states.
     const auto & header = *current.header;
-    Names names = params.keys;
-    for (const auto & aggregate : params.aggregates)
+    Names names = key_names;
+    for (const auto & aggregate : aggregates)
         names.push_back(aggregate.column_name);
 
     if (header.getNames() != names)
