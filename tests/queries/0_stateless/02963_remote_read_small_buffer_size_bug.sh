@@ -13,7 +13,10 @@ DROP TABLE IF EXISTS test;
 CREATE TABLE test (a Int32, s String)
 ENGINE = MergeTree()
 ORDER BY a
-SETTINGS disk = disk(name = '$disk_name', type = cache, max_size = '10Gi', path = '$disk_name', disk = 's3_disk');
+-- A part in packed storage is one object, and the cache already holds its head before the SELECT below,
+-- so the SELECT could download only a few small blocks.
+SETTINGS disk = disk(name = '$disk_name', type = cache, max_size = '10Gi', path = '$disk_name', disk = 's3_disk'),
+    min_bytes_for_full_part_storage_on_object_storage = 0;
 
 INSERT INTO test SELECT number % 1000000, randomString(1) FROM numbers_mt(1e7) SETTINGS enable_filesystem_cache_on_write_operations = 0;
 
