@@ -2,8 +2,11 @@
 
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
+#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Common/MapWithMemoryTracking.h>
+
+#include <functional>
 
 namespace DB
 {
@@ -16,9 +19,19 @@ using HivePartitioningKeysAndValues = MapWithMemoryTracking<std::string_view, st
 
 HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const std::string & path);
 
+HivePartitioningKeysAndValues parseHivePartitioningForQueue(const std::string & path);
+
 /// Returns the value of `column_name` in `keys_and_values` (parsed from `path`), throws `INCORRECT_DATA` if the path does not have it.
 std::string_view getPartitionValueFromPath(
     const HivePartitioningKeysAndValues & keys_and_values, const std::string & column_name, const std::string & path);
+
+/// Converts the value of the Hive partition column `column_name` in `path` to `type`, throws `TYPE_MISMATCH` if `type` cannot hold it.
+Field convertPartitionValueToType(
+    std::string_view value,
+    const IDataType & type,
+    const std::string & column_name,
+    const std::string & path,
+    const FormatSettings & hive_format_settings);
 
 /// Builds `FormatSettings` tailored for parsing hive partition values from a path.
 /// Hive partition values are essentially a string-to-type cast, so we honour
@@ -31,6 +44,12 @@ FormatSettings buildHiveFormatSettings(const std::optional<FormatSettings> & for
 void addPartitionColumnsToChunk(
     Chunk & chunk,
     const NamesAndTypesList & hive_partition_columns_to_read_from_file_path,
+    const std::string & path,
+    const std::optional<FormatSettings> & format_settings,
+    const ContextPtr & context);
+
+std::function<ColumnsWithTypeAndName(const NameSet &, size_t)> makePartitionColumnsForDefaults(
+    const NamesAndTypesList & columns,
     const std::string & path,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context);

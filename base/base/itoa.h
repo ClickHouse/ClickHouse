@@ -107,9 +107,9 @@ ALWAYS_INLINE inline char * writeUnsignedText(U value, char * p)
 
 /// The sign without a branch, which mispredicts on mixed-sign data: '-' is always written, and the magnitude
 /// `(i ^ sign) - sign`, in unsigned arithmetic so that the minimum value fits, is written over it when `i` is
-/// not negative.
+/// not negative. That subtraction wraps around on purpose for negative values.
 template <typename T>
-ALWAYS_INLINE inline char * writeSignedText(T i, char * p)
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline char * writeSignedText(T i, char * p)
 {
     using U = std::make_unsigned_t<T>;
     U sign = static_cast<U>(i >> (sizeof(T) * 8 - 1));
@@ -199,14 +199,17 @@ static_assert(
 char * itoa(UInt128 i, char * p);
 char * itoa(Int128 i, char * p);
 
-/// The 256-bit types are taken by reference. By value they are `byval` aggregates holding an array, and
+/// The 256-bit and 512-bit types are taken by reference. By value they are `byval` aggregates holding an array, and
 /// that alone puts a `-fstack-protector-strong` canary on the function.
 char * itoa(const UInt256 & i, char * p);
 char * itoa(const Int256 & i, char * p);
+char * itoa(const UInt512 & i, char * p);
+char * itoa(const Int512 & i, char * p);
 
 char * writeFixedDigits(UInt64 value, UInt32 width, char * p);
 char * writeFixedDigits(UInt128 value, UInt32 width, char * p);
 char * writeFixedDigits(const UInt256 & value, UInt32 width, char * p);
+char * writeFixedDigits(const UInt512 & value, UInt32 width, char * p);
 
 void setUseAVX512ItoaForTests(bool value);
 bool getUseAVX512ItoaForTests();

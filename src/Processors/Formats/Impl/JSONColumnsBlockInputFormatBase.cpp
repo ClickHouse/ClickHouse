@@ -7,6 +7,7 @@
 #include <Formats/SchemaInferenceUtils.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WithFileSize.h>
 #include <base/find_symbols.h>
 
 namespace DB
@@ -111,8 +112,8 @@ size_t JSONColumnsBlockInputFormatBase::readColumn(
 
 void JSONColumnsBlockInputFormatBase::setReadBuffer(ReadBuffer & in_)
 {
-    reader->setReadBuffer(in_);
     IInputFormat::setReadBuffer(in_);
+    reader->setReadBuffer(*in);
 }
 
 Chunk JSONColumnsBlockInputFormatBase::read()
@@ -206,7 +207,10 @@ Chunk JSONColumnsBlockInputFormatBase::read()
         {
             if (format_settings.force_null_for_omitted_fields && !isNullableOrLowCardinalityNullable(fields[i].type))
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot insert NULL value into a column `{}` of type '{}'", fields[i].name, fields[i].type->getName());
-            columns[i]->insertManyDefaults(rows);
+            if (fields[i].type->isDefaultInsertTrivial())
+                columns[i]->insertManyDefaults(rows);
+            else
+                fields[i].type->insertManyDefaultsInto(*columns[i], rows);
             if (format_settings.defaults_for_omitted_fields)
                 block_missing_values.setBits(i, rows);
         }
@@ -254,7 +258,7 @@ NamesAndTypesList JSONColumnsSchemaReaderBase::readSchema()
     /// Read data block by block and determine the type for each column
     /// until max_rows_to_read/max_bytes_to_read is reached.
     /// Note that we can exceed max_bytes_to_read to compete block parsing.
-    while (total_rows_read < max_rows_to_read && in.count() < max_bytes_to_read)
+    while (total_rows_read < max_rows_to_read && getDataOffsetMaybeCompressed(in) < max_bytes_to_read)
     {
         if (in.eof())
             break;

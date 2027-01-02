@@ -40,12 +40,19 @@ void HashTablesStatistics<Entry>::update(const Entry & new_entry, const Params &
     if (!cache)
         return;
 
+    std::lock_guard lock(update_mutex);
     const auto hint = cache->get(params.key);
     // We'll maintain the maximum among all the observed values until another prediction is much lower (that should indicate some change)
     if (!hint || hint->shouldBeUpdated(new_entry))
     {
-        LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, new_entry.dump());
-        cache->set(params.key, std::make_shared<Entry>(new_entry));
+        auto entry = std::make_shared<Entry>(new_entry);
+        if constexpr (requires { hint->merge(new_entry); })
+        {
+            if (hint)
+                *entry = hint->merge(new_entry);
+        }
+        LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, entry->dump());
+        cache->set(params.key, entry);
     }
 }
 
@@ -78,7 +85,8 @@ HashTablesStatistics<Entry>::CachePtr HashTablesStatistics<Entry>::getHashTableS
         if (params.max_entries_for_hash_table_stats == 0)
             return nullptr;
 
-        hash_table_stats = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats * sizeof(Entry));
+        /// Each entry weighs 1, so the capacity is a number of entries.
+        hash_table_stats = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats);
     }
     return hash_table_stats;
 }
@@ -137,29 +145,11 @@ std::optional<AggregationEntry> getSizeHint(const DB::StatsCollectingParams & st
             /// https://github.com/ClickHouse/ClickHouse/issues/44402#issuecomment-1359920703
             else if ((tables_cnt > 1 && hint->sum_of_sizes > 100'000) || hint->sum_of_sizes > 500'000)
             {
-                return AggregationEntry{hint->sum_of_sizes, std::max(lower_limit, hint->median_size)};
+                return AggregationEntry{
+                    .sum_of_sizes = hint->sum_of_sizes,
+                    .median_size = std::max(lower_limit, hint->median_size),
+                    .sum_of_sizes_with_empty_string = hint->sum_of_sizes_with_empty_string};
             }
-        }
-    }
-    return std::nullopt;
-}
-
-std::optional<HashJoinEntry> getSizeHint(const DB::StatsCollectingParams & stats_collecting_params)
-{
-    if (stats_collecting_params.isCollectionAndUseEnabled())
-    {
-        if (auto hint = DB::getHashTablesStatistics<HashJoinEntry>().getSizeHint(stats_collecting_params))
-        {
-            if (hint->ht_size > stats_collecting_params.max_size_to_preallocate)
-            {
-                LOG_TRACE(
-                    getLogger("HashTablesStatistics"),
-                    "No space were preallocated in hash tables because 'max_size_to_preallocate' has too small value: {}, should be at "
-                    "least {}",
-                    stats_collecting_params.max_size_to_preallocate,
-                    hint->ht_size);
-            }
-            return hint;
         }
     }
     return std::nullopt;

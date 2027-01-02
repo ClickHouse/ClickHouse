@@ -40,6 +40,7 @@ class ASTDeallocate : public IAST
 public:
     ASTDeallocate() = default;
 
+    bool all = false;
     String function_name;
 
     String getID(char) const override { return "Deallocate"; }
@@ -53,7 +54,7 @@ public:
     ParserPrepare() = default;
 
 protected:
-    const char * getName() const override { return "PREPARE query"; }
+    [[nodiscard]] const char * getName() const override { return "PREPARE query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -63,7 +64,7 @@ public:
     ParserExecute() = default;
 
 protected:
-    const char * getName() const override { return "EXECUTE query"; }
+    [[nodiscard]] const char * getName() const override { return "EXECUTE query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -73,7 +74,7 @@ public:
     ParserDeallocate() = default;
 
 protected:
-    const char * getName() const override { return "DEALLOCATE query"; }
+    [[nodiscard]] const char * getName() const override { return "DEALLOCATE query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

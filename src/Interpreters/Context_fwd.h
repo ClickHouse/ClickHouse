@@ -19,6 +19,9 @@ using QueryExecutionStartedCallback = std::function<void()>;
 
 class Context;
 
+class QueryPlanLogCapture;
+using QueryPlanLogCapturePtr = std::shared_ptr<QueryPlanLogCapture>;
+
 /// Most used types have shorter names
 using ContextPtr = std::shared_ptr<const Context>;
 using ContextMutablePtr = std::shared_ptr<Context>;
@@ -33,9 +36,9 @@ struct WithContextImpl
     using ConstWeak = typename ConstShared::weak_type;
 
     WithContextImpl() = default;
-    explicit WithContextImpl(Weak context_) : context(context_) {}
+    explicit WithContextImpl(Weak context_) : context(std::move(context_)) {}
 
-    Shared getContext() const;
+    [[nodiscard]] Shared getContext() const;
 
 protected:
     Weak context;

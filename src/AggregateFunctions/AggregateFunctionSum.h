@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <type_traits>
@@ -92,6 +93,25 @@ struct AggregateFunctionSumData
         Impl::add(sum, toAccumulateResult(value));
     }
 
+    /// On AArch64 clang-23 does not turn a sum of 8- or 16-bit integers into a 64-bit accumulator into a partial
+    /// reduction (`udot`/`sdot` + `uadalp`) any more, and widens every element to 64 bits instead, which is twice as
+    /// slow (https://github.com/llvm/llvm-project/pull/226226). Summing into a 32-bit accumulator over chunks short
+    /// enough not to overflow it is vectorized with `udot`/`sdot` by every compiler, so the result is the same.
+    template <typename Value>
+    static constexpr bool use_narrow_accumulator =
+#if defined(__aarch64__)
+        is_integer<Value> && sizeof(Value) <= 2 && is_integer<T> && sizeof(AccumulateResult) == 8;
+#else
+        false;
+#endif
+
+    template <typename Value>
+    using NarrowAccumulator = std::conditional_t<is_signed_v<Value>, Int32, UInt32>;
+
+    /// The absolute value of a chunk sum stays below 2^31.
+    template <typename Value>
+    static constexpr size_t narrow_accumulator_chunk_size = 1ULL << (31 - 8 * sizeof(Value));
+
     /// `sum` and `sumIf` over Decimal32 and Decimal64 accumulate into Decimal128, and sumWithOverflow over them into the
     /// same type. The generic loop widens each row to the total's type and adds it as one value. Instead, sum the raw
     /// integers in 64-bit arithmetic, which vectorizes, and add the total once. The total is exact, or wraps modulo 2^N,
@@ -102,8 +122,9 @@ struct AggregateFunctionSumData
 
     /// A row counts when `bool(condition)` differs from `add_if_zero`, as in the generic loop. Null maps may hold any
     /// nonzero byte for a NULL, so the byte must be converted to `bool` before the comparison.
+    /// The unsigned partial sums and the total wrap around on purpose.
     template <typename Value, bool conditional, bool add_if_zero>
-    static ALWAYS_INLINE NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
+    static ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
     {
         using Native = NativeType<Value>;
         /// Unsigned arithmetic wraps modulo 2^N without undefined behaviour.
@@ -171,7 +192,21 @@ struct AggregateFunctionSumData
             return;
         }
 
-        if constexpr (is_floating_point<T>)
+        if constexpr (use_narrow_accumulator<Value>)
+        {
+            AccumulateResult local_sum{};
+            while (ptr < end_ptr)
+            {
+                const auto * chunk_end = ptr + std::min<size_t>(end_ptr - ptr, narrow_accumulator_chunk_size<Value>);
+                NarrowAccumulator<Value> chunk_sum = 0;
+                for (; ptr < chunk_end; ++ptr)
+                    chunk_sum += *ptr;
+                local_sum += chunk_sum;
+            }
+            Impl::add(sum, local_sum);
+            return;
+        }
+        else if constexpr (is_floating_point<T>)
         {
             /// Compiler cannot unroll this loop, do it manually.
             /// (at least for floats, most likely due to the lack of -fassociative-math)
@@ -236,7 +271,21 @@ struct AggregateFunctionSumData
             return;
         }
 
-        if constexpr ((is_integer<T> || is_decimal<T>) && !is_over_big_int<T>)
+        if constexpr (use_narrow_accumulator<Value>)
+        {
+            AccumulateResult local_sum{};
+            while (ptr < end_ptr)
+            {
+                const auto * chunk_end = ptr + std::min<size_t>(end_ptr - ptr, narrow_accumulator_chunk_size<Value>);
+                NarrowAccumulator<Value> chunk_sum = 0;
+                for (; ptr < chunk_end; ++ptr, ++condition_map)
+                    chunk_sum += static_cast<NarrowAccumulator<Value>>(*ptr) * static_cast<NarrowAccumulator<Value>>(!*condition_map == add_if_zero);
+                local_sum += chunk_sum;
+            }
+            Impl::add(sum, local_sum);
+            return;
+        }
+        else if constexpr ((is_integer<T> || is_decimal<T>) && !is_over_big_int<T>)
         {
             /// For integers we can vectorize the operation if we replace the null check using a multiplication (by 0 for null, 1 for not null)
             /// https://quick-bench.com/q/MLTnfTvwC2qZFVeWHfOBR3U7a8I
@@ -257,7 +306,7 @@ struct AggregateFunctionSumData
             AccumulateResult local_sum{};
             for (size_t i = 0; i < count; ++i)
             {
-                uint8_t flag = (condition_map[i] != add_if_zero);
+                uint8_t flag = (static_cast<bool>(condition_map[i]) != add_if_zero);
 
                 AccumulateResult mask{};
                 std::memset(&mask, static_cast<int>(masks[flag]), sizeof(AccumulateResult));
@@ -355,7 +404,7 @@ struct AggregateFunctionSumData
         readBinaryLittleEndian(sum, buf);
     }
 
-    T get() const
+    [[nodiscard]] T get() const
     {
 #if defined(__x86_64__)
         if constexpr (std::is_same_v<AccumulateResult, wide::BitInt256> || std::is_same_v<AccumulateResult, wide::BitUInt256>)
@@ -379,18 +428,26 @@ struct AggregateFunctionSumKahanData
     T sum{};
     T compensation{};
 
+    /// The compensation is added to correct the sum, as in `mergeImpl`.
     template <typename Value>
     void ALWAYS_INLINE addImpl(Value value, T & out_sum, T & out_compensation)
     {
-        auto compensated_value = static_cast<T>(value) - out_compensation;
+        auto compensated_value = static_cast<T>(value) + out_compensation;
         auto new_sum = out_sum + compensated_value;
-        out_compensation = (new_sum - out_sum) - compensated_value;
+        out_compensation = compensated_value - (new_sum - out_sum);
         out_sum = new_sum;
     }
 
     void ALWAYS_INLINE add(T value)
     {
+        const T old_sum = sum;
         addImpl(value, sum, compensation);
+        /// `value - compensation` can overflow when `old_sum + value` does not.
+        if (!std::isfinite(compensation)) [[unlikely]]
+        {
+            sum = old_sum + value;
+            compensation = 0;
+        }
     }
 
     /// Vectorized version
@@ -404,7 +461,9 @@ struct AggregateFunctionSumKahanData
         T partial_compensations[unroll_count]{};
 
         ptr += start;
+        const auto * begin = ptr;
         size_t count = end - start;
+        const T old_sum = sum;
 
         const auto * end_ptr = ptr + count;
         const auto * unrolled_end = ptr + (count / unroll_count * unroll_count);
@@ -424,6 +483,19 @@ struct AggregateFunctionSumKahanData
             addImpl(*ptr, sum, compensation);
             ++ptr;
         }
+
+        /// Infinity or an overflow leaves a compensation that is not finite, and it stays so until here.
+        if constexpr (is_floating_point<Value>)
+        {
+            if (!std::isfinite(compensation)) [[unlikely]]
+            {
+                AggregateFunctionSumData<T> uncompensated;
+                uncompensated.add(old_sum);
+                uncompensated.addMany(begin, 0, count);
+                sum = uncompensated.get();
+                compensation = 0;
+            }
+        }
     }
 
     template <typename Value, bool add_if_zero>
@@ -435,7 +507,10 @@ struct AggregateFunctionSumKahanData
 
         ptr += start;
         condition_map += start;
+        const auto * begin = ptr;
+        const auto * condition_begin = condition_map;
         size_t count = end - start;
+        const T old_sum = sum;
 
         const auto * end_ptr = ptr + count;
         const auto * unrolled_end = ptr + (count / unroll_count * unroll_count);
@@ -458,6 +533,18 @@ struct AggregateFunctionSumKahanData
                 addImpl(*ptr, sum, compensation);
             ++ptr;
             ++condition_map;
+        }
+
+        if constexpr (is_floating_point<Value>)
+        {
+            if (!std::isfinite(compensation)) [[unlikely]]
+            {
+                AggregateFunctionSumData<T> uncompensated;
+                uncompensated.add(old_sum);
+                uncompensated.template addManyConditionalInternal<Value, add_if_zero>(begin, condition_begin, 0, count);
+                sum = uncompensated.get();
+                compensation = 0;
+            }
         }
     }
 
@@ -486,7 +573,13 @@ struct AggregateFunctionSumKahanData
 
     void merge(const AggregateFunctionSumKahanData & rhs)
     {
+        const T uncompensated = sum + rhs.sum;
         mergeImpl(sum, compensation, rhs.sum, rhs.compensation);
+        if (!std::isfinite(compensation)) [[unlikely]]
+        {
+            sum = uncompensated;
+            compensation = 0;
+        }
     }
 
     static constexpr size_t serialized_size_bound = sizeof(T) * 2;
@@ -495,17 +588,17 @@ struct AggregateFunctionSumKahanData
     template <typename Out>
     void write(Out & out) const
     {
-        writeBinary(sum, out);
-        writeBinary(compensation, out);
+        writeBinaryLittleEndian(sum, out);
+        writeBinaryLittleEndian(compensation, out);
     }
 
     void read(ReadBuffer & buf)
     {
-        readBinary(sum, buf);
-        readBinary(compensation, buf);
+        readBinaryLittleEndian(sum, buf);
+        readBinaryLittleEndian(compensation, buf);
     }
 
-    T get() const
+    [[nodiscard]] T get() const
     {
         return sum;
     }
@@ -520,7 +613,7 @@ enum AggregateFunctionSumType
 };
 /// Counts the sum of the numbers.
 template <typename T, typename TResult, typename Data, AggregateFunctionSumType Type>
-class AggregateFunctionSum final : public IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>
+class AggregateFunctionSum final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>
 {
 public:
     static constexpr bool DateTime64Supported = false;
@@ -528,7 +621,7 @@ public:
     using ColVecType = ColumnVectorOrDecimal<T>;
     using ResultType = TResult;
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if constexpr (Type == AggregateFunctionTypeSum)
             return "sum";
@@ -539,38 +632,38 @@ public:
     }
 
     explicit AggregateFunctionSum(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
     {}
 
     AggregateFunctionSum(const IDataType & data_type, const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
     {}
 
     /// For result types that are backed by `TResult` but are not `TResult` itself, such as the
     /// `Interval` data types, which are backed by `Int64`.
     AggregateFunctionSum(const DataTypes & argument_types_, const DataTypePtr & result_type_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
     {}
 
     static DataTypePtr createResultType(UInt32 scale_)
     {
         if constexpr (!is_decimal<T>)
-            return std::make_shared<DataTypeNumber<TResult>>();
+            return make_intrusive<DataTypeNumber<TResult>>();
         else
         {
             using DataType = DataTypeDecimal<TResult>;
-            return std::make_shared<DataType>(DataType::maxPrecision(), scale_);
+            return make_intrusive<DataType>(static_cast<UInt32>(DataType::maxPrecision()), scale_);
         }
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// The sum of unsigned integers qualifies for the `Subadditive` bound: the merged value is
     /// the modular sum of the partial values, which never exceeds their saturating sum - even
     /// when the accumulator wraps around. Signed and floating-point sums do not qualify
     /// (negative addends break the bound), and neither do the decimal and wide-integer results
     /// (the bound's arithmetic works on `UInt64` values).
-    MergedValueBound getMergedValueBound() const override
+    [[nodiscard]] MergedValueBound getMergedValueBound() const override
     {
         if constexpr (is_unsigned_v<T> && std::is_same_v<TResult, UInt64>)
             return MergedValueBound::Subadditive;
@@ -669,7 +762,7 @@ public:
         this->data(place).write(buf);
     }
 
-    std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const override
+    [[nodiscard]] std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const override
     {
         return Data::serialized_size_bound;
     }
@@ -700,7 +793,7 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         if constexpr (Type == AggregateFunctionTypeSumKahan)
             return false;

@@ -15,7 +15,7 @@ import SelfManaged from '/snippets/es/_self_managed_only_automated.mdx';
 ClickHouse Keeper proporciona el sistema de coordinación para la [replicación](/es/reference/engines/table-engines/mergetree-family/replication) de datos y la ejecución de consultas de [DDL distribuido](/es/reference/statements/distributed-ddl). ClickHouse Keeper es compatible con ZooKeeper.
 
 <div id="implementation-details">
-  ### Detalles de implementación
+  ### Detalles de implementación {#implementation-details}
 </div>
 
 ZooKeeper es uno de los primeros sistemas de coordinación de código abierto ampliamente conocidos. Está implementado en Java y tiene un modelo de datos simple y potente. El algoritmo de coordinación de ZooKeeper, ZooKeeper Atomic Broadcast (ZAB), no ofrece garantías de linealizabilidad para las lecturas, porque cada nodo de ZooKeeper atiende las lecturas localmente. A diferencia de ZooKeeper, ClickHouse Keeper está escrito en C++ y utiliza la [implementación](https://github.com/eBay/NuRaft) del [algoritmo RAFT](https://raft.github.io/). Este algoritmo permite la linealizabilidad tanto en lecturas como en escrituras, y cuenta con varias implementaciones de código abierto en distintos lenguajes.
@@ -29,13 +29,13 @@ ClickHouse Keeper admite listas de control de acceso (ACL) del mismo modo que [Z
 </Note>
 
 <div id="configuration">
-  ### Configuración
+  ### Configuración {#configuration}
 </div>
 
 ClickHouse Keeper puede usarse como reemplazo independiente de ZooKeeper o como parte interna de ClickHouse server. En ambos casos, la configuración se realiza prácticamente en el mismo archivo `.xml`.
 
 <div id="keeper-configuration-settings">
-  #### Parámetros de configuración de Keeper
+  #### Parámetros de configuración de Keeper {#keeper-configuration-settings}
 </div>
 
 La etiqueta principal de configuración de ClickHouse Keeper es `<keeper_server>` y tiene los siguientes parámetros:
@@ -80,6 +80,8 @@ La configuración de coordinación interna se encuentra en la sección `<keeper_
 | `snapshots_to_keep`                                    | Cuántas instantáneas conservar.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `3`                  |
 | `compress_snapshots_with_zstd_format`                  | Escribir las instantáneas en el formato ZSTD en lugar del formato de bloque LZ4 propio de ClickHouse.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `true`               |
 | `snapshot_zstd_compression_level`                      | Nivel de compresión ZSTD para las instantáneas. Los niveles más bajos usan menos CPU pero producen instantáneas más grandes. Los valores negativos seleccionan los niveles rápidos de ZSTD. Se usa únicamente cuando `compress_snapshots_with_zstd_format` está habilitado.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `3`                  |
+| `snapshot_transfer_chunk_size`                         | Bytes por objeto al enviar una instantánea. Mantenga `0` (la instantánea completa de una vez) hasta que todos los servidores de Keeper admitan el envío por fragmentos.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `0`                  |
+| `snapshot_transfer_remote_disk_streaming`              | Enviar las instantáneas de disco remoto a los followers sin almacenar en caché el archivo completo en memoria. El líder lee el almacenamiento remoto una vez por follower. Requiere un valor distinto de cero en `snapshot_transfer_chunk_size`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `false`              |
 | `stale_log_gap`                                        | Umbral a partir del cual el líder considera que un follower está desactualizado y le envía la instantánea en lugar de los logs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `10000`              |
 | `fresh_log_gap`                                        | Cuándo un nodo pasa a considerarse actualizado.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `200`                |
 | `max_requests_batch_size`                              | Tamaño máximo del batch en número de solicitudes antes de enviarlo a RAFT.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `100`                |
@@ -90,8 +92,8 @@ La configuración de coordinación interna se encuentra en la sección `<keeper_
 | `shutdown_timeout`                                     | Esperar a que finalicen las conexiones internas y apagar (ms).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `5000`               |
 | `startup_timeout`                                      | Si el servidor no se conecta a otros participantes del quórum dentro del tiempo de espera especificado, finalizará (ms).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `30000`              |
 | `async_replication`                                    | Habilitar la replicación asíncrona. Se conservan todas las garantías de lectura y escritura, a la vez que se obtiene un mejor rendimiento. Esta opción está deshabilitada de forma predeterminada para no romper la compatibilidad con versiones anteriores                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `false`              |
-| `latest_logs_cache_entry_count_threshold`              | Número máximo de entradas en la caché en memoria de las últimas entradas de log                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `200000`             |
-| `latest_logs_cache_size_threshold`                     | Memoria máxima ocupada por la caché en memoria de las últimas entradas de log, contando el sobrecoste de asignación por entrada                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `1GiB`               |
+| `latest_logs_cache_entry_count_threshold`              | Número máximo de entradas en la caché en memoria de las últimas entradas de log; se ignora con logs comprimidos (`compress_logs`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `200000`             |
+| `latest_logs_cache_size_threshold`                     | Memoria máxima ocupada por la caché en memoria de las últimas entradas de log, contando el sobrecoste de asignación por entrada; se ignora con logs comprimidos (`compress_logs`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `1GiB`               |
 | `commit_logs_cache_size_threshold`                     | Obsoleto. Se usa para `log_readahead_commit_window_bytes` si esta configuración no se ha establecido.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | -                    |
 | `commit_logs_cache_entry_count_threshold`              | Obsoleto, no tiene efecto. Use `log_readahead_commit_window_bytes` en su lugar.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | -                    |
 | `log_readahead_enabled`                                | Habilitar la lectura anticipada decodificada por peer para las lecturas de puesta al día del changelog (replicación de followers).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `false`              |
@@ -110,28 +112,29 @@ La configuración de coordinación interna se encuentra en la sección `<keeper_
 | `slow_member_backpressure_no_progress_timeout_ms`      | Cuánto tiempo sigue esperando el líder a una réplica que no avanza en absoluto, mientras la contrapresión está activada con [`bpon`](#four-letter-word-commands), antes de dejarla atrás. Avanzar significa una respuesta aceptada —entradas de log tomadas o un objeto de instantánea guardado—, de modo que una réplica que simplemente es lenta reinicia este contador y solo se deja de esperar a una que está bloqueada. El valor predeterminado es de cinco minutos, y está pensado para ser así de grande: una réplica que aplica una instantánea grande puede permanecer en silencio durante minutos y es precisamente aquella a la que merece la pena esperar. Una réplica a la que el líder no puede llegar en absoluto se descarta de inmediato, sin esperar este tiempo. `0` significa que el líder nunca deja de esperar a una réplica a la que puede llegar. | `300000`             |
 | `slow_member_backpressure_max_uncommitted_log_entries` | El valor que toma `nuraft_max_uncommitted_log_entries` mientras la contrapresión por miembro lento está activada con [`bpon`](#four-letter-word-commands). Retener el índice de commit no impide que el líder siga añadiendo entradas, por lo que, sin un límite más estricto, el log se adelanta aún más y la réplica se queda todavía más atrás en lugar de ponerse al día. Al endurecerlo, el líder rechaza nuevas solicitudes con un error reintentable hasta que la réplica cierra la brecha. `0` deja el límite sin cambios.                                                                                                                                                                                                                                                                                                                                         | `0`                  |
 
-La configuración del quórum se encuentra en la sección `<keeper_server>.<raft_configuration>` y contiene la descripción de los servidores.
+La configuración del quórum se encuentra en la sección `<keeper_server>.<raft_configuration>` y contiene la descripción de los Servidores.
 
 El único parámetro para todo el quórum es `secure`, que habilita una conexión cifrada para la comunicación entre los participantes del quórum. El parámetro puede establecerse en `true` si se requiere una conexión SSL para la comunicación interna entre nodos, o dejarse sin especificar en caso contrario.
 
 Los parámetros principales de cada `<server>` son:
 
-* `id` — Identificador del servidor en un quórum.
-* `hostname` — Nombre de host donde está ubicado este servidor.
-* `port` — Puerto en el que este servidor escucha conexiones.
-* `can_become_leader` — Establézcalo en `false` para configurar el servidor como `learner`. Si se omite, el valor es `true`.
+* `id` — Identificador del Servidor en un quórum.
+* `hostname` — Nombre de host donde está ubicado este Servidor.
+* `port` — Puerto en el que este Servidor escucha conexiones.
+* `can_become_leader` — Establézcalo en `false` para configurar el Servidor como `learner`. Si se omite, el valor es `true`.
+  Al menos un Servidor debe mantenerlo en `true`; de lo contrario, Keeper no se iniciará.
 
 <Note>
-  Si cambia la topología de su clúster de ClickHouse Keeper (por ejemplo, al sustituir un servidor), asegúrese de mantener coherente la asignación de `server_id` a `hostname` y evite reorganizar o reutilizar un `server_id` existente para servidores distintos (por ejemplo, esto puede ocurrir si utiliza scripts de automatización para desplegar ClickHouse Keeper).
+  Si cambia la topología de su clúster de ClickHouse Keeper (por ejemplo, al sustituir un Servidor), asegúrese de mantener coherente la asignación de `server_id` a `hostname` y evite reorganizar o reutilizar un `server_id` existente para Servidores distintos (por ejemplo, esto puede ocurrir si utiliza scripts de automatización para desplegar ClickHouse Keeper).
 
-  Si el host de una instancia de Keeper puede cambiar, recomendamos definir y usar un nombre de host en lugar de direcciones IP sin procesar. Cambiar el nombre de host equivale a quitar y volver a añadir el servidor, lo que en algunos casos puede ser imposible (por ejemplo, si no hay suficientes instancias de Keeper para alcanzar el quórum).
+  Si el host de una instancia de Keeper puede cambiar, recomendamos definir y usar un nombre de host en lugar de direcciones IP sin procesar. Cambiar el nombre de host equivale a quitar y volver a añadir el Servidor, lo que en algunos casos puede ser imposible (por ejemplo, si no hay suficientes instancias de Keeper para alcanzar el quórum).
 </Note>
 
 <Note>
   `async_replication` está deshabilitado de forma predeterminada para evitar romper la compatibilidad con versiones anteriores. Si todas las instancias de Keeper de su clúster ejecutan una versión compatible con `async_replication` (v23.9+), recomendamos habilitarlo, ya que puede mejorar el rendimiento sin inconvenientes.
 </Note>
 
-Puede encontrar ejemplos de configuración para un quórum de tres nodos en las [pruebas de integración](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration) con el prefijo `test_keeper_`. Configuración de ejemplo para el servidor n.º 1:
+Puede encontrar ejemplos de configuración para un quórum de tres nodos en las [pruebas de integración](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration) con el prefijo `test_keeper_`. Configuración de ejemplo para el Servidor n.º 1:
 
 ```xml
 <keeper_server>
@@ -167,7 +170,7 @@ Puede encontrar ejemplos de configuración para un quórum de tres nodos en las 
 ```
 
 <div id="how-to-run">
-  ### Cómo ejecutarlo
+  ### Cómo ejecutarlo {#how-to-run}
 </div>
 
 ClickHouse Keeper está incluido en el paquete de ClickHouse server; solo agrega la configuración de `<keeper_server>` a tu `/etc/your_path_to_config/clickhouse-server/config.xml` e inicia ClickHouse server como siempre. Si quieres ejecutar ClickHouse Keeper en modo standalone, puedes iniciarlo de forma similar con:
@@ -469,7 +472,7 @@ AIOWriteBytes   0       Number of bytes written with Linux or FreeBSD AIO interf
 ```
 
 <div id="http-control">
-  ### Control HTTP
+  ### Control HTTP {#http-control}
 </div>
 
 ClickHouse Keeper proporciona una interfaz HTTP para comprobar si una réplica está lista para recibir tráfico. Puede utilizarse en entornos en la nube, como [Kubernetes](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/#define-readiness-probes).
@@ -489,11 +492,9 @@ Ejemplo de configuración que habilita el endpoint `/ready`:
 </clickhouse>
 ```
 
-<div id="feature-flags">
-  ### Banderas de funcionalidad
-</div>
+### Banderas de funcionalidad {#feature-flags}
 
-Keeper es totalmente compatible con ZooKeeper y sus clientes, pero también incorpora algunas funcionalidades y tipos de solicitud propios que puede usar el cliente de ClickHouse.
+Keeper es compatible con ZooKeeper y sus clientes, salvo por las [funcionalidades no compatibles](#unsupported-features), pero también incorpora algunas funcionalidades y tipos de solicitud propios que puede usar el cliente de ClickHouse.
 Como estas funcionalidades pueden introducir cambios incompatibles con versiones anteriores, la mayoría están deshabilitadas de forma predeterminada y pueden habilitarse mediante la configuración `keeper_server.feature_flags`.
 Todas las funcionalidades pueden deshabilitarse explícitamente.
 Si desea habilitar una nueva funcionalidad en su clúster de Keeper, le recomendamos primero actualizar todas las instancias de Keeper del clúster a una versión que admita esa funcionalidad y, después, habilitar la funcionalidad en sí.
@@ -520,6 +521,9 @@ Las siguientes funcionalidades están disponibles:
 | `check_not_exists`     | Compatibilidad con la solicitud `CheckNotExists`, que comprueba que el nodo no existe                                                                     | `1`                  |
 | `create_if_not_exists` | Compatibilidad con la solicitud `CreateIfNotExists`, que intenta crear un nodo si no existe. Si ya existe, no se aplica ningún cambio y se devuelve `ZOK` | `1`                  |
 | `remove_recursive`     | Compatibilidad con la solicitud `RemoveRecursive`, que elimina el nodo junto con todo su subárbol                                                         | `1`                  |
+| `persistent_watches`   | Compatibilidad con `addWatch` de ZooKeeper con watches `PERSISTENT`, así como con `removeWatches` y `removeAllWatches`                                    | `1`                  |
+| `create_with_stats`    | Compatibilidad con `create` de ZooKeeper que devuelve el `Stat` del nodo creado (la solicitud `Create2`)                                                  | `0`                  |
+| `create_ttl`           | Compatibilidad con `create` de ZooKeeper con nodos `PERSISTENT_WITH_TTL`. Los nodos con TTL no pueden tener nodos hijo.                                   | `0`                  |
 
 <Note>
   Algunas de las banderas de funcionalidad están habilitadas de forma predeterminada a partir de la versión 25.7.
@@ -527,13 +531,13 @@ Las siguientes funcionalidades están disponibles:
 </Note>
 
 <div id="migration-from-zookeeper">
-  ### Migración desde ZooKeeper
+  ### Migración desde ZooKeeper {#migration-from-zookeeper}
 </div>
 
 No es posible realizar una migración sin interrupciones de ZooKeeper a ClickHouse Keeper. Debe detener su clúster de ZooKeeper, convertir los datos e iniciar ClickHouse Keeper. La herramienta `clickhouse-keeper-converter` convierte los logs y instantáneas de ZooKeeper en una instantánea de ClickHouse Keeper. Requiere ZooKeeper 3.4 o posterior.
 
 <div id="pre-migration-preparation">
-  #### Preparación previa a la migración
+  #### Preparación previa a la migración {#pre-migration-preparation}
 </div>
 
 La migración requiere detener la ingestión de datos. Planifique una ventana de mantenimiento antes de empezar.
@@ -576,7 +580,7 @@ clickhouse-keeper-converter \
 10. Reanude las tareas en segundo plano y reinicie la ingestión de datos.
 
 <div id="consolidating-multiple-zookeeper-clusters">
-  #### Consolidación de varios clústeres de ZooKeeper
+  #### Consolidación de varios clústeres de ZooKeeper {#consolidating-multiple-zookeeper-clusters}
 </div>
 
 Si ejecuta varios clústeres de ZooKeeper —por ejemplo, uno por grupo de segmentos—, puede consolidarlos en un único clúster de ClickHouse Keeper. La herramienta oficial `clickhouse-keeper-converter` solo admite conversiones uno a uno (un clúster de ZooKeeper a una instantánea de Keeper), por lo que la consolidación requiere modificar el código fuente del convertidor para fusionar varias instantáneas:
@@ -586,7 +590,7 @@ Si ejecuta varios clústeres de ZooKeeper —por ejemplo, uno por grupo de segme
 3. Escriba la salida fusionada en el directorio de instantáneas de ClickHouse Keeper de destino.
 
 <div id="handling-encryption-and-acls">
-  #### Gestión del cifrado y las ACL
+  #### Gestión del cifrado y las ACL {#handling-encryption-and-acls}
 </div>
 
 ClickHouse Keeper admite los mismos esquemas de ACL que ZooKeeper (`world`, `auth`, `digest`). La forma de gestionar las ACL durante la conversión depende de su configuración de ZooKeeper:
@@ -595,7 +599,7 @@ ClickHouse Keeper admite los mismos esquemas de ACL que ZooKeeper (`world`, `aut
 * **Parcialmente cifrado**: Antes de convertir, conceda privilegios de superadministrador a una cuenta y borre las ACL con `setAcl -R` en las rutas afectadas. Convierta y, después, vuelva a habilitar el cifrado en ClickHouse Keeper si es necesario.
 
 <div id="verifying-the-migration">
-  #### Verificación de la migración
+  #### Verificación de la migración {#verifying-the-migration}
 </div>
 
 Después de iniciar ClickHouse Keeper y reiniciar ClickHouse, compare sus métricas clave con la referencia previa a la migración para confirmar que esta se completó correctamente.
@@ -608,7 +612,7 @@ Al consolidar varios clústeres de ZooKeeper, distinga entre:
 Evite recorrer directamente árboles grandes de ZooKeeper para compararlos. En su lugar, imprima todas las rutas convertidas en un archivo durante la conversión.
 
 <div id="post-migration-tuning">
-  #### Ajustes posteriores a la migración
+  #### Ajustes posteriores a la migración {#post-migration-tuning}
 </div>
 
 Después de la migración, considere ajustar estos parámetros para clústeres más grandes o un mayor rendimiento:
@@ -624,7 +628,7 @@ Después de la migración, considere ajustar estos parámetros para clústeres m
 Estos parámetros se configuran en `coordination_settings` de su [configuración de Keeper](#internal-coordination-settings).
 
 <div id="recovering-after-losing-quorum">
-  ### Recuperación tras perder el quórum
+  ### Recuperación tras perder el quórum {#recovering-after-losing-quorum}
 </div>
 
 Como ClickHouse Keeper usa Raft, puede tolerar una cierta cantidad de fallos de nodos en función del tamaño del clúster.
@@ -653,7 +657,7 @@ Una vez que hayas confirmado lo anterior, debes hacer lo siguiente:
 7. Cuando se alcance el quórum, el nodo líder volverá al modo de funcionamiento normal y aceptará todas las solicitudes usando Raft; verifícalo con `mntr`, que debería devolver `leader` para `zk_server_state`.
 
 <div id="using-disks-with-keeper">
-  ## Uso de discos con Keeper
+  ## Uso de discos con Keeper {#using-disks-with-keeper}
 </div>
 
 Keeper admite un subconjunto de [discos externos](/es/concepts/features/configuration/server-config/storing-data) para almacenar instantáneas, archivos de registro y el archivo de estado.
@@ -734,7 +738,7 @@ Esta instancia almacenará todos los logs, salvo el más reciente, en el disco `
 La misma lógica se aplica a las instantáneas: todas las instantáneas, salvo la más reciente, se almacenarán en `snapshot_s3_plain`, mientras que la instantánea más reciente estará en el disco `snapshot_local`.
 
 <div id="changing-disk-setup">
-  ### Cambio de la configuración de discos
+  ### Cambio de la configuración de discos {#changing-disk-setup}
 </div>
 
 <Warning>
@@ -766,26 +770,30 @@ La siguiente configuración muestra cómo pasar de la configuración anterior de
 Al arrancar, todos los archivos de registro se moverán de `log_local` y `log_s3_plain` al disco `log_local2`.
 Además, todos los archivos de instantánea se moverán de `snapshot_local` y `snapshot_s3_plain` al disco `snapshot_local2`.
 
-## Configuración de la caché de registros {#configuring-logs-cache}
+## Configuración de la caché de logs {#configuring-logs-cache}
 
-Para minimizar la cantidad de datos leídos del disco, Keeper almacena en caché las entradas de registro en memoria.
-Si las solicitudes son grandes, las entradas de registro consumirán demasiada memoria, por lo que se limita la cantidad de registros almacenados en caché.
-Los límites de la caché de los registros más recientes se controlan mediante:
+Para minimizar la cantidad de datos leídos del disco, Keeper almacena en caché las entradas de log en memoria.
+Si las solicitudes son grandes, las entradas de log consumirán demasiada memoria, por lo que se limita la cantidad de logs almacenados en caché.
+Los límites de la caché de los logs más recientes se controlan mediante:
 
-* `latest_logs_cache_size_threshold` - memoria ocupada por los registros más recientes almacenados en caché
+* `latest_logs_cache_size_threshold` - memoria ocupada por los logs más recientes almacenados en caché
 * `latest_logs_cache_entry_count_threshold` - cuántas entradas puede contener la caché
 
 El límite que se alcance primero restringe la caché; si se establece uno en `0`, solo queda vigente el otro.
 
 El umbral de tamaño contabiliza la memoria que realmente ocupa una entrada en caché, no solo el tamaño de la propia entrada
-de registro: cada entrada en caché también incluye los objetos que la mantienen accesible, y su asignación
+de log: cada entrada en caché también incluye los objetos que la mantienen accesible, y su asignación
 se redondea al alza hasta una clase de tamaño del allocator. Para entradas pequeñas, ese overhead es varias veces el tamaño de la
 entrada, por lo que el número de entradas que la caché puede contener puede ser mucho menor de lo que sugiere dividir el umbral entre el
 tamaño de la entrada. `KeeperLatestLogsCacheSize` informa de la misma cantidad que el umbral limita.
 
 Si los valores predeterminados son demasiado altos, puede reducir el uso de memoria disminuyendo estas configuraciones.
 
-Las entradas de registro necesarias para el siguiente commit se sirven mediante un lector de lectura anticipada decodificado, cuyo tamaño se define mediante
+Con `compress_logs = true`, se ignoran ambos límites y la caché es ilimitada.
+Esto también se aplica tras desactivar esta opción, mientras Keeper siga leyendo archivos de changelog comprimidos durante el inicio.
+Las entradas de los archivos de changelog comprimidos no pueden volver a leerse del disco, por lo que nunca se desalojan.
+
+Las entradas de log necesarias para el siguiente commit se sirven mediante un lector de lectura anticipada decodificado, cuyo tamaño se define mediante
 `log_readahead_commit_window_bytes` (`0` desactiva la lectura anticipada para commits). Esta configuración reemplaza las
 configuraciones obsoletas `commit_logs_cache_size_threshold` y `commit_logs_cache_entry_count_threshold`,
 que se mantienen únicamente por compatibilidad de configuración (la primera sigue asignándose a `log_readahead_commit_window_bytes` si
@@ -797,12 +805,12 @@ en la [configuración de coordinación interna](#internal-coordination-settings)
 ajuste del lado del par.
 
 <Note>
-  Puede usar el comando `pfev` para comprobar la cantidad de registros leídos de cada caché y de un archivo.
+  Puede usar el comando `pfev` para comprobar la cantidad de logs leídos de cada caché y de un archivo.
   También puede usar las métricas del endpoint de Prometheus para realizar un seguimiento del tamaño actual de ambas cachés.
 </Note>
 
 <div id="prometheus">
-  ## Prometheus
+  ## Prometheus {#prometheus}
 </div>
 
 Keeper puede exponer datos de métricas para su recopilación por [Prometheus](https://prometheus.io).
@@ -841,7 +849,7 @@ curl 127.0.0.1:9363/metrics
 Consulte también la [integración de Prometheus](/es/products/cloud/features/monitoring/prometheus) de ClickHouse Cloud.
 
 <div id="clickhouse-keeper-user-guide">
-  ## Guía de usuario de ClickHouse Keeper
+  ## Guía de usuario de ClickHouse Keeper {#clickhouse-keeper-user-guide}
 </div>
 
 Esta guía proporciona una configuración sencilla y mínima para ClickHouse Keeper, con un ejemplo de cómo probar operaciones distribuidas. Este ejemplo se realiza con 3 nodos en Linux.
@@ -1108,19 +1116,19 @@ Esta guía proporciona una configuración sencilla y mínima para ClickHouse Kee
 </Steps>
 
 <div id="summary">
-  ### Resumen
+  ### Resumen {#summary}
 </div>
 
 En esta guía se mostró cómo configurar un clúster con ClickHouse Keeper. Con ClickHouse Keeper, puede configurar clústeres y definir tablas distribuidas que pueden replicarse entre segmentos.
 
 <div id="configuring-clickhouse-keeper-with-unique-paths">
-  ## Configuración de ClickHouse Keeper con rutas únicas
+  ## Configuración de ClickHouse Keeper con rutas únicas {#configuring-clickhouse-keeper-with-unique-paths}
 </div>
 
 <SelfManaged />
 
 <div id="description">
-  ### Descripción
+  ### Descripción {#description}
 </div>
 
 Este artículo describe cómo usar la configuración integrada de la macro `{uuid}`
@@ -1131,7 +1139,7 @@ elimine las entradas de ruta, ya que cada vez que se crea una ruta se utiliza un
 en ella; las rutas nunca se reutilizan.
 
 <div id="example-environment">
-  ### Entorno de ejemplo
+  ### Entorno de ejemplo {#example-environment}
 </div>
 
 Un clúster de tres nodos que se configurará para ejecutar ClickHouse Keeper
@@ -1171,7 +1179,7 @@ Configuración de ejemplo para el clúster:
 ```
 
 <div id="procedures-to-set-up-tables-to-use-uuid">
-  ### Procedimiento para configurar tablas para usar `{uuid}`
+  ### Procedimiento para configurar tablas para usar `{uuid}` {#procedures-to-set-up-tables-to-use-uuid}
 </div>
 
 1. Configure las macros en cada servidor
@@ -1265,7 +1273,7 @@ Query id: 3bc7f339-ab74-4c7d-a752-1ffe54219c0e
 ```
 
 <div id="testing">
-  ### Prueba
+  ### Prueba {#testing}
 </div>
 
 1. Inserte datos en el primer nodo (p. ej., `chnode1`)
@@ -1329,7 +1337,7 @@ Query id: 6cbab449-9e7f-40fe-b8c2-62d46ba9f5c8
 ```
 
 <div id="alternatives">
-  ### Alternativas
+  ### Alternativas {#alternatives}
 </div>
 
 La ruta de replicación predeterminada puede definirse de antemano mediante macros, usando también `{uuid}`
@@ -1397,7 +1405,7 @@ ORDER BY id
 ```
 
 <div id="troubleshooting">
-  ### Solución de problemas
+  ### Solución de problemas {#troubleshooting}
 </div>
 
 Comando de ejemplo para obtener información de la tabla y el UUID:
@@ -1444,14 +1452,12 @@ Query id: b047d459-a1d2-4016-bcf9-3e97e30e49c2
 ```
 
 <div id="reconfiguration">
-  ## Reconfiguración dinámica de ClickHouse Keeper
+  ## Reconfiguración dinámica de ClickHouse Keeper {#reconfiguration}
 </div>
 
 <SelfManaged />
 
-<div id="description">
-  ### Descripción
-</div>
+### Descripción {#description-1}
 
 ClickHouse Keeper admite parcialmente el comando [`reconfig`](https://zookeeper.apache.org/doc/r3.5.3-beta/zookeeperReconfig.html#sc_reconfig_modifying) de ZooKeeper
 para la reconfiguración dinámica del clúster si `keeper_server.enable_reconfiguration` está habilitado.
@@ -1488,21 +1494,21 @@ Puede utilizar el comando `reconfig` para añadir nuevos servidores, eliminar lo
 prioridad de los servidores existentes; a continuación se muestran algunos ejemplos (con `clickhouse-keeper-client`):
 
 ```bash
-# Agregar dos nuevos servidores
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# Eliminar otros dos servidores
+# Remove two other servers
 reconfig remove "3,4"
-# Cambiar la prioridad del servidor existente a 8
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 Y aquí tienes ejemplos de `kazoo`:
 
 ```python
-# Agregar dos nuevos servidores, eliminar otros dos servidores
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# Cambiar la prioridad del servidor existente a 8
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
@@ -1515,6 +1521,18 @@ El host, el puerto y el tipo del servidor deben coincidir con la configuración 
 
 Los servidores se añaden y se eliminan en el orden en que aparecen en `joining` y `leaving`.
 Todas las actualizaciones de `joining` se procesan antes que las actualizaciones de `leaving`.
+
+Se rechaza una solicitud si incluye el mismo servidor tanto en `joining` como en `leaving`, o si con ella se eliminarían:
+
+* todos los servidores actuales
+* todos los participantes actuales
+* el último participante actual con una prioridad distinta de cero
+
+Los servidores en `joining` no cuentan como actuales, ya que es posible que nunca lleguen a unirse.
+Para reemplazar al último participante con una prioridad distinta de cero, añada el nuevo servidor en una solicitud y elimine el antiguo en la siguiente.
+
+También se rechaza una solicitud que establezca en 0 la prioridad del líder actual, ya que NuRaft no permite que el líder reduzca su propia prioridad a 0.
+Antes, haga que otro servidor pase a ser el líder, por ejemplo, con [`ydld`](#four-letter-word-commands).
 
 Hay algunas consideraciones que tener en cuenta en la implementación de la reconfiguración de Keeper:
 
@@ -1542,7 +1560,7 @@ Hay algunas consideraciones que tener en cuenta en la implementación de la reco
   se aplicó.
 
 <div id="converting-a-single-node-keeper-into-a-cluster">
-  ## Convertir un keeper de un solo nodo en un clúster
+  ## Convertir un keeper de un solo nodo en un clúster {#converting-a-single-node-keeper-into-a-cluster}
 </div>
 
 A veces es necesario ampliar un nodo keeper experimental hasta convertirlo en un clúster. A continuación se muestra un esquema de cómo hacerlo paso a paso para un clúster de 3 nodos:
@@ -1558,15 +1576,11 @@ A veces es necesario ampliar un nodo keeper experimental hasta convertirlo en un
 Para familiarizarte con el proceso, aquí tienes un [repositorio sandbox](https://github.com/ClickHouse/keeper-extend-cluster).
 
 <div id="unsupported-features">
-  ## Funciones no compatibles
+  ## Funciones no compatibles {#unsupported-features}
 </div>
 
 Aunque ClickHouse Keeper pretende ser totalmente compatible con ZooKeeper, hay algunas funciones que aún no están implementadas (aunque el desarrollo sigue en curso):
 
-* [`create`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#create\(java.lang.String,byte%5B%5D,java.util.List,org.apache.zookeeper.CreateMode,org.apache.zookeeper.data.Stat\)) no permite devolver un objeto `Stat`
-* [`create`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#create\(java.lang.String,byte%5B%5D,java.util.List,org.apache.zookeeper.CreateMode,org.apache.zookeeper.data.Stat\))  no admite [TTL](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/CreateMode.html#PERSISTENT_WITH_TTL)
-* [`addWatch`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#addWatch\(java.lang.String,org.apache.zookeeper.Watcher,org.apache.zookeeper.AddWatchMode\)) no funciona con watches [`PERSISTENT`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/AddWatchMode.html#PERSISTENT)
-* [`removeWatch`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#removeWatches\(java.lang.String,org.apache.zookeeper.Watcher,org.apache.zookeeper.Watcher.WatcherType,boolean\)) y [`removeAllWatches`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#removeAllWatches\(java.lang.String,org.apache.zookeeper.Watcher.WatcherType,boolean\)) no se admiten
-* `setWatches` no se admite
+* No se admite crear nodos hijo en nodos con TTL, ni siquiera con `create_ttl` habilitado. A diferencia de ZooKeeper, Keeper devuelve `ZBADARGUMENTS` para estas solicitudes.
 * No se admite crear znodes de tipo [`CONTAINER`](https://zookeeper.apache.org/doc/r3.5.1-alpha/api/org/apache/zookeeper/CreateMode.html)
 * La [`autenticación SASL`](https://cwiki.apache.org/confluence/display/ZOOKEEPER/Zookeeper+and+SASL) no se admite

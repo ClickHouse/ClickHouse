@@ -21,7 +21,7 @@ public:
     void wait() override;
 
 private:
-    IAsynchronousReader::Result execute(Request request, bool seek_performed);
+    IAsynchronousReader::Result execute(const Request & request, bool seek_performed);
 
     std::unique_ptr<ThreadPool> pool;
 };
@@ -40,7 +40,7 @@ public:
 
     SeekableReadBuffer & getReader() { return reader; }
 
-    std::shared_ptr<AsyncReadCounters> getReadCounters() const { return async_read_counters; }
+    [[nodiscard]] std::shared_ptr<AsyncReadCounters> getReadCounters() const { return async_read_counters; }
 
 private:
     /// Reader is used for reading only by RemoteFSFileDescriptor.

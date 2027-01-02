@@ -1,0 +1,40 @@
+<test>
+    <!-- Aggregations whose aggregate functions need only some rows of their groups, grouped by a key that
+         misses the frozen tables of the adaptive aggregator. `hits` keeps the rows of a user together, so
+         consecutive rows repeat the `ClientIP` and the `UserID`, and such a repeat combines into the record
+         of the row before it when no function needs it on its own. By `ClientIP`: a lone `uniq`, a `count`
+         beside it, which the record counts, `-If`, a mix with `groupBitOr`, `argMax`, which keeps the latest
+         of the rows that repeat the `UserID`, `any`, which takes any row, the top-K by `uniq`, and `argMin`
+         and `argMax` of `SearchPhrase` by `EventTime`, which keep a row each and share both columns. By
+         `UserID`, `min` and `max` of `EventTime` keep a row each, also beside a `count`, and so do
+         `max(EventTime)` and `min(ResolutionWidth)`, which share no column. `argMax` by a `Tuple` of
+         `EventDate` and `CounterID`, and `min` and `max` of the floating-point ratio
+         `ResolutionWidth / ResolutionHeight`, keep no row of their own, because the combining does not order
+         `Tuple` and floating-point values, but a row whose arguments repeat those of the row before combines.
+         Nine orderings, the most that a record keeps, `min` and `max` of `EventTime`, `ClientEventTime`,
+         `ResolutionWidth` and `RegionID` and `max(EventDate)`, keep a row each. The `min` and the `max` of a
+         column share it, so a record carries a second value of the column only when its rows with the smallest
+         and the largest value differ. Three orderings share `URL`, and the latest row by `ClientEventTime` is
+         usually the latest by `EventTime`, so a record carries a second `URL` only for the earliest row. Nine
+         orderings that all read `URL` keep up to nine rows of a user, and a record carries a second `URL` for each
+         ordering whose row differs from that of the first, `argMin(URL, EventTime)`. That query reads
+         `hits_10m_single`, because on `hits_100m_single` it takes seconds. Without keys, `uniqCombined` adds each
+         value of a `LowCardinality` argument once. -->
+    <query>SELECT ClientIP, uniq(UserID) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+    <query>SELECT ClientIP, uniq(UserID), count() FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+    <query>SELECT ClientIP, uniqIf(UserID, Refresh = 0) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+    <query>SELECT ClientIP, uniq(UserID), groupBitOr(RegionID) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+    <query>SELECT ClientIP, argMax(URL, EventTime), uniq(UserID) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+    <query>SELECT ClientIP, any(SearchPhrase) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+    <query>SELECT ClientIP, uniq(UserID) AS u FROM hits_100m_single GROUP BY ClientIP ORDER BY u DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT ClientIP, argMin(SearchPhrase, EventTime), argMax(SearchPhrase, EventTime) FROM hits_100m_single GROUP BY ClientIP FORMAT Null</query>
+    <query>SELECT UserID, min(EventTime), max(EventTime) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, min(EventTime), max(EventTime), count() FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, max(EventTime), min(ResolutionWidth) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, argMax(RegionID, (EventDate, CounterID)) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, min(ResolutionWidth / ResolutionHeight), max(ResolutionWidth / ResolutionHeight) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, min(EventTime), max(EventTime), min(ClientEventTime), max(ClientEventTime), min(ResolutionWidth), max(ResolutionWidth), min(RegionID), max(RegionID), max(EventDate) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, argMax(URL, EventTime), argMin(URL, EventTime), argMax(URL, ClientEventTime) FROM hits_100m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT UserID, argMin(URL, EventTime), argMax(URL, EventTime), argMin(URL, ClientEventTime), argMax(URL, ClientEventTime), argMin(URL, ResolutionWidth), argMax(URL, ResolutionWidth), argMin(URL, RegionID), argMax(URL, RegionID), argMax(URL, EventDate) FROM hits_10m_single GROUP BY UserID FORMAT Null</query>
+    <query>SELECT uniqCombined(toLowCardinality(SearchPhrase)) FROM hits_100m_single FORMAT Null</query>
+</test>

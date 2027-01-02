@@ -42,6 +42,16 @@ vector index를 빌드할 때 사용할 최대 스레드 수입니다.
   값이 `0`이면 모든 코어를 사용함을 의미합니다.
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+`cache` 계열 레이아웃(layout)(`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`)을 사용하는 딕셔너리를 갱신하는 스레드의 최대 총개수입니다. 이러한 딕셔너리는 모두 이 스레드를 공유합니다. 딕셔너리는 소스에 키를 요청하는 동안에만 스레드를 사용하며, 딕셔너리별 제한은 레이아웃의 `max_threads_for_updates` 매개변수로 지정합니다.
+
+모든 스레드가 사용 중이면, 이미 실행 중인 갱신이 있는 딕셔너리는 새 요청을 해당 갱신에 맡깁니다. 실행 중인 갱신이 없는 딕셔너리는 레이아웃의 `update_queue_push_timeout_milliseconds`에 지정된 시간까지 스레드를 기다립니다. 이 시간이 지나면 해당 조회(lookup)와 이 딕셔너리의 큐에서 대기 중인 다른 요청이 `CANNOT_SCHEDULE_TASK` 오류와 함께 실패합니다. 여기에는 `allow_read_expired_keys`로 만료된 키를 읽는 조회도 포함됩니다.
+
+이 설정을 변경하려면 서버를 재시작해야 합니다.
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />서버의 최대 연결 수입니다.
@@ -69,17 +79,11 @@ HTTP를 통해 디렉터리 목록을 조회할 때 사용되는 HTTP 인덱스 
 
 ## max_iceberg_manifest_decode_thread_pool_free_size {#max_iceberg_manifest_decode_thread_pool_free_size}
 
-<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
-
-Iceberg 데이터 manifest 파일을 디코딩하는 스레드 풀에 유지할 유휴 대기 스레드의 최대 개수입니다.
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />Iceberg 데이터 매니페스트 파일을 디코딩하는 스레드 풀에 유지할 유휴 대기 스레드의 최대 개수입니다. 이 설정은 사용 중단 권고 상태이며 아무런 효과가 없습니다. Iceberg 매니페스트 파일은 입출력 스레드 풀(IO Thread Pool)에서 읽습니다.
 
 ## max_iceberg_manifest_decode_thread_pool_size {#max_iceberg_manifest_decode_thread_pool_size}
 
-<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="Yes" />
-
-Iceberg 데이터 manifest 파일을 디코딩하는 데 사용할 최대 총 스레드 수입니다.
-
-이 풀은 의도적으로 IO 풀과 분리되어 있습니다. 디코딩 작업은 자신이 생성한 항목을 쿼리가 소비할 때까지 블록될 수 있는 반면, delete manifest 디코딩은 어떤 항목이 소비되기 전에 IO 풀에 있는 자신의 작업이 끝나기를 기다립니다. 따라서 하나의 풀을 공유하면 교착 상태가 발생할 수 있습니다.
+<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Iceberg 데이터 매니페스트 파일을 디코딩하는 데 사용할 최대 총 스레드 수입니다. 이 설정은 사용 중단 권고 상태이며 아무런 효과가 없습니다. Iceberg 매니페스트 파일은 입출력 스레드 풀(IO Thread Pool)에서 읽습니다.
 
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
@@ -184,6 +188,10 @@ Iceberg 데이터 manifest 파일을 디코딩하는 데 사용할 최대 총 �
 ```xml
 <max_session_timeout>3600</max_session_timeout>
 ```
+
+## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />테이블 시작 시 `SharedMergeTree` 파트의 디스크 메타데이터 캐시(metadata cache)를 채우는 스레드 수입니다. 이 스레드는 모든 테이블에서 공유됩니다.
 
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 

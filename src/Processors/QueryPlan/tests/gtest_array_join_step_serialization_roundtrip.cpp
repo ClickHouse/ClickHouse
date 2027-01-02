@@ -38,7 +38,7 @@ namespace
 /// its constructor runs ArrayJoinAction::prepare, which throws TYPE_MISMATCH for non-Array/Map.
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto type = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt64>());
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "arr")}));
 }
 
@@ -47,8 +47,7 @@ String serializeStep(const IQueryPlanStep & step)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    IQueryPlanStep::Serialization ctx(out, registry);
     step.serialize(ctx);
     return out.str();
 }
@@ -67,8 +66,7 @@ QueryPlanStepPtr deserializeStep(const String & bytes, const SharedHeader & head
     SharedHeaders input_headers{header};
     ContextPtr context = getContext().context;
 
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, context, input_headers, header, settings, 0, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, 0, false};
+    IQueryPlanStep::Deserialization ctx(in, registry, context, input_headers, header, settings);
 
     return ArrayJoinStep::deserialize(ctx);
 }
@@ -112,8 +110,8 @@ UInt8 flagsByte(const String & bytes)
 /// take the eager branch in BOTH directions and the assertion below would be vacuous.
 SharedHeader makeExecutionHeader()
 {
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
-    auto payload_type = std::make_shared<DataTypeString>();
+    auto arr_type = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt64>());
+    auto payload_type = DB::make_intrusive<DataTypeString>();
     return std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(arr_type->createColumn(), arr_type, "arr"),
         ColumnWithTypeAndName(payload_type->createColumn(), payload_type, "payload")});

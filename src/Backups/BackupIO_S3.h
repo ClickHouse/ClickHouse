@@ -13,6 +13,9 @@
 #include <IO/S3/S3Capabilities.h>
 
 #include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
 
 
 namespace DB
@@ -38,6 +41,8 @@ private:
     std::unordered_map<std::string, Entry> clients TSA_GUARDED_BY(clients_mutex);
 };
 
+class GCSBackupCopy;
+
 /// Represents a backup stored to AWS S3.
 class BackupReaderS3 : public BackupReaderDefault
 {
@@ -45,7 +50,7 @@ public:
     BackupReaderS3(
         const S3::URI & s3_uri_,
         const String & access_key_id_,
-        const String & secret_access_key_,
+        std::string_view secret_access_key_,
         const String & role_arn,
         const String & role_session_name,
         const String & external_id,
@@ -60,6 +65,7 @@ public:
     bool fileExists(const String & file_name) override;
     UInt64 getFileSize(const String & file_name) override;
     std::unique_ptr<ReadBufferFromFileBase> readFile(const String & file_name) override;
+    [[nodiscard]] bool isRemote() const override { return true; }
 
     void copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
                         DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) override;
@@ -69,7 +75,7 @@ public:
                              bool encrypted_in_backup, DiskPtr destination_disk, const String & destination_path,
                              WriteMode write_mode) override;
 
-    std::map<String, String> getSerializedSettings() const override;
+    [[nodiscard]] std::map<String, String> getSerializedSettings() const override;
 
 private:
     void copyToDiskImpl(const String & path_in_backup, size_t offset, size_t size, size_t file_size, bool is_range,
@@ -81,6 +87,9 @@ private:
     S3Settings s3_settings;
     std::shared_ptr<S3::Client> client;
     S3BackupDiskClientFactory disk_client_factory;
+#if USE_GOOGLE_CLOUD
+    std::unique_ptr<GCSBackupCopy> gcs_copy;
+#endif
 };
 
 
@@ -90,7 +99,7 @@ public:
     BackupWriterS3(
         const S3::URI & s3_uri_,
         const String & access_key_id_,
-        const String & secret_access_key_,
+        std::string_view secret_access_key_,
         const String & role_arn,
         const String & role_session_name,
         const String & external_id,
@@ -111,9 +120,23 @@ public:
     bool supportsAtomicCreateIfNotExists() const override { return true; }
 
     void copyDataToFile(const String & path_in_backup, const CreateReadBufferFunction & create_read_buffer, UInt64 start_pos, UInt64 length) override;
-    void copyFileFromDisk(
+    bool copyFileFromDiskNatively(
         const String & path_in_backup, DiskPtr src_disk, const String & src_path, bool copy_encrypted, UInt64 start_pos, UInt64 length)
         override;
+    void copyFileFromDiskWithFallback(
+        const String & path_in_backup, DiskPtr src_disk, const String & src_path, bool copy_encrypted, UInt64 start_pos, UInt64 length)
+        override;
+
+    bool copyFileFromBlobPath(
+        const String & path_in_backup,
+        DiskPtr src_disk,
+        const String & src_blob_key,
+        const String & src_blob_namespace,
+        bool copy_encrypted,
+        UInt64 start_pos,
+        UInt64 length,
+        UInt64 src_object_size,
+        const CreateReadBufferFunction & create_fallback_read_buffer) override;
 
     void copyFile(const String & destination, const String & source, size_t size) override;
 
@@ -124,6 +147,7 @@ public:
 
 private:
     std::unique_ptr<ReadBuffer> readFile(const String & file_name, size_t expected_file_size) override;
+    std::unique_ptr<WriteBuffer> writeFileImpl(const String & file_name, const WriteSettings & file_write_settings);
 
     const S3::URI s3_uri;
     const DataSourceDescription data_source_description;
@@ -131,6 +155,9 @@ private:
     std::shared_ptr<S3::Client> client;
     S3Capabilities s3_capabilities;
     S3BackupDiskClientFactory disk_client_factory;
+#if USE_GOOGLE_CLOUD
+    std::unique_ptr<GCSBackupCopy> gcs_copy;
+#endif
     BlobStorageLogWriterPtr blob_storage_log;
 };
 

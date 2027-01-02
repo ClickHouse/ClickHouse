@@ -7,6 +7,7 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Common/typeid_cast.h>
 #include <memory>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -23,22 +24,22 @@ namespace DB
 class DistinctImplementation : public IOptimizationRule
 {
 public:
-    String getName() const override { return "Distinct"; }
+    [[nodiscard]] String getName() const override { return "Distinct"; }
 
-    bool checkPattern(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, const Memo & /*memo*/) const override
+    [[nodiscard]] bool checkPattern(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, const Memo & /*memo*/) const override
     {
         const auto * step = typeid_cast<const DistinctStep *>(expression->getQueryPlanStep());
         return step && !step->isPreliminary() && expression->strategy == nullptr;
     }
 
-    Promise getPromise() const override { return 3000; }
-    bool isTransformation() const override { return false; }
+    [[nodiscard]] Promise getPromise() const override { return 3000; }
+    [[nodiscard]] bool isTransformation() const override { return false; }
 
 protected:
-    std::vector<GroupExpressionPtr> applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
+    GroupExpressions applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
     {
         const auto & step = *typeid_cast<const DistinctStep *>(expression->getQueryPlanStep());
-        std::vector<GroupExpressionPtr> result;
+        GroupExpressions result;
 
         auto add_alternative = [&](ImplementationStrategyPtr strategy, const DistributionDescription & distribution, String strategy_name)
         {
@@ -58,7 +59,7 @@ protected:
         /// A `DISTINCT` that keeps the order of its input stays on one node: the shares of the nodes would
         /// interleave when gathered. So does one with `max_rows_in_distinct` or `max_bytes_in_distinct`: each
         /// node would check the limit on its own share only, and a result over the limit would pass.
-        const auto & columns = step.getColumnNames();
+        const auto columns = step.getColumnNames();
         const auto & size_limits = step.getSettings().set_size_limits;
         const bool has_size_limits = size_limits.max_rows != 0 || size_limits.max_bytes != 0;
         if (step.preservesInputOrder() || has_size_limits || columns.empty())

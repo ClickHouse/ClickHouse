@@ -31,9 +31,10 @@ public:
 
     static ObjectStorageFactory & instance();
 
-    void registerObjectStorageType(const std::string & type, Creator creator);
+    /// `storage_type` is what `creator` builds, known before it runs.
+    void registerObjectStorageType(const std::string & type, ObjectStorageType storage_type, Creator creator);
 
-    ObjectStoragePtr create(
+    [[nodiscard]] ObjectStoragePtr create(
         const std::string & name,
         const Poco::Util::AbstractConfiguration & config,
         const std::string & config_prefix,
@@ -45,7 +46,13 @@ public:
     void clearRegistry();
 
 private:
-    using Registry = std::unordered_map<String, Creator>;
+    struct RegisteredType
+    {
+        ObjectStorageType storage_type;
+        Creator creator;
+    };
+
+    using Registry = std::unordered_map<String, RegisteredType>;
     Registry registry;
 };
 

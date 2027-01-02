@@ -18,9 +18,7 @@
 #include <snappy.h>
 #endif
 
-#if USE_SSL
 #include <Poco/Net/SecureStreamSocket.h>
-#endif
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -195,7 +193,7 @@ public:
 
     void writeBytes(std::string_view s) { writeLongString(s); }
 
-    std::string_view str() const { return body; }
+    [[nodiscard]] std::string_view str() const { return body; }
 
 private:
     StringWithMemoryTracking body;
@@ -208,8 +206,8 @@ class BodyReader
 public:
     BodyReader(std::string_view body_, size_t offset) : body(body_), pos(offset) {}
 
-    size_t position() const { return pos; }
-    size_t remaining() const { return body.size() - pos; }
+    [[nodiscard]] size_t position() const { return pos; }
+    [[nodiscard]] size_t remaining() const { return body.size() - pos; }
 
     UInt16 readShort()
     {
@@ -386,16 +384,12 @@ Connection::Connection(const String & host, const Poco::Net::SocketAddress & add
 {
     if (settings.secure)
     {
-#if USE_SSL
         /// The default client context, configured in the `openSSL.client` section.
         auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>();
         secure_socket->setPeerHostName(host);
         /// The handshake is postponed until the first read or write, which are bounded by the request timeout.
         secure_socket->setLazyHandshake(true);
         socket = std::move(secure_socket);
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to Cassandra are disabled, because ClickHouse was built without SSL support");
-#endif
     }
     else
     {

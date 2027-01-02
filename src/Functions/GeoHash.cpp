@@ -1,11 +1,17 @@
 #include <array>
 #include <base/defines.h>
 #include <cmath>
+#include <Common/Exception.h>
 #include <Functions/GeoHash.h>
 
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 namespace
 {
@@ -225,7 +231,11 @@ void geohashDecode(const char * encoded_string, size_t encoded_len, Float64 * lo
     for (size_t i = 0; i < precision; ++i)
     {
         const uint8_t c = static_cast<uint8_t>(encoded_string[i]);
-        bits = (bits << BITS_PER_SYMBOL) | (geohash_base32_decode_lookup_table[c] & 0x1F);
+        const uint8_t decoded = geohash_base32_decode_lookup_table[c];
+        if (decoded == 0xFF)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid character '{}' in geohash", encoded_string[i]);
+
+        bits = (bits << BITS_PER_SYMBOL) | (decoded & 0x1F);
     }
 
     /// Longitude takes the even bit positions counting from the most significant, latitude the odd ones.
@@ -298,13 +308,16 @@ GeohashesInBoxPreparedArgs geohashesInBoxPrepare(
     };
 }
 
-UInt64 geohashesInBox(const GeohashesInBoxPreparedArgs & args, char * out)
+UInt64 geohashesInBox(const GeohashesInBoxPreparedArgs & args, char * out, CancellationBudget & budget)
 {
     if (args.precision == 0
         || args.precision > MAX_PRECISION
         || args.longitude_step <= 0
         || args.latitude_step <= 0)
     {
+        /// An unusable box costs one unit, the same as a box that emits a single geohash: a caller
+        /// filtering a column of them must still be able to observe a cancellation.
+        budget.charge();
         return 0;
     }
 
@@ -317,6 +330,8 @@ UInt64 geohashesInBox(const GeohashesInBoxPreparedArgs & args, char * out)
         {
             for (size_t j = 0; j < args.latitude_items; ++j)
             {
+                budget.charge();
+
                 size_t length = geohashEncodeImpl(
                     args.longitude_min + args.longitude_step * static_cast<Float64>(i),
                     args.latitude_min + args.latitude_step * static_cast<Float64>(j),
@@ -331,6 +346,7 @@ UInt64 geohashesInBox(const GeohashesInBoxPreparedArgs & args, char * out)
 
     if (items == 0)
     {
+        budget.charge();
         geohashEncodeImpl(args.longitude_min, args.latitude_min, args.precision, out);
         ++items;
     }

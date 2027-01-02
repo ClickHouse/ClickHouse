@@ -1,12 +1,9 @@
 ---
-slug: /data-modeling/denormalization
 title: 'Denormalizing Data'
 description: 'How to use denormalization to improve query performance'
 keywords: ['data denormalization', 'denormalize', 'query optimization']
 doc_type: 'guide'
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 Data denormalization is a technique in ClickHouse to use flattened tables to help minimize query latency by avoiding joins.
 
@@ -16,7 +13,15 @@ Denormalizing data involves intentionally reversing the normalization process to
 
 This process reduces the need for complex joins at query time and can significantly speed up read operations, making it ideal for applications with heavy read requirements and complex queries. However, it can increase the complexity of write operations and maintenance, as any changes to the duplicated data must be propagated across all instances to maintain consistency.
 
-<Image img="/images/data-modeling/denormalization-diagram.webp" size="lg" alt="Denormalization in ClickHouse"/>
+<div className="ch-image-lg">
+
+<Frame>
+
+![Denormalization in ClickHouse](/images/data-modeling/denormalization-diagram.webp)
+
+</Frame>
+
+</div>
 
 <br />
 
@@ -51,6 +56,8 @@ Achieving this in real-time is often unrealistic and requires significant engine
 A batch update process is thus more common, where all of the denormalized objects are periodically reloaded.
 
 ## Practical cases for denormalization {#practical-cases-for-denormalization}
+
+The read-only examples use Stack Overflow tables on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). Remove `datasets.stackoverflow_` from the table names to use your own import.
 
 Let's consider a few practical examples where denormalizing might make sense, and others where alternative approaches are more desirable.
 
@@ -96,7 +103,7 @@ FROM
         toStartOfHour(CreationDate) AS hr,
         count() AS c,
         uniq(PostId) AS posts
-        FROM votes
+        FROM datasets.stackoverflow_votes
         GROUP BY hr
 )
 ```
@@ -113,7 +120,7 @@ More troublesome is some posts have an extremely high number of votes:
 
 ```sql
 SELECT PostId, concat('https://stackoverflow.com/questions/', PostId) AS url, count() AS c
-FROM votes
+FROM datasets.stackoverflow_votes
 GROUP BY PostId
 ORDER BY c DESC
 LIMIT 5
@@ -135,7 +142,15 @@ The main observation here is that aggregated vote statistics for each post would
 
 Now let's consider our `Users` and `Badges`:
 
-<Image img="/images/data-modeling/denormalization-schema.webp" size="lg" alt="Users and Badges schema"/>
+<div className="ch-image-lg">
+
+<Frame>
+
+![Users and Badges schema](/images/data-modeling/denormalization-schema.webp)
+
+</Frame>
+
+</div>
 
 <p></p>
 We first insert the data with the following command:
@@ -192,7 +207,7 @@ INSERT INTO badges SELECT * FROM s3('https://datasets-documentation.s3.eu-west-3
 While users may acquire badges frequently, this is unlikely to be a dataset we need to update more frequently than daily. The relationship between badges and users are one-to-many. Maybe we can simply denormalize badges onto users as a list of tuples? While possible, a quick check to confirm the highest number of badges per user suggests this isn't ideal:
 
 ```sql
-SELECT UserId, count() AS c FROM badges GROUP BY UserId ORDER BY c DESC LIMIT 5
+SELECT UserId, count() AS c FROM datasets.stackoverflow_badges GROUP BY UserId ORDER BY c DESC LIMIT 5
 ```
 
 ```response
@@ -236,7 +251,7 @@ We can confirm that no posts have an excessive number of links preventing denorm
 
 ```sql
 SELECT PostId, count() AS c
-FROM postlinks
+FROM datasets.stackoverflow_postlinks
 GROUP BY PostId
 ORDER BY c DESC LIMIT 5
 ```
@@ -263,7 +278,7 @@ FROM
   toStartOfHour(CreationDate) AS hr,
   count() AS c,
   uniq(PostId) AS posts
-  FROM postlinks
+  FROM datasets.stackoverflow_postlinks
   GROUP BY hr
 )
 ```

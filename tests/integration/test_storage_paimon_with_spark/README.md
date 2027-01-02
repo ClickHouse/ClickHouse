@@ -28,7 +28,7 @@ HDFS namenode run as sidecars for their modules. Shared helpers:
   `Paimon` disk autodetection.
 - `test_types.py` — full supported type matrix (composites are `NOT NULL`
   until ClickHouse#113337 is fixed) and `ROW` columns read as named `Tuple`s.
-- `test_partition_pruning.py` — INT/DATE/STRING/DECIMAL partitions, pruned
+- `test_partition_pruning.py` — INT/DATE/STRING/CHAR/DECIMAL partitions, pruned
   file counts via `EngineFileLikeReadFiles`, path-escaped partition values.
 - `test_schema_evolution.py`: ADD/DROP COLUMN across snapshots read by name;
   files written before a RENAME COLUMN or a DROP + re-ADD under the same name

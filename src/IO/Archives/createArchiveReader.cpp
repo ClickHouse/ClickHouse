@@ -21,16 +21,12 @@ std::shared_ptr<IArchiveReader> createArchiveReader(const String & path_to_archi
 
 std::shared_ptr<IArchiveReader> createArchiveReader(
     const String & path_to_archive,
-    [[maybe_unused]] const std::function<std::unique_ptr<SeekableReadBuffer>()> & archive_read_function,
-    [[maybe_unused]] size_t archive_size)
+    const std::function<std::unique_ptr<SeekableReadBuffer>()> & archive_read_function,
+    size_t archive_size)
 {
     if (hasSupportedZipExtension(path_to_archive))
     {
-#if USE_MINIZIP
         return std::make_shared<ZipArchiveReader>(path_to_archive, archive_read_function, archive_size);
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "minizip library is disabled");
-#endif
     }
     else if (hasSupportedTarExtension(path_to_archive))
     {

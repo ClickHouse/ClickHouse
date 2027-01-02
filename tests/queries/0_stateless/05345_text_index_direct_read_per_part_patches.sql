@@ -40,8 +40,9 @@ SELECT count(), sum(c) FROM tab WHERE hasToken(s, 'tok1') SETTINGS use_skip_inde
 SELECT id, c FROM tab WHERE hasToken(s, 'tok1') AND id < 25 ORDER BY id;
 
 -- The part without patches reads the index, not the column.
-SELECT count(), sum(c) FROM tab WHERE hasToken(s, 'tok1') FORMAT Null SETTINGS log_comment = '05345_direct_read';
-SELECT count(), sum(c) FROM tab WHERE hasToken(s, 'tok1') FORMAT Null SETTINGS log_comment = '05345_no_direct_read', query_plan_direct_read_from_text_index = 0;
+-- The range-splitting injection can read one part twice, which changes read_bytes.
+SELECT count(), sum(c) FROM tab WHERE hasToken(s, 'tok1') FORMAT Null SETTINGS log_comment = '05345_direct_read', merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
+SELECT count(), sum(c) FROM tab WHERE hasToken(s, 'tok1') FORMAT Null SETTINGS log_comment = '05345_no_direct_read', query_plan_direct_read_from_text_index = 0, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 
 SYSTEM FLUSH LOGS query_log;
 

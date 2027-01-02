@@ -19,31 +19,41 @@ ClickHouse는 일반적으로 [C++ 프로그램과 동일한 동작 방식](http
 
 예시:
 
-```sql
+```sql title="Query"
 SELECT
     toTypeName(toLowCardinality('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
 │ LowCardinality(String) │ LowCardinality(String) │ String           │
 └────────────────────────┴────────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ String           │
 └──────────────────┴─────────────────────┴──────────────────┘
+```
 
+```sql title="Query"
 SELECT
     toTypeName(toNullable('') AS val) AS source_type,
     toTypeName(toString(val)) AS to_type_result_type,
     toTypeName(CAST(val, 'String')) AS cast_result_type
 SETTINGS cast_keep_nullable = 1
+```
 
+```text title="Response"
 ┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
 │ Nullable(String) │ Nullable(String)    │ Nullable(String) │
 └──────────────────┴─────────────────────┴──────────────────┘
@@ -119,6 +129,51 @@ LIMIT 10
 값을 지정된 데이터 타입으로 변환합니다.
 reinterpret 함수와 달리, CAST는 대상 데이터 타입에서 동일한 값을 생성하려고 시도합니다.
 이것이 불가능하면 예외가 발생합니다.
+
+`CAST`는 `LowCardinality` 래퍼를 제거합니다. 반면 `to<Type>` 함수는 이를 유지합니다.
+`to<Type>` 함수는 `Nullable` 래퍼도 유지합니다. `CAST`는 기본적으로 `Nullable`을 제거하지만,
+[`cast_keep_nullable`](/ko/reference/settings/session-settings/cast#cast_keep_nullable)
+설정이 활성화되어 있으면 이를 유지합니다.
+
+```sql title="Query"
+SELECT
+    toTypeName(toLowCardinality('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type────────────┬─to_type_result_type────┬─cast_result_type─┐
+│ LowCardinality(String) │ LowCardinality(String) │ String           │
+└────────────────────────┴────────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ String           │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
+
+```sql title="Query"
+SELECT
+    toTypeName(toNullable('') AS val) AS source_type,
+    toTypeName(toString(val)) AS to_type_result_type,
+    toTypeName(CAST(val, 'String')) AS cast_result_type
+SETTINGS cast_keep_nullable = 1
+```
+
+```text title="Response"
+┌─source_type──────┬─to_type_result_type─┬─cast_result_type─┐
+│ Nullable(String) │ Nullable(String)    │ Nullable(String) │
+└──────────────────┴─────────────────────┴──────────────────┘
+```
 
 `x`가 숫자로 직접 쓰이고 `T`가 `Decimal` 또는 64비트보다 큰 정수 타입이면, 숫자의 자릿수를
 `T`로 직접 읽으므로 정밀도가 손실되지 않습니다. 이 방식을 적용하지 않으면
@@ -287,6 +342,11 @@ SELECT accurateCast('123.45', 'Float64')
 기본값이 두 번째 인수로 제공되면 해당 값은 대상 데이터 타입이어야 합니다.
 기본값이 제공되지 않으면 대상 데이터 타입의 기본값이 사용됩니다.
 
+`Nullable(Tuple(Array(UInt8)))` 대상처럼 `Array` 또는 `Map` 내부에 있는 값은 [`accurateCast`](#accurateCast)와 동일한 방식으로 변환됩니다.
+이러한 값을 변환할 수 없으면 기본값을 반환하는 대신 예외가 발생합니다.
+`Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))` 또는 `Variant(UInt8)`처럼 원소 타입이 `NULL`을 포함할 수 있으면, 값은 대신 `accurateCastOrNull(value, element_type)`과 동일한 방식으로 변환됩니다.
+시간대가 지정되지 않은 `DateTime` 또는 `DateTime64` 원소는 최상위 대상과 달리 원본 값의 시간대를 따르지 않습니다.
+
 **구문**
 
 ```sql
@@ -349,6 +409,11 @@ SELECT accurateCastOrDefault('abc', 'UInt32')
 [`accurateCast`](#accurateCast)와 유사하지만, 변환을 정확하게 수행할 수 없으면 예외를 발생시키는 대신 `NULL`을 반환합니다.
 
 이 함수는 [`accurateCast`](#accurateCast)의 안전성과 안정적인 오류 처리를 결합합니다.
+
+`Nullable(Tuple(Array(UInt8)))` 대상에 포함된 값처럼 `Array` 또는 `Map` 내부에 있는 값은 [`accurateCast`](#accurateCast)와 동일한 방식으로 변환됩니다.
+이러한 값을 변환할 수 없으면 예외가 발생합니다.
+`Nullable(UInt8)`, `LowCardinality(Nullable(FixedString(2)))`, `Variant(UInt8)`처럼 원소 타입이 `NULL`을 포함할 수 있으면, 해당 값은 `accurateCastOrNull(value, element_type)`과 동일한 방식으로 변환됩니다.
+시간대가 지정되지 않은 `DateTime` 또는 `DateTime64` 원소는 최상위 대상과 달리 소스 값의 시간대를 따르지 않습니다.
 
 Trino, Spark, Snowflake, SQL Server의 SQL 방언(SQL dialect)에서 사용하는 `TRY_CAST(x AS T)` 구문은 `accurateCastOrNull(x, 'T')`와 동일합니다.
 
@@ -2275,6 +2340,45 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsInt512 {#reinterpretAsInt512}
+
+도입 버전: v26.12.0
+
+입력값을 Int512 타입의 값으로 재해석합니다.
+[`CAST`](#CAST)와 달리 이 함수는 원래 값을 보존하려고 하지 않습니다. 대상 타입이 입력 타입을 표현할 수 없으면 출력이 정의되지 않습니다.
+
+**구문**
+
+```sql
+reinterpretAsInt512(x)
+```
+
+**인수**
+
+* `x` — Int512로 재해석할 값입니다. [`(U)Int*`](/ko/reference/data-types/int-uint) 또는 [`Float*`](/ko/reference/data-types/float) 또는 [`Date`](/ko/reference/data-types/date) 또는 [`DateTime`](/ko/reference/data-types/datetime) 또는 [`UUID`](/ko/reference/data-types/uuid) 또는 [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring)
+
+**반환 값**
+
+`x`를 재해석한 값을 반환합니다. [`Int512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ Int128        │ 257 │ Int512          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsInt64 {#reinterpretAsInt64}
 
 도입 버전: v1.1.0
@@ -2560,6 +2664,45 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsUInt512 {#reinterpretAsUInt512}
+
+도입 버전: v26.12.0
+
+입력값을 UInt512 타입의 값으로 재해석합니다.
+[`CAST`](#CAST)와 달리 이 함수는 원래 값을 보존하려고 하지 않습니다. 대상 타입이 입력 타입을 표현할 수 없으면 출력이 정의되지 않습니다.
+
+**구문**
+
+```sql
+reinterpretAsUInt512(x)
+```
+
+**인수**
+
+* `x` — UInt512로 재해석할 값입니다. [`(U)Int*`](/ko/reference/data-types/int-uint) 또는 [`Float*`](/ko/reference/data-types/float) 또는 [`Date`](/ko/reference/data-types/date) 또는 [`DateTime`](/ko/reference/data-types/datetime) 또는 [`UUID`](/ko/reference/data-types/uuid) 또는 [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring)
+
+**반환 값**
+
+`x`를 재해석한 값을 반환합니다. [`UInt512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toUInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsUInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ UInt128       │ 257 │ UInt512         │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsUInt64 {#reinterpretAsUInt64}
 
 도입 버전: v1.1.0
@@ -2722,7 +2865,7 @@ toBFloat16('42.7'):            42.5
 
 도입 버전: v1.1.0
 
-String 입력값을 BFloat16 유형의 값으로 변환합니다.
+String 입력값을 BFloat16 타입의 값으로 변환합니다.
 문자열이 부동소수점 값을 나타내지 않으면 NULL을 반환합니다.
 
 지원되는 인수:
@@ -4305,6 +4448,226 @@ SELECT toDecimal32OrZero('42.7', 2), toDecimal32OrZero('invalid', 2)
 ┌─toDecimal32OrZero('42.7', 2)─┬─toDecimal32OrZero('invalid', 2)─┐
 │                         42.7 │                               0 │
 └──────────────────────────────┴─────────────────────────────────┘
+```
+
+## toDecimal512 {#toDecimal512}
+
+도입 버전: v26.12.0
+
+입력값을 소수 자릿수(scale)가 `S`인 [`Decimal(153, S)`](/ko/reference/data-types/decimal) 타입의 값으로 변환합니다. 오류가 발생하면 예외를 발생시킵니다.
+
+지원되는 인수:
+
+* (U)Int* 타입의 값 또는 문자열 표현.
+* Float* 타입의 값 또는 문자열 표현.
+
+지원되지 않는 인수:
+
+* Float* 값 `NaN` 및 `Inf`의 값 또는 문자열 표현(대소문자 구분 없음).
+* 2진수 및 16진수 값의 문자열 표현(예: `SELECT toDecimal512('0xc0fe', 1);`).
+
+<Note>
+  `expr`의 값이 `Decimal512`의 최솟값과 최댓값 범위 `(-1*10^(153 - S), 1*10^(153 - S))`를 벗어나면 오버플로우가 발생할 수 있습니다.
+  소수부의 초과 자릿수는 버려집니다(반올림되지 않음).
+  정수부의 자릿수가 초과되면 예외가 발생합니다.
+</Note>
+
+<Warning>
+  변환 시 초과 자릿수는 버려지며, Float32/Float64 입력을 다룰 때는 연산이 부동소수점 명령어로 수행되므로 예상과 다르게 동작할 수 있습니다.
+  예를 들어, 부동 소수점에서 1.15 * 100은 114.99이므로 `toDecimal512(1.15, 2)`의 결과는 `1.14`입니다.
+  String 입력을 사용하면 연산에 내부 정수 타입이 사용됩니다: `toDecimal512('1.15', 2) = 1.15`
+</Warning>
+
+**구문**
+
+```sql
+toDecimal512(expr, S)
+```
+
+**인수**
+
+* `expr` — 숫자 또는 숫자의 문자열 표현을 반환하는 표현식. [`Expression`](/ko/reference/data-types/special-data-types/expression)
+* `S` — 숫자의 소수 부분에 허용되는 자릿수를 지정하는 스케일 매개변수로, 0에서 153 사이의 값입니다. [`UInt8`](/ko/reference/data-types/int-uint)
+
+**반환 값**
+
+`Decimal(153, S)` 타입의 값을 반환합니다. [`Decimal512(S)`](/ko/reference/data-types/decimal)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
+    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
+    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+a:      99
+type_a: Decimal(153, 1)
+b:      99.67
+type_b: Decimal(153, 2)
+c:      99.67
+type_c: Decimal(153, 3)
+```
+
+## toDecimal512OrDefault {#toDecimal512OrDefault}
+
+도입 버전: v26.12.0
+
+[`toDecimal512`](#toDecimal512)과 마찬가지로 이 함수는 입력값을 [Decimal(153, S)](/ko/reference/data-types/decimal) 타입의 값으로 변환하지만, 오류가 발생하면 기본값을 반환합니다.
+`default` 값을 전달하지 않으면 오류 발생 시 `0`을 반환합니다.
+
+**구문**
+
+```sql
+toDecimal512OrDefault(expr, S[, default])
+```
+
+**인수**
+
+* `expr` — 숫자의 문자열 표현입니다. [`String`](/ko/reference/data-types/string)
+* `S` — 0에서 153 사이의 스케일 매개변수로, 숫자의 소수 부분이 가질 수 있는 자릿수를 지정합니다. [`UInt8`](/ko/reference/data-types/int-uint)
+* `default` — 선택 사항. Decimal512(S) 타입으로 파싱하는 데 실패하면 반환할 기본값입니다. [`Decimal512(S)`](/ko/reference/data-types/decimal)
+
+**반환 값**
+
+성공하면 Decimal(153, S) 타입의 값을 반환합니다. 실패하면 기본값이 전달된 경우 해당 기본값을, 전달되지 않은 경우 0을 반환합니다. [`Decimal512(S)`](/ko/reference/data-types/decimal)
+
+**예시**
+
+**변환 성공**
+
+```sql title=Query
+SELECT toDecimal512OrDefault(toString(1/42), 153)
+```
+
+```response title=Response
+0.023809523809523808
+```
+
+**변환 실패**
+
+```sql title=Query
+SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))
+```
+
+```response title=Response
+-1
+```
+
+## toDecimal512OrNull {#toDecimal512OrNull}
+
+도입 버전: v26.12.0
+
+입력값을 [`Decimal(153, S)`](/ko/reference/data-types/decimal) 타입의 값으로 변환하되, 오류가 발생하면 `NULL`을 반환합니다.
+[`toDecimal512`](#toDecimal512)와 유사하지만, 변환 오류가 발생하면 예외를 발생시키는 대신 `NULL`을 반환합니다.
+
+지원되는 인수:
+
+* (U)Int* 타입의 문자열 표현.
+* Float* 타입의 문자열 표현.
+
+지원되지 않는 인수(`NULL` 반환):
+
+* Float* 값 `NaN` 및 `Inf`의 문자열 표현(대소문자 구분 없음).
+* 2진수 및 16진수 값의 문자열 표현.
+* `Decimal512`의 최솟값과 최댓값 범위를 벗어나는 값: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
+
+관련 항목:
+
+* [`toDecimal512`](#toDecimal512).
+* [`toDecimal512OrZero`](#toDecimal512OrZero).
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+
+**구문**
+
+```sql
+toDecimal512OrNull(expr, S)
+```
+
+**인수**
+
+* `expr` — 숫자의 문자열 표현입니다. [`String`](/ko/reference/data-types/string)
+* `S` — 0에서 153 사이의 스케일 매개변수로, 숫자의 소수 부분이 가질 수 있는 자릿수를 지정합니다. [`UInt8`](/ko/reference/data-types/int-uint)
+
+**반환 값**
+
+성공하면 Decimal(153, S) 값을 반환하고, 실패하면 `NULL`을 반환합니다. [`Decimal512(S)`](/ko/reference/data-types/decimal) 또는 [`NULL`](/ko/reference/syntax#null)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
+│                          42.7 │                             ᴺᵁᴸᴸ │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
+## toDecimal512OrZero {#toDecimal512OrZero}
+
+도입 버전: v26.12.0
+
+입력값을 [Decimal(153, S)](/ko/reference/data-types/decimal) 타입의 값으로 변환하며, 오류가 발생하면 `0`을 반환합니다.
+[`toDecimal512`](#toDecimal512)와 유사하지만, 변환 오류가 발생하면 예외를 발생시키는 대신 `0`을 반환합니다.
+
+지원되는 인수:
+
+* (U)Int* 타입의 문자열 표현.
+* Float* 타입의 문자열 표현.
+
+지원되지 않는 인수(`0` 반환):
+
+* Float* 값 `NaN` 및 `Inf`의 문자열 표현(대소문자 구분 없음).
+* 2진수 및 16진수 값의 문자열 표현.
+
+<Note>
+  입력값이 `Decimal512`의 최솟값과 최댓값 `(-1*10^(153 - S), 1*10^(153 - S))`를 벗어나면 함수는 `0`을 반환합니다.
+</Note>
+
+관련 항목:
+
+* [`toDecimal512`](#toDecimal512).
+* [`toDecimal512OrNull`](#toDecimal512OrNull).
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault).
+
+**구문**
+
+```sql
+toDecimal512OrZero(expr, S)
+```
+
+**인수**
+
+* `expr` — 숫자의 문자열 표현입니다. [`String`](/ko/reference/data-types/string)
+* `S` — 0에서 153 사이의 스케일 매개변수로, 숫자의 소수 부분에 허용되는 자릿수를 지정합니다. [`UInt8`](/ko/reference/data-types/int-uint)
+
+**반환 값**
+
+성공하면 Decimal(153, S) 값을 반환하고, 실패하면 `0`을 반환합니다. [`Decimal512(S)`](/ko/reference/data-types/decimal)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
+│                          42.7 │                                0 │
+└───────────────────────────────┴──────────────────────────────────┘
 ```
 
 ## toDecimal64 {#toDecimal64}
@@ -5921,6 +6284,220 @@ Row 1:
 ──────
 toInt32OrZero('32'):  32
 toInt32OrZero('abc'): 0
+```
+
+## toInt512 {#toInt512}
+
+도입 버전: v26.12.0
+
+입력값을 [Int512](/ko/reference/data-types/int-uint) 타입의 값으로 변환합니다.
+오류가 발생하면 예외를 발생시킵니다.
+이 함수는 0 방향으로 버림을 사용하므로 숫자의 소수점 이하 자릿수를 잘라냅니다.
+
+지원되는 인수:
+
+* (U)Int* 타입의 값 또는 문자열 표현.
+* Float* 타입의 값.
+
+지원되지 않는 인수:
+
+* `NaN` 및 `Inf`를 포함한 Float* 값의 문자열 표현.
+* 2진수 및 16진수 값의 문자열 표현(예: `SELECT toInt512('0xc0fe');`).
+
+<Note>
+  입력값을 Int512의 최솟값과 최댓값 범위 내에서 표현할 수 없으면 결과에 오버플로 또는 언더플로가 발생합니다.
+  이는 오류로 간주되지 않습니다.
+</Note>
+
+관련 항목:
+
+* [`toInt512OrZero`](#toInt512OrZero).
+* [`toInt512OrNull`](#toInt512OrNull).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**구문**
+
+```sql
+toInt512(expr)
+```
+
+**인수**
+
+* `expr` — 숫자 또는 숫자의 문자열 표현을 반환하는 표현식. [`Expression`](/ko/reference/data-types/special-data-types/expression)
+
+**반환 값**
+
+512비트 정수 값을 반환합니다. [`Int512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toInt512(-512),
+    toInt512(-512.512),
+    toInt512('-512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512(-512):     -512
+toInt512(-512.512): -512
+toInt512('-512'):   -512
+```
+
+## toInt512OrDefault {#toInt512OrDefault}
+
+도입 버전: v26.12.0
+
+[`toInt512`](#toInt512)와 마찬가지로 이 함수는 입력값을 [Int512](/ko/reference/data-types/int-uint) 타입의 값으로 변환하지만, 오류가 발생하면 기본값을 반환합니다.
+`default` 값을 전달하지 않으면 오류 발생 시 `0`을 반환합니다.
+
+**구문**
+
+```sql
+toInt512OrDefault(expr[, default])
+```
+
+**인수**
+
+* `expr` — 숫자 또는 숫자의 문자열 표현을 반환하는 표현식. [`String`](/ko/reference/data-types/string) 또는 [`(U)Int*`](/ko/reference/data-types/int-uint) 또는 [`Float*`](/ko/reference/data-types/float)
+* `default` — 선택 사항. 파싱에 실패하면 반환할 기본값입니다. [`Int512`](/ko/reference/data-types/int-uint)
+
+**반환 값**
+
+성공하면 Int512 타입의 값을 반환합니다. 실패하면 기본값이 전달된 경우 해당 기본값을 반환하고, 전달되지 않은 경우 0을 반환합니다. [`Int512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**변환 성공**
+
+```sql title=Query
+SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-512
+```
+
+**변환 실패**
+
+```sql title=Query
+SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-1
+```
+
+## toInt512OrNull {#toInt512OrNull}
+
+도입 버전: v26.12.0
+
+[`toInt512`](#toInt512)와 마찬가지로 이 함수는 입력값을 [Int512](/ko/reference/data-types/int-uint) 타입의 값으로 변환하지만, 오류가 발생하면 `NULL`을 반환합니다.
+
+지원되는 인수:
+
+* (U)Int*의 문자열 표현.
+
+지원되지 않는 인수(`NULL` 반환):
+
+* `NaN` 및 `Inf`를 포함한 Float* 값의 문자열 표현.
+* 2진수 및 16진수 값의 문자열 표현(예: `SELECT toInt512OrNull('0xc0fe');`).
+
+<Note>
+  입력값을 [Int512](/ko/reference/data-types/int-uint)의 최솟값과 최댓값 범위 내에서 표현할 수 없으면 결과에 오버플로 또는 언더플로가 발생합니다.
+  이는 오류로 간주되지 않습니다.
+</Note>
+
+관련 항목:
+
+* [`toInt512`](#toInt512).
+* [`toInt512OrZero`](#toInt512OrZero).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**구문**
+
+```sql
+toInt512OrNull(x)
+```
+
+**인수**
+
+* `x` — 숫자의 문자열 표현입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+Int512 타입의 값을 반환하며, 변환에 실패하면 `NULL`을 반환합니다. [`Int512`](/ko/reference/data-types/int-uint) 또는 [`NULL`](/ko/reference/syntax#null)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toInt512OrNull('-512'),
+    toInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512OrNull('-512'): -512
+toInt512OrNull('abc'):  ᴺᵁᴸᴸ
+```
+
+## toInt512OrZero {#toInt512OrZero}
+
+도입 버전: v26.12.0
+
+입력값을 [Int512](/ko/reference/data-types/int-uint) 타입으로 변환하며, 오류가 발생하면 `0`을 반환합니다.
+[`toInt512`](#toInt512)와 비슷하지만, 예외를 발생시키는 대신 `0`을 반환합니다.
+
+관련 항목:
+
+* [`toInt512`](#toInt512).
+* [`toInt512OrNull`](#toInt512OrNull).
+* [`toInt512OrDefault`](#toInt512OrDefault).
+
+**구문**
+
+```sql
+toInt512OrZero(x)
+```
+
+**인수**
+
+* `x` — 숫자의 문자열 표현입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+변환된 입력값을 반환하며, 변환에 실패하면 `0`을 반환합니다. [`Int512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT toInt512OrZero('123')
+```
+
+```response title=Response
+123
+```
+
+**변환 실패 시 0을 반환합니다**
+
+```sql title=Query
+SELECT toInt512OrZero('abc')
+```
+
+```response title=Response
+0
 ```
 
 ## toInt64 {#toInt64}
@@ -8160,6 +8737,229 @@ Row 1:
 ──────
 toUInt32OrZero('32'):  32
 toUInt32OrZero('abc'): 0
+```
+
+## toUInt512 {#toUInt512}
+
+도입 버전: v26.12.0
+
+입력값을 UInt512 타입의 값으로 변환합니다.
+오류가 발생하면 예외를 발생시킵니다.
+이 함수는 0 방향으로 버림을 사용하므로 숫자의 소수점 이하 자릿수를 잘라냅니다.
+
+지원되는 인수:
+
+* (U)Int* 타입의 값 또는 문자열 표현.
+* Float* 타입의 값.
+
+지원되지 않는 인수:
+
+* `NaN` 및 `Inf`를 포함한 Float* 값의 문자열 표현.
+* 2진수 및 16진수 값의 문자열 표현(예: `SELECT toUInt512('0xc0fe');`).
+
+<Note>
+  입력값을 UInt512의 최솟값과 최댓값 범위 내에서 표현할 수 없으면 결과에 오버플로 또는 언더플로가 발생합니다.
+  이는 오류로 간주되지 않습니다.
+</Note>
+
+관련 항목:
+
+* [`toUInt512OrZero`](#toUInt512OrZero).
+* [`toUInt512OrNull`](#toUInt512OrNull).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**구문**
+
+```sql
+toUInt512(expr)
+```
+
+**인수**
+
+* `expr` — 숫자 또는 숫자의 문자열 표현을 반환하는 표현식. [`Expression`](/ko/reference/data-types/special-data-types/expression)
+
+**반환 값**
+
+512비트 부호 없는 정수 값을 반환합니다. [`UInt512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toUInt512(512),
+    toUInt512(512.512),
+    toUInt512('512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512(512):     512
+toUInt512(512.512): 512
+toUInt512('512'):   512
+```
+
+## toUInt512OrDefault {#toUInt512OrDefault}
+
+도입 버전: v26.12.0
+
+이 함수는 [`toUInt512`](#toUInt512)와 마찬가지로 입력값을 [UInt512](/ko/reference/data-types/int-uint) 타입의 값으로 변환하지만, 오류가 발생하면 기본값을 반환합니다.
+`default` 값을 전달하지 않으면 오류 발생 시 `0`을 반환합니다.
+
+**구문**
+
+```sql
+toUInt512OrDefault(expr[, default])
+```
+
+**인수**
+
+* `expr` — 숫자 또는 숫자의 문자열 표현을 반환하는 표현식. [`String`](/ko/reference/data-types/string) 또는 [`(U)Int*`](/ko/reference/data-types/int-uint) 또는 [`Float*`](/ko/reference/data-types/float)
+* `default` — 선택 사항. 파싱에 실패하면 반환할 기본값입니다. [`UInt512`](/ko/reference/data-types/int-uint)
+
+**반환 값**
+
+성공하면 UInt512 타입의 값을 반환합니다. 실패하면 기본값이 전달된 경우 해당 기본값을, 전달되지 않은 경우 0을 반환합니다. [`UInt512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**변환 성공**
+
+```sql title=Query
+SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+512
+```
+
+**변환 실패**
+
+```sql title=Query
+SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+0
+```
+
+## toUInt512OrNull {#toUInt512OrNull}
+
+도입 버전: v26.12.0
+
+[`toUInt512`](#toUInt512)와 마찬가지로 이 함수는 입력값을 [`UInt512`](/ko/reference/data-types/int-uint) 타입의 값으로 변환하지만, 오류가 발생하면 `NULL`을 반환합니다.
+
+지원되는 인수:
+
+* (U)Int*의 문자열 표현.
+
+지원되지 않는 인수(`NULL` 반환):
+
+* `NaN` 및 `Inf`를 포함한 Float* 값의 문자열 표현.
+* 2진수 및 16진수 값의 문자열 표현(예: `SELECT toUInt512OrNull('0xc0fe');`).
+
+<Note>
+  입력값이 [`UInt512`](/ko/reference/data-types/int-uint)의 최솟값과 최댓값 범위를 벗어나면 결과에 오버플로 또는 언더플로가 발생합니다.
+  이는 오류로 간주되지 않습니다.
+</Note>
+
+관련 항목:
+
+* [`toUInt512`](#toUInt512).
+* [`toUInt512OrZero`](#toUInt512OrZero).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**구문**
+
+```sql
+toUInt512OrNull(x)
+```
+
+**인수**
+
+* `x` — 숫자의 문자열 표현입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+UInt512 타입의 값을 반환하며, 변환에 실패하면 `NULL`을 반환합니다. [`UInt512`](/ko/reference/data-types/int-uint) 또는 [`NULL`](/ko/reference/syntax#null)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toUInt512OrNull('512'),
+    toUInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrNull('512'): 512
+toUInt512OrNull('abc'): ᴺᵁᴸᴸ
+```
+
+## toUInt512OrZero {#toUInt512OrZero}
+
+도입 버전: v26.12.0
+
+[`toUInt512`](#toUInt512)와 마찬가지로 입력값을 [`UInt512`](/ko/reference/data-types/int-uint) 타입의 값으로 변환하지만, 오류가 발생하면 `0`을 반환합니다.
+
+지원되는 인수:
+
+* (U)Int*의 문자열 표현.
+
+지원되지 않는 인수(`0` 반환):
+
+* `NaN` 및 `Inf`를 포함한 Float* 값의 문자열 표현.
+* 2진수 및 16진수 값의 문자열 표현(예: `SELECT toUInt512OrZero('0xc0fe');`).
+
+<Note>
+  입력값을 [`UInt512`](/ko/reference/data-types/int-uint)의 최솟값과 최댓값 범위 내에서 표현할 수 없으면 결과에 오버플로 또는 언더플로가 발생합니다.
+  이는 오류로 간주되지 않습니다.
+</Note>
+
+관련 항목:
+
+* [`toUInt512`](#toUInt512).
+* [`toUInt512OrNull`](#toUInt512OrNull).
+* [`toUInt512OrDefault`](#toUInt512OrDefault).
+
+**구문**
+
+```sql
+toUInt512OrZero(x)
+```
+
+**인수**
+
+* `x` — 숫자의 문자열 표현입니다. [`String`](/ko/reference/data-types/string)
+
+**반환 값**
+
+UInt512 타입의 값을 반환하며, 변환에 실패하면 `0`을 반환합니다. [`UInt512`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT
+    toUInt512OrZero('512'),
+    toUInt512OrZero('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrZero('512'): 512
+toUInt512OrZero('abc'): 0
 ```
 
 ## toUInt64 {#toUInt64}

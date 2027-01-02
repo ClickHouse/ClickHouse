@@ -1,0 +1,36 @@
+limit found: 1
+-- premise of the Nested case: the declared name is too deep
+too deep
+-- at the limit: accepted, and read back after a reload
+OK
+OK
+OK
+OK
+OK
+OK
+1
+0
+1
+-- one level deeper: refused
+(ILLEGAL_COLUMN)
+(ILLEGAL_COLUMN)
+(ILLEGAL_COLUMN)
+(ILLEGAL_COLUMN)
+-- schema inference
+(ILLEGAL_COLUMN)
+0
+OK
+OK
+OK
+[[[1]]]
+-- schema inference by the table engine
+(ILLEGAL_COLUMN)
+0
+OK
+[[[1]]]
+-- refreshable materialized view with an inner table
+(ILLEGAL_COLUMN)
+-- an alias stores no columns: accepted over a view of a deeper type
+OK
+OK
+1

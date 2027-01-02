@@ -3,8 +3,10 @@
 #include <base/scope_guard.h>
 #include <IO/PackedFilesWriter.h>
 #include <IO/PackedFilesReader.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Disks/DiskLocal.h>
 
@@ -21,6 +23,26 @@ static PackedFilesIO::Index writeArchive(const DiskPtr & disk, const String & fi
         buf->sync();
 
     return index;
+}
+
+TEST(PackedFilesWriter, LittleEndianIndex)
+{
+    const String bytes(
+        "\x01\x01\x00\x00\x00\x00\x00\x00\x00"
+        "\x01" "a"
+        "\x23\x00\x00\x00\x00\x00\x00\x00"
+        "\x34\x12\x00\x00\x00\x00\x00\x00"
+        "\x78\x56\x00\x00\x00\x00\x00\x00", 35);
+    WriteBufferFromOwnString out;
+    PackedFilesWriter::writePackedIndex(out, {{"a", {35, 0x1234, 0x5678}}}, PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE);
+    EXPECT_EQ(out.str(), bytes);
+
+    ReadBufferFromString in(bytes);
+    const auto index = PackedFilesReader::readIndex(in);
+    ASSERT_EQ(index.size(), 1);
+    EXPECT_EQ(index.at("a").offset, 35);
+    EXPECT_EQ(index.at("a").size, 0x1234);
+    EXPECT_EQ(index.at("a").uncompressed_size, 0x5678);
 }
 
 TEST(PackedFilesWriter, Basics)
@@ -170,7 +192,7 @@ TEST(PackedFilesWriter, PrepareFinalizeDoesNotTouchDestination)
     writer2.applyMetadataChanges(old_index);
 
     ASSERT_THROW(
-        writer2.prepareFinalize({}, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE),
+        (void)writer2.prepareFinalize({}, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE),
         Exception);
 
     /// The old archive is intact: it was never opened for writing.
@@ -195,4 +217,31 @@ TEST(PackedFilesWriter, FilesOrderHint)
     auto plan = writer.prepareFinalize(hint, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
 
     ASSERT_EQ(plan.ordered_file_names, (Strings{"third", "a%2Eb", "first", "second"}));
+}
+
+/// The names in the index of a packed archive are paths relative to the part directory.
+TEST(PackedFilesWriter, IndexFileNames)
+{
+    auto round_trip = [](const String & file_name)
+    {
+        PackedFilesIO::Index index;
+        index.emplace(file_name, PackedFilesIO::FileOffset{.offset = 0, .size = 1, .uncompressed_size = 1});
+
+        WriteBufferFromOwnString out;
+        PackedFilesWriter::writePackedIndex(out, index, PackedFilesIO::MAX_VERSION);
+        out.finalize();
+
+        ReadBufferFromString in(out.str());
+        return PackedFilesReader::readIndex(in);
+    };
+
+    for (const auto * file_name : {"data.bin", "skp_idx_x.idx2", "proj.proj/data.bin", "a..b"})
+    {
+        auto index = round_trip(file_name);
+        ASSERT_EQ(index.size(), 1);
+        ASSERT_TRUE(index.contains(file_name));
+    }
+
+    for (const auto & file_name : {String(""), String("/data.bin"), String("./data.bin"), String("proj/../data.bin"), String("da\0ta.bin", 9)})
+        ASSERT_THROW(round_trip(file_name), Exception) << file_name;
 }

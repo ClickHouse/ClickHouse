@@ -1,3 +1,43 @@
+/// Reads a child process's stdout and stderr and writes its stdin, multiplexing the three with
+/// `poll`. Windows has no `poll` for pipes - the nearest thing is `WaitForMultipleObjects` on
+/// handles - and, more to the point, `ShellCommand` cannot start a child there at all, so nothing
+/// can reach this. The two out-of-line members are defined so that the executable table function
+/// and dictionaries, which do get built, still link.
+#if defined(OS_WINDOWS)
+
+#include <Processors/Sources/ShellCommandSource.h>
+
+#include <Common/Exception.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
+ShellCommandSourceCoordinator::ShellCommandSourceCoordinator(const Configuration & configuration_)
+    : configuration(configuration_)
+{
+}
+
+Pipe ShellCommandSourceCoordinator::createPipe(
+    const std::string & command,
+    const VectorWithMemoryTracking<std::string> & arguments,
+    Pipes && input_pipes,
+    Block sample_block,
+    ContextPtr context,
+    const ShellCommandSourceConfiguration & source_configuration)
+{
+    UNUSED(arguments, input_pipes, sample_block, context, source_configuration);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
+}
+
+}
+
+#else
+
 #include <Processors/Sources/ShellCommandSource.h>
 
 #include <poll.h>
@@ -5,6 +45,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
 #include <Common/UDFProcessSubtreeSampler.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
@@ -17,6 +58,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 
+#include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -27,6 +69,7 @@
 #include <boost/circular_buffer.hpp>
 #include <fmt/ranges.h>
 
+#include <algorithm>
 #include <csignal>
 #include <ranges>
 
@@ -152,6 +195,17 @@ static bool pollFd(int fd, size_t timeout_milliseconds, int events)
     pfd.revents = 0;
 
     return pollWithTimeout(&pfd, 1, timeout_milliseconds) > 0;
+}
+
+/// Less than 64 bytes of whitespace do not count: `JSONEachRow` does not read the line feed after the last row.
+static bool hasUnreadOutput(int fd)
+{
+    if (!pollFd(fd, 0, POLLIN))
+        return false;
+
+    char buffer[64];
+    const ssize_t res = ::read(fd, buffer, sizeof(buffer));
+    return res == static_cast<ssize_t>(sizeof(buffer)) || (res > 0 && !std::all_of(buffer, buffer + res, isWhitespaceASCII));
 }
 
 class TimeoutReadBufferFromFileDescriptor : public BufferWithOwnMemory<ReadBuffer>
@@ -361,10 +415,10 @@ public:
     }
 
     /// Check if stderr was accumulated (for THROW mode)
-    bool hasStderr() const { return stderr_full_output.has_value(); }
+    [[nodiscard]] bool hasStderr() const { return stderr_full_output.has_value(); }
 
     /// Get accumulated stderr content (for THROW mode)
-    const String & getStderr() const { return *stderr_full_output; }
+    [[nodiscard]] const String & getStderr() const { return *stderr_full_output; }
 
     /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
     /// Clears the buffer to prevent duplicate logging in destructor
@@ -461,8 +515,18 @@ public:
         : func(std::move(func_))
     {}
 
-    std::unique_ptr<ShellCommand> buildCommand()
+    /// Without input, the output that waits in the pipe is the result of the next read.
+    std::unique_ptr<ShellCommand> buildCommand(bool has_input)
     {
+        if (returned_command && has_input && hasUnreadOutput(returned_command->out.getFD()))
+        {
+            LOG_WARNING(
+                getLogger("ShellCommandSource"),
+                "Process with pid {} wrote more output than its last request needed, starting a new process",
+                returned_command->getPid());
+            returned_command.reset();
+        }
+
         if (returned_command)
             return std::move(returned_command);
 
@@ -505,7 +569,7 @@ namespace
             const ShellCommandSourceConfiguration & configuration_ = {},
             std::unique_ptr<ShellCommandHolder> && command_holder_ = nullptr,
             std::shared_ptr<ProcessPool> process_pool_ = nullptr)
-            : ISource(std::make_shared<const Block>(sample_block_->cloneEmpty()))
+            : ISource(sample_block_)
             , context(context_)
             , format(format_)
             , sample_block(sample_block_)
@@ -533,14 +597,10 @@ namespace
                 context_for_reading->setSetting("input_format_custom_detect_header", false);
                 context = context_for_reading;
 
-                auto thread_group = CurrentThread::getGroup();
-
                 for (auto && send_data_task : send_data_tasks)
                 {
-                    send_data_threads.emplace_back([thread_group, task = std::move(send_data_task), this]() mutable
+                    send_data_threads.emplace_back(attachedJob(ThreadName::SEND_TO_SHELL_CMD, [task = std::move(send_data_task), this]() mutable
                     {
-                        ThreadGroupSwitcher switcher(thread_group, ThreadName::SEND_TO_SHELL_CMD);
-
                         try
                         {
                             task();
@@ -558,7 +618,7 @@ namespace
                         // For completed execution, the task reset allows to account
                         // memory deallocation in sending data thread group.
                         task = {};
-                    });
+                    }));
                 }
                 size_t max_block_size = configuration.max_block_size;
 
@@ -659,7 +719,11 @@ namespace
 
             if (command_holder && process_pool)
             {
-                bool valid_command = configuration.read_fixed_number_of_rows && current_read_rows >= configuration.number_of_rows_to_read;
+                /// The default row count is not final until the output header has been read.
+                /// `prepare` intentionally keeps the old check: it must not wait on a live pooled worker.
+                bool valid_command = configuration.read_fixed_number_of_rows
+                    && (!configuration.read_number_of_rows_from_process_output || executor)
+                    && current_read_rows >= configuration.number_of_rows_to_read;
 
                 LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
@@ -906,7 +970,9 @@ Pipe ShellCommandSourceCoordinator::createPipe(
                 "Could not get process from pool, max command execution timeout exceeded {} seconds",
                 configuration.max_command_execution_time_seconds);
 
-        process = process_holder->buildCommand();
+        /// The input pipe of a function without arguments has no columns, so its process gets no input either.
+        const bool has_input = !input_pipes.empty() && input_pipes.front().getHeader().columns() != 0;
+        process = process_holder->buildCommand(has_input);
 
         /// Borrow acquired: capture pid for procfs sampling. The pre-snapshot
         /// runs here so `clear_refs` and the utime/stime baseline cover only
@@ -977,7 +1043,13 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 
         input_pipes[i].resize(1);
 
-        auto out = context->getOutputFormat(configuration.format, *timeout_write_buffer, materializeBlock(input_pipes[i].getHeader()));
+        /// A process gets no input for an empty input query, as before: the block without rows that the `Native` format writes
+        /// for an empty result would not pass through `SendingChunkHeaderTransform`, so it would come without its row count.
+        auto format_settings = getFormatSettings(context);
+        format_settings.native.write_header_for_empty_result = false;
+        format_settings.write_utf8_bom = false;
+        auto out = context->getOutputFormat(
+            configuration.format, *timeout_write_buffer, materializeBlock(input_pipes[i].getHeader()), format_settings);
         out->setAutoFlush();
 
         if (configuration.send_chunk_header)
@@ -1026,3 +1098,5 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 }
 
 }
+
+#endif

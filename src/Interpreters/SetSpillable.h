@@ -40,7 +40,9 @@ class SetSpillables
 public:
     void add(const ActionsDAG & actions);
     void add(const std::shared_ptr<SetSpillState> & state);
-    std::span<ISpillable * const> get() const { return components; }
+    /// Does not keep `spillable` alive: the caller does, for the lifetime of the consuming processor.
+    void add(ISpillable * spillable) { components.push_back(spillable); }
+    [[nodiscard]] std::span<ISpillable * const> get() const { return components; }
 
 private:
     void add(const IColumn & column);

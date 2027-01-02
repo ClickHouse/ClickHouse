@@ -6,6 +6,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/setThreadName.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
 
@@ -15,13 +16,13 @@ namespace DB
 
 void BlobStorageLogWriter::addEvent(
     BlobStorageLogElement::EventType event_type,
-    const String & bucket,
-    const String & remote_path,
+    std::string_view bucket,
+    std::string_view remote_path,
     const String & local_path_,
     size_t data_size,
     size_t elapsed_microseconds,
     Int32 error_code,
-    const String & error_message,
+    std::string_view error_message,
     BlobStorageLogElement::EvenTime time_now)
 {
     addEventImpl(
@@ -36,7 +37,7 @@ void BlobStorageLogWriter::addCopyEvent(
     size_t data_size,
     size_t elapsed_microseconds,
     Int32 error_code,
-    const String & error_message)
+    std::string_view error_message)
 {
     addEventImpl(
         BlobStorageLogElement::EventType::Copy,
@@ -54,15 +55,15 @@ void BlobStorageLogWriter::addCopyEvent(
 
 void BlobStorageLogWriter::addEventImpl(
     BlobStorageLogElement::EventType event_type,
-    const String & bucket,
-    const String & remote_path,
+    std::string_view bucket,
+    std::string_view remote_path,
     const String & local_path_,
     const String & source_bucket,
     const String & source_remote_path,
     size_t data_size,
     size_t elapsed_microseconds,
     Int32 error_code,
-    const String & error_message,
+    std::string_view error_message,
     BlobStorageLogElement::EvenTime time_now)
 {
     /// Which connection carried the request we are about to log. The caller has opened an
@@ -100,7 +101,7 @@ void BlobStorageLogWriter::addEventImpl(
         element.local_path = local_path_.empty() ? local_path : local_path_;
         element.source_bucket = source_bucket;
         element.source_remote_path = source_remote_path;
-        element.data_size = data_size;
+        element.data_size = data_size == StoredObject::UnknownSize ? 0 : data_size;
         element.elapsed_microseconds = elapsed_microseconds;
 
         if (connection.has_value)

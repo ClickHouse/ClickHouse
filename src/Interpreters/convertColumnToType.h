@@ -7,6 +7,7 @@
 namespace DB
 {
 
+class ConstantValue;
 struct FormatSettings;
 
 /** Column-native counterpart of `convertFieldToType` (see `convertFieldToType.h` for the exact
@@ -20,8 +21,10 @@ struct FormatSettings;
   *
   * The purpose is to convert constants WITHOUT materializing a `Field`. Cases that can be done
   * column-natively (currently: native and wide integers and floats to numeric, in every `strict` /
-  * `convert_inexact_floats` mode, `Decimal` targets, native integers to `Date`/`Date32`/`DateTime`, and
-  * `Date`/`Date32` <-> `DateTime`) read the value straight from the column; the rest still delegate to
+  * `convert_inexact_floats` mode, `Decimal` targets, native integers to `Date`/`Date32`/`DateTime`,
+  * `Date`/`Date32` <-> `DateTime`, and `String`/`FixedString` to numbers, `Bool`, `Decimal`, `Date`/`Date32`/`DateTime`,
+  * `Enum`, `UUID`, `IPv4` and `IPv6` by the same parse step as `convertFieldToType`) read the value straight from
+  * the column; the rest still delegate to
   * `convertFieldToType` (same behavior, just not yet `Field`-free). The behavior is pinned by
   * `gtest_convert_column_to_type` against `convertFieldToType`, so more column-native fast paths can be
   * added without changing results.
@@ -72,5 +75,10 @@ ColumnPtr convertColumnToTypeOrThrow(
     const FormatSettings & format_settings,
     bool convert_inexact_floats = false);
 ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to);
+
+/// For a non-`NULL` `Variant` or `Dynamic` constant, returns the value of its active alternative with that alternative's
+/// type (`CAST(1000 AS Dynamic)` -> `1000` of type `UInt16`); any other constant, or `NULL`, is returned unchanged. Used by
+/// consumers that dispatch on the type of a constant, since the container type alone does not say what the value is.
+ConstantValue resolveActiveAlternative(const ConstantValue & value);
 
 }

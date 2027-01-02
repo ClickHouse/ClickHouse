@@ -1,4 +1,5 @@
 -- Tags: no-fasttest
+-- Random settings limits: output_format_parquet_row_group_size_bytes=(536870912, None); output_format_parquet_max_dictionary_size=(1048576, None)
 -- In the last PREWHERE step over a single dictionary-encoded column of a Parquet file, the functions applied
 -- to that column run once per dictionary value. Results must match a direct computation, and the step must
 -- not see a value of a row that an earlier step rejected.
@@ -7,7 +8,7 @@ SET engine_file_truncate_on_insert = 1;
 SET input_format_parquet_max_block_size = 1000, input_format_parquet_prefer_block_bytes = 0,
     input_format_parquet_filter_push_down = 0, input_format_parquet_bloom_filter_push_down = 0,
     input_format_parquet_dictionary_filter_push_down = 0, use_query_condition_cache = 0, use_columns_cache = 0,
-    enable_multiple_prewhere_read_steps = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
+    enable_multiple_prewhere_read_steps = 1, optimize_move_to_prewhere = 1,
     log_queries = 1;
 
 DROP TABLE IF EXISTS ref;

@@ -1,4 +1,6 @@
 #include <Parsers/Access/ASTSettingsProfileElement.h>
+#include <Common/HiddenSecret.h>
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Core/SettingsSecrets.h>
 #include <Parsers/formatSettingName.h>
 #include <Common/FieldVisitorToString.h>
@@ -83,7 +85,13 @@ void ASTSettingsProfileElement::formatImpl(WriteBuffer & ostr, const FormatSetti
         if (!settings.show_secrets)
         {
             if (auto masked = CoreSettings::renderSecretSettingValue(setting_name, field))
+            {
+                if (settings.hidden_secrets && *masked == HIDDEN_SECRET_LITERAL)
+                    settings.hidden_secrets->add(field);
+                else if (settings.hidden_secrets)
+                    settings.hidden_secrets->add(applyVisitor(FieldVisitorToString{}, field), *masked);
                 return *masked;
+            }
         }
         return applyVisitor(FieldVisitorToString{}, field);
     };

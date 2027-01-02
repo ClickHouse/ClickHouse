@@ -28,13 +28,13 @@ using JoinPtr = std::shared_ptr<IJoin>;
 class PasteJoinAlgorithm final : public IMergingAlgorithm
 {
 public:
-    explicit PasteJoinAlgorithm(JoinPtr table_join, const SharedHeaders & input_headers, size_t max_block_size_);
+    explicit PasteJoinAlgorithm(JoinPtr table_join, const SharedHeaders & input_headers);
 
-    const char * getName() const override { return "PasteJoinAlgorithm"; }
+    [[nodiscard]] const char * getName() const override { return "PasteJoinAlgorithm"; }
     void initialize(Inputs inputs) override;
     void consume(Input & input, size_t source_num) override;
     Status merge() override;
-    MergedStats getMergedStats() const override;
+    [[nodiscard]] MergedStats getMergedStats() const override;
 
 private:
     /// For `USING` join key columns should have values from right side instead of defaults
@@ -68,7 +68,6 @@ public:
         JoinPtr table_join,
         SharedHeaders & input_headers,
         SharedHeader output_header,
-        size_t max_block_size,
         UInt64 limit_hint = 0);
 
     String getName() const override { return "PasteJoinTransform"; }

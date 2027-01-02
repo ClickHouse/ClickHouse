@@ -1,5 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
@@ -18,13 +20,13 @@ namespace DB
 class ReplicatedReadImplementation : public IOptimizationRule
 {
 public:
-    String getName() const override { return "ReplicatedRead"; }
-    bool checkPattern(GroupExpressionPtr expression, const ExpressionProperties & required_properties, const Memo & memo) const override;
-    Promise getPromise() const override { return 5000; }
-    bool isTransformation() const override { return false; }
+    [[nodiscard]] String getName() const override { return "ReplicatedRead"; }
+    [[nodiscard]] bool checkPattern(GroupExpressionPtr expression, const ExpressionProperties & required_properties, const Memo & memo) const override;
+    [[nodiscard]] Promise getPromise() const override { return 5000; }
+    [[nodiscard]] bool isTransformation() const override { return false; }
 
 protected:
-    std::vector<GroupExpressionPtr> applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override;
+    GroupExpressions applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override;
 };
 
 bool ReplicatedReadImplementation::checkPattern(GroupExpressionPtr expression, const ExpressionProperties & required_properties, const Memo & memo) const
@@ -32,7 +34,8 @@ bool ReplicatedReadImplementation::checkPattern(GroupExpressionPtr expression, c
     const auto * read_step = typeid_cast<const ReadFromMergeTree *>(expression->getQueryPlanStep());
     if (!read_step
         || required_properties.distribution.node_count <= 1
-        || !required_properties.distribution.is_replicated)
+        || !required_properties.distribution.is_replicated
+        || !QueryPlanOptimizations::givesSameRowsInEachRun(*read_step))
         return false;
 
     /// Correct only where every worker reads the same data: shared storage, or local execution
@@ -40,7 +43,7 @@ bool ReplicatedReadImplementation::checkPattern(GroupExpressionPtr expression, c
     return read_step->getMergeTreeData().isSharedStorage() || memo.getContext().distributed_plan_execute_locally;
 }
 
-std::vector<GroupExpressionPtr> ReplicatedReadImplementation::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const
+GroupExpressions ReplicatedReadImplementation::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const
 {
     const auto * read_step = typeid_cast<const ReadFromMergeTree *>(expression->getQueryPlanStep());
     const size_t node_count = required_properties.distribution.node_count;

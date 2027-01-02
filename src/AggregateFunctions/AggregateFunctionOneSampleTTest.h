@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/StatCommon.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/assert_cast.h>
@@ -28,13 +29,10 @@ public:
     AggregateFunctionOneSampleTTest(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionOneSampleTTest<Data>>({arguments}, params, createResultType(!params.empty()))
     {
-        if (arguments.size() != 2)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Aggregate function {} requires two arguments: sample_data and population_mean.", Data::name);
-
         if (!params.empty())
         {
             need_confidence_interval = true;
-            confidence_level = params.at(0).safeGet<Float64>();
+            confidence_level = getStatisticalTestParameter(params, 0, Data::name, "confidence_level");
 
             if (!std::isfinite(confidence_level))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Aggregate function {} requires finite confidence level.", Data::name);
@@ -44,7 +42,7 @@ public:
         }
     }
 
-    String getName() const override { return Data::name; }
+    [[nodiscard]] String getName() const override { return Data::name; }
 
     static DataTypePtr createResultType(bool need_confidence_interval_)
     {
@@ -52,10 +50,10 @@ public:
         {
             DataTypes types
             {
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
-                std::make_shared<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
+                make_intrusive<DataTypeNumber<Float64>>(),
             };
 
             Strings names
@@ -66,12 +64,12 @@ public:
                 "confidence_interval_high",
             };
 
-            return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
+            return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
         }
 
         DataTypes types{
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names{
@@ -79,10 +77,10 @@ public:
             "p_value",
         };
 
-        return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
+        return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

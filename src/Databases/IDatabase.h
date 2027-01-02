@@ -90,7 +90,7 @@ struct TablesFilter
     /// A `filter_by_table_name` predicate accepting only the names the query can ask for, or
     /// an empty function when this filter cannot decide by name alone (`None`, and `Like`,
     /// whose pattern is only a listing hint and is not matched here).
-    std::function<bool(const String &)> getFilterByTableName() const
+    [[nodiscard]] std::function<bool(const String &)> getFilterByTableName() const
     {
         if (kind != Kind::In)
             return {};
@@ -102,22 +102,22 @@ class IDatabaseTablesIterator
 {
 public:
     virtual void next() = 0;
-    virtual bool isValid() const = 0;
+    [[nodiscard]] virtual bool isValid() const = 0;
 
-    virtual const String & name() const = 0;
+    [[nodiscard]] virtual const String & name() const = 0;
 
     /// This method can return nullptr if table metadata could not be loaded
     /// (e.g. DataLake database where individual table metadata fetch fails).
-    virtual const StoragePtr & table() const = 0;
+    [[nodiscard]] virtual const StoragePtr & table() const = 0;
 
     explicit IDatabaseTablesIterator(const String & database_name_) : database_name(database_name_) { }
     explicit IDatabaseTablesIterator(String && database_name_) : database_name(std::move(database_name_)) { }
 
     virtual ~IDatabaseTablesIterator() = default;
 
-    virtual UUID uuid() const { return UUIDHelpers::Nil; }
+    [[nodiscard]] virtual UUID uuid() const { return UUIDHelpers::Nil; }
 
-    const String & databaseName() const { chassert(!database_name.empty()); return database_name; }
+    [[nodiscard]] const String & databaseName() const { chassert(!database_name.empty()); return database_name; }
 
 protected:
     String database_name;
@@ -154,11 +154,11 @@ public:
 
     void next() override { ++it; }
 
-    bool isValid() const override { return it != tables.end(); }
+    [[nodiscard]] bool isValid() const override { return it != tables.end(); }
 
-    const String & name() const override { return it->first; }
+    [[nodiscard]] const String & name() const override { return it->first; }
 
-    const StoragePtr & table() const override { return it->second; }
+    [[nodiscard]] const StoragePtr & table() const override { return it->second; }
 };
 
 using DatabaseTablesIteratorPtr = std::unique_ptr<IDatabaseTablesIterator>;
@@ -199,17 +199,17 @@ public:
 
     void next() { ++it; }
 
-    bool isValid() const { return it != snapshot.end(); }
+    [[nodiscard]] bool isValid() const { return it != snapshot.end(); }
 
-    String database() const { return it->second.database; }
+    [[nodiscard]] String database() const { return it->second.database; }
 
-    String table() const { return it->second.table; }
+    [[nodiscard]] String table() const { return it->second.table; }
 
-    UUID uuid() const { return it->second.uuid; }
+    [[nodiscard]] UUID uuid() const { return it->second.uuid; }
 
-    String metadataPath() const { return it->second.metadata_path; }
+    [[nodiscard]] String metadataPath() const { return it->second.metadata_path; }
 
-    bool isPermanently() const { return it->second.is_permanently; }
+    [[nodiscard]] bool isPermanently() const { return it->second.is_permanently; }
 };
 
 using DatabaseDetachedTablesSnapshotIteratorPtr = std::unique_ptr<DatabaseDetachedTablesSnapshotIterator>;
@@ -245,6 +245,16 @@ public:
     /// True for databases such as `MySQL`/`PostgreSQL` whose table list lives on a remote service.
     /// This is distinct from `isExternal`, which classifies whether the engine supports ClickHouse internal table types.
     virtual bool isRemoteDatabase() const { return false; }
+
+    /// Readers see either the old or the new table contents during replacement.
+    /// Required by non-`APPEND` refreshable materialized views. An engine that returns true must also
+    /// assign non-nil table UUIDs and support `EXCHANGE TABLES`, because a refresh replaces the target via
+    /// `CREATE OR REPLACE` of a temporary table.
+    virtual bool supportsAtomicTableReplacement() const { return false; }
+
+    /// False for a database that only exposes the tables of other databases, such as `Overlay`:
+    /// listing its tables lists the tables of its sources, and the storages it returns are not the source tables themselves.
+    virtual bool ownsTables() const { return true; }
 
     /// Load a set of existing tables.
     /// You can call only once, right after the object is created.
@@ -300,6 +310,15 @@ public:
 
     /// Waits for specific table to be started up, i.e. task returned by `startupTableAsync()` is done
     virtual void waitTableStarted(const String & /*name*/) const {}
+
+    /// The stored definition of a table that has no storage because its loading at startup failed or was canceled, or nullptr.
+    virtual ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const { return nullptr; }
+
+    /// Drops a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
+    virtual void dropTableFailedToLoad(ContextPtr context, const String & name, bool sync);
+
+    /// Detaches a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
+    virtual void detachTableFailedToLoad(ContextPtr context, const String & name, bool permanently);
 
     /// Waits for the database to be started up, i.e. task returned by `startupDatabaseAsync()` is done
     virtual void waitDatabaseStarted() const {}
@@ -433,12 +452,12 @@ public:
     virtual void dropTable( /// NOLINT
         ContextPtr /*context*/,
         const String & /*name*/,
-        [[maybe_unused]] bool sync = false);
+        bool sync = false);
 
     /// Add a table to the database, but do not add it to the metadata. The database may not support this method.
     ///
     /// Note: ATTACH TABLE statement actually uses createTable method.
-    virtual void attachTable(ContextPtr /* context */, const String & /*name*/, const StoragePtr & /*table*/, [[maybe_unused]] const String & relative_table_path);
+    virtual void attachTable(ContextPtr /* context */, const String & /*name*/, const StoragePtr & /*table*/, const String & relative_table_path);
 
     /// Forget about the table without deleting it, and return it. The database may not support this method.
     virtual StoragePtr detachTable(ContextPtr /* context */, const String & /*name*/);
@@ -535,6 +554,9 @@ public:
 
     virtual void renameDatabase(ContextPtr, const String & /*new_name*/);
 
+    /// Atomically swaps the names of this database and `other_database`.
+    virtual void exchangeDatabase(ContextPtr, IDatabase & /*other_database*/);
+
     /// Returns path for persistent data storage if the database supports it, empty string otherwise
     virtual String getDataPath() const { return {}; }
 
@@ -578,7 +600,7 @@ public:
 
     virtual bool shouldReplicateQuery(const ContextPtr & /*query_context*/, const ASTPtr & /*query_ptr*/) const { return false; }
 
-    virtual BlockIO tryEnqueueReplicatedDDL(const ASTPtr & /*query*/, ContextPtr /*query_context*/, [[maybe_unused]] QueryFlags flags, DDLGuardPtr && /*database_guard*/);
+    virtual BlockIO tryEnqueueReplicatedDDL(const ASTPtr & /*query*/, ContextPtr /*query_context*/, QueryFlags flags, DDLGuardPtr && /*database_guard*/);
 
     /// Returns CREATE TABLE queries and corresponding tables prepared for writing to a backup.
     virtual std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction & filter, const ContextPtr & context) const;

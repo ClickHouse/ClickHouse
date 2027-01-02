@@ -17,7 +17,9 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 Cluster do shard em que o servidor atual está localizado
 
-Valor padrão no Cloud: `default`.
+Com [parallel&#95;replicas&#95;plan&#95;based](/pt-BR/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based), o cluster precisa de um `secret`, idêntico em todos os seus servidores: as réplicas só aceitam os fragmentos do plano enviados pelo iniciador por meio de uma conexão autenticada com ele, a menos que habilitem a configuração do servidor `process_query_plan_packet`. No caso de uma tabela `Distributed` ou das funções de tabela `cluster` e `remote` sobre um cluster nomeado, as réplicas paralelas usam as réplicas desse cluster, e é esse cluster que precisa do `secret`.
+
+Valor padrão na nuvem: `default`.
 
 ## cluster_function_process_archive_on_multiple_nodes {#cluster_function_process_archive_on_multiple_nodes}
 
@@ -25,7 +27,7 @@ Valor padrão no Cloud: `default`.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.7"},{"label": "1"},{"label": "Nova configuração"}]}]} />
 
-Se definido como `true`, aumenta o desempenho do processamento de arquivos compactados em funções de cluster. Deve ser definido como `false` por compatibilidade e para evitar erros durante o upgrade para 25.7+ ao usar funções de cluster com arquivos compactados em versões anteriores.
+Se definido como `true`, aumenta o desempenho do processamento de arquivos compactados em funções de cluster. Deve ser definido como `false` por compatibilidade e para evitar erros durante o upgrade para 25.7+ ao usar funções de cluster com arquivos compactados em versões anteriores. Não tem efeito sobre `fileCluster`, que lê todos os arquivos de um arquivo compactado no mesmo nó.
 
 ## cluster_function_wait_for_replica_ms {#cluster_function_wait_for_replica_ms}
 
