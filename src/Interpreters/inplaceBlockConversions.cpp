@@ -733,22 +733,79 @@ bool convertsNullToDefault(const Block & block, const String & name, const DataT
 }
 
 /// The default expressions that may be calculated for one block (see `defaultRequiredExpressions`): the defaults of the
-/// columns that are not in the block, and of the columns of the block whose NULLs are replaced by their defaults.
-/// The defaults of the other columns of the block are not calculated, so they are not in the scope of aliases of the
-/// calculated ones. Not all of these defaults are calculated, only the required ones: the set is a superset, which is
-/// enough for the checks of `OtherDefaultsScope`.
+/// required columns and of the columns they depend on, transitively, which are either not in the block or are in the
+/// block with their NULLs replaced by their defaults. The other defaults (of the columns of the block, or of the columns
+/// that are not required, such as an unused `ALIAS` column) are not calculated, so they are not in the scope of aliases
+/// of the calculated ones. The dependencies are taken from the default expressions as they are written, and a reference
+/// to a subcolumn counts as a dependency on every column that may own it, so the set is a superset of the defaults that
+/// `addDefaultRequiredExpressionsRecursively` adds, which is enough for the checks of `OtherDefaultsScope`.
 /// The names used in these defaults are collected once on the first use and shared by all the defaults of the block,
 /// so planning the defaults of a wide table does not scan all the defaults for each of them.
 class DefaultsOfBlock
 {
 public:
-    DefaultsOfBlock(const Block & block, const ColumnsDescription & columns_, bool null_as_default)
+    DefaultsOfBlock(
+        const Block & block,
+        const NamesAndTypesList & required_columns,
+        const ColumnsDescription & columns_,
+        bool null_as_default,
+        const NameToNameMap & nested_sizes_sources)
         : columns(columns_)
     {
-        for (const auto & column : columns)
-            if (column.default_desc.expression
-                && (!block.has(column.name) || convertsNullToDefault(block, column.name, column.type, null_as_default)))
-                calculated.insert(column.name);
+        /// Follows `addDefaultRequiredExpressionsRecursively`.
+        std::vector<NameAndTypePair> stack;
+        NameSet visited;
+        auto push = [&](const String & name, const DataTypePtr & type)
+        {
+            if (visited.insert(name).second)
+                stack.emplace_back(name, type);
+        };
+
+        for (const auto & column : required_columns)
+            push(column.name, column.type);
+
+        while (!stack.empty())
+        {
+            const auto [name, type] = std::move(stack.back());
+            stack.pop_back();
+
+            const auto * column = columns.tryGet(name);
+            if (!column)
+            {
+                /// A reference to a subcolumn is replaced by a reference to the calculated column that owns it.
+                for (size_t dot = name.find('.'); dot != String::npos; dot = name.find('.', dot + 1))
+                {
+                    const String prefix = name.substr(0, dot);
+                    if (const auto * owner = columns.tryGet(prefix))
+                        push(prefix, owner->type);
+                }
+                continue;
+            }
+
+            const bool in_block = block.has(name);
+            if (in_block && !convertsNullToDefault(block, name, type, null_as_default))
+                continue;
+
+            if (column->default_desc.expression)
+            {
+                calculated.insert(name);
+                RequiredSourceColumnsVisitor::Data columns_context;
+                RequiredSourceColumnsVisitor(columns_context).visit(column->default_desc.expression);
+                for (const auto & required_name : columns_context.requiredColumns())
+                {
+                    const auto * required_column = columns.tryGet(required_name);
+                    push(required_name, required_column ? required_column->type : type);
+                }
+            }
+            else if (!in_block)
+            {
+                /// A member of a `Nested` structure takes the sizes of the arrays from a member that has a default.
+                auto sizes_source_it = nested_sizes_sources.find(Nested::extractTableName(name));
+                if (sizes_source_it != nested_sizes_sources.end())
+                    if (const auto * sizes_source = columns.tryGet(sizes_source_it->second))
+                        push(sizes_source->name, sizes_source->type);
+            }
+        }
     }
 
     const ColumnsDescription & getColumns() const { return columns; }
@@ -1384,7 +1441,7 @@ ASTPtr defaultRequiredExpressions(
 
     bool prefer_column_name_to_alias = context->getSettingsRef()[Setting::prefer_column_name_to_alias];
     NameSet added_columns;
-    const DefaultsOfBlock defaults_of_block(block, columns, null_as_default);
+    const DefaultsOfBlock defaults_of_block(block, required_columns, columns, null_as_default, nested_sizes_sources);
     for (const auto & column : required_columns)
         addDefaultRequiredExpressionsRecursively(
             block, column.name, column.type, columns, defaults_of_block, default_expr_list, added_columns, null_as_default, prefer_column_name_to_alias,
