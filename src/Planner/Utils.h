@@ -54,6 +54,10 @@ void addConvertingToCommonHeaderActionsIfNeeded(
 /// Convert query node to ASTSelectQuery
 ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name = true);
 
+/// Strip the alias of a projection column that has the name of an earlier one but another expression: the analyzer does not accept
+/// a query with such aliases. They stay, and the query is rejected, in a subquery where the name can read the later column.
+void deduplicateProjectionAliasesIfFirstIsRead(const ASTPtr & ast);
+
 /// Convert query node to ASTSelectQuery for distributed processing
 ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node);
 

@@ -7,6 +7,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/NestedUtils.h>
 
+#include <map>
+
 namespace DB
 {
 
@@ -56,6 +58,8 @@ struct AnalysisTableExpressionData
     mutable bool column_membership_sets_populated = false;
     /// Names of the ALIAS columns whose expressions are being resolved, outermost first.
     std::vector<std::string> alias_columns_in_resolution;
+    /// Columns of a subquery that share a name but not a value, by position. A matcher reads them under unique names.
+    std::map<size_t, ColumnNodePtr> repeated_column_nodes;
 
     /// The keys of `column_names`, `column_identifier_first_parts` and of the column node map are lower-cased (ASCII).
     /// Needed because these are filled lazily inside this struct, after `initializeTableExpressionData` returned.

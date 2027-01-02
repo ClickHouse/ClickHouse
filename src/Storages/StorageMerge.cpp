@@ -2696,6 +2696,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         auto query_tree_for_ast = modified_query_info.query_tree->clone();
         removeGroupingFunctionSpecializations(query_tree_for_ast, /*keep_ordinary=*/ true);
         auto ast = query_tree_for_ast->toAST();
+        deduplicateProjectionAliasesIfFirstIsRead(ast);
         /// The analyzer substitutes the inserted block of a materialized view for its source table only when given it.
         /// A child that is the source table itself reads the table, as it does at `FetchColumns`.
         auto view_source = modified_context->isViewInnerQuery() ? nullptr : modified_context->getViewSource();
