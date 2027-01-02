@@ -861,6 +861,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     const auto & initial_storage_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
     std::unique_ptr<MergeTreeSettings> storage_settings = std::make_unique<MergeTreeSettings>(initial_storage_settings);
+    /// Keeps a disk defined inline with `disk = disk(...)` alive until the table takes it over.
+    CustomDiskRegistrationPtr custom_disk_registration;
 
 #if CLICKHOUSE_CLOUD
     /// Runtime-only per-replica-group settings overrides (`SharedMergeTree` in Shared Catalog).
@@ -1104,7 +1106,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
         /// an `ATTACH` level and must still be subject to these checks.
-        storage_settings->loadFromQuery(
+        custom_disk_registration = storage_settings->loadFromQuery(
             *args.storage_def, args.getLocalContext(), isLoadingFromExistingMetadata(args.mode),
             args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE,
             /* stored_definition */ args.query.attach_short_syntax || is_stored_definition);
@@ -1342,6 +1344,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (args.storage_def->ttl_table && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
+
+        /// The old syntax has no `SETTINGS`, so the disk of the table comes from the server's `merge_tree` defaults, which
+        /// can name a custom disk or its implicit storage policy. Keep it registered for this table, as `loadFromQuery` does.
+        custom_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
+            (*storage_settings)[MergeTreeSetting::disk].changed ? (*storage_settings)[MergeTreeSetting::disk].value : String{},
+            (*storage_settings)[MergeTreeSetting::storage_policy].value, SettingsChanges{}, context);
     }
 
     /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
@@ -1483,7 +1491,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             local_settings[Setting::keeper_retry_max_backoff_ms],
             args.getLocalContext()->getProcessListElementSafe()};
 
-        return std::make_shared<StorageReplicatedMergeTree>(
+        auto storage = std::make_shared<StorageReplicatedMergeTree>(
             zookeeper_info,
             args.mode,
             args.table_id,
@@ -1495,6 +1503,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             std::move(storage_settings),
             need_check_table_structure,
             create_query_zk_retries_info);
+        storage->setCustomDiskRegistration(std::move(custom_disk_registration));
+        return storage;
     }
 
     /// A new construction reloads the metadata of readonly disks, so it loads a newer state of the table that owns the directory.
@@ -1511,7 +1521,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     {
         try
         {
-            return std::make_shared<StorageMergeTree>(
+            auto storage = std::make_shared<StorageMergeTree>(
                 args.table_id,
                 args.relative_data_path,
                 metadata,
@@ -1520,6 +1530,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 date_column_name,
                 merging_params,
                 std::make_unique<MergeTreeSettings>(*storage_settings));
+            storage->setCustomDiskRegistration(std::move(custom_disk_registration));
+            return storage;
         }
         catch (const Exception & e)
         {

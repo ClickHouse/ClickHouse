@@ -38,14 +38,17 @@ SETTINGS disk = disk(
 
 INSERT INTO t_cached_plain_rewritable VALUES (1);
 SELECT * FROM t_cached_plain_rewritable;
-DROP TABLE t_cached_plain_rewritable SYNC;
 
 -- The queue of the cache layer is drained, and nothing is deferred on the disk under it.
+-- This is done while the table exists: an inline disk is unregistered together with its last table.
 SYSTEM WAIT BLOBS CLEANUP '${cache_disk}';
 
 -- Both disks are registered under the names given above, so that the loggers below are the right ones.
 SELECT 'disks', count() FROM system.disks
 WHERE name IN ('${cache_disk}', '${plain_disk}');
+
+-- The blobs removed by the drop are not lost: the shutdown of the released disk drains its queue.
+DROP TABLE t_cached_plain_rewritable SYNC;
 "
 
 started=$(grep -c -F "<Information> ${cache_disk}::BlobKillerThread: Execution started" "$logs")

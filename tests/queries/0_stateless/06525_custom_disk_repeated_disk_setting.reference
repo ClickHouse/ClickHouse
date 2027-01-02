@@ -1,0 +1,12 @@
+lazy_load_tables = 0, rows	1
+lazy_load_tables = 0, disks	second
+lazy_load_tables = 0, rows after ALTER	1
+lazy_load_tables = 0, rows after restart	1
+lazy_load_tables = 0, rows after restart and ALTER	2
+lazy_load_tables = 0, disks after restart	second
+lazy_load_tables = 1, rows	1
+lazy_load_tables = 1, disks	second
+lazy_load_tables = 1, rows after ALTER	1
+lazy_load_tables = 1, rows after restart	1
+lazy_load_tables = 1, rows after restart and ALTER	2
+lazy_load_tables = 1, disks after restart	second

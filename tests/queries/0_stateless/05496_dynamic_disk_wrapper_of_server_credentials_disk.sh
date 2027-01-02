@@ -20,8 +20,9 @@ CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database
 # counts as a disk that may use server credentials; here its `object_storage_type` makes it a local one, so no object
 # storage is needed. The disks are under `custom_local_disks_base_directory`, and so is the metadata of that disk: an
 # `encrypted` disk may wrap a local disk only there, and the default place of the metadata is under the path of the
-# server. A disk stays registered when its table is dropped, so every table is dropped right away: a table naming a disk
-# of another table could not be loaded after a restart.
+# server. A disk is released when the last table using it is dropped, so the tables defining the disks that are named
+# later are kept until the end, and dropped before the test ends: a table naming a disk of another table could not be
+# loaded after a restart. The other tables are dropped right away.
 
 KEY="1234567812345678"
 SERVER_DISK="server_${CLICKHOUSE_DATABASE}"
@@ -42,9 +43,9 @@ local_disk() { echo "disk(type = local, path = '${CLICKHOUSE_DISKS_FILES}/${CLIC
 SERVER_DISK_DEFINITION="disk(name = '${SERVER_DISK}', type = s3, object_storage_type = local_blob_storage, path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_server/', metadata_path = '${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_server_metadata/')"
 
 echo "without the opt-in: create a disk with server credentials: $(run -q "$(create created "${SERVER_DISK_DEFINITION}")")"
-echo "with the opt-in: create a disk with server credentials: $(run ${OPT_IN} -q "$(create created "${SERVER_DISK_DEFINITION}")")"
-echo "with the opt-in: wrap it: $(run ${OPT_IN} -q "$(create created "disk(name = '${WRAPPER_DISK}', type = encrypted, disk = '${SERVER_DISK}', path = 'wrapper/', key = '${KEY}')")")"
-echo "with the opt-in: create a disk without server credentials: $(run ${OPT_IN} -q "$(create created "disk(name = '${PLAIN_DISK}', type = encrypted, disk = $(local_disk plain), path = 'encrypted/', key = '${KEY}')")")"
+echo "with the opt-in: create a disk with server credentials: $(run ${OPT_IN} -q "$(create t_server "${SERVER_DISK_DEFINITION}")")"
+echo "with the opt-in: wrap it: $(run ${OPT_IN} -q "$(create t_wrapper "disk(name = '${WRAPPER_DISK}', type = encrypted, disk = '${SERVER_DISK}', path = 'wrapper/', key = '${KEY}')")")"
+echo "with the opt-in: create a disk without server credentials: $(run ${OPT_IN} -q "$(create t_plain "disk(name = '${PLAIN_DISK}', type = encrypted, disk = $(local_disk plain), path = 'encrypted/', key = '${KEY}')")")"
 
 echo "without the opt-in: wrap the disk with server credentials: $(run -q "$(create created "$(wrap "${SERVER_DISK}" t1)")")"
 echo "without the opt-in: wrap its wrapper: $(run -q "$(create created "$(wrap "${WRAPPER_DISK}" t2)")")"
@@ -70,4 +71,5 @@ echo "without the opt-in: Join on the disk: $(run -q "CREATE TABLE created (x UI
 echo "without the opt-in: Distributed on its storage policy: $(run -q "CREATE TABLE created (x UInt8) ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_plain, rand(), '__${SERVER_DISK}')")"
 echo "without the opt-in: Log on the disk without server credentials: $(run -q "CREATE TABLE created (x UInt8) ENGINE = Log SETTINGS disk = '${PLAIN_DISK}'")"
 
+${CLICKHOUSE_CLIENT} -q "DROP TABLE t_wrapper SYNC; DROP TABLE t_server SYNC; DROP TABLE t_plain SYNC"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${CLICKHOUSE_DATABASE_1}"

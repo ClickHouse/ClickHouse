@@ -4,6 +4,7 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -26,6 +27,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
+#include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
@@ -460,6 +462,12 @@ SinkToStoragePtr StorageAlias::write(
     return std::make_shared<AliasSink>(*this, local_context, target_metadata, async_insert);
 }
 
+static void releaseAlterDiskRegistrationsOfTarget(const StoragePtr & target_storage)
+{
+    if (auto merge_tree = castStorage<MergeTreeData>(target_storage, DeferredTable::Load))
+        merge_tree->releaseAlterDiskRegistrations();
+}
+
 void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
 {
     /// `InterpreterAlterQuery` checks the grants (`SELECT` on the table or its columns, its row policy) on the name in the query,
@@ -560,6 +568,10 @@ void StorageAlias::forwardAlter(
     /// The row policies of the aliases were checked against the commands as prepared before this lock.
     for (const auto & id : aliases)
         checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);
+    /// `InterpreterAlterQuery` releases the custom disk registrations kept for the `ALTER` only for the table it
+    /// alters, which is the alias here, so release those of the target. It is done here, under the alter lock of
+    /// the target, so that it cannot release the registrations of a concurrent `ALTER` of the target itself.
+    SCOPE_EXIT({ releaseAlterDiskRegistrationsOfTarget(target_storage); });
     target_storage->checkAlterIsPossible(commands, local_context);
     if (auto * inner_alias = target_storage->as<StorageAlias>())
         inner_alias->forwardAlter(commands, local_context, target_ddl_guard, std::move(aliases));

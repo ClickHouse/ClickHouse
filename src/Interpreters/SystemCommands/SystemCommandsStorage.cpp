@@ -385,14 +385,20 @@ void registerSystemCommandsStorage(SystemCommandFactory & factory)
 
     factory.registerSimpleCommand(Type::WAIT_BLOBS_CLEANUP, AccessType::SYSTEM_WAIT_BLOBS_CLEANUP, [](ASTSystemQuery & query, SystemCommandContext & context)
     {
-        auto disk_ptr = context.getContext()->getDisk(query.disk);
+        context.getContext()->onQueryExecutionStarted();
+
+        /// A custom disk is released, and shut down in background, once the last table or database using it is gone, e.g.
+        /// right after `DROP TABLE ... SYNC` of its only table. Its shutdown removes the blobs pending removal, so it is waited for.
+        auto disk_ptr = context.getContext()->getDiskOrWaitForReleasedCustomDisk(query.disk);
+        if (!disk_ptr)
+            return;
+
         auto * object_disk = dynamic_cast<DiskObjectStorage *>(disk_ptr.get());
         if (!object_disk)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk '{}' is not an object storage disk", query.disk);
 
         /// We wait 2 times here because a background blob cleanup round may already be running
         /// and this query must guarantee that after it returns, all expected blobs have been cleaned up.
-        context.getContext()->onQueryExecutionStarted();
         object_disk->waitBlobsCleanup();
         object_disk->waitBlobsCleanup();
     });

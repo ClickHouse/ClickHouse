@@ -1,3 +1,4 @@
+#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskSelector.h>
@@ -11,9 +12,14 @@
 #include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 
+#include <algorithm>
+#include <filesystem>
+
 
 namespace DB
 {
+
+bool isDiskObjectStorageType(std::string_view type);
 
 namespace ErrorCodes
 {
@@ -27,6 +33,134 @@ void DiskSelector::assertInitialized() const
 {
     if (!is_initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "DiskSelector not initialized");
+}
+
+namespace
+{
+
+/// A disk that may write to its storage, so another disk must not work with the same storage, as in `recordDisk`.
+bool isWritableDisk(const DiskPtr & disk)
+{
+    return !disk->isReadOnly() && !disk->isWriteOnce();
+}
+
+/// Whether a disk described by the configuration at `config_prefix`, of a type registered in `registerDiskObjectStorage`,
+/// gets `local` metadata: the rule of `registerDiskObjectStorage` and `MetadataStorageFactory::getCompatibilityMetadataTypeHint`.
+bool hasLocalMetadata(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, const String & disk_type)
+{
+    if (config.has(config_prefix + ".metadata_type"))
+        return config.getString(config_prefix + ".metadata_type") == "local";
+
+    if (disk_type.contains("with_keeper") || disk_type.contains("plain"))
+        return false;
+
+    const auto object_storage_type = disk_type == "object_storage"
+        ? config.getString(config_prefix + ".object_storage_type", "")
+        : disk_type;
+    return object_storage_type != "web";
+}
+
+}
+
+bool DiskSelector::areDisksOverlapping(const DiskPtr & disk, const DiskPtr & other_disk)
+{
+    if (!isWritableDisk(disk) || !isWritableDisk(other_disk))
+        return false;
+
+    /// The same rule as in `recordDisk`: layers over one disk are the same disk.
+    const auto root = getDiskRoot(disk);
+    return root && getDiskRoot(other_disk) == root && getUnderlyingDisk(other_disk) != getUnderlyingDisk(disk);
+}
+
+std::vector<String> DiskSelector::findDisksOverlappingNewDisk(
+    const String & disk_name,
+    const Poco::Util::AbstractConfiguration & config,
+    const String & config_prefix,
+    ContextPtr context,
+    bool run_local_paths_check,
+    RemoteHostFilterCheck remote_host_filter_check,
+    const std::vector<std::pair<String, DiskPtr>> & disks)
+{
+    std::vector<String> result;
+
+    if (!std::ranges::any_of(disks, [](const auto & name_and_disk) { return isWritableDisk(name_and_disk.second); }))
+        return result;
+
+    /// A read-only disk cannot overwrite the files of another disk, as in `areDisksOverlapping`.
+    if (config.getBool(config_prefix + ".read_only", false) || config.getBool(config_prefix + ".readonly", false))
+        return result;
+
+    auto add_disks_with_root = [&](const DiskRoot & root)
+    {
+        for (const auto & [other_disk_name, other_disk] : disks)
+        {
+            if (isWritableDisk(other_disk)
+                && getDiskRoot(other_disk) == root
+                && std::ranges::find(result, other_disk_name) == result.end())
+                result.push_back(other_disk_name);
+        }
+    };
+
+    const auto disk_type = config.getString(config_prefix + ".type", "local");
+
+    /// The roots of a `local` disk and of a disk with `local` metadata are local directories, known from the configuration.
+    if (disk_type == "local")
+    {
+        if (const auto path = config.getString(config_prefix + ".path", ""); !path.empty())
+            add_disks_with_root(getLocalDirectoryRoot(path));
+        return result;
+    }
+
+    /// The disk types registered in `registerDiskObjectStorage`, and the rule it uses to choose `plain_rewritable` metadata.
+    if (!isDiskObjectStorageType(disk_type))
+        return result;
+
+    if (hasLocalMetadata(config, config_prefix, disk_type))
+    {
+        /// The same default as in `registerMetadataStorageFromDisk`.
+        const auto metadata_path = config.getString(config_prefix + ".metadata_path",
+            (std::filesystem::path(context->getPath()) / "disks" / disk_name / "").string());
+        add_disks_with_root(getLocalDirectoryRoot(metadata_path));
+        return result;
+    }
+
+    if (config.has(config_prefix + ".metadata_type"))
+    {
+        if (config.getString(config_prefix + ".metadata_type") != "plain_rewritable")
+            return result;
+    }
+    else if (!disk_type.contains("plain") || !disk_type.contains("rewritable"))
+    {
+        return result;
+    }
+
+    Strings object_storage_config_prefixes;
+    if (config.has(config_prefix + ".locations"))
+    {
+        Poco::Util::AbstractConfiguration::Keys locations;
+        config.keys(config_prefix + ".locations", locations);
+        for (const auto & location : locations)
+            object_storage_config_prefixes.push_back(config_prefix + ".locations." + location);
+    }
+    else
+    {
+        object_storage_config_prefixes.push_back(config_prefix);
+    }
+
+    for (const auto & object_storage_config_prefix : object_storage_config_prefixes)
+    {
+        const auto object_storage = ObjectStorageFactory::instance().create(
+            disk_name, config, object_storage_config_prefix, context, /* run_access_check = */ false, run_local_paths_check,
+            remote_host_filter_check);
+
+        if (object_storage->isReadOnly())
+            continue;
+
+        /// The new disk has no layers yet, so its root is the root of its object storage.
+        add_disks_with_root(getPlainObjectStorageRoot(object_storage));
+    }
+
+    return result;
 }
 
 void DiskSelector::recordDisk(const std::string & disk_name, DiskPtr disk)
@@ -110,7 +244,10 @@ catch (...)
 }
 
 DiskSelectorPtr DiskSelector::updateFromConfig(
-    const Poco::Util::AbstractConfiguration & config, const String & config_prefix, ContextPtr context) const
+    const Poco::Util::AbstractConfiguration & config,
+    const String & config_prefix,
+    ContextPtr context,
+    const std::vector<std::pair<String, DiskPtr>> & retiring_disks) const
 {
     assertInitialized();
 
@@ -133,6 +270,32 @@ DiskSelectorPtr DiskSelector::updateFromConfig(
         auto disk_config_prefix = config_prefix + "." + disk_name;
         if (!result->getDisksMap().contains(disk_name))
         {
+            /// A custom disk of the same name that is not used anymore but is not shut down yet may still work with
+            /// the state that a disk claims by its name alone, e.g. the local metadata directory `disks/<name>/`.
+            for (const auto & [retiring_disk_name, retiring_disk] : retiring_disks)
+            {
+                if (retiring_disk_name == disk_name)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot create the disk '{}' from the configuration yet: a custom disk with the same name "
+                        "is not used by any table or database anymore, but it is not shut down yet. "
+                        "Reload the configuration again later",
+                        disk_name);
+            }
+
+            /// `addToDiskMap` checks the new disk only against the disks of the selector, after it is created.
+            if (!skip_types.contains(config.getString(disk_config_prefix + ".type", "local")))
+            {
+                const auto overlapping_disk_names = findDisksOverlappingNewDisk(
+                    disk_name, config, disk_config_prefix, context, /* run_local_paths_check = */ false, RemoteHostFilterCheck::None,
+                    retiring_disks);
+                if (!overlapping_disk_names.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot create the disk '{}' from the configuration yet: the disk '{}' stores data in the same place, "
+                        "it is not used by any table or database anymore, but it is not shut down yet. "
+                        "Reload the configuration again later",
+                        disk_name, overlapping_disk_names.front());
+            }
+
             auto created_disk = factory.create(
                 disk_name, config, disk_config_prefix, context, result->getDisksMap(), /*attach*/ false, /*custom_disk*/ false, skip_types);
             if (created_disk)
@@ -217,6 +380,12 @@ void DiskSelector::addToDiskMap(const String & name, DiskPtr disk)
 {
     assertInitialized();
     recordDisk(name, disk);
+}
+
+void DiskSelector::removeFromDiskMap(const String & name)
+{
+    assertInitialized();
+    disks.erase(name);
 }
 
 void DiskSelector::shutdown()
