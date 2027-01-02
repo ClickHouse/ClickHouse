@@ -3,6 +3,7 @@
 #include <unordered_map>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -195,13 +196,19 @@ static void markDependentOutputsAsRequired(const ActionsDAG & dag, VectorWithMem
 /// - the ones computed by a function depending on its block;
 /// - for a step below an `ARRAY JOIN`, the ones computed from a column that the `ARRAY JOIN` changes. The lazy half runs
 ///   after the `LIMIT`, so also after the `ARRAY JOIN`, and a column of `array_joined_columns` has the element there,
-///   not the array. A node with such a name is computed in the main half, and passes through the `ARRAY JOIN`.
+///   not the array. A node with such a name is computed in the main half, and passes through the `ARRAY JOIN`;
+/// - the ones with a function that a short-circuit function calculates only on some rows, and that can throw on the others.
+///   As an output of the main half, it would be calculated on all rows.
 static void markMainOutputsAsRequired(
-    const ActionsDAG & dag, VectorWithMemoryTracking<bool> & required_output_positions, const NameSet & array_joined_columns)
+    const ActionsDAG & dag,
+    VectorWithMemoryTracking<bool> & required_output_positions,
+    const NameSet & array_joined_columns,
+    const ExpressionActionsSettings & actions_settings)
 {
+    const auto lazy_executed_nodes = ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(dag, actions_settings);
     markDependentOutputsAsRequired(dag, required_output_positions, [&](const ActionsDAG::Node & node)
     {
-        return dependsOnItsBlock(node) || array_joined_columns.contains(node.result_name);
+        return dependsOnItsBlock(node) || array_joined_columns.contains(node.result_name) || lazy_executed_nodes.contains(&node);
     });
 }
 
@@ -711,7 +718,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             /// `tryExecuteFunctionsAfterSorting` in `liftUpFunctions.cpp`.
             if (expr.hasArrayJoin())
                 return false;
-            markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
+            markMainOutputsAsRequired(expr, required_columns, array_joined_columns, settings.actions_settings);
             /// The number of DAG outputs can be less than the number of columns in the header.
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(expr_step->getBoundExpression(), *expr_step->getInputHeaders().front() , std::move(required_columns));
@@ -724,7 +731,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             if (expr.hasArrayJoin())
                 return false;
             updateRequiredColumnsForFilterDAG(required_columns, *filter_step);
-            markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
+            markMainOutputsAsRequired(expr, required_columns, array_joined_columns, settings.actions_settings);
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(filter_step->getBoundExpression(), *filter_step->getInputHeaders().front(), std::move(required_columns));
             has_filter = true;

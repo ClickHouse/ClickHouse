@@ -3,6 +3,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/Exception.h>
 #include <DataTypes/IDataType.h>
@@ -81,6 +82,10 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
             if (!output_names.contains(sort_column))
                 return 0;
     }
+
+    /// A function that depends on the other rows, such as `rowNumberInAllBlocks`, must see them in the order before the sort.
+    if (hasRowOrderDependentFunctions(expression))
+        return 0;
 
     /// `tryPushDownVolumeReducingFunction` moves these functions below the `SortingStep` so that
     /// the sort carries their fixed-size result instead of the wide argument. Keeping them below
