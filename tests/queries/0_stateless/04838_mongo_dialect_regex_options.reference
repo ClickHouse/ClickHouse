@@ -1,0 +1,12 @@
+1	true
+2	true
+3	false
+1	false
+2	true
+3	false
+1	true
+2	true
+3	false
+1	A	0	['A']
+2	a	0	['a']
+3	\N	\N	\N

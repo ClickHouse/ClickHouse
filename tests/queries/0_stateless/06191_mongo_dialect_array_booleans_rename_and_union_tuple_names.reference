@@ -1,0 +1,14 @@
+[true,2]
+['true','2']
+[[true],[2]]
+[true,2]
+[true,5]
+[3,true]
+[[1,true],[2,true]]
+[5,2]
+[true,true]
+[1,2.5]
+kept	1
+rename	(1)	(2)	(0)	(3)	Tuple(x Int32)
+(1)
+(3)

@@ -373,6 +373,7 @@ enum class Dialect : uint8_t
     clickhouse,
     kusto,
     prql, /// Removed. The value is kept so that settings profiles which contain it still load.
+    mongo,
     promql,
     polyglot,
     clickhouse_json,

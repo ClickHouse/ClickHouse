@@ -58,6 +58,8 @@ struct Decimal128
     /// Accepts `[+-]digits[.digits][E[+-]digits]`, `Infinity`, `Inf` and `NaN` (case-insensitive).
     /// Throws `BAD_ARGUMENTS` if the text is not a number, or if the number cannot be represented exactly.
     static Decimal128 parse(std::string_view text);
+    /// Like `parse`, but returns nothing instead of throwing.
+    static std::optional<Decimal128> tryParse(std::string_view text);
 
     /// The shortest of the plain and the scientific notation that keeps all digits, for example
     /// `1.50`, `1.2E+10`, `-Infinity`, `NaN`.
@@ -278,6 +280,9 @@ public:
     DocumentBuilder & addElements(const DocumentView & document);
 
     [[nodiscard]] bool empty() const { return bytes.size() == 4; }
+
+    /// The size of the document that `build` would return now.
+    [[nodiscard]] size_t byteSize() const { return bytes.size() + 1; }
 
     Document build();
 
