@@ -159,6 +159,9 @@ private:
     /// Equivalence classes (a bit mask) on which an inner equi-join of the two sides may run as `full_sorting_merge`.
     [[nodiscard]] UInt64 mergeKeyClasses(
         const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask, JoinKind kind, JoinStrictness strictness) const;
+    /// The classes of the left and the right key on which an outer join of the two sides on one key may run as `full_sorting_merge`.
+    [[nodiscard]] std::optional<std::pair<Int32, Int32>> outerMergeKey(
+        const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask, JoinKind kind, JoinStrictness strictness) const;
     [[nodiscard]] bool isReadInOrder(UInt32 relation_mask, Int32 order_class) const;
 
     /// The classes of all keys a merge join of the two sides joins on: those of `spanningClasses`, and those of the
@@ -169,8 +172,8 @@ private:
     /// (see `joinKeyClasses`), see `computeMergeJoinCost`.
     [[nodiscard]] double mergeJoinCost(
         MergeJoinInput left, UInt32 left_mask, MergeJoinInput right, UInt32 right_mask, Int32 order_class, UInt64 key_classes,
-        const SelectivityEstimate & selectivity) const;
-    /// The least `mergeJoinCost` of the two inputs on any keys if the join returns `joined_rows`.
+        JoinKind kind, const SelectivityEstimate & selectivity) const;
+    /// The least `mergeJoinCost` of the two inputs for any keys and kind if the join returns `joined_rows`.
     [[nodiscard]] double minMergeJoinCost(
         const MergeJoinInput & left, UInt32 left_mask, const MergeJoinInput & right, UInt32 right_mask, double joined_rows) const;
     /// The share of the larger input that a sharded merge reads, see `probeReadFraction`.
@@ -204,7 +207,7 @@ private:
     /// Whether a later join may still use a result sorted by the equivalence class.
     [[nodiscard]] bool isInterestingOrder(Int32 order_class, UInt32 relations) const;
     /// The column of the class that the result of a plan is sorted by, as `applyOrder` sees it: a merge join on the class
-    /// is sorted by the key of its left input. For any other plan, the first column of the class in its relations.
+    /// other than `FULL` is sorted by the key of its left input. For any other plan, the first column of the class in its relations.
     template <typename DPTable, std::unsigned_integral TUInt>
     [[nodiscard]] const JoinActionRef & orderColumn(const DPTable & dptable, TUInt S, Int32 plan_index, Int32 order_class) const;
 
@@ -301,6 +304,30 @@ private:
         UInt64 ordered_classes = 0;
         VectorWithMemoryTracking<VectorWithMemoryTracking<Int32>> rel_prefix_classes; /// per relation: the classes it can be read in order of, in order
         VectorWithMemoryTracking<Int32> edge_class;          /// per edge: the class of an equality of two columns, or -1
+        /// An equality of the two inputs of an outer join: the classes of its columns and their relations.
+        struct OuterKey
+        {
+            size_t edge = 0;
+            Int32 lhs_class = -1;
+            TUInt lhs_relation = 0;
+            Int32 rhs_class = -1;
+            TUInt rhs_relation = 0;
+            /// The class a merge join on the key sorts its result by: that of the preserved side, none for a `FULL` join.
+            Int32 result_class = -1;
+
+            /// The classes of the left and the right key of a join of the two sides, if the equality is between them.
+            [[nodiscard]] std::optional<std::pair<Int32, Int32>> between(TUInt left_mask, TUInt right_mask) const
+            {
+                if ((lhs_relation & left_mask) && (rhs_relation & right_mask))
+                    return std::make_pair(lhs_class, rhs_class);
+                if ((rhs_relation & left_mask) && (lhs_relation & right_mask))
+                    return std::make_pair(rhs_class, lhs_class);
+                return std::nullopt;
+            }
+        };
+        VectorWithMemoryTracking<OuterKey> outer_keys;
+        /// Per class: the relations whose columns outer joins equate with a column of the class.
+        VectorWithMemoryTracking<TUInt> class_outer_relations;
         TUInt prepared_storage_mask = 0;
         /// Relations a sharded merge can split by primary key ranges on the class they are read in order of.
         TUInt shardable_relations = 0;
@@ -482,6 +509,70 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
                 columns.push_back(equiv_member);
             }
         }
+    }
+
+    /// An outer join's equality holds only on the rows it matches, so its two columns are not equivalent: each column keeps
+    /// its class, or gets a class of its own, which equates nothing.
+    dpsub_data.outer_keys.clear();
+    if (query_graph.use_interesting_orders)
+    {
+        MapWithMemoryTracking<std::pair<size_t, String>, Int32> own_classes;
+        auto key_class = [&](const JoinActionRef & column, size_t relation) -> Int32
+        {
+            if (auto equivalence = query_graph.column_equivalences.getClass(column))
+                if (auto it = class_index.find(equivalence.get()); it != class_index.end())
+                    return static_cast<Int32>(it->second);
+            auto [it, inserted] = own_classes.try_emplace({relation, column.getColumnName()}, static_cast<Int32>(dpsub_data.class_members.size()));
+            if (inserted)
+            {
+                const UInt32 relation_bit = static_cast<UInt32>(1) << relation;
+                auto ndv = getColumnStats(query_graph, dp_table, column.getSourceRelations(), column.getColumnName());
+                dpsub_data.equiv_classes.emplace_back().push_back({relation_bit, ndv.ndv, ndv.upper_bound});
+                dpsub_data.class_relations.push_back(relation_bit);
+                dpsub_data.class_members.emplace_back().push_back(column);
+            }
+            return it->second;
+        };
+        for (size_t i = 0; i < n && i < query_graph.edge_conflict_ops.size(); ++i)
+        {
+            if (!edges[i] || query_graph.edge_conflict_ops[i] >= query_graph.conflict_ops.size())
+                continue;
+            const auto & step = query_graph.conflict_ops[query_graph.edge_conflict_ops[i]];
+            if (!(isLeft(step.kind) || isRight(step.kind) || isFull(step.kind))
+                || (step.strictness != JoinStrictness::All && step.strictness != JoinStrictness::Any))
+                continue;
+            auto [op, lhs_ref, rhs_ref] = edges[i].asBinaryPredicate();
+            if (op != JoinConditionOperator::Equals)
+                continue;
+            const auto lhs = lhs_ref.resolveAliases();
+            const auto rhs = rhs_ref.resolveAliases();
+            if (lhs.getNode()->type != ActionsDAG::ActionType::INPUT || rhs.getNode()->type != ActionsDAG::ActionType::INPUT)
+                continue;
+            const auto lhs_relation = lhs.getSourceRelations().getSingleBit();
+            const auto rhs_relation = rhs.getSourceRelations().getSingleBit();
+            if (!lhs_relation || !rhs_relation || *lhs_relation >= num_relations || *rhs_relation >= num_relations)
+                continue;
+            const bool across = (step.left.test(*lhs_relation) && step.right.test(*rhs_relation))
+                || (step.right.test(*lhs_relation) && step.left.test(*rhs_relation));
+            if (!across || !removeLowCardinalityAndNullable(lhs.getType())->equals(*removeLowCardinalityAndNullable(rhs.getType())))
+                continue;
+            /// Interesting orders need every class in a 64-bit mask: the keys of outer joins that do not fit keep hash joins.
+            if (dpsub_data.class_members.size() + 2 > std::numeric_limits<UInt64>::digits)
+                break;
+            const Int32 lhs_class = key_class(lhs, *lhs_relation);
+            const Int32 rhs_class = key_class(rhs, *rhs_relation);
+            Int32 result_class = -1;
+            if (!isFull(step.kind))
+                result_class = (isLeft(step.kind) ? step.left : step.right).test(*lhs_relation) ? lhs_class : rhs_class;
+            dpsub_data.outer_keys.push_back(
+                {i, lhs_class, static_cast<UInt32>(1) << *lhs_relation, rhs_class, static_cast<UInt32>(1) << *rhs_relation, result_class});
+        }
+    }
+    dpsub_data.class_outer_relations.assign(dpsub_data.class_members.size(), 0);
+    for (const auto & key : dpsub_data.outer_keys)
+    {
+        dpsub_data.class_outer_relations[key.lhs_class] |= key.rhs_relation;
+        dpsub_data.class_outer_relations[key.rhs_class] |= key.lhs_relation;
     }
     dpsub_data.bounded_relations = 0;
 
@@ -866,6 +957,38 @@ UInt64 DPSubJoinOrderOptimizer::mergeKeyClasses(
     return spanningClasses(left_mask, right_mask);
 }
 
+std::optional<std::pair<Int32, Int32>> DPSubJoinOrderOptimizer::outerMergeKey(
+    const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask, JoinKind kind, JoinStrictness strictness) const
+{
+    if (!dpsub_data.interesting_orders || !(isLeft(kind) || isRight(kind) || isFull(kind)))
+        return std::nullopt;
+
+    /// `full_sorting_merge` has no `ANY FULL` join, and an `ANY` join takes the first matching row.
+    const auto join_strictness = entriesCarryStrictness(query_graph) ? strictness : query_graph.join_strictness;
+    const bool supported_any = join_strictness == JoinStrictness::Any && !isFull(kind) && !query_graph.any_take_last_row;
+    if (join_strictness != JoinStrictness::All && !supported_any)
+        return std::nullopt;
+
+    for (const UInt32 side : {left_mask, right_mask})
+        if (std::popcount(side) == 1 && (side & dpsub_data.prepared_storage_mask))
+            return std::nullopt;
+    if (edges.size() != 1)
+        return std::nullopt;
+
+    const auto edge = static_cast<size_t>(edges.front() - query_graph.edges.data());
+    const auto key = std::ranges::find(dpsub_data.outer_keys, edge, &DPsubMaskData<UInt32>::OuterKey::edge);
+    if (key == dpsub_data.outer_keys.end())
+        return std::nullopt;
+    const auto classes = key->between(left_mask, right_mask);
+    if (!classes)
+        return std::nullopt;
+
+    const UInt64 key_classes = (static_cast<UInt64>(1) << classes->first) | (static_cast<UInt64>(1) << classes->second);
+    if (key_classes & ~dpsub_data.single_type_classes)
+        return std::nullopt;
+    return classes;
+}
+
 bool DPSubJoinOrderOptimizer::isReadInOrder(UInt32 relation_mask, Int32 order_class) const
 {
     const auto & prefix = dpsub_data.rel_prefix_classes[std::countr_zero(relation_mask)];
@@ -883,12 +1006,13 @@ UInt64 DPSubJoinOrderOptimizer::joinKeyClasses(
 
 double DPSubJoinOrderOptimizer::mergeJoinCost(
     MergeJoinInput left, UInt32 left_mask, MergeJoinInput right, UInt32 right_mask, Int32 order_class, UInt64 key_classes,
-    const SelectivityEstimate & selectivity) const
+    JoinKind kind, const SelectivityEstimate & selectivity) const
 {
     /// On several keys an input sorted by the merge key only is still sorted by the other keys within its groups.
     /// The keys follow the order of the left input if it covers them (see `buildPhysicalPlan`), else of the right one.
     /// A key of columns of different types is on cast columns, which keep the input order only if the casts are monotonic.
-    if (std::popcount(key_classes) > 1)
+    /// An outer join is on one key, whose two columns have classes of their own.
+    if (isInner(kind) && std::popcount(key_classes) > 1)
     {
         VectorWithMemoryTracking<Int32> left_order;
         VectorWithMemoryTracking<Int32> right_order;
@@ -906,14 +1030,16 @@ double DPSubJoinOrderOptimizer::mergeJoinCost(
             right.sort_groups = distinctValues(right_mask, order_class, right.rows);
     }
     const bool sharded = isShardedMerge(left, left_mask, right, right_mask, key_classes);
-    const double probe_fraction = sharded ? mergeProbeFraction(left, left_mask, right, right_mask) : 1.0;
+    /// An outer join reads its preserved side whole.
+    const double probe_fraction = sharded && isInner(kind) ? mergeProbeFraction(left, left_mask, right, right_mask) : 1.0;
     return computeMergeJoinCost(left, right, estimateJoinedRows(selectivity, left.rows, right.rows), sharded, probe_fraction);
 }
 
 double DPSubJoinOrderOptimizer::minMergeJoinCost(
     const MergeJoinInput & left, UInt32 left_mask, const MergeJoinInput & right, UInt32 right_mask, double joined_rows) const
 {
-    /// The keys may add a sort within groups or keep the merge from being sharded; both only add to the cost.
+    /// The keys may add a sort within groups or keep the merge from being sharded, and an outer join reads its preserved
+    /// side whole; each of these only adds to the cost.
     const bool sharded = query_graph.shard_merge_by_pk_ranges && left.shardable && right.shardable;
     const double probe_fraction = sharded ? mergeProbeFraction(left, left_mask, right, right_mask) : 1.0;
     return computeMergeJoinCost(left, right, joined_rows, sharded, probe_fraction);
@@ -1036,7 +1162,8 @@ double DPSubJoinOrderOptimizer::probeReadFraction(UInt32 probe_mask, UInt32 buil
 
 bool DPSubJoinOrderOptimizer::isInterestingOrder(Int32 order_class, UInt32 relations) const
 {
-    return query_graph.reuse_join_output_order && (dpsub_data.class_relations[order_class] & ~relations);
+    const UInt32 joined_with = dpsub_data.class_relations[order_class] | dpsub_data.class_outer_relations[order_class];
+    return query_graph.reuse_join_output_order && (joined_with & ~relations);
 }
 
 template <typename DPTable, std::unsigned_integral TUInt>
@@ -1044,7 +1171,7 @@ const JoinActionRef & DPSubJoinOrderOptimizer::orderColumn(const DPTable & dptab
 {
     const auto & table_entry = dptable[S];
     const auto & plan = plan_index < 0 ? table_entry : table_entry.ordered.at(plan_index);
-    if (plan.method == JoinMethod::Merge && plan.merge_class == order_class)
+    if (plan.method == JoinMethod::Merge && plan.merge_class == order_class && !isFull(plan.kind))
         return orderColumn(dptable, plan.left, plan.left_plan, order_class);
 
     for (const auto & column : dpsub_data.class_members[order_class])
@@ -1225,18 +1352,25 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
     VectorWithMemoryTracking<char> placed_edges(entry.edges.size(), 0);
     if (entry.method == JoinMethod::Merge)
     {
-        auto add_key = [&](Int32 key_class)
+        auto add_key = [&](Int32 left_class, Int32 right_class)
         {
-            const auto & left_column = orderColumn(dptable, entry.left, entry.left_plan, key_class);
-            const auto & right_column = orderColumn(dptable, entry.right, entry.right_plan, key_class);
+            const auto & left_column = orderColumn(dptable, entry.left, entry.left_plan, left_class);
+            const auto & right_column = orderColumn(dptable, entry.right, entry.right_plan, right_class);
             join_operator.expression.push_back(
                 JoinActionRef::transform({left_column, right_column}, JoinActionRef::AddFunction(JoinConditionOperator::Equals)));
         };
-        add_key(entry.merge_class);
+        add_key(entry.merge_class, entry.merge_right_class);
+
+        /// An outer join is on its only condition, which the key replaces: each column of the key equals the written one on
+        /// every row of its input.
+        UInt64 key_classes = 0;
+        if (!isInner(entry.kind))
+            placed_edges.assign(placed_edges.size(), 1);
+        else
+            key_classes = joinKeyClasses(entry.edges, entry.left, entry.right);
 
         /// On several keys, the others follow in the order an input is sorted by, as `mergeJoinCost` assumed. A key of columns
         /// of different types is not implied by the others, so it takes the query's own equalities instead of a synthesized one.
-        UInt64 key_classes = joinKeyClasses(entry.edges, entry.left, entry.right);
         if (key_classes & ~dpsub_data.ordered_classes)
             key_classes = spanningClasses(entry.left, entry.right);
         if (std::popcount(key_classes) > 1)
@@ -1248,7 +1382,7 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
             {
                 if ((dpsub_data.single_type_classes >> key_order[i]) & 1)
                 {
-                    add_key(key_order[i]);
+                    add_key(key_order[i], key_order[i]);
                     continue;
                 }
                 for (size_t j = 0; j < entry.edges.size(); ++j)
@@ -1325,7 +1459,8 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
     result->selectivity_assumes_unique_key = entry.assumes_unique_key;
     if (entry.method == JoinMethod::Merge)
     {
-        result->merge_order_column = orderColumn(dptable, S, plan_index, entry.merge_class).getColumnName();
+        if (mergeResultClass(entry.kind, entry.merge_class) >= 0)
+            result->merge_order_column = orderColumn(dptable, S, plan_index, entry.merge_class).getColumnName();
         result->sharded = entry.sharded;
     }
     return result;
@@ -1370,6 +1505,7 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
         JoinMethod method{JoinMethod::Hash};
         bool sharded{false};   /// a merge join sharded by primary key ranges
         Int8 merge_class{-1};  /// equivalence class of the merge key
+        Int8 merge_right_class{-1};  /// the class of the key of the right input, another one only for an outer join
         Int8 order_class{-1};  /// equivalence class the result is sorted by, if a later join may use it
         Int8 left_plan{-1};    /// plan of `left` in its `ordered`, -1 for its cheapest plan
         Int8 right_plan{-1};

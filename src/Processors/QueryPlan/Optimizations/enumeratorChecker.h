@@ -63,9 +63,13 @@ private:
     /// Whether the split may give a plan that `accept` stores. `false` is certain, `true` is not.
     [[nodiscard]] bool mayImprove(UInt result_subset, UInt lhs_subset, UInt rhs_subset);
 
-    /// Offers the sort-merge joins of the two sides, one per equivalence class they may be merged on.
+    /// Offers the sort-merge joins of the two sides, one per equivalence class they may be merged on, or one on the key of an
+    /// outer join.
     void acceptMergeJoins(UInt result_subset, UInt lhs_subset, UInt rhs_subset, JoinKind kind, JoinStrictness strictness,
         const SelectivityEstimate & selectivity, const VectorWithMemoryTracking<JoinActionRef *> & edges);
+    void acceptMergeJoin(UInt result_subset, UInt lhs_subset, UInt rhs_subset, JoinKind kind, JoinStrictness strictness,
+        const SelectivityEstimate & selectivity, const VectorWithMemoryTracking<JoinActionRef *> & edges,
+        Int32 left_key, Int32 right_key, UInt64 key_classes);
 
     struct MergeInputCandidate
     {
@@ -172,6 +176,7 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subse
         entry.method = JoinMethod::Hash;
         entry.sharded = false;
         entry.merge_class = -1;
+        entry.merge_right_class = -1;
         entry.order_class = -1;
         entry.left_plan = -1;
         entry.right_plan = -1;
@@ -202,20 +207,17 @@ bool EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::mayImprove(
     if (!merge_joins_compete)
         return false;
 
-    /// The kind, the strictness and the conditions of the join can only take merge keys away from these.
-    UInt64 keys = optimizer.mergeKeyClasses({}, left_mask, right_mask, JoinKind::Inner, JoinStrictness::All);
-    for (; keys; keys &= keys - 1)
+    auto merge_may_improve = [&](const Int32 left_key, const Int32 right_key, const Int32 result_key)
     {
-        const auto key = static_cast<Int32>(std::countr_zero(keys));
-        const auto left_candidates = mergeInputCandidates(lhs_subset, key);
-        const auto right_candidates = mergeInputCandidates(rhs_subset, key);
+        const auto left_candidates = mergeInputCandidates(lhs_subset, left_key);
+        const auto right_candidates = mergeInputCandidates(rhs_subset, right_key);
         if (!left_candidates.size || !right_candidates.size)
-            continue;
+            return false;
 
         const Plan * best_ordered = nullptr;
-        if (optimizer.isInterestingOrder(key, relations))
+        if (result_key >= 0 && optimizer.isInterestingOrder(result_key, relations))
         {
-            const auto it = std::ranges::find(best.ordered, key, &Plan::order_class);
+            const auto it = std::ranges::find(best.ordered, result_key, &Plan::order_class);
             if (it == best.ordered.end())
                 return true;
             best_ordered = &*it;
@@ -233,6 +235,22 @@ bool EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::mayImprove(
                     return true;
             }
         }
+        return false;
+    };
+
+    /// The kind, the strictness and the conditions of the join can only take merge keys away from these.
+    UInt64 keys = optimizer.mergeKeyClasses({}, left_mask, right_mask, JoinKind::Inner, JoinStrictness::All);
+    for (; keys; keys &= keys - 1)
+    {
+        const auto key = static_cast<Int32>(std::countr_zero(keys));
+        if (merge_may_improve(key, key, key))
+            return true;
+    }
+    for (const auto & outer_key : optimizer.dpsub_data.outer_keys)
+    {
+        const auto classes = outer_key.between(left_mask, right_mask);
+        if (classes && merge_may_improve(classes->first, classes->second, outer_key.result_class))
+            return true;
     }
     return false;
 }
@@ -281,71 +299,96 @@ void EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::acceptMergeJoins(
 {
     const auto left_mask = static_cast<UInt32>(lhs_subset);
     const auto right_mask = static_cast<UInt32>(rhs_subset);
-    const UInt64 merge_keys = optimizer.mergeKeyClasses(edges, left_mask, right_mask, kind, strictness);
-    if (!merge_keys)
-        return;
-    const UInt64 key_classes = optimizer.joinKeyClasses(edges, left_mask, right_mask);
-    for (UInt64 keys = merge_keys; keys; keys &= keys - 1)
+    if (const UInt64 merge_keys = optimizer.mergeKeyClasses(edges, left_mask, right_mask, kind, strictness))
     {
-        const auto key = static_cast<Int32>(std::countr_zero(keys));
-        const MergeInputCandidate * left = nullptr;
-        const MergeInputCandidate * right = nullptr;
-        double cost = std::numeric_limits<double>::infinity();
-        const auto left_candidates = mergeInputCandidates(lhs_subset, key);
-        const auto right_candidates = mergeInputCandidates(rhs_subset, key);
-        for (const auto & left_candidate : left_candidates)
+        const UInt64 key_classes = optimizer.joinKeyClasses(edges, left_mask, right_mask);
+        for (UInt64 keys = merge_keys; keys; keys &= keys - 1)
         {
-            for (const auto & right_candidate : right_candidates)
+            const auto key = static_cast<Int32>(std::countr_zero(keys));
+            acceptMergeJoin(result_subset, lhs_subset, rhs_subset, kind, strictness, selectivity, edges, key, key, key_classes);
+        }
+        return;
+    }
+
+    const auto outer_key = optimizer.outerMergeKey(edges, left_mask, right_mask, kind, strictness);
+    if (!outer_key)
+        return;
+    const auto [left_key, right_key] = *outer_key;
+    const UInt64 key_classes = (static_cast<UInt64>(1) << left_key) | (static_cast<UInt64>(1) << right_key);
+    /// A `RIGHT` join is offered as the `LEFT` join of the swapped sides, so that the preserved side gives the order of the result.
+    if (isRight(kind))
+        acceptMergeJoin(result_subset, rhs_subset, lhs_subset, JoinKind::Left, strictness, selectivity, edges, right_key, left_key, key_classes);
+    else
+        acceptMergeJoin(result_subset, lhs_subset, rhs_subset, kind, strictness, selectivity, edges, left_key, right_key, key_classes);
+}
+
+template <class TDPTable, class TOptimizer>
+void EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::acceptMergeJoin(
+    const UInt result_subset, const UInt lhs_subset, const UInt rhs_subset, const JoinKind kind, const JoinStrictness strictness,
+    const SelectivityEstimate & selectivity, const VectorWithMemoryTracking<JoinActionRef *> & edges,
+    const Int32 left_key, const Int32 right_key, const UInt64 key_classes)
+{
+    const auto left_mask = static_cast<UInt32>(lhs_subset);
+    const auto right_mask = static_cast<UInt32>(rhs_subset);
+    const MergeInputCandidate * left = nullptr;
+    const MergeInputCandidate * right = nullptr;
+    double cost = std::numeric_limits<double>::infinity();
+    const auto left_candidates = mergeInputCandidates(lhs_subset, left_key);
+    const auto right_candidates = mergeInputCandidates(rhs_subset, right_key);
+    for (const auto & left_candidate : left_candidates)
+    {
+        for (const auto & right_candidate : right_candidates)
+        {
+            const double candidate_cost = optimizer.mergeJoinCost(
+                left_candidate.input, left_mask, right_candidate.input, right_mask, left_key, key_classes, kind, selectivity);
+            if (candidate_cost < cost)
             {
-                const double candidate_cost = optimizer.mergeJoinCost(
-                    left_candidate.input, left_mask, right_candidate.input, right_mask, key, key_classes, selectivity);
-                if (candidate_cost < cost)
-                {
-                    cost = candidate_cost;
-                    left = &left_candidate;
-                    right = &right_candidate;
-                }
+                cost = candidate_cost;
+                left = &left_candidate;
+                right = &right_candidate;
             }
         }
-        if (!left)
-            continue;
-
-        /// Decide where the plan goes before building it, a plan that is not kept costs no allocation.
-        auto & entry = dp_table[result_subset];
-        const bool keeps_order = optimizer.isInterestingOrder(key, static_cast<UInt32>(result_subset));
-        auto ordered_it = keeps_order ? std::ranges::find(entry.ordered, key, &Plan::order_class) : entry.ordered.end();
-        const bool new_ordered = keeps_order && ordered_it == entry.ordered.end();
-        const double rows_cost = planAt(lhs_subset, left->plan).rows_cost + planAt(rhs_subset, right->plan).rows_cost
-            + estimateJoinedRows(selectivity, left->input.rows, right->input.rows);
-        const bool better_ordered = keeps_order && !new_ordered && isCheaperPlan(cost, rows_cost, ordered_it->cost, ordered_it->rows_cost);
-        const bool better_cheapest = isCheaperPlan(cost, rows_cost, entry.cost, entry.rows_cost);
-        if (!new_ordered && !better_ordered && !better_cheapest)
-            continue;
-
-        Plan plan;
-        plan.left = lhs_subset;
-        plan.right = rhs_subset;
-        plan.left_plan = left->plan;
-        plan.right_plan = right->plan;
-        plan.cost = cost;
-        plan.rows_cost = rows_cost;
-        plan.sel = selectivity.reported_value;
-        plan.assumes_unique_key = selectivity.assumesUniqueKey();
-        plan.kind = kind;
-        plan.strictness = strictness;
-        plan.estimated_rows = optimizer.estimateCardinality(left->input.rows, right->input.rows, selectivity, kind, strictness);
-        plan.edges.assign(edges.begin(), edges.end());
-        plan.method = JoinMethod::Merge;
-        plan.sharded = optimizer.isShardedMerge(left->input, left_mask, right->input, right_mask, key_classes);
-        plan.merge_class = static_cast<Int8>(key);
-        plan.order_class = keeps_order ? static_cast<Int8>(key) : -1;
-
-        if (new_ordered)
-            entry.ordered.push_back(plan);
-        else if (better_ordered)
-            *ordered_it = plan;
-        if (better_cheapest)
-            static_cast<Plan &>(entry) = std::move(plan);
     }
+    if (!left)
+        return;
+
+    /// Decide where the plan goes before building it, a plan that is not kept costs no allocation.
+    auto & entry = dp_table[result_subset];
+    const Int32 order = mergeResultClass(kind, left_key);
+    const bool keeps_order = order >= 0 && optimizer.isInterestingOrder(order, static_cast<UInt32>(result_subset));
+    auto ordered_it = keeps_order ? std::ranges::find(entry.ordered, order, &Plan::order_class) : entry.ordered.end();
+    const bool new_ordered = keeps_order && ordered_it == entry.ordered.end();
+    const double rows_cost = planAt(lhs_subset, left->plan).rows_cost + planAt(rhs_subset, right->plan).rows_cost
+        + estimateJoinedRows(selectivity, left->input.rows, right->input.rows);
+    const bool better_ordered = keeps_order && !new_ordered && isCheaperPlan(cost, rows_cost, ordered_it->cost, ordered_it->rows_cost);
+    const bool better_cheapest = isCheaperPlan(cost, rows_cost, entry.cost, entry.rows_cost);
+    if (!new_ordered && !better_ordered && !better_cheapest)
+        return;
+
+    Plan plan;
+    plan.left = lhs_subset;
+    plan.right = rhs_subset;
+    plan.left_plan = left->plan;
+    plan.right_plan = right->plan;
+    plan.cost = cost;
+    plan.rows_cost = rows_cost;
+    plan.sel = selectivity.reported_value;
+    plan.assumes_unique_key = selectivity.assumesUniqueKey();
+    plan.kind = kind;
+    plan.strictness = strictness;
+    plan.estimated_rows = optimizer.estimateCardinality(left->input.rows, right->input.rows, selectivity, kind, strictness);
+    plan.edges.assign(edges.begin(), edges.end());
+    plan.method = JoinMethod::Merge;
+    plan.sharded = optimizer.isShardedMerge(left->input, left_mask, right->input, right_mask, key_classes);
+    plan.merge_class = static_cast<Int8>(left_key);
+    plan.merge_right_class = static_cast<Int8>(right_key);
+    plan.order_class = keeps_order ? static_cast<Int8>(order) : -1;
+
+    if (new_ordered)
+        entry.ordered.push_back(plan);
+    else if (better_ordered)
+        *ordered_it = plan;
+    if (better_cheapest)
+        static_cast<Plan &>(entry) = std::move(plan);
 }
 }

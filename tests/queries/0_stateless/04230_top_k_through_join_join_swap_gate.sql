@@ -23,6 +23,8 @@ INSERT INTO t_r SELECT number, repeat('b', 8) FROM numbers(1000);
 -- `max_bytes_*_before_external_join = 0` pins automatic spilling off so the
 -- deferral's "can the second pass actually apply" check is not gated by
 -- `SpillingHashJoin::hasDelayedBlocks()`.
+-- `query_plan_join_order_use_interesting_orders = 0` keeps the hash join: for two
+-- inputs sorted by the join key the join order optimizer may choose `full_sorting_merge`.
 SELECT 'swap_false' AS label, countIf(explain LIKE '%Sorting%') AS sort_count, countIf(explain LIKE '%Limit%') AS limit_count
 FROM ( EXPLAIN actions = 0
     SELECT l.k, r.value FROM t_l AS l LEFT JOIN t_r AS r ON r.k = l.k
@@ -34,7 +36,8 @@ FROM ( EXPLAIN actions = 0
              enable_join_runtime_filters = 0, enable_lazy_columns_replication = 0,
              query_plan_optimize_lazy_materialization = 0,
              enable_parallel_replicas = 0,
-             max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0
+             max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0,
+             query_plan_join_order_use_interesting_orders = 0
 );
 
 -- `query_plan_join_swap_table = true`: the join may be swapped from `LEFT` to
