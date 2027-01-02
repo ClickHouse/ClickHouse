@@ -481,3 +481,27 @@ def test_distributed_ddl_mutation_in_merge_tree_delay_at_shutdown(started_cluste
         == "2\n"
     )
     node.query("DROP DATABASE mt_mut SYNC")
+
+
+def test_buffer_into_merge_tree_over_throw_threshold(started_cluster):
+    # Two parts keep `mt` at `parts_to_throw_insert`, so it already rejects a direct `INSERT`.
+    node.query("CREATE DATABASE mt_buf_throw")
+    node.query(
+        "CREATE TABLE mt_buf_throw.mt (x UInt64) ENGINE = MergeTree ORDER BY x "
+        "SETTINGS parts_to_throw_insert = 2"
+    )
+    node.query("SYSTEM STOP MERGES mt_buf_throw.mt")
+    node.query("INSERT INTO mt_buf_throw.mt VALUES (1)")
+    node.query("INSERT INTO mt_buf_throw.mt VALUES (2)")
+    error = node.query_and_get_error("INSERT INTO mt_buf_throw.mt VALUES (3)")
+    assert "TOO_MANY_PARTS" in error, error
+    node.query(
+        f"CREATE TABLE mt_buf_throw.buf (x UInt64) ENGINE = Buffer(mt_buf_throw, mt, {BUFFER_THRESHOLDS})"
+    )
+    node.query("INSERT INTO mt_buf_throw.buf SELECT number + 10 FROM numbers(100)")
+    assert node.query("SELECT count() FROM mt_buf_throw.buf") == "102\n"
+
+    restart_node()
+
+    assert node.query("SELECT count() FROM mt_buf_throw.mt") == "102\n"
+    node.query("DROP DATABASE mt_buf_throw SYNC")
