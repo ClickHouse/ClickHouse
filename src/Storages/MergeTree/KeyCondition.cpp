@@ -63,6 +63,7 @@
 #include <Columns/ColumnsCommon.h>
 #include <Core/Settings.h>
 #include <Core/ConstantValue.h>
+#include <Formats/FormatFactory.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
@@ -96,6 +97,7 @@ namespace Setting
     extern const SettingsBool analyze_index_with_multiple_key_columns_per_condition;
     extern const SettingsBool analyze_index_match_key_by_structure;
     extern const SettingsBool analyze_index_with_space_filling_curves;
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
     extern const SettingsBool optimize_idempotent_and_involutive_functions;
     extern const SettingsTimezone session_timezone;
@@ -2938,71 +2940,6 @@ static bool tupleCastIsPositional(const DataTypeTuple & source, const DataTypeTu
         && (!source.hasExplicitNames() || !target.hasExplicitNames() || source.getElementNames() == target.getElementNames());
 }
 
-/// Converts a text constant into a `DateTime` or `DateTime64` transform input with no explicit time zone.
-/// Such a type stores its construction-time zone, while comparison parses text through its serialization
-/// using the session's zone. Tuple elements are converted by position, as the comparison pairs them.
-/// Other values keep their original columns: a `Dynamic` or `Variant` rebuilt from a `Field` loses its type.
-static bool tryNormalizeTextConstantForZonelessDateTimeInput(
-    const DataTypePtr & transform_input_type, ColumnWithTypeAndName & constant)
-{
-    const auto input_type = removeLowCardinalityAndNullable(transform_input_type);
-    const auto constant_type = removeLowCardinalityAndNullable(constant.type);
-    if (isStringOrFixedString(constant_type))
-    {
-        bool input_time_zone_is_implicit = false;
-        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(input_type.get()))
-            input_time_zone_is_implicit = !date_time->hasExplicitTimeZone();
-        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(input_type.get()))
-            input_time_zone_is_implicit = !date_time64->hasExplicitTimeZone();
-
-        if (!input_time_zone_is_implicit)
-            return true;
-
-        Field converted = tryConvertFieldToType((*constant.column)[0], *input_type);
-        if (converted.isNull())
-            return false;
-
-        auto converted_column = input_type->createColumn();
-        converted_column->insert(converted);
-        constant.column = std::move(converted_column);
-        constant.type = input_type;
-        return true;
-    }
-
-    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
-    const auto * input_tuple = typeid_cast<const DataTypeTuple *>(input_type.get());
-    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant.column).get());
-    if (!constant_tuple || !input_tuple || !column_tuple || constant.column->isNullAt(0)
-        || constant_tuple->getElements().size() != input_tuple->getElements().size())
-        return true;
-
-    Columns element_columns = column_tuple->getColumnsCopy();
-    DataTypes element_types = constant_tuple->getElements();
-
-    bool changed = false;
-    for (size_t i = 0; i < element_types.size(); ++i)
-    {
-        ColumnWithTypeAndName element{element_columns[i], element_types[i], {}};
-        if (!tryNormalizeTextConstantForZonelessDateTimeInput(input_tuple->getElements()[i], element))
-            return false;
-        changed |= element.type != element_types[i];
-        element_columns[i] = std::move(element.column);
-        element_types[i] = std::move(element.type);
-    }
-
-    if (!changed)
-        return true;
-
-    if (!tupleCastIsPositional(*constant_tuple, *input_tuple))
-        return false;
-
-    constant.column = ColumnTuple::create(element_columns);
-    constant.type = constant_tuple->hasExplicitNames()
-        ? make_intrusive<DataTypeTuple>(element_types, constant_tuple->getElementNames())
-        : make_intrusive<DataTypeTuple>(element_types);
-    return true;
-}
-
 /// Identifies a `FixedString` constant, including an active `Variant` or `Dynamic` member.
 /// The column holds the constant's single data row, without a `ColumnConst` wrapper. A string `Field`
 /// is non-NULL, so an erased constant must have an active member type. `ColumnDynamic::getTypeAt` also
@@ -3372,8 +3309,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
             /// The chain casts the constant to the argument type of its first function.
             const auto transform_input_type = getArgumentTypeOfMonotonicFunction(*chain.functions_chain.front());
             if (fixedStringConstantLosesPadding(value, is_fixed_string, transform_input_type)
-                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, make_intrusive<DataTypeFloat64>())
-                || !tryNormalizeTextConstantForZonelessDateTimeInput(transform_input_type, normalized_constant))
+                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, make_intrusive<DataTypeFloat64>()))
                 continue;
             makeStrictBoundInclusive(func_name, transform_input_type, normalized_constant);
         }
@@ -3409,6 +3345,63 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
 static bool typeHasValueCarriers(const IDataType & type)
 {
     return anyInTypeTree(type, [](const IDataType & node) { return isDynamic(node) || isVariant(node) || isObject(node); });
+}
+
+static bool typeHoldsDateTime(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & node) { return isDateTimeOrDateTime64(node); });
+}
+
+/// Converts text compared with an operand holding a `DateTime` or `DateTime64` into the operand's type as the
+/// comparison does, a `Tuple` element-wise by position. Returns false when no atom should be built.
+static bool tryConvertDateTimeTextLikeComparison(
+    const DataTypePtr & operand_type, ColumnPtr & column, DataTypePtr & type, const FormatSettings & format_settings)
+{
+    const auto operand = removeLowCardinalityAndNullable(operand_type);
+    const auto constant_type = removeLowCardinalityAndNullable(type);
+    if (isStringOrFixedString(constant_type))
+    {
+        const Field value = (*column)[0];
+        if (value.isNull() || !typeHoldsDateTime(*operand) || typeHasValueCarriers(*operand))
+            return true;
+
+        Field converted = tryConvertFieldToType(value, *operand, constant_type.get(), format_settings);
+        if (converted.isNull())
+            return false;
+
+        auto converted_column = operand->createColumn();
+        converted_column->insert(converted);
+        column = std::move(converted_column);
+        type = operand;
+        return true;
+    }
+
+    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
+    const auto * operand_tuple = typeid_cast<const DataTypeTuple *>(operand.get());
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(column).get());
+    if (!constant_tuple || !operand_tuple || !column_tuple || column->isNullAt(0)
+        || constant_tuple->getElements().size() != operand_tuple->getElements().size())
+        return true;
+
+    Columns element_columns = column_tuple->getColumnsCopy();
+    DataTypes element_types = constant_tuple->getElements();
+    bool changed = false;
+    for (size_t i = 0; i < element_types.size(); ++i)
+    {
+        const DataTypePtr element_type = element_types[i];
+        if (!tryConvertDateTimeTextLikeComparison(operand_tuple->getElements()[i], element_columns[i], element_types[i], format_settings))
+            return false;
+        changed |= element_types[i] != element_type;
+    }
+
+    if (!changed)
+        return true;
+
+    column = ColumnTuple::create(element_columns);
+    type = constant_tuple->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(element_types, constant_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
+    return true;
 }
 
 /// Returns deterministic sub-DAGs that can be extracted to compute key columns
@@ -4174,12 +4167,8 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     {
         /// The DAG casts the constant to its input type.
         if (fixedStringConstantLosesPadding(value, is_fixed_string, candidate.dag.input_type)
-            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, make_intrusive<DataTypeFloat64>()))
-            continue;
-
-        auto normalized_constant = constant;
-        if (!tryNormalizeTextConstantForZonelessDateTimeInput(candidate.dag.input_type, normalized_constant)
-            || castMayReorderTupleElements(normalized_constant.type, candidate.dag.input_type))
+            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, make_intrusive<DataTypeFloat64>())
+            || castMayReorderTupleElements(constant.type, candidate.dag.input_type))
             continue;
 
         /// Conversion to the transform's input type can turn a `String` constant into a NaN.
@@ -4188,14 +4177,14 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
         DataTypePtr transform_input_type;
         bool cast_is_exact = true;
         if (!convertColumnForDeterministicDag(
-                normalized_constant.column, normalized_constant.type, candidate.dag,
+                constant.column, constant.type, candidate.dag,
                 transform_input_column, transform_input_type, cast_is_exact))
             continue;
 
         const Field transform_input = (*transform_input_column)[0];
         const bool transform_input_has_nan = anyFieldSatisfies(transform_input, isNaNField);
         const bool normalization_is_exact = cast_is_exact
-            || comparisonConvertsStringConstantTo(normalized_constant, candidate.dag.input_type, transform_input);
+            || comparisonConvertsStringConstantTo(constant, candidate.dag.input_type, transform_input);
 
         /// A float zero equals the zero of the other sign. When the transform tells the two apart, the
         /// transformed constant describes only one of them, so `x = 0` does not imply `f(x) = f(0)`, and not
@@ -6861,6 +6850,23 @@ void KeyCondition::extractBinaryComparisonAtoms(
     }
     else
         return;
+
+    /// Read date-time text as the comparison does, before the NULL and NaN checks that apply to the converted value.
+    const auto * operand_node = func.getArgumentAt(1 - const_arg_pos).getDAGNode();
+    const auto * const_column = typeid_cast<const ColumnConst *>(constant.column.get());
+    if (operand_node && const_column && !reverseComparisonOperator(func_name).empty()
+        && anyInTypeTree(*constant.type, [](const IDataType & node) { return isStringOrFixedString(node); })
+        && typeHoldsDateTime(*operand_node->result_type))
+    {
+        const auto & context = func.getContext();
+        FormatSettings format_settings = getFormatSettings(context);
+        format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+
+        ColumnPtr column = const_column->getDataColumnPtr();
+        if (!tryConvertDateTimeTextLikeComparison(operand_node->result_type, column, constant.type, format_settings))
+            return;
+        constant.column = ColumnConst::create(column, const_column->size());
+    }
 
     const Field const_value = (*constant.column)[0];
 
