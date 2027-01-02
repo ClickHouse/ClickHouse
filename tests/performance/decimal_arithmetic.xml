@@ -1,0 +1,32 @@
+<test>
+    <settings>
+        <max_memory_usage>30000000000</max_memory_usage>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <!-- Values are generated as Float64 and cast, so the columns have mixed signs and magnitudes, and no result overflows. -->
+    <create_query>
+        CREATE TABLE decimals ENGINE Memory AS
+        WITH intHash64(number) AS h
+        SELECT
+            CAST(((h % 2000000001) - 1000000000) / 100 AS Decimal64(2)) AS a,
+            CAST(((intHash64(h) % 2000000001) - 1000000000) / 100 AS Decimal64(2)) AS b,
+            CAST(((h % 20001) - 10000) / 100 AS Decimal32(2)) AS c32,
+            CAST(((intHash64(h) % 20001) - 10000) / 100 AS Decimal32(2)) AS d32,
+            CAST(900 + (h % 10404951) / 100 AS Decimal64(2)) AS price,
+            CAST((h % 11) / 100 AS Decimal64(2)) AS disc,
+            CAST((intHash64(h) % 9) / 100 AS Decimal64(2)) AS tax
+        FROM numbers_mt(100000000)
+        SETTINGS max_threads = 8
+    </create_query>
+
+    <query>SELECT count() FROM decimals WHERE NOT ignore(a + b)</query>
+    <query>SELECT count() FROM decimals WHERE NOT ignore(a - b)</query>
+    <query>SELECT count() FROM decimals WHERE NOT ignore(1 - a)</query>
+    <query>SELECT count() FROM decimals WHERE NOT ignore(a + 1)</query>
+    <query>SELECT count() FROM decimals WHERE NOT ignore(c32 + d32)</query>
+    <query>SELECT count() FROM decimals WHERE NOT ignore(c32 - d32)</query>
+    <query>SELECT sum(price * (1 - disc) * (1 + tax)) FROM decimals</query>
+
+    <drop_query>DROP TABLE IF EXISTS decimals</drop_query>
+</test>
