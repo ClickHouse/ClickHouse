@@ -104,7 +104,15 @@ TEST(AdaptiveSpillStreams, RejectsMalformedStagedRecords)
     const auto string = DB::make_intrusive<DataTypeString>();
     const auto build_layout = [](const Block & header, const ColumnNumbersList & positions, std::span<const std::optional<size_t>> slots)
     {
-        return AdaptiveArgumentLayout::build(header, {0}, positions, /*with_multiplicity=*/false, /*key_is_fixed_width=*/true, slots, {});
+        return AdaptiveArgumentLayout::build(
+            header,
+            {0},
+            positions,
+            /*null_map_only_arguments=*/std::vector<UInt8>(header.columns(), 0),
+            /*with_multiplicity=*/false,
+            /*key_is_fixed_width=*/true,
+            slots,
+            {});
     };
 
     const auto strings = build_layout({{number, "k"}, {string, "s"}}, {{1}}, {});
