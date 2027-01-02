@@ -96,13 +96,14 @@ String appendParquetPath(const String & path, std::string_view child)
     return appendVariantMetadataPath(path, child);
 }
 
-bool insertDeclaredVariantObjectPath(DeclaredVariantObjectNode & root, std::string_view path, const DataTypePtr & type)
+bool insertDeclaredVariantObjectPath(
+    DeclaredVariantObjectNode & root, std::string_view path, const DataTypePtr & type, bool escape_dots_in_json_keys)
 {
-    /// Keys of a `JSON` path are escaped (`%2E`), so every dot separates two keys, and an empty key is valid:
+    /// Every dot of a `JSON` path separates two keys (with `json_type_escape_dots_in_keys` a dot inside a key is `%2E`), and an empty key is valid:
     /// `a.` is an empty key inside the key `a`. Unlike `Nested::splitName`, keep leading and trailing empty keys.
     const size_t dot_pos = path.find('.');
     const bool is_leaf = dot_pos == std::string_view::npos;
-    String key = unescapeDotInJSONKey(String(path.substr(0, dot_pos)));
+    String key = unescapeVariantJSONPathComponent(path.substr(0, dot_pos), escape_dots_in_json_keys);
     std::string_view tail = is_leaf ? std::string_view{} : path.substr(dot_pos + 1);
     DeclaredVariantObjectNode & child = root.children[key];
     if (is_leaf)
@@ -117,7 +118,7 @@ bool insertDeclaredVariantObjectPath(DeclaredVariantObjectNode & root, std::stri
     if (child.value_type)
         return false;
 
-    return insertDeclaredVariantObjectPath(child, tail, type);
+    return insertDeclaredVariantObjectPath(child, tail, type, escape_dots_in_json_keys);
 }
 
 DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr & type, const FormatSettings & format_settings);
@@ -214,7 +215,7 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
             if (static_cast<size_t>(std::count(path.begin(), path.end(), '.')) >= UINT8_MAX)
                 return nullptr;
 
-            if (!insertDeclaredVariantObjectPath(root, path, path_type))
+            if (!insertDeclaredVariantObjectPath(root, path, path_type, format_settings.json.json_type_escape_dots_in_keys))
                 return nullptr;
         }
 

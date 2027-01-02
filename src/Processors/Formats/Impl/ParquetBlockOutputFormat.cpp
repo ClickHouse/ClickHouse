@@ -333,7 +333,7 @@ void ParquetBlockOutputFormat::finalizeImpl()
         variant_type_hints.clear();
         for (const auto & [path, analysis] : variant_write_analysis)
         {
-            if (auto shredded_type = inferVariantShreddedTypeForWrite(analysis))
+            if (auto shredded_type = inferVariantShreddedTypeForWrite(analysis, format_settings))
                 variant_type_hints.emplace(path, std::move(shredded_type));
         }
 

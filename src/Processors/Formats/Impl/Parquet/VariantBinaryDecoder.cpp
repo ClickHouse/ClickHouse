@@ -1,5 +1,4 @@
 #include <Processors/Formats/Impl/Parquet/VariantBinaryDecoder.h>
-#include <Common/ListWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -18,7 +17,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
-#include <Common/re2.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
@@ -1242,30 +1240,18 @@ public:
         : paths_to_skip(object_type.getPathsToSkip())
         , use_partial_match(format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp)
     {
-        for (const auto & regexp : object_type.getPathRegexpsToSkip())
-            path_regexps_to_skip.emplace_back(regexp);
     }
 
-    [[nodiscard]] bool empty() const { return paths_to_skip.empty() && path_regexps_to_skip.empty(); }
+    [[nodiscard]] bool empty() const { return !paths_to_skip || (paths_to_skip->getPaths().empty() && paths_to_skip->getRegexps().empty()); }
 
     /// Called for every prefix of a path on the way down, so a skipped prefix skips the nested paths too.
     [[nodiscard]] bool shouldSkip(const String & path) const
     {
-        if (paths_to_skip.contains(path))
-            return true;
-
-        for (const auto & regexp : path_regexps_to_skip)
-        {
-            if (use_partial_match ? re2::RE2::PartialMatch(path, regexp) : re2::RE2::FullMatch(path, regexp))
-                return true;
-        }
-
-        return false;
+        return paths_to_skip && paths_to_skip->shouldSkip(path, use_partial_match);
     }
 
 private:
-    const std::unordered_set<String> & paths_to_skip; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
-    ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
+    DataTypeObject::PathsToSkipPtr paths_to_skip;
     bool use_partial_match;
 };
 
@@ -1284,12 +1270,17 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
     const auto & typed_paths = object_type.getTypedPaths();
     const JSONPathsToSkip paths_to_skip(object_type, format_settings);
 
-    auto append_key = [](std::string_view current_path, std::string_view key, bool is_root)
+    /// Like `JSONExtractTree`, a dot inside a key is escaped only with `json_type_escape_dots_in_keys`.
+    const bool escape_dots_in_json_keys = format_settings.json.json_type_escape_dots_in_keys;
+    auto append_key = [escape_dots_in_json_keys](std::string_view current_path, std::string_view key, bool is_root)
     {
         String path(current_path);
         if (!is_root)
             path.push_back('.');
-        path += escapeDotInJSONKey(String(key));
+        if (escape_dots_in_json_keys)
+            escapeDotInJSONKey(path, key);
+        else
+            path += key;
         return path;
     };
 
@@ -1297,9 +1288,30 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
     /// object keys, which differs from the order of the flattened escaped paths (`a-` < `a.z`).
     VectorWithMemoryTracking<std::pair<String, MutableColumnPtr>> shared_data_entries;
 
+    /// Without `json_type_escape_dots_in_keys` a key with a dot is not escaped, so the key `a.b` and the key `b`
+    /// inside the key `a` are the same path. Like `JSON` parsing, such a duplicate path is skipped with
+    /// `type_json_skip_duplicated_paths`, and is an error otherwise. With escaped keys, every path is unique.
+    UnorderedSetWithMemoryTracking<String> inserted_paths;
+    auto claim_path = [&](const String & path)
+    {
+        if (escape_dots_in_json_keys || inserted_paths.insert(path).second)
+            return true;
+        if (format_settings.json.type_json_skip_duplicated_paths)
+            return false;
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot insert data into JSON column: Duplicate path found while reading `Parquet` `VARIANT`: {}. "
+            "You can enable setting `type_json_skip_duplicated_paths` to skip duplicated paths during insert "
+            "or setting `json_type_escape_dots_in_keys` to keep keys with dots separate from nested objects",
+            path);
+    };
+
     /// Inserts the value of a `Dynamic` column at `row` into the dynamic path `path`, or into shared data.
     auto insert_dynamic_value = [&](const String & path, ColumnPtr dynamic_value_column, size_t row)
     {
+        if (!claim_path(path))
+            return;
+
         const auto & dynamic_value = assert_cast<const ColumnDynamic &>(*dynamic_value_column);
         if (auto dynamic_it = object_column.getDynamicPathsPtrs().find(path); dynamic_it != object_column.getDynamicPathsPtrs().end())
         {
@@ -1331,6 +1343,8 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
             /// A declared path takes the whole value, even an object, like in `JSON` parsing.
             if (auto typed_it = typed_paths.find(current_path); typed_it != typed_paths.end())
             {
+                if (!claim_path(current_path))
+                    return;
                 auto value_column = materializeVariantValueColumnImpl(current_value, typed_it->second, format_settings, current_depth);
                 object_column.getTypedPaths().at(current_path)->insertFrom(*value_column, 0);
                 return;
@@ -1393,7 +1407,7 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
 
                     bool skip_path = false;
                     const String * declared_intermediate_path = nullptr;
-                    /// Keys are escaped (`%2E`), so every dot of a flattened path separates two keys.
+                    /// Every dot of a flattened path separates two keys (a dot inside a key is `%2E` when escaped).
                     for (size_t dot_pos = info.path.find('.'); dot_pos != std::string_view::npos; dot_pos = info.path.find('.', dot_pos + 1))
                     {
                         String intermediate_path = path_prefix + String(info.path.substr(0, dot_pos));
@@ -1420,7 +1434,7 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
                         std::string_view rest = std::string_view(child_path).substr(declared_intermediate_path->size() + 1);
                         for (size_t dot_pos = rest.find('.'); dot_pos != std::string_view::npos; dot_pos = rest.find('.'))
                         {
-                            auto & child = node->object_fields[unescapeDotInJSONKey(String(rest.substr(0, dot_pos)))];
+                            auto & child = node->object_fields[unescapeVariantJSONPathComponent(rest.substr(0, dot_pos), escape_dots_in_json_keys)];
                             if (!child.isObject())
                             {
                                 child.clear();
@@ -1429,7 +1443,7 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
                             node = &child;
                             rest = rest.substr(dot_pos + 1);
                         }
-                        node->object_fields[unescapeDotInJSONKey(String(rest))] = make_nested_leaf_value(info);
+                        node->object_fields[unescapeVariantJSONPathComponent(rest, escape_dots_in_json_keys)] = make_nested_leaf_value(info);
                         continue;
                     }
 
@@ -1449,6 +1463,8 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
                         continue;
                     if (auto typed_it = typed_paths.find(child_path); typed_it != typed_paths.end())
                     {
+                        if (!claim_path(child_path))
+                            continue;
                         auto single_value = info.column->cut(info.row, 1);
                         auto casted = castColumn({single_value, nested_dynamic_type, "__parquet_variant_value"}, typed_it->second);
                         object_column.getTypedPaths().at(child_path)->insertFrom(*casted->convertToFullColumnIfConst(), 0);
@@ -2080,7 +2096,7 @@ const VariantMetadata & VariantMetadataCache::get(std::string_view metadata_blob
     return it->second;
 }
 
-ParsedVariantPath parseVariantPath(std::string_view path)
+ParsedVariantPath parseVariantPath(std::string_view path, bool escape_dots_in_json_keys)
 {
     /// Every dot separates two keys, as in the writer: an empty key (a leading, trailing or doubled dot) is
     /// preserved, so the path `a.` is the key `a` holding the empty key. `Nested::splitName` does not split
@@ -2093,7 +2109,7 @@ ParsedVariantPath parseVariantPath(std::string_view path)
     {
         const size_t dot = path.find('.');
         ParsedVariantPathStep step;
-        step.key = unescapeDotInJSONKey(String(path.substr(0, dot)));
+        step.key = unescapeVariantJSONPathComponent(path.substr(0, dot), escape_dots_in_json_keys);
         parsed_path.steps.push_back(std::move(step));
 
         if (dot == std::string_view::npos)
@@ -2520,7 +2536,7 @@ ScalarExactPathStatus tryDecodeScalarLeaf(
     return tryDecodeScalarLeafByPath(metadata, value_blob, empty_path, result, format_settings, depth);
 }
 
-void collectObjectFieldSlicesByResolvedIds(
+bool collectObjectFieldSlicesByResolvedIds(
     const VariantMetadata & metadata,
     std::string_view value_blob,
     const VectorWithMemoryTracking<UInt64> & field_ids,
@@ -2531,7 +2547,7 @@ void collectObjectFieldSlicesByResolvedIds(
     checkVariantReadDepth(format_settings, depth);
     result_slices.assign(field_ids.size(), std::nullopt);
     if (field_ids.empty())
-        return;
+        return true;
 
     checkVariantPayloadSize(format_settings, value_blob.size(), "`value` blob");
     const auto * begin = reinterpret_cast<const UInt8 *>(value_blob.data());
@@ -2551,7 +2567,7 @@ void collectObjectFieldSlicesByResolvedIds(
         decodeValueImpl(metadata, value_ptr, end, format_settings, depth);
         if (value_ptr != end)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed `Parquet` `VARIANT`: invalid value size while collecting object field slices");
-        return;
+        return false;
     }
 
     size_t field_offset_size = (value_header & VARIANT_FIELD_OFFSET_SIZE_MINUS_ONE_MASK) + 1;
@@ -2597,6 +2613,7 @@ void collectObjectFieldSlicesByResolvedIds(
     }
 
     checkVariantCollectionPayloadSize(child_ranges.total_size, values, end, "`object`");
+    return true;
 }
 
 std::optional<VariantValue> extractSubcolumnValue(const VariantValue & value, const ParsedVariantPath & path, const FormatSettings & format_settings, size_t depth)

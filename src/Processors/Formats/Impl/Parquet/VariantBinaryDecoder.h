@@ -227,7 +227,7 @@ struct SourceState
 };
 
 DecodedVariantValue decodeValue(const VariantMetadata & metadata, std::string_view value_blob, const FormatSettings & format_settings);
-ParsedVariantPath parseVariantPath(std::string_view path);
+ParsedVariantPath parseVariantPath(std::string_view path, bool escape_dots_in_json_keys = true);
 ResolvedVariantPath resolveVariantPath(const VariantMetadata & metadata, const ParsedVariantPath & path);
 bool tryDecodeValueByPath(const VariantMetadata & metadata, std::string_view value_blob, const ParsedVariantPath & path, VariantValue & result, const FormatSettings & format_settings, size_t depth = 1);
 bool tryDecodeValueByPath(const VariantMetadata & metadata, std::string_view value_blob, const ResolvedVariantPath & path, VariantValue & result, const FormatSettings & format_settings, size_t depth = 1);
@@ -251,7 +251,10 @@ ScalarExactPathStatus tryDecodeScalarLeaf(
     VariantValue & result,
     const FormatSettings & format_settings,
     size_t depth = 1);
-void collectObjectFieldSlicesByResolvedIds(
+/// Collects the values of the fields `field_ids` of the object `value_blob`. Returns false when the value is not an
+/// object: then no field is found, although a path can still go through the value (a path through an array is
+/// projected to its elements).
+bool collectObjectFieldSlicesByResolvedIds(
     const VariantMetadata & metadata,
     std::string_view value_blob,
     const VectorWithMemoryTracking<UInt64> & field_ids,

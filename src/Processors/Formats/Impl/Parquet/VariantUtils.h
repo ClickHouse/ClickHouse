@@ -41,7 +41,11 @@ size_t getVariantDecimalCarrierWidth(VariantPrimitiveType primitive_type, UInt8 
 DataTypePtr getParquetVariantScalarType(VariantPrimitiveType primitive_type, std::optional<UInt8> scale = {});
 DataTypePtr inferVariantMaterializationType(const VariantReader::VariantValue & value, const FormatSettings & format_settings, size_t depth = 1);
 
-String appendVariantJSONPath(std::string_view parent_path, std::string_view key);
+/// Appends the key `key` to the `JSON` path `parent_path`. The keys of a `JSON` path are escaped (`.` -> `%2E`)
+/// only with `json_type_escape_dots_in_keys`; otherwise the key is appended as is, like in `JSONExtractTree`.
+String appendVariantJSONPath(std::string_view parent_path, std::string_view key, bool escape_dots_in_json_keys);
+/// The object key of the component `component` of a `JSON` path: the reverse of the escaping in `appendVariantJSONPath`.
+String unescapeVariantJSONPathComponent(std::string_view component, bool escape_dots_in_json_keys);
 String appendVariantMetadataPath(std::string_view parent_path, std::string_view key);
 bool tryBuildNestedObjectField(
     Field flat_object_field,

@@ -43,7 +43,9 @@ bool tryInsertFlatJSONPathImpl(
         VariantReader::checkVariantReadDepth(*format_settings, depth);
 
     auto [head, tail] = Nested::splitName(path);
-    String key = unescapeDotInJSONKey(String(head));
+    String key = format_settings
+        ? unescapeVariantJSONPathComponent(head, format_settings->json.json_type_escape_dots_in_keys)
+        : unescapeDotInJSONKey(String(head));
 
     if (tail.empty())
     {
@@ -461,9 +463,9 @@ DataTypePtr inferVariantMaterializationType(const VariantReader::VariantValue & 
     return make_intrusive<DataTypeDynamic>();
 }
 
-String appendVariantJSONPath(std::string_view parent_path, std::string_view key)
+String appendVariantJSONPath(std::string_view parent_path, std::string_view key, bool escape_dots_in_json_keys)
 {
-    String escaped_key = escapeDotInJSONKey(String(key));
+    String escaped_key = escape_dots_in_json_keys ? escapeDotInJSONKey(String(key)) : String(key);
     if (parent_path.empty())
         return escaped_key;
 
@@ -473,6 +475,13 @@ String appendVariantJSONPath(std::string_view parent_path, std::string_view key)
     result.push_back('.');
     result += escaped_key;
     return result;
+}
+
+String unescapeVariantJSONPathComponent(std::string_view component, bool escape_dots_in_json_keys)
+{
+    if (escape_dots_in_json_keys)
+        return unescapeDotInJSONKey(String(component));
+    return String(component);
 }
 
 String appendVariantMetadataPath(std::string_view parent_path, std::string_view key)

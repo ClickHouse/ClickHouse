@@ -1131,7 +1131,7 @@ static VectorWithMemoryTracking<DirectExactOutputCandidate> collectDirectExactOu
         DirectExactOutputCandidate & candidate = candidates.emplace_back();
         candidate.output_idx = output_idx;
         candidate.output_info = &sibling_output_info;
-        candidate.parsed_path = parseVariantPath(sibling_output_info.source_subcolumn_name);
+        candidate.parsed_path = parseVariantPath(sibling_output_info.source_subcolumn_name, reader.options.format.json.json_type_escape_dots_in_keys);
     }
 
     return candidates;
@@ -1199,6 +1199,9 @@ static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
         size_t root_field_slice_idx = UINT64_MAX;
         VectorWithMemoryTracking<UInt64> field_ids;
         VectorWithMemoryTracking<std::optional<std::string_view>> field_slices;
+        /// Whether the root field of the current row is an object. Otherwise, an absent field slice does not
+        /// mean that the path is missing: a path through an array is projected to its elements.
+        bool root_is_object = false;
     };
     VectorWithMemoryTracking<NestedRootSliceBatchGroup> nested_root_slice_batch_groups;
     if (shared_metadata)
@@ -1294,9 +1297,13 @@ static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
 
         const VariantMetadata & metadata = *row_metadata;
 
+        /// Whether the batched field slices of this row decide the status of a path: an absent field of an object
+        /// is a missing path, but a value that is not an object (e.g. an array) needs the generic path traversal.
+        bool use_batched_slices = false;
         if (shared_metadata && !shared_root_field_ids.empty())
         {
-            collectObjectFieldSlicesByResolvedIds(metadata, *value_blob, shared_root_field_ids, shared_root_field_slices, format_settings, /* depth */ 0);
+            use_batched_slices = collectObjectFieldSlicesByResolvedIds(
+                metadata, *value_blob, shared_root_field_ids, shared_root_field_slices, format_settings, /* depth */ 0);
 
             for (auto & group : nested_root_slice_batch_groups)
             {
@@ -1307,16 +1314,18 @@ static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
                 if (!nested_root_slice.has_value())
                 {
                     group.field_slices.assign(group.field_ids.size(), std::nullopt);
+                    group.root_is_object = false;
                     continue;
                 }
 
-                collectObjectFieldSlicesByResolvedIds(metadata, *nested_root_slice, group.field_ids, group.field_slices, format_settings, 2);
+                group.root_is_object = collectObjectFieldSlicesByResolvedIds(
+                    metadata, *nested_root_slice, group.field_ids, group.field_slices, format_settings, 2);
             }
         }
 
         for (auto & candidate : candidates)
         {
-            if (shared_metadata)
+            if (use_batched_slices)
             {
                 std::optional<ScalarExactPathStatus> batched_scalar_status;
 
@@ -1341,7 +1350,7 @@ static MutableColumnPtr tryFormDirectSubcolumnExactFastPaths(
                             scalar_value.clear();
                             batched_scalar_status = tryDecodeScalarLeaf(metadata, *nested_field_slice, scalar_value, format_settings, 3);
                         }
-                        else
+                        else if (group.root_is_object)
                         {
                             batched_scalar_status = ScalarExactPathStatus::Missing;
                         }
@@ -1474,7 +1483,7 @@ MutableColumnPtr formOutputColumn(
     std::optional<ParsedVariantPath> parsed_subcolumn_path;
 
     if (!output_info.source_subcolumn_name.empty())
-        parsed_subcolumn_path = parseVariantPath(output_info.source_subcolumn_name);
+        parsed_subcolumn_path = parseVariantPath(output_info.source_subcolumn_name, reader.options.format.json.json_type_escape_dots_in_keys);
 
     if (auto result = tryFormDirectSubcolumnExactFastPaths(
             reader,

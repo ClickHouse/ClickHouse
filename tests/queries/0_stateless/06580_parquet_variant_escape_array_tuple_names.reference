@@ -1,0 +1,23 @@
+Literal percent sequences in keys without json_type_escape_dots_in_keys
+{"c%25d":7}
+{"c%25d":7,"e":{"f%2Eg":1}}	7
+{"c%25d":7,"e":{"f%2Eg":1}}
+Escaped keys with json_type_escape_dots_in_keys
+{"a.b":1,"c%25d":7}
+A field of an array of objects in an unshredded and a shredded VARIANT
+[]
+[1,2]
+[1,2]
+A field of an object in an unshredded VARIANT
+3
+\N
+\N
+Named and unnamed tuples in Dynamic
+Tuple(UInt8)	[1]
+Tuple(`1` UInt8)	{"1":2}
+Tuple(`1` UInt8)	{"1":2}
+Tuple(UInt8)	[1]
+Array(Tuple(UInt8))	[[1]]
+Array(Tuple(`1` UInt8))	[{"1":2}]
+\N
+(1)

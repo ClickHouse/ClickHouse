@@ -60,7 +60,7 @@ void analyzeVariantColumnForWrite(
     const FormatSettings & format_settings,
     VariantWriteAnalysisEntry & out_analysis);
 
-DataTypePtr inferVariantShreddedTypeForWrite(const VariantWriteAnalysisEntry & analysis);
+DataTypePtr inferVariantShreddedTypeForWrite(const VariantWriteAnalysisEntry & analysis, const FormatSettings & format_settings);
 
 /// True if a scalar type can serve as a shredded `typed_value` leaf: it must be convertible by
 /// `tryConvertVariantScalarToShreddedField` and have a `Parquet` leaf mapping in

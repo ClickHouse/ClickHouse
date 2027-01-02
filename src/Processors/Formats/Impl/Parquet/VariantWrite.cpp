@@ -178,8 +178,8 @@ void checkVariantWriteDepth(const FormatSettings & format_settings, size_t depth
 
 /// Splits a `JSON` path into its keys. Every dot separates two keys, so an empty key (a leading, trailing or
 /// doubled dot) is preserved: the path `a.` is the key `a` holding the empty key, and `..` is three nested empty keys.
-/// The empty path is the root itself and has no keys.
-VectorWithMemoryTracking<String> splitVariantObjectPath(std::string_view path)
+/// The empty path is the root itself and has no keys. With `json_type_escape_dots_in_keys` the keys are unescaped.
+VectorWithMemoryTracking<String> splitVariantObjectPath(std::string_view path, bool escape_dots_in_json_keys)
 {
     VectorWithMemoryTracking<String> segments;
     if (path.empty())
@@ -191,22 +191,22 @@ VectorWithMemoryTracking<String> splitVariantObjectPath(std::string_view path)
         size_t dot = path.find('.', begin);
         if (dot == std::string_view::npos)
         {
-            segments.emplace_back(unescapeDotInJSONKey(String(path.substr(begin))));
+            segments.emplace_back(unescapeVariantJSONPathComponent(path.substr(begin), escape_dots_in_json_keys));
             return segments;
         }
 
-        segments.emplace_back(unescapeDotInJSONKey(String(path.substr(begin, dot - begin))));
+        segments.emplace_back(unescapeVariantJSONPathComponent(path.substr(begin, dot - begin), escape_dots_in_json_keys));
         begin = dot + 1;
     }
 }
 
 /// Path components of an object leaf. Unlike a prefix, a leaf path always names a key, so the empty
 /// path is the empty key `""` at the root rather than the root itself.
-VectorWithMemoryTracking<String> splitVariantObjectLeafPath(std::string_view path)
+VectorWithMemoryTracking<String> splitVariantObjectLeafPath(std::string_view path, bool escape_dots_in_json_keys)
 {
     if (path.empty())
         return {String()};
-    return splitVariantObjectPath(path);
+    return splitVariantObjectPath(path, escape_dots_in_json_keys);
 }
 
 using VariantFlatPathKeysCache = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>>;
@@ -215,11 +215,12 @@ using VariantFlatPathKeysCache = UnorderedMapWithMemoryTracking<String, VectorWi
 void collectVariantObjectKeysFromFlatPath(
     std::string_view path,
     UnorderedSetWithMemoryTracking<String> & unique_keys,
-    VariantFlatPathKeysCache & cache)
+    VariantFlatPathKeysCache & cache,
+    bool escape_dots_in_json_keys)
 {
     auto [it, inserted] = cache.try_emplace(String(path));
     if (inserted)
-        it->second = splitVariantObjectLeafPath(path);
+        it->second = splitVariantObjectLeafPath(path, escape_dots_in_json_keys);
 
     for (const auto & key : it->second)
         unique_keys.emplace(key);
@@ -501,12 +502,12 @@ ColumnPtr buildVariantObjectTypedValueColumnFast(
     {
         Columns columns;
         columns.reserve(tuple_type->getElements().size());
-        VectorWithMemoryTracking<String> prefix = splitVariantObjectPath(path);
+        VectorWithMemoryTracking<String> prefix = splitVariantObjectPath(path, format_settings.json.json_type_escape_dots_in_keys);
 
         for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
         {
             const String & field_name = tuple_type->getNameByPosition(i + 1);
-            String child_path = appendVariantJSONPath(path, field_name);
+            String child_path = appendVariantJSONPath(path, field_name, format_settings.json.json_type_escape_dots_in_keys);
             VectorWithMemoryTracking<String> child_prefix = prefix;
             child_prefix.emplace_back(field_name);
             columns.emplace_back(buildVariantObjectWrapperColumnFast(
@@ -605,24 +606,27 @@ bool variantObjectFastPathSupportsScalarType(const DataTypePtr & type)
 bool variantObjectFastPathMatchesTypedValue(
     const DataTypeObject & object_type,
     const DataTypePtr & typed_value_type,
-    std::string_view path);
+    std::string_view path,
+    bool escape_dots_in_json_keys);
 
 bool variantObjectFastPathMatchesWrapper(
     const DataTypeObject & object_type,
     const DataTypePtr & wrapper_type,
-    std::string_view path)
+    std::string_view path,
+    bool escape_dots_in_json_keys)
 {
     auto layout = tryGetVariantWrapperLayout(wrapper_type);
     if (!layout || !layout->typed_value_pos.has_value())
         return false;
 
-    return variantObjectFastPathMatchesTypedValue(object_type, layout->typed_value_type, path);
+    return variantObjectFastPathMatchesTypedValue(object_type, layout->typed_value_type, path, escape_dots_in_json_keys);
 }
 
 bool variantObjectFastPathMatchesTypedValue(
     const DataTypeObject & object_type,
     const DataTypePtr & typed_value_type,
-    std::string_view path)
+    std::string_view path,
+    bool escape_dots_in_json_keys)
 {
     DataTypePtr nested_type = removeNullableForVariantWrite(typed_value_type);
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
@@ -632,8 +636,8 @@ bool variantObjectFastPathMatchesTypedValue(
 
         for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
         {
-            String child_path = appendVariantJSONPath(path, tuple_type->getNameByPosition(i + 1));
-            if (!variantObjectFastPathMatchesWrapper(object_type, tuple_type->getElement(i), child_path))
+            String child_path = appendVariantJSONPath(path, tuple_type->getNameByPosition(i + 1), escape_dots_in_json_keys);
+            if (!variantObjectFastPathMatchesWrapper(object_type, tuple_type->getElement(i), child_path, escape_dots_in_json_keys))
                 return false;
         }
 
@@ -662,7 +666,8 @@ bool variantObjectFastPathMatchesTypedValue(
 bool variantObjectFastPathStringsAreValidUTF8(
     const ColumnObject & object_column,
     const DataTypePtr & typed_value_type,
-    std::string_view path)
+    std::string_view path,
+    bool escape_dots_in_json_keys)
 {
     DataTypePtr nested_type = removeNullableForVariantWrite(typed_value_type);
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
@@ -671,8 +676,8 @@ bool variantObjectFastPathStringsAreValidUTF8(
         {
             auto layout = tryGetVariantWrapperLayout(tuple_type->getElement(i));
             chassert(layout && layout->typed_value_pos.has_value());
-            String child_path = appendVariantJSONPath(path, tuple_type->getNameByPosition(i + 1));
-            if (!variantObjectFastPathStringsAreValidUTF8(object_column, layout->typed_value_type, child_path))
+            String child_path = appendVariantJSONPath(path, tuple_type->getNameByPosition(i + 1), escape_dots_in_json_keys);
+            if (!variantObjectFastPathStringsAreValidUTF8(object_column, layout->typed_value_type, child_path, escape_dots_in_json_keys))
                 return false;
         }
         return true;
@@ -713,10 +718,10 @@ std::optional<PreparedVariantColumns> tryPrepareObjectVariantColumnsFast(
     if (!typeid_cast<const DataTypeTuple *>(shredded_type.get()))
         return std::nullopt;
 
-    if (!variantObjectFastPathMatchesTypedValue(*object_type, shredded_type, std::string_view{}))
+    if (!variantObjectFastPathMatchesTypedValue(*object_type, shredded_type, std::string_view{}, format_settings.json.json_type_escape_dots_in_keys))
         return std::nullopt;
 
-    if (!variantObjectFastPathStringsAreValidUTF8(*object_column, shredded_type, std::string_view{}))
+    if (!variantObjectFastPathStringsAreValidUTF8(*object_column, shredded_type, std::string_view{}, format_settings.json.json_type_escape_dots_in_keys))
         return std::nullopt;
 
     UnorderedSetWithMemoryTracking<String> unique_keys;
@@ -1213,7 +1218,8 @@ bool isReservedVariantShreddedFieldName(std::string_view name)
 void collectShreddedPathCandidates(
     const VariantWriteAnalysisNode & node,
     std::string_view current_path,
-    VectorWithMemoryTracking<std::pair<size_t, String>> & out)
+    VectorWithMemoryTracking<std::pair<size_t, String>> & out,
+    bool escape_dots_in_json_keys)
 {
     VariantAnalyzeChoice choice = chooseVariantAnalyzeCandidate(node);
     if (choice.is_ambiguous)
@@ -1232,8 +1238,8 @@ void collectShreddedPathCandidates(
                 if (isParquetVariantWrapperFieldName(name) || isReservedVariantShreddedFieldName(name))
                     continue;
 
-                String child_path = appendVariantJSONPath(current_path, name);
-                collectShreddedPathCandidates(child_node, child_path, out);
+                String child_path = appendVariantJSONPath(current_path, name, escape_dots_in_json_keys);
+                collectShreddedPathCandidates(child_node, child_path, out, escape_dots_in_json_keys);
             }
             return;
         case VariantAnalyzeCandidate::None:
@@ -1243,14 +1249,15 @@ void collectShreddedPathCandidates(
 
 UnorderedSetWithMemoryTracking<String> selectShreddedPathsForObject(
     const VariantWriteAnalysisNode & analysis,
-    const DataTypeObject & object_type)
+    const DataTypeObject & object_type,
+    bool escape_dots_in_json_keys)
 {
     UnorderedSetWithMemoryTracking<String> selected_paths;
     for (const auto & [path, _] : object_type.getTypedPaths())
         selected_paths.emplace(path);
 
     VectorWithMemoryTracking<std::pair<size_t, String>> candidates;
-    collectShreddedPathCandidates(analysis, std::string_view{}, candidates);
+    collectShreddedPathCandidates(analysis, std::string_view{}, candidates, escape_dots_in_json_keys);
 
     std::sort(candidates.begin(), candidates.end(), [](const auto & left, const auto & right)
     {
@@ -1275,6 +1282,7 @@ UnorderedSetWithMemoryTracking<String> selectShreddedPathsForObject(
 
 DataTypePtr constructShreddedType(
     const VariantWriteAnalysisNode & node,
+    bool escape_dots_in_json_keys,
     const UnorderedSetWithMemoryTracking<String> * selected_paths = nullptr,
     std::string_view current_path = {},
     bool array_needs_full_coverage = false)
@@ -1303,7 +1311,7 @@ DataTypePtr constructShreddedType(
             if (!node.array_child)
                 return nullptr;
 
-            DataTypePtr child = constructShreddedType(*node.array_child, nullptr, current_path, true);
+            DataTypePtr child = constructShreddedType(*node.array_child, escape_dots_in_json_keys, nullptr, current_path, true);
             if (!child)
                 return nullptr;
 
@@ -1321,9 +1329,10 @@ DataTypePtr constructShreddedType(
                 if (name.empty() || isParquetVariantWrapperFieldName(name) || isReservedVariantShreddedFieldName(name))
                     continue;
 
-                String child_path = appendVariantJSONPath(current_path, name);
+                String child_path = appendVariantJSONPath(current_path, name, escape_dots_in_json_keys);
                 DataTypePtr child = constructShreddedType(
                     child_node,
+                    escape_dots_in_json_keys,
                     current_path_selected ? nullptr : selected_paths,
                     child_path,
                     true);
@@ -2189,7 +2198,7 @@ void collectVariantColumnarObjectLeaves(
             continue;
         auto it = declared_typed_paths.find(path);
         VariantColumnarObjectLeaf leaf;
-        leaf.segments = splitVariantObjectLeafPath(path);
+        leaf.segments = splitVariantObjectLeafPath(path, context.format_settings.json.json_type_escape_dots_in_keys);
         leaf.column = column.get();
         leaf.type = it != declared_typed_paths.end() ? it->second : dynamic_type;
         leaf.row = row;
@@ -2201,7 +2210,7 @@ void collectVariantColumnarObjectLeaves(
         if (column->isNullAt(row))
             continue;
         VariantColumnarObjectLeaf leaf;
-        leaf.segments = splitVariantObjectLeafPath(path);
+        leaf.segments = splitVariantObjectLeafPath(path, context.format_settings.json.json_type_escape_dots_in_keys);
         leaf.column = column;
         leaf.type = dynamic_type;
         leaf.row = row;
@@ -2218,7 +2227,7 @@ void collectVariantColumnarObjectLeaves(
         chassert(context.arena);
         auto [blob_column, blob_type] = materializeVariantSharedBlob(*shared_data_values, i, *context.arena);
         VariantColumnarObjectLeaf leaf;
-        leaf.segments = splitVariantObjectLeafPath(shared_data_paths->getDataAt(i));
+        leaf.segments = splitVariantObjectLeafPath(shared_data_paths->getDataAt(i), context.format_settings.json.json_type_escape_dots_in_keys);
         leaf.column = blob_column;
         leaf.type = blob_type;
         leaf.row = 0;
@@ -3875,7 +3884,7 @@ void collectVariantObjectKeysForWrite(
 
     for (const auto & [path, column] : object_column.getTypedPaths())
     {
-        collectVariantObjectKeysFromFlatPath(path, unique_keys, flat_path_keys_cache);
+        collectVariantObjectKeysFromFlatPath(path, unique_keys, flat_path_keys_cache, format_settings.json.json_type_escape_dots_in_keys);
 
         /// A typed-path value can itself contain nested objects (e.g. a path declared as
         /// `Array(JSON)` holding `[{'x': 2}]`). When such a path is not shredded into
@@ -3891,7 +3900,7 @@ void collectVariantObjectKeysForWrite(
 
     for (const auto & [path, column] : object_column.getDynamicPathsPtrs())
     {
-        collectVariantObjectKeysFromFlatPath(path, unique_keys, flat_path_keys_cache);
+        collectVariantObjectKeysFromFlatPath(path, unique_keys, flat_path_keys_cache, format_settings.json.json_type_escape_dots_in_keys);
         for (size_t row = 0; row < num_rows; ++row)
         {
             if (!column->isNullAt(row))
@@ -3907,7 +3916,7 @@ void collectVariantObjectKeysForWrite(
         size_t end = shared_data_offsets[row];
         for (size_t i = begin; i != end; ++i)
         {
-            collectVariantObjectKeysFromFlatPath(shared_data_paths->getDataAt(i), unique_keys, flat_path_keys_cache);
+            collectVariantObjectKeysFromFlatPath(shared_data_paths->getDataAt(i), unique_keys, flat_path_keys_cache, format_settings.json.json_type_escape_dots_in_keys);
             if (variantSharedDataValueMayContainObjectKeys(shared_data_values->getDataAt(i)))
             {
                 VariantColumnarTransientArena arena;
@@ -3963,12 +3972,13 @@ PreparedVariantColumns prepareVariantColumnsForWrite(
     {
         if (object_type)
         {
-            auto selected_paths = selectShreddedPathsForObject(analysis, *object_type);
-            shredded_type = constructShreddedType(analysis, &selected_paths);
+            const bool escape_dots_in_json_keys = format_settings.json.json_type_escape_dots_in_keys;
+            auto selected_paths = selectShreddedPathsForObject(analysis, *object_type, escape_dots_in_json_keys);
+            shredded_type = constructShreddedType(analysis, escape_dots_in_json_keys, &selected_paths);
         }
         else
         {
-            shredded_type = constructShreddedType(analysis);
+            shredded_type = constructShreddedType(analysis, format_settings.json.json_type_escape_dots_in_keys);
         }
         *out_shredded_type = shredded_type;
     }
@@ -4167,18 +4177,19 @@ bool isVariantShreddedScalarLeafTypeWritable(const IDataType & type, const Forma
     }
 }
 
-DataTypePtr inferVariantShreddedTypeForWrite(const VariantWriteAnalysisEntry & analysis)
+DataTypePtr inferVariantShreddedTypeForWrite(const VariantWriteAnalysisEntry & analysis, const FormatSettings & format_settings)
 {
     if (!analysis.source_type)
         return {};
 
+    const bool escape_dots_in_json_keys = format_settings.json.json_type_escape_dots_in_keys;
     if (const auto * object_type = typeid_cast<const DataTypeObject *>(analysis.source_type.get()))
     {
-        auto selected_paths = selectShreddedPathsForObject(analysis.analysis, *object_type);
-        return constructShreddedType(analysis.analysis, &selected_paths);
+        auto selected_paths = selectShreddedPathsForObject(analysis.analysis, *object_type, escape_dots_in_json_keys);
+        return constructShreddedType(analysis.analysis, escape_dots_in_json_keys, &selected_paths);
     }
 
-    return constructShreddedType(analysis.analysis);
+    return constructShreddedType(analysis.analysis, escape_dots_in_json_keys);
 }
 
 }
