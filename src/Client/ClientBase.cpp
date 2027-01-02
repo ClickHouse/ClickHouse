@@ -1334,6 +1334,11 @@ void ClientBase::onReceiveExceptionFromServer(std::unique_ptr<Exception> && e)
     have_error = true;
     connection_needs_resynchronization = true;
     server_exception = std::move(e);
+
+    /// Discard the partial chart before finalization. Other formats such as `JSON` would embed the exception in the output.
+    if (output_format && output_format->getName() == "Chart")
+        output_format->setException(server_exception->message());
+
     resetOutput();
 }
 

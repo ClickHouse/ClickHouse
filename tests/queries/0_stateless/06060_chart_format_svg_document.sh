@@ -59,8 +59,18 @@ ${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}&output_format_json_a
 ${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}" -d "SELECT 1 FORMAT JSONEachRow" | grep -i '^content-type' | tr -d '\r'
 
 echo "-- a query that fails in the middle gives an error instead of a chart of a part of the result"
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&max_block_size=1000&http_wait_end_of_query=0" -d "SELECT number AS x, throwIf(number = 50000) AS y FROM numbers(100000) FORMAT Chart" | grep -c -F '<svg'
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&max_block_size=1000&http_wait_end_of_query=0" -d "SELECT number AS x, throwIf(number = 50000) AS y FROM numbers(100000) FORMAT Chart" | grep -o -F 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO' | head -1
+failing_query="SELECT number AS x, throwIf(number = 50000) AS y FROM numbers(100000) FORMAT Chart"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&max_block_size=1000&http_wait_end_of_query=0" -d "$failing_query" | grep -c -F '<svg'
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&max_block_size=1000&http_wait_end_of_query=0" -d "$failing_query" | grep -o -F 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO' | head -1
+
+for tool in "$CLICKHOUSE_CLIENT" "$CLICKHOUSE_LOCAL"
+do
+    if output=$($tool --chart_output svg --max_block_size 1000 --max_threads 1 --query "$failing_query" 2>&1); then
+        echo "Expected the query to fail"
+        exit 1
+    fi
+    grep -oE '<svg|FUNCTION_THROW_IF_VALUE_IS_NON_ZERO' <<< "$output" | sort -u
+done
 
 echo "-- the format is chosen by the extension of the output file"
 OUT="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.svg"
