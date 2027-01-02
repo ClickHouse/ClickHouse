@@ -126,6 +126,15 @@ void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
     ITableFunctionFileLike::parseArguments(ast->clone(), context);
 }
 
+void TableFunctionURL::evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const
+{
+    /// `parseArguments` evaluates the arguments in a copy, so it leaves the expressions in the definition.
+    /// `body(...)` is not a function to evaluate: it holds the payload or a query, which stay as written, and a table with
+    /// a request body is refused later anyway.
+    if (ast_function.arguments)
+        evaluateConstantArgumentsWithNames(ast_function.arguments->children, context, {"headers", "body"});
+}
+
 void TableFunctionURL::setResolvedSubqueryOfWrapper(const String & function_name, const QueryTreeNodePtr & subquery)
 {
     if (function_name == "body")
