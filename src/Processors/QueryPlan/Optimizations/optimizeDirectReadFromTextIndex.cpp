@@ -21,6 +21,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/PreparedSets.h>
@@ -53,6 +54,7 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/StreamFromMergeTree.h>
+#include <Storages/StorageSnapshot.h>
 #include <base/defines.h>
 #include <fmt/format.h>
 
@@ -505,10 +507,15 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
 class TextIndexDAGReplacer
 {
 public:
-    TextIndexDAGReplacer(ActionsDAG & actions_dag_, const TextIndexReadInfos & text_index_read_infos_, bool direct_read_from_text_index_)
+    TextIndexDAGReplacer(
+        ActionsDAG & actions_dag_,
+        const TextIndexReadInfos & text_index_read_infos_,
+        bool direct_read_from_text_index_,
+        StorageSnapshotPtr storage_snapshot_)
         : actions_dag(actions_dag_)
         , text_index_read_infos(text_index_read_infos_)
         , direct_read_from_text_index(direct_read_from_text_index_)
+        , storage_snapshot(std::move(storage_snapshot_))
     {
         /// Register the text-index virtual column inputs that are already present in this DAG from a previous
         /// optimization pass. This prevents them from being re-added to `index_read_tasks` when the same DAG is processed again.
@@ -614,6 +621,8 @@ private:
     ActionsDAG & actions_dag;
     TextIndexReadInfos text_index_read_infos;
     bool direct_read_from_text_index = false;
+    /// Can be null without direct read.
+    StorageSnapshotPtr storage_snapshot;
     /// Input nodes of the virtual columns in the DAG, by column name.
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
@@ -999,6 +1008,25 @@ private:
         ASTPtr exact_default_expression;
         if (has_exact_search)
         {
+            /// In a default expression the name of an `EPHEMERAL` column or of its subcolumn means that column, not the stored subcolumn that the predicate reads.
+            const auto & columns = storage_snapshot->metadata->getColumns();
+            const bool reads_name_of_ephemeral = anyReachableNode({&function_node}, [&](const ActionsDAG::Node * node)
+            {
+                const auto column = node->type == ActionsDAG::ActionType::INPUT
+                    ? columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, node->result_name)
+                    : std::nullopt;
+                return column && columns.get(column->getNameInStorage()).default_desc.kind == ColumnDefaultKind::Ephemeral;
+            });
+
+            if (reads_name_of_ephemeral)
+            {
+                LOG_TRACE(
+                    getLogger("optimizeDirectReadFromTextIndex"),
+                    "Cannot use direct reading from text index. Predicate '{}' reads a subcolumn that has the name of an EPHEMERAL column or of its subcolumn",
+                    function_node.result_name);
+                return &function_node;
+            }
+
             exact_default_expression = convertNodeToAST(function_node);
             if (!exact_default_expression)
             {
@@ -1099,7 +1127,7 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     const String & filter_column_name,
     bool direct_read_from_text_index)
 {
-    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
+    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index, read_from_merge_tree_step.getStorageSnapshot());
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
     if (!result)
         return nullptr;
@@ -1188,7 +1216,7 @@ static bool applyTextIndexInject(
         const_cast<ActionsDAG::Node &>(*input).result_name = it->second;
     }
 
-    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
+    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false, /*storage_snapshot_=*/ nullptr);
     bool is_rewritten = replacer.replace(context, /*filter_column_name=*/ String{}).has_value();
 
     for (const auto * input : dag.getInputs())
@@ -1455,7 +1483,7 @@ void applyTextIndexTransforms(
     for (const auto * output : dag.getOutputs())
         output_names.push_back(output->result_name);
 
-    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
+    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false, /*storage_snapshot_=*/ nullptr);
     if (!replacer.replace(context, /*filter_column_name=*/ {}))
         return;
 
