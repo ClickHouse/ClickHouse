@@ -552,7 +552,6 @@ namespace ServerSetting
     extern const ServerSettingsBool listen_try;
     extern const ServerSettingsBool mysql_require_secure_transport;
     extern const ServerSettingsBool postgresql_require_secure_transport;
-    extern const ServerSettingsBool skip_check_for_incorrect_settings;
     extern const ServerSettingsUInt64 query_cache_max_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entries;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
@@ -1003,27 +1002,6 @@ void Server::defineOptions(Poco::Util::OptionSet & options)
     BaseDaemon::defineOptions(options);
 }
 
-
-[[maybe_unused]] static void checkForUsersNotInMainConfig(
-    const Poco::Util::AbstractConfiguration & config,
-    const ServerSettings & server_settings,
-    const std::string & config_path,
-    const std::string & users_config_path,
-    LoggerPtr log)
-{
-    if (server_settings[ServerSetting::skip_check_for_incorrect_settings])
-        return;
-
-    if (config.has("users") || config.has("profiles") || config.has("quotas"))
-    {
-        /// We cannot throw exception here, because we have support for obsolete 'conf.d' directory
-        /// (that does not correspond to config.d or users.d) but substitute configuration to both of them.
-
-        LOG_ERROR(log, "The <users>, <profiles> and <quotas> elements should be located in users config file: {} not in main config {}."
-            " Also note that you should place configuration changes to the appropriate *.d directory like 'users.d'.",
-            users_config_path, config_path);
-    }
-}
 
 namespace
 {
