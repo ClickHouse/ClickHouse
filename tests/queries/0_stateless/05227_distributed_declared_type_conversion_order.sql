@@ -31,6 +31,19 @@ DROP TABLE IF EXISTS t_enum;
 DROP TABLE IF EXISTS dist_enum_u8;
 DROP TABLE IF EXISTS t_enum_neg;
 DROP TABLE IF EXISTS dist_enum_neg_u16;
+DROP TABLE IF EXISTS t_u8;
+DROP TABLE IF EXISTS dist_u8_nullable_bool;
+DROP TABLE IF EXISTS dist_u8_array_bool;
+DROP TABLE IF EXISTS t_nullable_u8;
+DROP TABLE IF EXISTS dist_nullable_u8_lc_bool;
+DROP TABLE IF EXISTS dist_u8_plain_array_bool;
+DROP TABLE IF EXISTS t_lc_u8;
+DROP TABLE IF EXISTS dist_lc_u8_lc_bool;
+DROP TABLE IF EXISTS dist_u8_saf_bool;
+DROP TABLE IF EXISTS dist_lc_u8_saf_bool;
+DROP TABLE IF EXISTS dist_enum_saf_bool;
+DROP TABLE IF EXISTS t_tuple_bool;
+DROP TABLE IF EXISTS dist_tuple_bool;
 
 CREATE TABLE t_str (s String) ENGINE = MergeTree ORDER BY s;
 INSERT INTO t_str SELECT toString(number % 21) FROM numbers(100);
@@ -187,7 +200,64 @@ SELECT DISTINCT v FROM dist_enum_neg_u16 ORDER BY v DESC; -- { serverError INCOM
 -- maps every non-zero value to `true`, collapsing distinct enum values.
 CREATE TABLE dist_enum_bool (v Bool) ENGINE = Distributed('test_cluster_one_shard_three_replicas_localhost', currentDatabase(), t_enum);
 SELECT DISTINCT v FROM dist_enum_bool ORDER BY v; -- { serverError INCOMPATIBLE_COLUMNS }
+-- `Bool` equals `UInt8` by `IDataType::equals`, so once `Nullable` or `Array` is unwrapped the
+-- pair looks like no conversion at all, while the cast still collapses distinct values.
+CREATE TABLE t_u8 (v UInt8, a Array(UInt8)) ENGINE = MergeTree ORDER BY v;
+INSERT INTO t_u8 VALUES (1, [1]), (2, [2]);
+CREATE TABLE dist_u8_nullable_bool (v Nullable(Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_u8);
+SELECT DISTINCT v FROM dist_u8_nullable_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+CREATE TABLE dist_u8_array_bool (a Array(Nullable(Bool))) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_u8);
+SELECT DISTINCT a FROM dist_u8_array_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- The same through `LowCardinality`, where `Nullable(UInt8)` equals `Nullable(Bool)`.
+CREATE TABLE t_nullable_u8 (v Nullable(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_nullable_u8 VALUES (1), (2);
+SET allow_suspicious_low_cardinality_types = 1;
+CREATE TABLE dist_nullable_u8_lc_bool (v LowCardinality(Nullable(Bool))) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_nullable_u8);
+SELECT DISTINCT v FROM dist_nullable_u8_lc_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- `Array(UInt8)` equals `Array(Bool)` and `LowCardinality(UInt8)` equals `LowCardinality(Bool)` as a whole.
+CREATE TABLE dist_u8_plain_array_bool (a Array(Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_u8);
+SELECT DISTINCT a FROM dist_u8_plain_array_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+CREATE TABLE t_lc_u8 (v LowCardinality(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_lc_u8 VALUES (1), (2);
+CREATE TABLE dist_lc_u8_lc_bool (v LowCardinality(Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_lc_u8);
+SELECT DISTINCT v FROM dist_lc_u8_lc_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- `SimpleAggregateFunction(any, Bool)` is a `UInt8` named differently from `Bool`, and its cast collapses values the same way.
+CREATE TABLE dist_u8_saf_bool (v SimpleAggregateFunction(any, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_u8);
+SELECT DISTINCT v FROM dist_u8_saf_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+SELECT v FROM dist_u8_saf_bool GROUP BY v SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+CREATE TABLE dist_lc_u8_saf_bool (v SimpleAggregateFunction(any, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_lc_u8);
+SELECT DISTINCT v FROM dist_lc_u8_saf_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+CREATE TABLE dist_enum_saf_bool (v SimpleAggregateFunction(any, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_enum);
+SELECT DISTINCT v FROM dist_enum_saf_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- Inside a `Tuple` only the element cast to `Bool` matters: an unchanged `Bool` element next to a
+-- `Bool` to `UInt8` one keeps every value, while a `UInt8` to `Bool` element is refused.
+CREATE TABLE t_tuple_bool (v Tuple(Bool, Bool), w Tuple(UInt8, UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_tuple_bool VALUES ((true, false), (1, 1)), ((false, false), (1, 2));
+CREATE TABLE dist_tuple_bool (v Tuple(UInt8, Bool), w Tuple(UInt8, Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_tuple_bool);
+SELECT count() FROM (SELECT DISTINCT v FROM dist_tuple_bool SETTINGS distributed_group_by_no_merge = 1);
+SELECT DISTINCT w FROM dist_tuple_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- `JSON(b UInt8)` equals `JSON(b Bool)`, and the cast through `Nullable` converts the typed path.
+CREATE TABLE t_json_u8 (j JSON(b UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_u8 VALUES ('{"b":1}'), ('{"b":2}');
+CREATE TABLE dist_json_bool (j Nullable(JSON(b Bool))) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_json_u8);
+SELECT DISTINCT j FROM dist_json_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+SELECT j FROM dist_json_bool GROUP BY j SETTINGS distributed_group_by_no_merge = 1, allow_suspicious_types_in_group_by = 1; -- { serverError INCOMPATIBLE_COLUMNS }
 
+DROP TABLE dist_json_bool;
+DROP TABLE t_json_u8;
+DROP TABLE dist_tuple_bool;
+DROP TABLE t_tuple_bool;
+DROP TABLE dist_enum_saf_bool;
+DROP TABLE dist_lc_u8_saf_bool;
+DROP TABLE dist_u8_saf_bool;
+DROP TABLE dist_lc_u8_lc_bool;
+DROP TABLE t_lc_u8;
+DROP TABLE dist_u8_plain_array_bool;
+DROP TABLE dist_nullable_u8_lc_bool;
+DROP TABLE t_nullable_u8;
+DROP TABLE dist_u8_array_bool;
+DROP TABLE dist_u8_nullable_bool;
+DROP TABLE t_u8;
 DROP TABLE dist_enum_bool;
 DROP TABLE dist_enum_neg_u16;
 DROP TABLE t_enum_neg;
