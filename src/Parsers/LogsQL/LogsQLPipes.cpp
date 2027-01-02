@@ -2864,6 +2864,8 @@ ASTPtr LogsQLParser::parseMathExprOperand()
         if (auto number = tryParseNumberField(token))
             return make_intrusive<ASTLiteral>(*number);
     }
+    if (token == "_time")
+        return makeTimeNanosecondsExpr(columnExpr(token));
     return columnExpr(token);
 }
 

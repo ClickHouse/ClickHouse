@@ -226,6 +226,7 @@ private:
     std::optional<Int64> parseOptionalTimeOffset();
     static ASTPtr makeIntervalAST(Int64 ns);
     static ASTPtr shiftTime(ASTPtr expr, Int64 offset_ns);
+    static ASTPtr makeTimeNanosecondsExpr(ASTPtr instant);
     static ASTPtr makeTimeRangeSecondsExpr(ASTPtr lower, ASTPtr upper);
     ASTPtr makeTimeCondition(ASTPtr lower, bool lower_inclusive, ASTPtr upper, bool upper_inclusive, Int64 offset_ns);
     void recordTimeLowerBound(ASTPtr expr, std::optional<Int64> ns, Int64 offset_ns);

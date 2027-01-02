@@ -1856,17 +1856,17 @@ LogsQLParser::TimeBound LogsQLParser::parseTimeBound()
     return result;
 }
 
+ASTPtr LogsQLParser::makeTimeNanosecondsExpr(ASTPtr instant)
+{
+    /// Both DateTime and DateTime64 can represent a LogsQL timestamp.
+    return makeASTFunction("toUnixTimestamp64Nano",
+        makeASTFunction("toDateTime64", std::move(instant), make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(9)))));
+}
+
 ASTPtr LogsQLParser::makeTimeRangeSecondsExpr(ASTPtr lower, ASTPtr upper)
 {
-    /// The bounds may be DateTime (`now()` arithmetic) or DateTime64 (absolute timestamps);
-    /// normalize to nanosecond precision before subtracting.
-    auto to_ns = [](const ASTPtr & instant)
-    {
-        return makeASTFunction("toUnixTimestamp64Nano",
-            makeASTFunction("toDateTime64", instant->clone(), make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(9)))));
-    };
     return makeASTFunction("divide",
-        makeASTFunction("minus", to_ns(upper), to_ns(lower)),
+        makeASTFunction("minus", makeTimeNanosecondsExpr(upper->clone()), makeTimeNanosecondsExpr(lower->clone())),
         make_intrusive<ASTLiteral>(Field(1e9)));
 }
 
