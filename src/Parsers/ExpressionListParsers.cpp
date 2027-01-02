@@ -4021,7 +4021,7 @@ static bool isEscapeSupportingPredicate(std::string_view function_name)
 /// the subquery reading is the only one: `(FROM t)`, `(FROM numbers(10) |> LIMIT 1)`,
 /// `(FROM (SELECT 1))`. Even then the reading is taken only if the parentheses really do hold an
 /// expression, which keeps a relation named after an operator readable as one: `1 IN (FROM in)`.
-bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos)
+bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos, Expected & expected)
 {
     if (pos.in_column_named_from_lookahead)
         return false;
@@ -4037,12 +4037,12 @@ bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos)
         return false;
     ++token_pos;
 
-    Expected expected;
+    Expected operator_expected;
     bool operator_follows = false;
     for (const auto & [lexeme, unused_operator] : ParserExpressionImpl::operators_table)
     {
         auto operator_pos = token_pos;
-        if (parseOperator(operator_pos, lexeme, expected))
+        if (parseOperator(operator_pos, lexeme, operator_expected))
         {
             operator_follows = true;
             break;
@@ -4052,11 +4052,14 @@ bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos)
     if (!operator_follows)
         return false;
 
+    if (!expected.column_named_from_lookahead)
+        expected.column_named_from_lookahead = std::make_shared<Expected>();
+
     /// The contents can also be a tuple or carry an alias, so parse them the way RoundBracketsLayer does.
     ASTPtr contents;
     ParserExpressionList contents_parser(/*allow_alias_without_as_keyword*/ false);
     contents_pos.in_column_named_from_lookahead = true;
-    const bool parsed = contents_parser.parse(contents_pos, contents, expected);
+    const bool parsed = contents_parser.parse(contents_pos, contents, *expected.column_named_from_lookahead);
     pos.backtracks = std::max(pos.backtracks, contents_pos.backtracks);
     return parsed && contents_pos->type == TokenType::ClosingRoundBracket;
 }

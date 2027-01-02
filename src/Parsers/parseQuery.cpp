@@ -526,6 +526,7 @@ ASTPtr tryParseQuery(
         diagnostics->expected.failed_literal_readings.reset();
         diagnostics->expected.failed_data_type_readings.reset();
         diagnostics->expected.failed_eval_query_readings.reset();
+        diagnostics->expected.column_named_from_lookahead.reset();
         diagnostics->error_token = Token{};
         diagnostics->backtracks = 0;
     }

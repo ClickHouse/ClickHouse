@@ -347,7 +347,7 @@ protected:
 /// `(SELECT * FROM t)`), so both readings parse for `WHERE (from IN ('a'))`: the expression
 /// `from IN ('a')`, and the subquery `SELECT * FROM IN('a')` over a table function named `IN`. The
 /// column reading is older than the FROM-first form, so it wins the ambiguity.
-bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos);
+bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos, Expected & expected);
 
 /// Whether `name`, in any case, is parsed as the function `dateDiff`, whose first argument can be a bare interval kind.
 bool isDateDiffFunctionName(std::string_view name);

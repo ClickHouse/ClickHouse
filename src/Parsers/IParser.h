@@ -112,6 +112,9 @@ struct Expected
     /// Positions where the table function `eval` failed to read its argument as a query in this parse; copies share it, also during that reading.
     std::shared_ptr<FailedEvalQueryReadings> failed_eval_query_readings;
 
+    /// What `parenthesesHoldExpressionOverColumnNamedFrom` parses with, kept for its next calls in this parse; copies share it.
+    std::shared_ptr<Expected> column_named_from_lookahead;
+
     /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
     struct SavedState
     {
