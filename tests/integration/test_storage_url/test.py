@@ -1,3 +1,4 @@
+import io
 import pytest
 import time
 import uuid
@@ -1599,6 +1600,9 @@ class forbidden_header:
         node1.query("SYSTEM RELOAD CONFIG")
 
 
+ASYNC_INSERT_NO_WAIT = {"async_insert": 1, "wait_for_async_insert": 0}
+
+
 def assert_header_forbidden(error, definition):
     header = "x-probe" if "X-Probe" in definition else "authorization"
     assert f'http header "{header}" is forbidden' in error.lower(), error
@@ -1736,6 +1740,9 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
                     assert node1.query(f"SELECT count() FROM system.tables WHERE database = 'default' AND name = '{name}'") == "1\n"
                     assert_header_forbidden(node1.query_and_get_error(f"SELECT * FROM {name}"), definition)
                     assert_header_forbidden(node1.query_and_get_error(f"INSERT INTO {name} VALUES (3)"), definition)
+                    # Refused before the insert is queued, so its rows are not acknowledged and then lost.
+                    error = node1.query_and_get_error(f"INSERT INTO {name} VALUES (3)", settings=ASYNC_INSERT_NO_WAIT)
+                    assert_header_forbidden(error, definition)
             assert authorization_requests() == 0
             # A table loaded with `NOSIGN` sends no headers, so a listing would not carry the forbidden one.
             assert [key for key in get_index_page_server_stats() if "hive_glob" in key] == []
@@ -1803,8 +1810,9 @@ def test_stored_object_storage_table_without_format_endpoint_down_on_restart(
         if is_writable:
             queries.append(f"INSERT INTO {table} VALUES (3)")
         for query in queries:
-            error = node1.query_and_get_error(query)
-            assert "Connection refused" in error, error
+            for settings in [{}, ASYNC_INSERT_NO_WAIT]:
+                error = node1.query_and_get_error(query, settings=settings)
+                assert "Connection refused" in error, error
 
         node1.query(f"ALTER NAMED COLLECTION {collection} SET url = '{data_url}'")
         node1.query(f"DETACH TABLE {table}")
@@ -1822,12 +1830,12 @@ def test_stored_object_storage_table_without_format_endpoint_down_on_restart(
 S3_ENDPOINT_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_endpoint_header.xml"
 
 
-def write_s3_endpoint_header(header):
+def write_s3_endpoint_header(header, endpoint="http://resolver:8087/data/"):
     node1.exec_in_container(
         [
             "bash",
             "-c",
-            f"echo '<clickhouse><s3><endpoint_header><endpoint>http://resolver:8087/data/</endpoint><header>{header}</header>"
+            f"echo '<clickhouse><s3><endpoint_header><endpoint>{endpoint}</endpoint><header>{header}</header>"
             f"<use_environment_credentials>false</use_environment_credentials></endpoint_header></s3></clickhouse>' "
             f"> {S3_ENDPOINT_CONFIG_PATH}",
         ]
@@ -1869,6 +1877,101 @@ def test_s3_table_endpoint_header_replaced_with_allowed_one(insert_first):
         node1.query("DROP TABLE IF EXISTS s3_endpoint_header")
         node1.exec_in_container(["rm", "-f", S3_ENDPOINT_CONFIG_PATH])
         node1.query("SYSTEM RELOAD CONFIG")
+
+
+def test_async_insert_into_iceberg_table_with_forbidden_header():
+    # An insert into the table or through a view is refused before it is queued, even if no request to the storage is needed until its flush.
+    # The bucket is public, as the client of a table with credentials does not follow the endpoint config.
+    bucket = f"iceberg-header-{uuid.uuid4().hex}"
+    cluster.create_minio_buckets([bucket], set_public_policy=True)
+    # The path is unique as well: the metadata cache does not tell buckets apart.
+    url = f"http://{cluster.minio_host}:{cluster.minio_port}/{bucket}/{bucket}/"
+    settings = {
+        "allow_insert_into_iceberg": 1,
+        "s3_allow_server_credentials_in_user_queries": 1,
+        # The metadata comes from the cache.
+        "iceberg_metadata_staleness_ms": 3600000,
+    }
+    try:
+        write_s3_endpoint_header("X-Probe: 1", url)
+        node1.query("SYSTEM RELOAD CONFIG")
+        node1.query(f"CREATE TABLE iceberg_header (x Int64) ENGINE = IcebergS3('{url}')", settings=settings)
+        node1.query("CREATE TABLE iceberg_header_source (x Int64) ENGINE = Null")
+        node1.query("CREATE MATERIALIZED VIEW iceberg_header_view TO iceberg_header AS SELECT x FROM iceberg_header_source")
+        node1.query("INSERT INTO iceberg_header VALUES (1)", settings=settings)
+        assert node1.query("SELECT * FROM iceberg_header", settings=settings) == "1\n"
+
+        with forbidden_header("X-Probe"):
+            for table in ["iceberg_header_source", "iceberg_header"]:
+                for mode in [{}, ASYNC_INSERT_NO_WAIT]:
+                    error = node1.query_and_get_error(f"INSERT INTO {table} VALUES (2)", settings={**settings, **mode})
+                    assert 'http header "x-probe" is forbidden' in error.lower(), error
+
+            # The view uses the endpoint header that replaced the forbidden one.
+            write_s3_endpoint_header("X-Allowed: 1", url)
+            node1.query("SYSTEM RELOAD CONFIG")
+            node1.query("INSERT INTO iceberg_header_source VALUES (3)", settings={**settings, **ASYNC_INSERT_NO_WAIT})
+            node1.query("SYSTEM FLUSH ASYNC INSERT QUEUE")
+            assert node1.query("SELECT * FROM iceberg_header ORDER BY ALL", settings=settings) == "1\n3\n"
+    finally:
+        for table in ["iceberg_header_view", "iceberg_header_source", "iceberg_header"]:
+            node1.query(f"DROP TABLE IF EXISTS {table}")
+        node1.exec_in_container(["rm", "-f", S3_ENDPOINT_CONFIG_PATH])
+        node1.query("SYSTEM RELOAD CONFIG")
+
+
+def test_async_insert_into_url_database_table_with_globs():
+    # A table of a `URL` database asks the storage behind it before an insert is queued. Paths with globs can only be read.
+    config_path = "/etc/clickhouse-server/config.d/url_scheme_mappers.xml"
+    bucket = f"url-database-{uuid.uuid4().hex}"
+    cluster.create_minio_buckets([bucket], set_public_policy=True)
+    cluster.minio_client.put_object(bucket, "part1.tsv", io.BytesIO(b"1\n"), 2)
+    minio = f"http://{cluster.minio_host}:{cluster.minio_port}"
+    # The bucket is public, so the requests to it are not signed.
+    config = (
+        f'<clickhouse><url_scheme_mappers><gs><to replace="1">{minio}/{{bucket}}</to></gs></url_scheme_mappers>'
+        f"<s3><url_globs><endpoint>{minio}/{bucket}/</endpoint>"
+        "<use_environment_credentials>false</use_environment_credentials></url_globs></s3></clickhouse>"
+    )
+    try:
+        node1.exec_in_container(["bash", "-c", f"echo '{config}' > {config_path}"])
+        node1.query("SYSTEM RELOAD CONFIG")
+        node1.query(f"CREATE DATABASE url_globs ENGINE = URL('gs://{bucket}/')")
+        assert node1.query("SELECT * FROM url_globs.`part*.tsv`") == "1\n"
+        for mode in [{}, ASYNC_INSERT_NO_WAIT]:
+            error = node1.query_and_get_error("INSERT INTO url_globs.`part*.tsv` VALUES (2)", settings=mode)
+            assert "DATABASE_ACCESS_DENIED" in error, error
+    finally:
+        node1.query("DROP DATABASE IF EXISTS url_globs")
+        node1.exec_in_container(["rm", "-f", config_path])
+        node1.query("SYSTEM RELOAD CONFIG")
+
+
+def test_async_insert_ignores_view_into_alias_of_unreadable_file():
+    # Both insert modes skip a view behind an `Alias` whose target cannot be resolved.
+    # This is not a stateless test, since such a target fails every scan of `system.tables` on the server.
+    path = "/var/lib/clickhouse/user_files/alias_target.jsonl"
+
+    def write_target(content):
+        node1.exec_in_container(["bash", "-c", f"echo '{content}' > {path}"])
+
+    try:
+        write_target('{"id": 1}')
+        node1.query("CREATE DATABASE alias_files ENGINE = URL('file://')")
+        node1.query("CREATE TABLE alias_source (id Int32) ENGINE = Memory")
+        node1.query(f"CREATE TABLE alias_target ENGINE = Alias('alias_files', '{path}')")
+        node1.query("CREATE MATERIALIZED VIEW alias_view TO alias_target AS SELECT id FROM alias_source")
+        write_target("not json")
+        for async_insert in [0, 1]:
+            settings = {"async_insert": async_insert, "wait_for_async_insert": 1, "materialized_views_ignore_errors": 1}
+            node1.query("INSERT INTO alias_source VALUES (1)", settings=settings)
+        assert node1.query("SELECT count() FROM alias_source") == "2\n"
+    finally:
+        write_target('{"id": 1}')
+        for table in ["alias_view", "alias_target", "alias_source"]:
+            node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        node1.query("DROP DATABASE IF EXISTS alias_files")
+        node1.exec_in_container(["rm", "-f", path])
 
 
 DELTA_REGION_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_delta_region.xml"

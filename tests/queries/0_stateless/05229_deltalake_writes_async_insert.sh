@@ -39,17 +39,16 @@ $CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --async_insert=1 --wait_for_async
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM dl"
 versions
 
-echo "-- async insert with the writes setting off and no wait: nothing is committed"
-echo "-- (the INSERT itself is still acknowledged, https://github.com/ClickHouse/ClickHouse/issues/120717)"
+echo "-- async insert with the writes setting off and no wait: rejected before it is queued, commits nothing"
 NOWAIT_QUERY_ID="${CLICKHOUSE_TEST_UNIQUE_NAME}_nowait_$(random_str 8)"
-$CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --async_insert=1 --wait_for_async_insert=0 --async_insert_use_adaptive_busy_timeout=0 --async_insert_busy_timeout_ms=600000 --query_id="${NOWAIT_QUERY_ID}" --query "INSERT INTO dl VALUES (5)" 2>/dev/null
+$CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --async_insert=1 --wait_for_async_insert=0 --async_insert_use_adaptive_busy_timeout=0 --async_insert_busy_timeout_ms=600000 --query_id="${NOWAIT_QUERY_ID}" --query "INSERT INTO dl VALUES (5)" 2>&1 | grep -o "SUPPORT_IS_DISABLED" | head -1
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH ASYNC INSERT QUEUE dl" 2>/dev/null
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM dl"
 versions
 $CLICKHOUSE_CLIENT --query "
     SYSTEM FLUSH LOGS asynchronous_insert_log;
-    SELECT 'flush errors with SUPPORT_IS_DISABLED for the no-wait insert:', count() FROM system.asynchronous_insert_log
-    WHERE query_id = '${NOWAIT_QUERY_ID}' AND status = 'FlushError' AND exception LIKE '%SUPPORT_IS_DISABLED%';
+    SELECT 'flushes of the no-wait insert:', count() FROM system.asynchronous_insert_log
+    WHERE query_id = '${NOWAIT_QUERY_ID}';
 "
 
 echo "-- two concurrent async inserts with identical settings both land (one or two flushes)"

@@ -1,0 +1,15 @@
+-- refused before they are queued
+0
+-- accepted, plain object storage that can be written to
+-- synchronous inserts are refused too
+-- accepted when the writes are enabled
+delta	1
+delta, through a view	2
+delta, two views below the source	3
+iceberg	1
+-- accepted, the flush does not write the view
+-- accepted, the errors of these views are ignored
+dropped, behind an alias	1
+a view behind an alias	1
+refused	2	2
+behind a skipped view	2

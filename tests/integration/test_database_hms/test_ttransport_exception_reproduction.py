@@ -109,6 +109,17 @@ def test_insert_rejected_before_staging_files(started_cluster):
         )
         assert "NOT_IMPLEMENTED" in error
         assert "Catalog does not support Iceberg inserts" in error
+
+        # Refused before it is queued: without waiting, nobody would report the error of the flush.
+        error = node.query_and_get_error(
+            f"INSERT INTO {table_name} VALUES (3)",
+            settings={
+                "allow_insert_into_iceberg": 1,
+                "async_insert": 1,
+                "wait_for_async_insert": 0,
+            },
+        )
+        assert "Catalog does not support Iceberg inserts" in error
         assert set(list_s3_objects(started_cluster.minio_client, bucket, prefix)) == baseline_files
         assert node.query(f"SELECT id FROM {table_name}") == "1\n"
     finally:

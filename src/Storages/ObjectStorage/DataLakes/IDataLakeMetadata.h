@@ -144,6 +144,8 @@ public:
     [[nodiscard]] virtual std::optional<MinMaxCountStatistics>
     getMinMaxCountStatistics(const MinMaxCountColumns &, ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) const { return {}; }
 
+    static void checkInsertIsPossible(ContextPtr, const std::shared_ptr<DataLake::ICatalog> &);
+
     /// Data which we are going to read is sorted by sorting key specified in StorageMetadataPtr.
     /// For example in Iceberg it's a valid query to change sort_order for table, but older files will
     /// not be rewritten and will be left unsorted or with previous sort order.
