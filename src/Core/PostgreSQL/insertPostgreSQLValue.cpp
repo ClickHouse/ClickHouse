@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <Functions/DateTimeTransforms.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Formats/ParseError.h>
 #include <IO/ReadHelpers.h>
@@ -24,6 +25,8 @@
 #include <Common/assert_cast.h>
 #include <pqxx/pqxx>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -32,6 +35,64 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+}
+
+
+namespace
+{
+
+/// `infinity` and `-infinity` in PostgreSQL are later and earlier than all other dates,
+/// so they are read as the last and the first value of the type.
+template <typename T>
+std::optional<T> tryParseInfinity(std::string_view value, T min_value, T max_value)
+{
+    if (value == "infinity")
+        return max_value;
+    if (value == "-infinity")
+        return min_value;
+    return {};
+}
+
+UInt16 parseDate(std::string_view value)
+{
+    if (auto infinity = tryParseInfinity<UInt16>(value, 0, DATE_LUT_MAX_DAY_NUM))
+        return *infinity;
+    return LocalDate{std::string(value)}.getDayNum();
+}
+
+Int32 parseDate32(std::string_view value)
+{
+    if (auto infinity = tryParseInfinity<Int32>(value, DATE_LUT_MIN_EXTEND_DAY_NUM, DATE_LUT_MAX_EXTEND_DAY_NUM))
+        return *infinity;
+    return LocalDate{std::string(value)}.getExtenedDayNum();
+}
+
+UInt32 parseDateTime(std::string_view value, const IDataType & type)
+{
+    if (auto infinity = tryParseInfinity<UInt32>(value, 0, MAX_DATETIME_TIMESTAMP))
+        return *infinity;
+
+    ReadBufferFromString in(value);
+    time_t time = 0;
+    readDateTimeText(time, in, assert_cast<const DataTypeDateTime &>(type).getTimeZone());
+    return static_cast<UInt32>(std::max<time_t>(time, 0));
+}
+
+DateTime64 parseDateTime64(std::string_view value, const IDataType & type)
+{
+    /// Parse with the type's own scale: the inferred type is not always `DateTime64(6)`
+    /// (a `timestamp(p)` carries its precision), and the stored value is in units of 10^-scale.
+    const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(type);
+    const Int64 scale_multiplier = datetime64_type.getScaleMultiplier();
+    if (auto infinity = tryParseInfinity<Int64>(value, minTicksForDateTime64(scale_multiplier), maxTicksForDateTime64(scale_multiplier)))
+        return *infinity;
+
+    ReadBufferFromString in(value);
+    DateTime64 time = 0;
+    readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
+    return time;
+}
+
 }
 
 
@@ -114,31 +175,17 @@ try
             assert_cast<ColumnUUID &>(column).insertValue(parse<UUID>(value.data(), value.size()));
             break;
         case ExternalResultDescription::ValueType::vtDate:
-            assert_cast<ColumnUInt16 &>(column).insertValue(UInt16{LocalDate{std::string(value)}.getDayNum()});
+            assert_cast<ColumnUInt16 &>(column).insertValue(parseDate(value));
             break;
         case ExternalResultDescription::ValueType::vtDate32:
-            assert_cast<ColumnInt32 &>(column).insertValue(Int32{LocalDate{std::string(value)}.getExtenedDayNum()});
+            assert_cast<ColumnInt32 &>(column).insertValue(parseDate32(value));
             break;
         case ExternalResultDescription::ValueType::vtDateTime:
-        {
-            ReadBufferFromString in(value);
-            time_t time = 0;
-            readDateTimeText(time, in, assert_cast<const DataTypeDateTime *>(data_type.get())->getTimeZone());
-            time = std::max<time_t>(time, 0);
-            assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(time));
+            assert_cast<ColumnUInt32 &>(column).insertValue(parseDateTime(value, *data_type));
             break;
-        }
         case ExternalResultDescription::ValueType::vtDateTime64:
-        {
-            ReadBufferFromString in(value);
-            DateTime64 time = 0;
-            /// Parse with the column's own scale: the inferred type is no longer always `DateTime64(6)`
-            /// (a `timestamp(p)` carries its precision), and the stored value is in units of 10^-scale.
-            const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*data_type);
-            readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
-            assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(time);
+            assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(parseDateTime64(value, *data_type));
             break;
-        }
         case ExternalResultDescription::ValueType::vtDecimal32: [[fallthrough]];
         case ExternalResultDescription::ValueType::vtDecimal64: [[fallthrough]];
         case ExternalResultDescription::ValueType::vtDecimal128: [[fallthrough]];
@@ -300,32 +347,13 @@ void preparePostgreSQLArrayInfo(
     else if (which.isString() || which.isFixedString())
         parser = [](std::string & field) -> Field { return field; };
     else if (which.isDate())
-        parser = [](std::string & field) -> Field { return UInt16{LocalDate{field}.getDayNum()}; };
+        parser = [](std::string & field) -> Field { return parseDate(field); };
     else if (which.isDate32())
-        parser = [](std::string & field) -> Field { return Int32{LocalDate{field}.getExtenedDayNum()}; };
+        parser = [](std::string & field) -> Field { return parseDate32(field); };
     else if (which.isDateTime())
-        parser = [nested](std::string & field) -> Field
-        {
-            ReadBufferFromString in(field);
-            time_t time = 0;
-            readDateTimeText(time, in, assert_cast<const DataTypeDateTime *>(nested.get())->getTimeZone());
-            time = std::max<time_t>(time, 0);
-            return time;
-        };
+        parser = [nested](std::string & field) -> Field { return parseDateTime(field, *nested); };
     else if (which.isDateTime64())
-        parser = [nested](std::string & field) -> Field
-        {
-            ReadBufferFromString in(field);
-            DateTime64 time = 0;
-            /// Parse with the element type's own scale: the inferred type is no longer always
-            /// `DateTime64(6)` (a `timestamp(p)` carries its precision), and the stored value is in
-            /// units of 10^-scale.
-            const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*nested);
-            readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
-            /// No non-negative clamp here: unlike 32-bit `DateTime`, `DateTime64` has a valid
-            /// pre-epoch range, so negative values must be preserved (same as the scalar parser).
-            return time;
-        };
+        parser = [nested](std::string & field) -> Field { return parseDateTime64(field, *nested); };
     else if (which.isDecimal32())
         parser = [nested](std::string & field) -> Field
         {
