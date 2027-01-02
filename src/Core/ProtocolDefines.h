@@ -258,6 +258,16 @@ static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 /// in which a column without NULLs has no null map data (see `SerializationCompactNullMap`).
 static constexpr auto DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION = 54516;
 
+/// The `Query` packet carries the data encoding of the query (`Protocol::DataEncoding`). With `Formatted`, the server
+/// sends the result of the query encoded in an output format (`ResultFormat` and `FormattedData` packets) instead of
+/// `Native` blocks, and the client sends the data of an `INSERT` encoded in an input format (`FormattedData` packets)
+/// when the server asks for it with a `FormattedDataRequest` packet.
+static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA = 54520;
+
+/// The maximum size of the payload of a `FormattedData` packet. Senders split the data into packets of about
+/// `DBMS_DEFAULT_BUFFER_SIZE` bytes; the limit only protects the receiver from a peer that announces a huge packet.
+static constexpr auto DBMS_MAX_FORMATTED_DATA_PACKET_SIZE = 64ULL * 1024 * 1024;
+
 /// Version of ClickHouse TCP protocol.
 ///
 /// Should be incremented manually on protocol changes.
@@ -265,6 +275,6 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION = 54
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54516;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54520;
 
 }
