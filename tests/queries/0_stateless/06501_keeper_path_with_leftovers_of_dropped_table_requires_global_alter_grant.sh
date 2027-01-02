@@ -41,7 +41,7 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO victim VALUES (1, 'secret');
 "
 run_as_user "CREATE TABLE bait (key UInt64, value String) ENGINE = KeeperMap('${path}/outer/dropped') PRIMARY KEY key"
-run_as_user "CREATE TABLE copy (key UInt64) ENGINE = ReplicatedMergeTree('/test_keeper_map${path}/outer', 'r1') ORDER BY key"
+run_as_user "CREATE TABLE copy (key UInt64) ENGINE = ReplicatedMergeTree('/test_keeper_map/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/outer', 'r1') ORDER BY key"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE copy"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM victim"
 
