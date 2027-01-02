@@ -1,0 +1,42 @@
+-- Sub-objects read from `advanced` shared data, with paths that have values in one row, in some rows and in most rows,
+-- and rows without the sub-object. The same data in a Memory table is the reference.
+
+DROP TABLE IF EXISTS ref;
+CREATE TABLE ref (id UInt64, json JSON(max_dynamic_paths = 2)) ENGINE = Memory;
+INSERT INTO ref SELECT
+    number,
+    if(number % 7 = 0,
+        '{"a" : 1, "bb" : {"x" : ' || number || '}}',
+        '{"a" : 1, "b" : {"_' || number || '" : ' || number || ', "all" : ' || if(number % 2, '"str"', '[1, 2]')
+            || if(number % 3 = 0, ', "mod" : {"x" : ' || number || '}', '') || '}, "bb" : {"x" : ' || number || '}}')
+FROM numbers(300);
+
+{% for version in ['advanced', 'advanced_chunked'] -%}
+{% for part_type, min_bytes_for_wide_part in [('Compact', '1G'), ('Wide', '0')] -%}
+
+SELECT '{{ version }} {{ part_type }}';
+DROP TABLE IF EXISTS t;
+CREATE TABLE t (id UInt64, json JSON(max_dynamic_paths = 2)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '{{ min_bytes_for_wide_part }}', min_rows_for_wide_part = 0, index_granularity = 128,
+    object_serialization_version = 'v3',
+    object_shared_data_serialization_version = '{{ version }}',
+    object_shared_data_serialization_version_for_zero_level_parts = '{{ version }}';
+INSERT INTO t SELECT * FROM ref;
+
+{% for max_block_size in [65505, 7] -%}
+SELECT count(), countIf(toString(t.json.^b) != '{}'), countIf(toString(t.json.^b) != toString(ref.json.^b))
+FROM t JOIN ref USING (id) SETTINGS max_block_size = {{ max_block_size }};
+{% endfor -%}
+
+{% endfor -%}
+{% endfor -%}
+
+SELECT 'flattened Native';
+INSERT INTO FUNCTION file(currentDatabase() || '_06573.native', Native, 'id UInt64, json JSON(max_dynamic_paths = 2)')
+SELECT * FROM ref ORDER BY id
+SETTINGS output_format_native_use_flattened_dynamic_and_json_serialization = 1, engine_file_truncate_on_insert = 1;
+SELECT count(), sum(length(JSONSharedDataPaths(f.json))) > 300, countIf(toString(f.json) != toString(ref.json))
+FROM file(currentDatabase() || '_06573.native', Native, 'id UInt64, json JSON(max_dynamic_paths = 2)') AS f JOIN ref USING (id);
+
+DROP TABLE t;
+DROP TABLE ref;

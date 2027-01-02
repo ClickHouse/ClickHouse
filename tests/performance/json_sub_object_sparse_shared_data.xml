@@ -1,0 +1,32 @@
+<test iceberg="0">
+    <!-- Reading a sub-object from `advanced` shared data builds its rows from the columns of all its paths.
+         In the sparse table each path has a value in one row only, in the dense table each row has all 100 paths.
+         Not on Iceberg tables: they have no JSON type. -->
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>
+        CREATE TABLE json_sub_object_sparse (json JSON(max_dynamic_paths = 0))
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 4096,
+            object_shared_data_serialization_version = 'advanced',
+            object_shared_data_serialization_version_for_zero_level_parts = 'advanced'
+    </create_query>
+    <create_query>
+        CREATE TABLE json_sub_object_dense (json JSON(max_dynamic_paths = 0))
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 4096,
+            object_shared_data_serialization_version = 'advanced',
+            object_shared_data_serialization_version_for_zero_level_parts = 'advanced'
+    </create_query>
+
+    <fill_query>INSERT INTO json_sub_object_sparse SELECT toJSONString(map('a', number, 'b.k' || toString(number), number)) FROM numbers(8192)</fill_query>
+    <fill_query>INSERT INTO json_sub_object_dense SELECT toJSONString(mapFromArrays(arrayMap(i -> 'b.k' || toString(i), range(100)), range(number, number + 100))) FROM numbers(50000)</fill_query>
+
+    <query>SELECT json.^b FROM json_sub_object_sparse FORMAT Null</query>
+    <query>SELECT json.^b FROM json_sub_object_dense FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS json_sub_object_sparse</drop_query>
+    <drop_query>DROP TABLE IF EXISTS json_sub_object_dense</drop_query>
+</test>

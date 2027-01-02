@@ -43,6 +43,11 @@ std::vector<std::string_view> scanPathNamesForBucket(
 template <typename PathsContainer>
 void unflattenAndInsertPaths(const PathsContainer & flattened_paths, MutableColumns && flattened_columns, ColumnObject & object_column, size_t num_rows);
 
+/// Append the rows [start, end) of path columns to a shared data column.
+/// Paths must be sorted, because shared data stores the paths of every row in sorted order.
+void insertPathsIntoSharedData(
+    const std::vector<std::pair<std::string_view, const ColumnDynamic *>> & sorted_paths, size_t start, size_t end, IColumn & shared_data_column);
+
 /// Get the bucket number for a specific path.
 size_t getSharedDataPathBucket(std::string_view path, size_t num_buckets);
 
