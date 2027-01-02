@@ -6,8 +6,9 @@
 -- A stateful function must see the same rows whether or not an index skips granules.
 SET max_threads = 1;
 
+-- The implicit min-max indices would add lines to the counted `EXPLAIN indexes = 1` output below.
 DROP TABLE IF EXISTS t;
-CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t SELECT number FROM numbers(10);
 
 -- A filter above the function in a subquery.
@@ -52,7 +53,7 @@ SELECT e, n FROM (SELECT arr, rowNumberInAllBlocks() AS n FROM t_arr) ARRAY JOIN
 
 -- A predicate propagated across a JOIN (https://github.com/ClickHouse/ClickHouse/issues/137373).
 DROP TABLE IF EXISTS t_l10;
-CREATE TABLE t_l10 (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+CREATE TABLE t_l10 (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_l10 SELECT number FROM numbers(10);
 SELECT sum(q.n)
 FROM (SELECT * FROM t_l10 WHERE k = 7) AS l

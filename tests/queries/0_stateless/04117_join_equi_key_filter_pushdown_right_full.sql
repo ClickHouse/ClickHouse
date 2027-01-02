@@ -611,8 +611,8 @@ DROP TABLE eq_dyn_r;
 
 DROP TABLE IF EXISTS eq_pk_l;
 DROP TABLE IF EXISTS eq_pk_r;
-CREATE TABLE eq_pk_l (a Float64) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
-CREATE TABLE eq_pk_r (x Float64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+CREATE TABLE eq_pk_l (a Float64) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE eq_pk_r (x Float64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
 INSERT INTO eq_pk_l SELECT toFloat64(number) FROM numbers(100000);
 INSERT INTO eq_pk_r SELECT toFloat64(number) FROM numbers(100000);
 

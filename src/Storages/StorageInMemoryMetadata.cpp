@@ -14,7 +14,10 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/TreeRewriter.h>
 #include <IO/Operators.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSetQuery.h>
@@ -24,6 +27,7 @@
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/SubcolumnCodecs.h>
 #include <Storages/VirtualColumnsDescription.h>
 
 
@@ -50,8 +54,10 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_FUNCTION;
+    extern const int UNKNOWN_IDENTIFIER;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int ILLEGAL_SYNTAX_FOR_CODEC_TYPE;
 }
 
 StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata & other)
@@ -1114,6 +1120,28 @@ NameSet StorageInMemoryMetadata::getColumnsWithoutDefaultExpressions(const Names
     return names;
 }
 
+namespace
+{
+
+/// Whether the index reads a column that is compressed with a lossy codec.
+bool readsLossyColumn(const IndexDescription & index, const ColumnsDescription & columns)
+{
+    if (!index.expression)
+        return false;
+
+    for (const auto & name : index.expression->getRequiredColumns())
+    {
+        /// The expression may read a subcolumn, whose streams are a part of the streams of its column.
+        const auto column_or_subcolumn = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), name);
+        const auto * column = column_or_subcolumn ? columns.tryGet(column_or_subcolumn->getNameInStorage()) : nullptr;
+        if (column && hasLossyCodec(*column))
+            return true;
+    }
+    return false;
+}
+
+}
+
 void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescription & column, ContextPtr context)
 {
     // Ephemeral columns are excluded from implicit indices because they are not persisted;
@@ -1157,17 +1185,35 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
             {
                 /// An index that cannot be built, e.g. over an ALIAS whose dictionary, `Join` table or function is gone, is not generated.
                 auto index = createImplicitMinMaxIndexDescription(column.name, columns, escape_index_filenames, context);
+                /// An index may not have an alias, and one inside the expression of an ALIAS column reaches the index with it.
+                KeyDescription::checkNoAlias(index.expression_list_ast.get(), "INDEX " + index.name);
+                /// An INSERT computes the index from its expression with `TreeRewriter` (`getCombinedIndicesExpression`), which does not
+                /// accept the prefix of a flattened `Nested` column, e.g. `items` in `length(items)` over `items.sku` and `items.qty`,
+                /// while the analysis of the index does. Such an index throws `UNKNOWN_IDENTIFIER` here and is not generated.
+                {
+                    auto expression_list = index.expression_list_ast->clone();
+                    TreeRewriter(context).analyze(expression_list, columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()));
+                }
                 static const MergeTreeSettings default_settings;
                 MergeTreeIndexFactory::instance().validate(index, false, default_settings);
-                secondary_indices.push_back(std::move(index));
+                /// The index would hold the values before compression, which a lossy codec does not preserve.
+                /// The codec of a column may not apply to its type in an intermediate state of an ALTER, e.g. after
+                /// `ADD COLUMN e UInt64 CODEC(T64), MODIFY COLUMN e String, MODIFY COLUMN e UInt64`, where the codec is checked
+                /// on the final state. Such a column throws `ILLEGAL_SYNTAX_FOR_CODEC_TYPE` here and gets no index in that state.
+                if (!readsLossyColumn(index, columns))
+                    secondary_indices.push_back(std::move(index));
             }
             catch (const Exception & e)
             {
+                /// `UNKNOWN_IDENTIFIER`: an ALIAS that reads a subcolumn of another ALIAS, e.g. `b.v + 1` over
+                /// `b ALIAS tuple(a)`, is not expanded to physical columns, and the index cannot be analyzed.
                 if (e.code() != ErrorCodes::BAD_ARGUMENTS && e.code() != ErrorCodes::INCORRECT_QUERY
                     && e.code() != ErrorCodes::UNKNOWN_TABLE && e.code() != ErrorCodes::UNKNOWN_DATABASE
-                    && e.code() != ErrorCodes::UNKNOWN_FUNCTION && e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
+                    && e.code() != ErrorCodes::UNKNOWN_FUNCTION && e.code() != ErrorCodes::UNKNOWN_IDENTIFIER
+                    && e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
                     && e.code() != ErrorCodes::NO_SUCH_COLUMN_IN_TABLE && e.code() != ErrorCodes::TYPE_MISMATCH
-                    && e.code() != ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH)
+                    && e.code() != ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH
+                    && e.code() != ErrorCodes::ILLEGAL_SYNTAX_FOR_CODEC_TYPE)
                     throw;
             }
         }
@@ -1188,6 +1234,110 @@ void StorageInMemoryMetadata::dropImplicitIndicesForColumn(const String & column
         else
             ++index_it;
     }
+}
+
+void StorageInMemoryMetadata::dropImplicitIndicesOverLossyColumns()
+{
+    static const std::string_view implicit_index_prefix = IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX;
+    for (auto index_it = secondary_indices.begin(); index_it != secondary_indices.end();)
+    {
+        /// Only the indices of the columns of the table: a virtual column has no codec.
+        if (index_it->isImplicitlyCreated() && index_it->name.starts_with(implicit_index_prefix)
+            && columns.has(index_it->name.substr(implicit_index_prefix.size())) && readsLossyColumn(*index_it, columns))
+            index_it = secondary_indices.erase(index_it);
+        else
+            ++index_it;
+    }
+}
+
+NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet & redefined_columns) const
+{
+    /// `bound` holds the formal parameters of the enclosing lambdas: `a` in `arrayMap(a -> a + 1, arr)`, `a.b` in
+    /// `arrayMap(a -> a.b, arr)` and `` `a.b` `` in ``arrayMap(`a.b` -> `a.b` + 1, arr)`` are local to the lambda and do
+    /// not reference the columns `a` and `a.b`. The components of the identifier are taken from the AST, not from its
+    /// text, because a quoted name may contain a dot.
+    const auto references_any = [this](const IAST & ast, const NameSet & names, const NameSet & bound, const auto & self) -> bool
+    {
+        if (const auto * identifier = ast.as<ASTIdentifier>())
+        {
+            const auto & name = identifier->name();
+            if (!bound.empty()
+                && (bound.contains(name) || (identifier->compound() && bound.contains(identifier->name_parts.front()))))
+                return false;
+            if (names.contains(name))
+                return true;
+            /// A column of the table with a dot in its name, such as a quoted `a.b`, is resolved as itself, not as a
+            /// subcolumn of `a`.
+            if (columns.has(name))
+                return false;
+            /// A subcolumn of the column, e.g. `b.size0`. The prefixes are tried from the longest one, and the first
+            /// prefix that names a column of the table is the root of the subcolumn: `` `a.b`.v `` is a subcolumn of
+            /// the column `a.b`, not of `a`. For a compound identifier the prefixes follow its components, because a
+            /// quoted component may contain a dot.
+            std::vector<String> prefixes;
+            if (identifier->compound())
+            {
+                String prefix;
+                for (size_t i = 0; i + 1 < identifier->name_parts.size(); ++i)
+                {
+                    if (i)
+                        prefix += '.';
+                    prefix += identifier->name_parts[i];
+                    prefixes.push_back(prefix);
+                }
+            }
+            else
+            {
+                for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+                    prefixes.push_back(name.substr(0, pos));
+            }
+            for (auto prefix_it = prefixes.rbegin(); prefix_it != prefixes.rend(); ++prefix_it)
+            {
+                if (names.contains(*prefix_it))
+                    return true;
+                if (columns.has(*prefix_it))
+                    return false;
+            }
+            return false;
+        }
+        if (const auto * function = ast.as<ASTFunction>();
+            function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+        {
+            NameSet body_bound = bound;
+            for (const auto & parameter : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+                body_bound.insert(parameter);
+            return self(*function->arguments->children[1], names, body_bound, self);
+        }
+        for (const auto & child : ast.children)
+            if (self(*child, names, bound, self))
+                return true;
+        return false;
+    };
+
+    NameSet reached = redefined_columns;
+    NameSet result;
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (const auto & column : columns)
+        {
+            if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression
+                || reached.contains(column.name))
+                continue;
+
+            if (references_any(*column.default_desc.expression, reached, {}, references_any))
+            {
+                /// A plain column reference has no implicit index of its own, but the expression
+                /// aliases over it reach the redefined column through it.
+                if (!column.default_desc.expression->as<ASTIdentifier>())
+                    result.insert(column.name);
+                reached.insert(column.name);
+                changed = true;
+            }
+        }
+    }
+    return result;
 }
 
 void StorageInMemoryMetadata::addImplicitIndicesForVirtualColumns(ContextPtr context)

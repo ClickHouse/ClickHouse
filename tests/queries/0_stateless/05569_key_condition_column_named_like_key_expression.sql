@@ -1,9 +1,11 @@
 -- Tags: no-replicated-database
 -- A column named like an expression of the partition key is not that expression, so a filter on it must not prune by the key.
 
+-- The implicit min-max index over the column `toYYYYMM(d)` is disabled: a skip index condition still matches the filter
+-- on the expression `toYYYYMM(d)` against an index on the column of that name, see https://github.com/ClickHouse/ClickHouse/issues/123151
 DROP TABLE IF EXISTS t_collision_expr;
 CREATE TABLE t_collision_expr (d Date, `toYYYYMM(d)` UInt32, b UInt64)
-ENGINE = MergeTree ORDER BY b PARTITION BY toYYYYMM(d) SETTINGS index_granularity = 1;
+ENGINE = MergeTree ORDER BY b PARTITION BY toYYYYMM(d) SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_collision_expr VALUES ('2024-01-01', 7, 10);
 
 SELECT d, `toYYYYMM(d)`, b FROM t_collision_expr WHERE `toYYYYMM(d)` = 7;

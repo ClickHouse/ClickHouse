@@ -14,9 +14,10 @@ DROP TABLE IF EXISTS t_without_index;
 DROP TABLE IF EXISTS t_with_primary_key;
 
 -- auto_statistics_types is pinned empty (CI randomizes it): with automatic statistics the first table
--- would have something to apply and would report a Statistics index.
+-- would have something to apply and would report a Statistics index. The implicit minmax index is
+-- disabled for the same reason: the first table would otherwise have a skip index on `a`.
 CREATE TABLE t_without_index (a UInt32, b String) ENGINE = MergeTree ORDER BY tuple()
-    SETTINGS auto_statistics_types = '';
+    SETTINGS auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0;
 CREATE TABLE t_with_primary_key (a UInt32, b String) ENGINE = MergeTree ORDER BY a
     SETTINGS auto_statistics_types = '';
 

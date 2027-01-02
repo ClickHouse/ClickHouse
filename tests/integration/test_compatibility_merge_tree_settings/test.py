@@ -1,6 +1,8 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, read_metadata, replace_text_in_metadata
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -233,3 +235,49 @@ def test_optimize_row_order_if_no_order_by_overrides_config_opt_out(started_clus
         "t_config_optimize_row_order_off_baseline",
     ):
         node_with_optimize_row_order_disabled.query(f"DROP TABLE {table} SYNC")
+
+
+def test_replicated_legacy_explicit_auto_minmax_index_attach(started_cluster):
+    # A table may declare an index of its own that happens to be named `auto_minmax_index_<column>`
+    # while the implicit-index policy is off. When the table does not store the policy in its own
+    # `SETTINGS` clause and the policy is on now, the local loader keeps the index explicit. The
+    # normalization of the ZooKeeper metadata must apply the same rule: stripping the index there made
+    # the strict comparison on attach fail with `METADATA_MISMATCH` and left the replica read-only.
+    # A new definition cannot carry such an index while the policy is on, so the table is created with
+    # the policy off and the setting is then removed from its stored definition.
+    table = "t_legacy_explicit_auto_minmax_index"
+    node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        f"CREATE TABLE {table} (x UInt64, INDEX auto_minmax_index_x x TYPE minmax GRANULARITY 3) "
+        f"ENGINE = ReplicatedMergeTree('/clickhouse/tables/{table}', 'r1') ORDER BY tuple() "
+        "SETTINGS add_minmax_index_for_numeric_columns = 0"
+    )
+    node.query(f"DETACH TABLE {table}")
+    # The metadata may be on a remote database disk, so it is edited through `clickhouse disks`.
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = 'default' AND table = '{table}'"
+    ).strip()
+    replace_text_in_metadata(
+        node, metadata_path, "SETTINGS add_minmax_index_for_numeric_columns = 0, ", "SETTINGS "
+    )
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    assert "add_minmax_index_for_numeric_columns" not in read_metadata(node, metadata_path)
+    node.query(f"ATTACH TABLE {table}")
+
+    assert (
+        node.query(
+            f"SELECT name, creation FROM system.data_skipping_indices "
+            f"WHERE database = 'default' AND table = '{table}' ORDER BY name"
+        )
+        == "auto_minmax_index_x\tExplicit\n"
+    )
+    assert_eq_with_retry(
+        node,
+        f"SELECT is_readonly FROM system.replicas WHERE database = 'default' AND table = '{table}'",
+        "0",
+    )
+    node.query(f"INSERT INTO {table} SELECT number FROM numbers(10)")
+    assert node.query(f"SELECT count() FROM {table} WHERE x = 5") == "1\n"
+    node.query(f"DROP TABLE {table} SYNC")

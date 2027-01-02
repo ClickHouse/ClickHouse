@@ -23,7 +23,7 @@ CREATE TABLE t_bulk_fragmented
     INDEX idx_c c TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 8, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 8, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 
 -- Granule `g` holds `a = g % 2`, `b = g % 7` and `c` in `[8 * g, 8 * g + 7]`.
 INSERT INTO t_bulk_fragmented SELECT number, intDiv(number, 8) % 2, intDiv(number, 8) % 7, number FROM numbers(8000);

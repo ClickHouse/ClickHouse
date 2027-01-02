@@ -6,13 +6,14 @@ SET enable_parallel_replicas = 0;
 SET min_marks_per_part_to_load_statistics = 0; -- the default 64 skips the statistics of these small parts
 SET use_statistics_for_part_pruning = 0; -- else the part is pruned before a condition that no row matches is estimated
 
+-- The implicit min-max indices would prune the granules before the statistics estimate the conditions below.
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS part2;
 DROP TABLE IF EXISTS tz;
 DROP TABLE IF EXISTS dim;
 
 CREATE TABLE tab (k UInt32, x Float64, i Int64, in_ Nullable(Int64), t DateTime('UTC'), s String) ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, auto_statistics_types = 'basic';
+SETTINGS min_bytes_for_wide_part = 0, auto_statistics_types = 'basic', add_minmax_index_for_numeric_columns = 0;
 INSERT INTO tab SELECT number, 100 + number % 100, 100 + number % 100, if(number % 4 = 0, NULL, 100 + number % 100),
     toDateTime('2026-01-01 00:00:00', 'UTC') + number, randomPrintableASCII(100) FROM numbers(20000);
 CREATE TABLE dim (k UInt32) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic, uniq_v2';
@@ -49,7 +50,7 @@ SELECT extract(explain, 'tab\\[(\\d+)\\]') FROM (EXPLAIN actions = 1, compact = 
     SELECT count() FROM tab, dim WHERE tab.k = dim.k AND toInt64(i) > 0 AND i < 150) WHERE explain LIKE '%⋈%' LIMIT 1;
 
 SELECT '-- a part without statistics: the bounds do not cover its rows';
-CREATE TABLE part2 (k UInt32, i Int64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic';
+CREATE TABLE part2 (k UInt32, i Int64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic', add_minmax_index_for_numeric_columns = 0;
 SYSTEM STOP MERGES part2;
 INSERT INTO part2 SELECT number, 100 + number FROM numbers(100);
 INSERT INTO part2 SELECT number, 2000 + number FROM numbers(100) SETTINGS materialize_statistics_on_insert = 0;

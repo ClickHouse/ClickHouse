@@ -11,7 +11,7 @@ dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$dir"
 mkdir -p "$dir/merge" "$dir/merge_uint" "$dir/fpc" "$dir/two_cases" "$dir/nested" "$dir/zstd_last" "$dir/many_cases"
 
-settings="min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, ratio_of_defaults_for_sparse_serialization = 1, serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream', nullable_serialization_version = 'basic', auto_statistics_types = 'basic, uniq_v2'"
+settings="add_minmax_index_for_numeric_columns = 0, min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, ratio_of_defaults_for_sparse_serialization = 1, serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream', nullable_serialization_version = 'basic', auto_statistics_types = 'basic, uniq_v2'"
 
 # An insert of 10 rows is at most 260 bytes, the merge of three such parts at least 1600 bytes: only the merge matches.
 function merge_with_t64_case()

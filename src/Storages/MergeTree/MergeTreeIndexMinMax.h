@@ -33,8 +33,23 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     Ranges hyperrectangle;
     Serializations serializations;
     DataTypes datatypes;
+    /// Whether the index column is or contains a `Bool`, whose stored bytes need not be 0 or 1
+    /// (see `widenBoolBounds`). The values are of `BoolBoundsKind`.
+    std::vector<UInt8> bool_columns;
     VectorWithMemoryTracking<UInt8> has_runtime_typed_type;
     FormatSettings format_settings;
+    /// For the `Bool` columns: the bounds are read as the stored bytes.
+    FormatSettings bool_format_settings;
+
+    /// Widens the bounds built by an aggregator in the way `deserializeBinary` widens the ones read from a part.
+    void adjustLikeDeserialized() override;
+
+private:
+    void initSerializations();
+    /// Reads a bound of the index column `i`, keeping the stored bytes of its `Bool` values.
+    void deserializeBound(size_t i, Field & bound, ReadBuffer & istr) const;
+    /// Makes the bounds of the index column `i` cover both the stored bytes of a `Bool` and their converted values.
+    void widenBoolBounds(size_t i, Field & min, Field & max) const;
 };
 
 
@@ -206,6 +221,8 @@ private:
     static void getTopKMarks(int direction, size_t n, size_t index_granularity, const std::vector<std::vector<MinMaxGranule>> & parts, std::vector<MarkRanges> & result);
 
     SerializationPtr serialization;
+    /// Set when the column has a `Bool` next to a `Dynamic`, `Variant` or `JSON` value, whose bounds are read in two passes.
+    DataTypePtr bound_type;
     [[maybe_unused]] const String & index_name;
     const Block & index_sample_block;
     FormatSettings format_settings;

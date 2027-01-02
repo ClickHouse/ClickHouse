@@ -18,7 +18,7 @@ CREATE TABLE t_skip_per_task
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 
 SYSTEM STOP MERGES t_skip_per_task;
 -- Three parts of 200 marks; the token is in a few marks of each.
@@ -36,7 +36,7 @@ CREATE TABLE t_skip_per_task_coarse
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_skip_per_task_coarse SELECT * FROM t_skip_per_task;
 
 -- A text index is evaluated per part.
@@ -48,7 +48,7 @@ CREATE TABLE t_skip_per_task_text
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_skip_per_task_text SELECT * FROM t_skip_per_task;
 
 SET enable_parallel_replicas = 0, optimize_read_in_order = 1;

@@ -26,7 +26,7 @@ cleanup()
 }
 trap cleanup EXIT
 
-shape="(x UInt8, INDEX ix x TYPE minmax GRANULARITY 1, PROJECTION p (SELECT x ORDER BY x), CONSTRAINT c CHECK x < 100) ENGINE = MergeTree ORDER BY x"
+shape="(x UInt8, INDEX ix x TYPE minmax GRANULARITY 1, PROJECTION p (SELECT x ORDER BY x), CONSTRAINT c CHECK x < 100) ENGINE = MergeTree ORDER BY x SETTINGS add_minmax_index_for_numeric_columns = 0"
 
 ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE ${db}.visible ${shape};

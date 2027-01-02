@@ -1,0 +1,14 @@
+2
+sum(v)	AggregateFunction(sum, UInt64)
+sum(v)	AggregateFunction(sum, UInt64)
+toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
+toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
+2200-12-12 12:00:00.000	2
+2200-12-12 12:05:00.000	4
+2200-12-12 12:00:00.000	2
+2200-12-12 12:05:00.000	4
+sum(v)	AggregateFunction(sum, UInt64)
+sum(v)	AggregateFunction(sum, UInt64)
+toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
+toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
+2000

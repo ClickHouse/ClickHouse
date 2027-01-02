@@ -1,0 +1,5 @@
+auto_minmax_index_id	id
+auto_minmax_index_sum_qty	arraySum(items.qty)
+1	2	3	3
+2	1	5	5
+2

@@ -7,7 +7,8 @@ DROP TABLE IF EXISTS tab_scoring_gate;
 
 CREATE TABLE tab_scoring_gate (id UInt32, body String, title String)
 ENGINE = MergeTree
-ORDER BY id;
+ORDER BY id
+SETTINGS add_minmax_index_for_numeric_columns = 0;
 
 ALTER TABLE tab_scoring_gate
     ADD INDEX idx_body(body) TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'bitpacking', scoring = 'bm25'),

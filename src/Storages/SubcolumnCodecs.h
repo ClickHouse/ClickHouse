@@ -28,6 +28,10 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
 
+/// Whether a stream of `column` is compressed with a lossy codec (e.g. `SZ3`), so that the values read back
+/// from a part differ from the values that were written to it.
+bool hasLossyCodec(const ColumnDescription & column);
+
 /// Whether the codecs of `column` encrypt any of its streams, each resolved as `MergeTree` writes it, with `Default` standing
 /// for `current_default` (nullptr: the default codec). The streams of a `Dynamic` or `JSON` value get their data type only at
 /// write time, so for them any alternative of a `FirstApplicable` counts. With `may_be_sparse`, the streams of a sparse
