@@ -919,7 +919,7 @@ private:
     {
         for (const auto * side : {"server", "client"})
         {
-            for (const auto * name : {"privateKeyFile", "certificateFile", "dhParamsFile"})
+            for (const auto * name : {"privateKeyFile", "certificateFile", "dhParamsFile", "crlFile"})
                 addKeyLocation(fmt::format("openSSL.{}.{}", side, name), Access::ReadOnly, runtime_directory);
             addCertificateAuthorityKey(fmt::format("openSSL.{}.caConfig", side));
         }
@@ -928,7 +928,7 @@ private:
         config.keys("protocols", protocols);
         for (const auto & protocol : protocols)
         {
-            for (const auto * name : {"privateKeyFile", "certificateFile", "dhParamsFile"})
+            for (const auto * name : {"privateKeyFile", "certificateFile", "dhParamsFile", "crlFile"})
                 addKeyLocation(fmt::format("protocols.{}.{}", protocol, name), Access::ReadOnly, runtime_directory);
             addCertificateAuthorityKey(fmt::format("protocols.{}.caConfig", protocol));
         }

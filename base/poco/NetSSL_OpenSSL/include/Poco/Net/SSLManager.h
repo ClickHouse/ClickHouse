@@ -71,6 +71,7 @@ namespace Net
     ///            <privateKeyFile>mycert.key</privateKeyFile>
     ///            <certificateFile>mycert.crt</certificateFile>
     ///            <caConfig>rootcert.pem</caConfig>
+    ///            <crlFile>crl.pem</crlFile>
     ///            <verificationMode>none|relaxed|strict|once</verificationMode>
     ///            <verificationDepth>1..9</verificationDepth>
     ///            <loadDefaultCAFile>true|false</loadDefaultCAFile>
@@ -110,6 +111,7 @@ namespace Net
     ///    - certificateFile (string): The Path to the file containing the server's or client's certificate
     ///      in PEM format. Can be omitted if the the file given in privateKeyFile contains the certificate as well.
     ///    - caConfig (string): The path to the file or directory containing the trusted root certificates.
+    ///    - crlFile (string): The path to a PEM file with a certificate revocation list from every CA in the peer's chain.
     ///    - verificationMode (string): Specifies whether and how peer certificates are validated (see
     ///      the Context class for details). Valid values are none, relaxed, strict, once.
     ///    - verificationDepth (integer, 1-9): Sets the upper limit for verification chain sizes. Verification
@@ -266,6 +268,7 @@ namespace Net
         static const std::string CFG_PRIV_KEY_FILE;
         static const std::string CFG_CERTIFICATE_FILE;
         static const std::string CFG_CA_LOCATION;
+        static const std::string CFG_CRL_FILE;
         static const std::string CFG_VER_MODE;
         static const Context::VerificationMode VAL_VER_MODE;
         static const std::string CFG_VER_DEPTH;
