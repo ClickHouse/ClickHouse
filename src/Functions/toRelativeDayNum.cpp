@@ -39,7 +39,7 @@ SELECT toRelativeDayNum(toDate('2023-04-01')) - toRelativeDayNum(toDate('2023-01
     FunctionDocumentation::Category category = FunctionDocumentation::Category::DateAndTime;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionToRelativeDayNum>(documentation);
+    factory.registerFunction<FunctionDateOrDateTimeOverloadResolver<FunctionToRelativeDayNum>>(documentation);
 }
 
 }
