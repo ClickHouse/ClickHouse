@@ -19,7 +19,9 @@
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
 
+#include <algorithm>
 #include <cstring>
+#include <ranges>
 #include <stdexcept>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -66,6 +68,16 @@ static std::optional<NamesAndTypesList> getOrderedColumnsList(const NamesAndType
         res.emplace_back(name, it->second);
     }
     return res;
+}
+
+static bool followInsertList(const Names & columns, const Names & insert_columns)
+{
+    UnorderedMapWithMemoryTracking<String, size_t> positions;
+    for (const auto & name : insert_columns)
+        positions.emplace(name, positions.size());
+
+    auto listed_columns = columns | std::views::filter([&](const String & name) { return positions.contains(name); });
+    return std::ranges::is_sorted(listed_columns, {}, [&](const String & name) { return positions.at(name); });
 }
 
 /// Some formats like CSVWithNames can contain empty column names. We don't support empty column names and further processing can fail with an exception. Let's just remove columns with empty names from the structure.
@@ -697,7 +709,11 @@ try
             auto metadata = storage->getInMemoryMetadataPtr(context, false);
             auto names_in_storage = metadata->getColumns().getNamesOfPhysical();
             auto ordered_list = getOrderedColumnsList(names_and_types, names_in_storage);
-            if (ordered_list)
+            /// The `SELECT` is matched with the column list of the `INSERT` by position, not by name.
+            const auto & insert_columns = context->getInsertionTableColumnNames();
+            const bool keep_file_order = insert_columns && !followInsertList(names_in_storage, *insert_columns)
+                && followInsertList(names_and_types.getNames(), *insert_columns);
+            if (ordered_list && !keep_file_order)
                 names_and_types = *ordered_list;
         }
 
