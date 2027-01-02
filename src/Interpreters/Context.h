@@ -428,6 +428,8 @@ protected:
     std::optional<UUID> user_id;
     std::shared_ptr<std::vector<UUID>> current_roles;
     std::shared_ptr<std::vector<UUID>> external_roles;
+    /// The roles granted to the user which are treated as not granted in this context (see `Context::setUser`).
+    std::shared_ptr<const std::vector<UUID>> excluded_roles;
     /// If not null, the access rights are limited to the intersection with these elements.
     /// This comes from the GRANTS clause of the authentication method the user logged in with.
     std::shared_ptr<const AccessRightsElements> authentication_grants;
@@ -1104,7 +1106,15 @@ public:
     /// Callers that switch the principal within the SAME authenticated session (e.g. `EXECUTE AS`)
     /// must read both limits back from the source context and pass them here, so the session cannot
     /// escape its credential's limit by impersonating a less restricted principal.
-    void setUser(const UUID & user_id_, const std::vector<UUID> & external_roles_ = {}, const std::shared_ptr<const AccessRightsElements> & authentication_grants_ = nullptr, time_t authentication_valid_until_ = 0);
+    /// `excluded_roles_` are the roles granted to the user which this context must treat as not granted:
+    /// they are neither enabled by default (so their settings profiles are not applied) nor can be enabled
+    /// later with `setCurrentRoles` (see `AuthResult::excluded_roles`). It is reset if not specified as well.
+    void setUser(
+        const UUID & user_id_,
+        const std::vector<UUID> & external_roles_ = {},
+        const std::shared_ptr<const AccessRightsElements> & authentication_grants_ = nullptr,
+        time_t authentication_valid_until_ = 0,
+        const std::vector<UUID> & excluded_roles_ = {});
     UserPtr getUser() const;
 
     /// Limits the access rights to the intersection with the elements (or resets the limit if null).
@@ -1136,6 +1146,10 @@ public:
     /// the `QueryRunner` invoker) must carry these over and re-apply them via `setUser`, otherwise a
     /// role that exists only as an external role fails revalidation with `SET_NON_GRANTED_ROLE`.
     std::vector<UUID> getExternalRoles() const;
+    /// The roles treated as not granted in this context (see `setUser`). Deferred executors that re-create a context
+    /// for the same authentication must pass them to `setUser` too, otherwise the excluded roles are enabled by default
+    /// again and their settings profiles are applied.
+    std::vector<UUID> getExcludedRoles() const;
     std::vector<UUID> getEnabledRoles() const;
     std::shared_ptr<const EnabledRolesInfo> getRolesInfo() const;
 

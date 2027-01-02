@@ -276,6 +276,118 @@ def test_push_role_to_other_nodes(ldap_cluster):
     delete_ldap_group(ldap_cluster, group_cn="clickhouse-role_read")
 
 
+def test_trusted_authentication_keeps_mapped_roles(ldap_cluster):
+    """
+    A secret-authenticated (interserver) query does not contact LDAP, so it must not revoke the mapped roles
+    from the sessions of the same user which are already open, and it must not enable the mapped roles
+    remembered from the last password login either: they can be revoked in LDAP since then.
+    """
+    admin = {"user": "common_user", "password": "qwerty"}
+    local = "trusted_auth_local_table"
+    distributed = "trusted_auth_distributed_table"
+    add_ldap_group(ldap_cluster, group_cn="clickhouse-trusted_auth_role", member_cn="johndoe")
+    group_exists = True
+    try:
+        for instance in [instance1, instance2]:
+            instance.query("DROP ROLE IF EXISTS trusted_auth_role", **admin)
+            # The settings of the role must not be applied when the role is not enabled.
+            instance.query("CREATE ROLE trusted_auth_role SETTINGS max_result_rows = 1", **admin)
+            instance.query(f"DROP TABLE IF EXISTS {local} SYNC", **admin)
+            instance.query(f"CREATE TABLE {local} (id UInt32) ENGINE = MergeTree ORDER BY id", **admin)
+            instance.query(f"GRANT SELECT ON default.{local} TO trusted_auth_role", **admin)
+        instance1.query(f"INSERT INTO {local} VALUES (1), (2), (3)", **admin)
+        instance1.query(
+            f"CREATE TABLE {distributed} AS {local} ENGINE = Distributed(test_ldap_cluster, default, {local})",
+            **admin,
+        )
+        instance1.query(f"GRANT SELECT ON default.{distributed} TO trusted_auth_role", **admin)
+
+        def granted_roles():
+            return instance1.query(
+                "SELECT granted_role_name FROM system.role_grants WHERE user_name = 'johndoe' ORDER BY ALL", **admin
+            ).split()
+
+        # The first query is sent back to this node as well, where it is authenticated as `johndoe` with the cluster secret.
+        # The second query runs in the same session afterwards and needs the mapped role.
+        result = instance1.query(
+            f"SELECT sum(id) FROM {distributed} SETTINGS prefer_localhost_replica = 0; SELECT sum(id) FROM {local};",
+            user="johndoe",
+            password="qwertz",
+        )
+        assert result.split() == ["6", "6"]
+        # The user shared by all sessions of `johndoe` keeps the mapped role.
+        assert granted_roles() == ["trusted_auth_role"]
+        assert (
+            instance1.query("SELECT getSetting('max_result_rows')", user="johndoe", password="qwertz").strip() == "1"
+        )
+
+        # A named session created by a password login keeps the mapped role.
+        assert (
+            instance1.http_query(
+                f"SELECT sum(id) FROM {local}",
+                user="johndoe",
+                password="qwertz",
+                params={"session_id": "trusted_auth_password_session"},
+            ).strip()
+            == "6"
+        )
+
+        # A named session created by the authentication which did not contact LDAP is not reused by a password login:
+        # the latter must get the mapped role.
+        response = instance1.http_request("handler_with_ldap_user?session_id=trusted_auth_handler_session")
+        assert response.status_code != 200, response.text
+        assert (
+            instance1.http_query(
+                f"SELECT sum(id) FROM {local}",
+                user="johndoe",
+                password="qwertz",
+                params={"session_id": "trusted_auth_handler_session"},
+            ).strip()
+            == "6"
+        )
+
+        # The mapped role is revoked in LDAP, but this node remembers it from the last password login.
+        delete_ldap_group(ldap_cluster, group_cn="clickhouse-trusted_auth_role")
+        group_exists = False
+
+        # The HTTP handler authenticates its configured user without contacting LDAP, like a secret-authenticated query
+        # of an initiator which does not send its current roles.
+        response = instance1.http_request("handler_with_ldap_user")
+        assert response.status_code != 200, response.text
+        assert "ACCESS_DENIED" in response.text, response.text
+        # The remembered mapped role cannot be enabled explicitly either.
+        response = instance1.http_request("handler_with_ldap_user?role=trusted_auth_role")
+        assert response.status_code != 200, response.text
+        assert "SET_NON_GRANTED_ROLE" in response.text, response.text
+        # The settings of the remembered mapped role are not applied.
+        response = instance1.http_request("handler_with_ldap_user_settings")
+        assert response.status_code == 200, response.text
+        assert response.text.strip() == "0", response.text
+        # The named session created by the password login is not reused by the authentication which did not contact LDAP,
+        # also after the pending access change notifications are delivered.
+        for _ in range(2):
+            response = instance1.http_request("handler_with_ldap_user?session_id=trusted_auth_password_session")
+            assert response.status_code != 200, response.text
+            assert "ACCESS_DENIED" in response.text, response.text
+            instance1.query("DROP ROLE IF EXISTS trusted_auth_notification_flush_role", **admin)
+            instance1.query("CREATE ROLE trusted_auth_notification_flush_role", **admin)
+        assert granted_roles() == ["trusted_auth_role"]
+
+        # The password login revokes the mapped role.
+        assert "ACCESS_DENIED" in instance1.query_and_get_error(
+            f"SELECT sum(id) FROM {local}", user="johndoe", password="qwertz"
+        )
+        assert granted_roles() == []
+    finally:
+        if group_exists:
+            delete_ldap_group(ldap_cluster, group_cn="clickhouse-trusted_auth_role")
+        instance1.query(f"DROP TABLE IF EXISTS {distributed} SYNC", **admin)
+        for instance in [instance1, instance2]:
+            instance.query(f"DROP TABLE IF EXISTS {local} SYNC", **admin)
+            instance.query("DROP ROLE IF EXISTS trusted_auth_role", **admin)
+        instance1.query("DROP ROLE IF EXISTS trusted_auth_notification_flush_role", **admin)
+
+
 def test_remote_query_user_does_not_exist_locally(ldap_cluster):
     """
     Check that even if user does not exist locally, using it to execute remote queries is still possible

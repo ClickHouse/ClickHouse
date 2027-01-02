@@ -617,7 +617,29 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
 
     /// A concurrent login of the same user may have added it while its credentials were checked.
     auto id = memory_storage.find<User>(credentials.getUserName());
-    if (id)
+    std::vector<UUID> excluded_roles;
+    if (id && typeid_cast<const AlwaysAllowCredentials *>(&credentials))
+    {
+        // The trusted (interserver) authentication does not contact LDAP, so it has no information about the mapped roles.
+        // The user is shared with the other sessions of this user, and updating it with the empty list of external roles
+        // would revoke the mapped roles from the sessions which are already open. So the user is not updated,
+        // but the mapped roles granted by the last authentication with a password are excluded for this authentication
+        // (they are neither enabled by default nor can be set explicitly): they can be outdated,
+        // and the initiator pushes the roles which it has enabled.
+        std::unordered_set<UUID> common_role_ids;
+        for (const auto & role_name : common_role_names)
+        {
+            if (const auto it = granted_role_ids.find(role_name); it != granted_role_ids.end())
+                common_role_ids.insert(it->second);
+        }
+
+        for (const auto & role_id : memory_storage.read<User>(*id)->granted_roles.getGranted())
+        {
+            if (!common_role_ids.contains(role_id))
+                excluded_roles.push_back(role_id);
+        }
+    }
+    else if (id)
     {
         // Just in case external_roles are changed. This will be no-op if they are not.
         updateAssignedRolesNoLock(*id, user->getName(), external_roles);
@@ -637,7 +659,11 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
         *latest_check_timestamp = std::max(*latest_check_timestamp, *check_timestamp);
 
     if (id)
-        return AuthResult{ .user_id = *id, .authentication_data = AuthenticationData(AuthenticationType::LDAP), .user_name = credentials.getUserName() };
+        return AuthResult{
+            .user_id = *id,
+            .authentication_data = AuthenticationData(AuthenticationType::LDAP),
+            .user_name = credentials.getUserName(),
+            .excluded_roles = std::move(excluded_roles)};
     return std::nullopt;
 }
 

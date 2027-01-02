@@ -2574,7 +2574,23 @@ ConfigurationPtr Context::getUsersConfig()
     return shared->users_config;
 }
 
-void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_roles_, const std::shared_ptr<const AccessRightsElements> & authentication_grants_, time_t authentication_valid_until_)
+namespace
+{
+    /// Removes the roles which the context treats as not granted (see `Context::setUser`).
+    std::vector<UUID> withoutExcludedRoles(std::vector<UUID> role_ids, const std::vector<UUID> * excluded_roles)
+    {
+        if (excluded_roles && !excluded_roles->empty())
+            std::erase_if(role_ids, [&](const UUID & role_id) { return std::ranges::contains(*excluded_roles, role_id); });
+        return role_ids;
+    }
+}
+
+void Context::setUser(
+    const UUID & user_id_,
+    const std::vector<UUID> & external_roles_,
+    const std::shared_ptr<const AccessRightsElements> & authentication_grants_,
+    time_t authentication_valid_until_,
+    const std::vector<UUID> & excluded_roles_)
 {
     /// Prepare lists of user's profiles, constraints, settings, roles.
     /// NOTE: AccessControl::read<User>() and other AccessControl's functions may require some IO work,
@@ -2583,7 +2599,8 @@ void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_
     auto & access_control = getAccessControl();
     auto user = access_control.read<User>(user_id_);
 
-    auto default_roles = user->granted_roles.findGranted(user->default_roles);
+    /// The excluded roles are removed before the settings profiles are resolved, so their settings are not applied either.
+    auto default_roles = withoutExcludedRoles(user->granted_roles.findGranted(user->default_roles), &excluded_roles_);
     auto enabled_roles = access_control.getEnabledRolesInfo(default_roles, {});
     auto enabled_profiles = access_control.getEnabledSettingsInfo(user_id_, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
     const auto & database = user->default_database;
@@ -2640,6 +2657,10 @@ void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_
 
     setCurrentProfilesWithLock(*enabled_profiles, /* check_constraints= */ false, lock);
 
+    if (excluded_roles_.empty())
+        excluded_roles = nullptr;
+    else
+        excluded_roles = std::make_shared<const std::vector<UUID>>(excluded_roles_);
     setCurrentRolesWithLock(default_roles, lock);
     setExternalRolesWithLock(external_roles_, lock);
     setAuthenticationGrantsWithLock(authentication_grants_, lock);
@@ -2780,9 +2801,21 @@ time_t Context::getAuthenticationValidUntil() const
 
 void Context::setCurrentRolesImpl(const std::vector<UUID> & new_current_roles, bool throw_if_not_granted, bool skip_if_not_granted, const std::shared_ptr<const User> & user)
 {
+    std::shared_ptr<const std::vector<UUID>> excluded;
+    {
+        SharedLockGuard lock(mutex);
+        excluded = excluded_roles;
+    }
+
+    /// The excluded roles are treated as not granted.
+    auto is_granted = [&](const UUID & role_id)
+    {
+        return user->granted_roles.isGranted(role_id) && !(excluded && std::ranges::contains(*excluded, role_id));
+    };
+
     if (skip_if_not_granted)
     {
-        auto filtered_role_ids = user->granted_roles.findGranted(new_current_roles);
+        auto filtered_role_ids = withoutExcludedRoles(user->granted_roles.findGranted(new_current_roles), excluded.get());
         std::lock_guard lock{mutex};
         setCurrentRolesWithLock(filtered_role_ids, lock);
         return;
@@ -2791,15 +2824,20 @@ void Context::setCurrentRolesImpl(const std::vector<UUID> & new_current_roles, b
     {
         for (const auto & role_id : new_current_roles)
         {
-            if (!user->granted_roles.isGranted(role_id))
+            if (!is_granted(role_id))
             {
                 auto role_name = getAccessControl().tryReadName(role_id);
                 throw Exception(ErrorCodes::SET_NON_GRANTED_ROLE, "Role {} should be granted to set as a current", role_name.value_or(toString(role_id)));
             }
         }
+        std::lock_guard lock2{mutex};
+        setCurrentRolesWithLock(new_current_roles, lock2);
+        return;
     }
+    /// The callers which neither throw nor skip pass the roles found among the granted ones (`ALL`, `DEFAULT`).
+    auto role_ids = withoutExcludedRoles(new_current_roles, excluded.get());
     std::lock_guard lock2{mutex};
-    setCurrentRolesWithLock(new_current_roles, lock2);
+    setCurrentRolesWithLock(role_ids, lock2);
 }
 
 void Context::setCurrentRoles(const std::vector<UUID> & new_current_roles, bool check_grants)
@@ -2841,6 +2879,14 @@ std::vector<UUID> Context::getExternalRoles() const
     SharedLockGuard lock(mutex);
     if (external_roles)
         return *external_roles;
+    return {};
+}
+
+std::vector<UUID> Context::getExcludedRoles() const
+{
+    SharedLockGuard lock(mutex);
+    if (excluded_roles)
+        return *excluded_roles;
     return {};
 }
 
