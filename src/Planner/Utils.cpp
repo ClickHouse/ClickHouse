@@ -1,5 +1,6 @@
 #include <Planner/Utils.h>
 
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -23,13 +24,18 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/indexHint.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
+#include <Storages/ColumnsDescription.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
+
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
@@ -54,6 +60,8 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
 #include <Common/DateLUTImpl.h>
+#include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
@@ -65,6 +73,9 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+
+#include <algorithm>
 #include <deque>
 #include <unordered_map>
 
@@ -73,7 +84,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsString additional_result_filter;
+    extern const SettingsMap additional_table_filters;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
@@ -1090,6 +1103,153 @@ ASTPtr parseAdditionalResultFilter(const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
     return additional_result_filter_ast;
+}
+
+namespace
+{
+
+bool astContainsSubqueryImpl(const ASTPtr & ast, UnorderedSetWithMemoryTracking<String> & visited_udfs)
+{
+    checkStackSize();
+
+    if (!ast)
+        return false;
+
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return true;
+
+    const String * udf_name = nullptr;
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        /// The analyzer reads the table named by a bare `IN some_table` / `IN some_table_function(...)` the way it reads a subquery.
+        if (function->arguments && isNameOfInFunctionIgnoringCase(function->name) && function->arguments->children.size() >= 2)
+        {
+            const auto & right = function->arguments->children[1];
+            if (right->as<ASTIdentifier>() || right->as<ASTTableIdentifier>())
+                return true;
+
+            if (const auto * right_function = right->as<ASTFunction>();
+                right_function && TableFunctionFactory::instance().isTableFunctionName(right_function->name))
+                return true;
+        }
+
+        udf_name = &function->name;
+    }
+    /// The analyzer turns a function named by a higher-order function argument or a `|` operand into a call of it.
+    else if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->isShort())
+        udf_name = &identifier->name();
+
+    if (udf_name)
+    {
+        /// `enable_case_insensitive_syntax` looks a UDF up by the lower-cased name.
+        for (const String & name : {*udf_name, toLowerCopyASCII(*udf_name)})
+        {
+            auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+            if (udf_body && visited_udfs.insert(name).second && astContainsSubqueryImpl(udf_body, visited_udfs))
+                return true;
+        }
+    }
+
+    for (const auto & child : ast->children)
+    {
+        if (astContainsSubqueryImpl(child, visited_udfs))
+            return true;
+    }
+    return false;
+}
+
+}
+
+bool astContainsSubquery(const ASTPtr & ast)
+{
+    /// Looking a name up here is not a use of the function by the query.
+    Context::SuppressQueryFactoriesInfoScope suppress_factory_info;
+    UnorderedSetWithMemoryTracking<String> visited_udfs;
+    return astContainsSubqueryImpl(ast, visited_udfs);
+}
+
+ASTPtr parseAdditionalTableFilter(const IStorage & storage, const String & table_expression_alias, const ContextPtr & context)
+{
+    /// A synthetic data source is not a table of the catalog, and it may borrow the name of one,
+    /// so the filters keyed by that name must not be applied to it.
+    if (storage.isSyntheticDataSource())
+        return nullptr;
+
+    /// The inserted block that a materialized view reads is not the table of the caller's filters.
+    if (context->ignoresAdditionalTableFilters(storage))
+        return nullptr;
+
+    const auto & settings = context->getSettingsRef();
+
+    const auto & additional_filters = settings[Setting::additional_table_filters].value;
+    if (additional_filters.empty())
+        return nullptr;
+
+    const auto & storage_id = storage.getStorageID();
+
+    /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
+    /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
+    const bool ignore_case = settings[Setting::enable_case_insensitive_syntax];
+    auto names_equal = [ignore_case](std::string_view a, std::string_view b)
+    {
+        return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
+    };
+
+    for (const auto & additional_filter : additional_filters)
+    {
+        const auto & tuple = additional_filter.safeGet<Tuple>();
+        const auto & table = tuple.at(0).safeGet<String>();
+        const auto & filter = tuple.at(1).safeGet<String>();
+
+        if (names_equal(table, table_expression_alias)
+            || (names_equal(table, storage_id.getTableName()) && names_equal(context->getCurrentDatabase(), storage_id.getDatabaseName()))
+            || names_equal(table, storage_id.getFullNameNotQuoted()))
+        {
+            ParserExpression parser;
+            return parseQuery(
+                parser,
+                filter.data(),
+                filter.data() + filter.size(),
+                "additional filter",
+                settings[Setting::max_query_size],
+                settings[Setting::max_parser_depth],
+                settings[Setting::max_parser_backtracks]);
+        }
+    }
+
+    return nullptr;
+}
+
+bool hiddenFilterMayReadTable(const IStorage & storage, const String & table_expression_alias, const ContextPtr & context)
+{
+    RowPolicyFilterPtr row_policy_filter;
+    try
+    {
+        row_policy_filter = getEffectiveRowPolicyFilter(storage, context);
+    }
+    catch (const Exception & e)
+    {
+        /// No policy is for this user: reading the table is refused, but a `Merge` may skip it by `_table` or `_database`.
+        if (e.code() != ErrorCodes::ACCESS_DENIED)
+            throw;
+    }
+
+    if (row_policy_filter && astContainsSubquery(row_policy_filter->expression))
+        return true;
+
+    const auto additional_filter = parseAdditionalTableFilter(storage, table_expression_alias, context);
+    if (astContainsSubquery(additional_filter))
+        return true;
+
+    if (!row_policy_filter && !additional_filter)
+        return false;
+
+    /// The filter may use an `ALIAS` column, whose expression can read a table with `IN some_table`.
+    const auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    return std::ranges::any_of(metadata->getColumns(), [](const ColumnDescription & column)
+    {
+        return column.default_desc.kind == ColumnDefaultKind::Alias && astContainsSubquery(column.default_desc.expression);
+    });
 }
 
 bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name)

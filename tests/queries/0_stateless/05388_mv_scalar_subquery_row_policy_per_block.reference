@@ -1,0 +1,61 @@
+Row 1:
+──────
+x:                             1
+policy:                        1
+policy_udf:                    1
+policy_udf_name:               1
+policy_alias_column:           1
+merge_policy:                  1
+merge_policy_alias_column:     1
+merge_policy_nested:           1
+merge_policy_array:            1
+merge_policy_scalar_in_scalar: 1
+merge_policy_variant:          1
+merge_pruned_child:            1
+alias_of_merge:                1
+buffer_of_merge:               1
+view_of_merge:                 1
+table_function_merge:          1
+filter:                        1
+filter_alias_column:           1
+filter_any_case:               1
+filter_udf_any_case:           1
+loop_policy:                   1
+loop_merge_policy:             1
+loop_filter:                   1
+
+Row 2:
+──────
+x:                             2
+policy:                        2
+policy_udf:                    2
+policy_udf_name:               2
+policy_alias_column:           2
+merge_policy:                  2
+merge_policy_alias_column:     2
+merge_policy_nested:           2
+merge_policy_array:            2
+merge_policy_scalar_in_scalar: 2
+merge_policy_variant:          2
+merge_pruned_child:            2
+alias_of_merge:                2
+buffer_of_merge:               2
+view_of_merge:                 2
+table_function_merge:          2
+filter:                        2
+filter_alias_column:           2
+filter_any_case:               2
+filter_udf_any_case:           2
+loop_policy:                   2
+loop_merge_policy:             2
+loop_filter:                   2
+filters on the source	1	0	1	1
+filters on the source	2	1	0	1
+filters of the insert	1	1	1
+filters of the insert	2	2	2
+invisible child	1	1
+invisible child	2	2
+parallel	25	0
+variant policy without a view	1
+executable merge policy	1	1
+executable merge policy	2	2
