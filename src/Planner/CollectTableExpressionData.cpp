@@ -299,11 +299,19 @@ private:
     std::unordered_set<const IQueryTreeNode *> inlined_alias_expressions;
 };
 
+/// A view, and the inserted block that a materialized view reads instead of its source table, do not execute `PREWHERE` themselves.
+bool isPrewhereAppliedAboveRead(const StoragePtr & storage, const ContextPtr & context)
+{
+    return typeid_cast<const StorageView *>(storage.get()) || storage == context->getViewSource();
+}
+
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
 {
 public:
-    CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_, const TableExpressionNodes & query_table_expressions)
+    CollectPrewhereTableExpressionVisitor(
+        const QueryTreeNodePtr & query_node_, const TableExpressionNodes & query_table_expressions, ContextPtr context_)
         : query_node(query_node_)
+        , context(std::move(context_))
     {
         for (const auto & query_table_expression : query_table_expressions)
             query_table_expressions_set.insert(query_table_expression.get());
@@ -360,8 +368,7 @@ public:
         if (!table_expression)
         {
             const auto & storage = table_column_source ? table_column_source->getStorage() : table_function_column_source->getStorage();
-            /// A view does not execute `PREWHERE` itself. The planner moves it into the read of the table of the view.
-            if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
+            if (!storage->supportsPrewhere() && !isPrewhereAppliedAboveRead(storage, context))
                 throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                     "Storage {} (table {}) does not support PREWHERE",
                     storage->getName(),
@@ -397,6 +404,7 @@ public:
 
 private:
     QueryTreeNodePtr query_node;
+    ContextPtr context;
     std::unordered_set<const IQueryTreeNode *> query_table_expressions_set;
     QueryTreeNodePtr table_expression;
     StorageSnapshotPtr table_storage_snapshot;
@@ -404,12 +412,12 @@ private:
     bool table_supported_prewhere_columns_include_subcolumns = false;
 };
 
-void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
+void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression, const ContextPtr & context)
 {
     if (auto * table_node = table_expression->as<TableNode>())
     {
         auto storage = table_node->getStorage();
-        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
+        if (!storage->supportsPrewhere() && !isPrewhereAppliedAboveRead(storage, context))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -418,7 +426,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
     {
         auto storage = table_function_node->getStorage();
-        if (!storage->supportsPrewhere() && !typeid_cast<const StorageView *>(storage.get()))
+        if (!storage->supportsPrewhere() && !isPrewhereAppliedAboveRead(storage, context))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table function storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
@@ -494,14 +502,14 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
 
     if (query_node_typed.hasPrewhere())
     {
-        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node, table_expressions_nodes);
+        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node, table_expressions_nodes, query_context);
         collect_prewhere_table_expression_visitor.visit(query_node_typed.getPrewhere());
 
         auto prewhere_table_expression = collect_prewhere_table_expression_visitor.getPrewhereTableExpression();
         if (!prewhere_table_expression)
         {
             prewhere_table_expression = table_expressions_nodes[0];
-            checkStorageSupportPrewhere(prewhere_table_expression);
+            checkStorageSupportPrewhere(prewhere_table_expression, query_context);
         }
 
         auto & table_expression_data = planner_context->getOrCreateTableExpressionData(prewhere_table_expression);

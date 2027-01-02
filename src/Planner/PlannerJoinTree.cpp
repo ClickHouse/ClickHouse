@@ -2497,11 +2497,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// A view does not execute `PREWHERE` itself. The condition is a filter step above the plan of the view,
                 /// which is then moved into the read of its table, see `QueryPlan::tryMoveRootFilterToPrewhere`.
                 const bool is_prewhere_on_view = prewhere_actions && typeid_cast<const StorageView *>(storage.get());
+                /// Neither does the inserted block that a materialized view reads instead of its source table.
+                const bool is_prewhere_on_view_source = prewhere_actions && storage == query_context->getViewSource();
                 /// The other replicas would read the table of the view by a query that does not have the condition.
                 if (is_prewhere_on_view && !select_query_options.build_logical_plan && query_context->canUseParallelReplicasOnInitiator())
                     planner_context->getMutableQueryContext()->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
 
-                if (prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view))
+                if (prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view || is_prewhere_on_view_source))
                 {
                     /// Collect columns needed by row policy and additional filters
                     NameSet columns_needed_by_other_filters;
@@ -2617,7 +2619,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         row_level_filter = std::make_shared<FilterDAGInfo>(std::move(*row_policy_filter_info));
                     else
                     {
-                        where_filters.emplace_back(std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
+                        /// Ahead of the PREWHERE filter step, like above.
+                        where_filters.emplace(where_filters.begin(), std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
                         row_policy_filter_not_pushed = true;
                     }
                 }
