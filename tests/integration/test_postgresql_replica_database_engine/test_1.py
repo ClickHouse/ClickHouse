@@ -488,6 +488,29 @@ def test_refused_drop_database_keeps_replication(started_cluster):
     check_tables_are_synchronized(instance, table_name)
 
 
+def test_standalone_table_merges_after_attach(started_cluster):
+    table = "merges_after_attach"
+    pg_manager.create_and_fill_postgres_table(table)
+    instance.query(
+        f"CREATE TABLE {table} (key Int32, value Int32) ENGINE = MaterializedPostgreSQL("
+        f"'{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') "
+        "ORDER BY key"
+    )
+    try:
+        wait_for_replicated_rows(table, 50)
+        uuid = instance.query(
+            f"SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
+        ).strip()
+        instance.query(f"DETACH TABLE {table} SYNC")
+        instance.query(f"ATTACH TABLE {table}")
+        instance.query(
+            f"OPTIMIZE TABLE `{uuid}_nested` FINAL SETTINGS optimize_skip_merged_partitions = 0"
+        )
+        wait_for_replicated_rows(table, 50)
+    finally:
+        instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
 def test_drop_table_after_killed_sync_drop(started_cluster):
     # A killed `DROP TABLE ... SYNC` stops in the wait for the nested table, after the replication handler is gone; the table stays.
     table = "drop_after_killed_drop"

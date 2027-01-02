@@ -273,9 +273,15 @@ void StorageMaterializedPostgreSQL::startup()
 }
 
 
-void StorageMaterializedPostgreSQL::shutdown(bool)
+void StorageMaterializedPostgreSQL::shutdown(bool is_drop)
 {
     stopBackgroundWrites();
+
+    /// A standalone table's nested storage stays attached to its database across DETACH.
+    /// ATTACH reuses that object, and shutting it down here would permanently cancel its merges.
+    if (!is_drop && !is_materialized_postgresql_database)
+        return;
+
     {
         std::lock_guard lock(replication_handler_mutex);
         /// An earlier drop of this table has shut its nested table down, and another table can have that name now.
