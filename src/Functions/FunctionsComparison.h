@@ -10,6 +10,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/formatIPv6.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -1484,9 +1485,78 @@ private:
             return DataTypeUInt8().createColumnConst(input_rows_count, IsOperation<Op>::not_equals);
         }
 
-        Field converted = convertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+        /// The type to which the string constant is converted. Usually it is the type of the other argument.
+        /// But a Date/Date32 argument can also be compared with a string containing a date and time:
+        /// then the string is converted to DateTime64, and the arguments are compared through their common type.
+        DataTypePtr string_conversion_type = type_to_compare;
+        Field converted;
 
-        DataTypePtr type_of_converted = type_to_compare;
+        if (WhichDataType(type_to_compare).isDateOrDate32())
+        {
+            converted = tryConvertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+
+            /// Only a string of the form `<date><' ' or 'T'><time>`, whose date part is a valid Date/Date32, is a date with a time.
+            /// Other strings, e.g. '11', must not be reinterpreted as a DateTime64, which would read them as a Unix timestamp.
+            auto is_date_with_time = [&]
+            {
+                const String & str = string_value.safeGet<String>();
+                size_t separator_pos = str.find_first_of(" T");
+                if (separator_pos == String::npos || str.find(':', separator_pos) == String::npos)
+                    return false;
+                Field date_part = tryConvertFieldToType(
+                    Field(str.substr(0, separator_pos)), *type_to_compare, type_string, params.format_settings);
+                return !date_part.isNull();
+            };
+
+            /// The number of significant (not counting trailing zeros) fractional digits of the seconds in the time part.
+            /// The time part can be spelled in different ways, e.g. '00:00:00.000000001' or, with
+            /// `cast_string_to_date_time_mode = 'best_effort'`, '000000.000000001+00:00', so the position of the fractional
+            /// part is not derived from the colons. Instead, every run of digits after a dot in the time part is examined,
+            /// and the maximum is taken. An overestimation only selects a larger scale, which does not lose precision.
+            auto significant_fractional_digits = [&]
+            {
+                const String & str = string_value.safeGet<String>();
+                size_t max_digits = 0;
+                for (size_t dot_pos = str.find('.', str.find_first_of(" T")); dot_pos != String::npos; dot_pos = str.find('.', dot_pos + 1))
+                {
+                    size_t digits = 0;
+                    for (size_t i = dot_pos + 1; i < str.size() && isNumericASCII(str[i]); ++i)
+                        if (str[i] != '0')
+                            digits = i - dot_pos;
+                    max_digits = std::max(max_digits, digits);
+                }
+                return max_digits;
+            };
+
+            if (converted.isNull() && is_date_with_time())
+            {
+                /// The string cannot be parsed as Date/Date32, but it contains a date with a time: '2026-01-01 00:00:00'.
+                /// Parse it as DateTime64. DateTime64 is used instead of DateTime because parsing of the latter clamps
+                /// values outside the [1970, 2106] years range. The scale 6 covers the whole range of Date32 and fractional
+                /// seconds up to microseconds. A string with more significant fractional digits is parsed with the scale 9,
+                /// because parsing drops the digits that do not fit into the scale, which would turn e.g.
+                /// '2026-01-01 00:00:00.000000001' into midnight and make it equal to the date. The scale 9 does not cover
+                /// years after 2262, and then the conversion fails with an exception instead of silently losing the digits.
+                /// The default time zone is used, as for a DateTime64 literal.
+                UInt32 scale = significant_fractional_digits() > 6 ? 9 : 6;
+                DataTypePtr datetime_type = make_intrusive<DataTypeDateTime64>(scale);
+                converted = scale == 9
+                    ? convertFieldToType(string_value, *datetime_type, type_string, params.format_settings)
+                    : tryConvertFieldToType(string_value, *datetime_type, type_string, params.format_settings);
+                if (!converted.isNull())
+                    string_conversion_type = datetime_type;
+            }
+
+            /// The string is neither a Date/Date32 nor a date with a time. Repeat the conversion to report the original error.
+            if (converted.isNull())
+                converted = convertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+        }
+        else
+        {
+            converted = convertFieldToType(string_value, *type_to_compare, type_string, params.format_settings);
+        }
+
+        DataTypePtr type_of_converted = string_conversion_type;
         if (converted.isNull())
         {
             converted = convertFieldToTypeWithWiderIntegers(string_value, type_of_converted, type_string, params.format_settings);
