@@ -87,4 +87,7 @@ ColumnPtr FunctionComparison<GreaterOrEqualsOp, NameGreaterOrEquals>::executeArr
         input_rows_count);
 }
 
+/// Explicit instantiation definition, see the comment in equals.cpp. Must come after the member specializations above.
+template class FunctionComparison<GreaterOrEqualsOp, NameGreaterOrEquals>;
+
 }
