@@ -14,6 +14,7 @@
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Common/ThreadPool.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
 #include <Common/typeid_cast.h>
@@ -496,6 +497,8 @@ void DatabaseBackup::readTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
     auto process_metadata_file = [&database_metadata, &metadata_path_in_backup, &current_database_name, local_context, this](const String & file_name)
     {
+        auto component_guard = Coordination::setCurrentComponent("DatabaseBackup::readTablesMetadata");
+
         /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
         /// `std::filesystem::path` would join it with `\` on Windows.
         const String metadata_file_path = metadata_path_in_backup + "/" + file_name;
@@ -734,6 +737,8 @@ VectorWithMemoryTracking<String> DatabaseBackup::parseAndAuthorizeLocator(const 
 
 VectorWithMemoryTracking<String> DatabaseBackup::authorizeBackup(const Configuration & config, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseBackup::authorizeBackup");
+
     /// The database opens the backup and its base backups later with its own context, which checks nothing.
     BackupFactory::CreateParams backup_open_params;
     backup_open_params.open_mode = IBackup::OpenMode::READ;

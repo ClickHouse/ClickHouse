@@ -1388,6 +1388,7 @@ std::pair<BackupOperationID, BackupStatus> BackupsWorker::startRestoring(const A
 
         schedule([starter]
             {
+                auto component_guard = Coordination::setCurrentComponent("RestoreStarter::doRestore");
                 try
                 {
                     starter->doRestore();
