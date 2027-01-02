@@ -2341,8 +2341,12 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             {
                 const bool has_array_join = hasFunctionNode(select_query_info.query_tree->as<QueryNode &>().getProjectionNode(), "arrayJoin");
                 const bool shrink_block = max_block_size_limited < max_block_size;
-                /// `ReadFromMergeTree` reduces the block size itself, see above.
-                const bool defer_block_size_to_storage = !has_array_join && storage->isMergeTree();
+                /// `ReadFromMergeTree` reduces the block size itself, see above. A `STREAM` read builds
+                /// `StreamFromMergeTree` instead, which does not see the trivial LIMIT, so it gets the reduced block size here.
+                const auto & modifiers = table_node ? table_node->getTableExpressionModifiers()
+                    : table_function_node->getTableExpressionModifiers();
+                const bool is_stream = modifiers && modifiers->hasStream();
+                const bool defer_block_size_to_storage = !has_array_join && !is_stream && storage->isMergeTree();
                 if (shrink_block && !defer_block_size_to_storage)
                 {
                     /// With `arrayJoin` the source cannot stop at the LIMIT, so over a long run of empty arrays it streams
