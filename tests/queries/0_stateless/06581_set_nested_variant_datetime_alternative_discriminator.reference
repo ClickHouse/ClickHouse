@@ -1,0 +1,18 @@
+array, DateTime64 source
+0
+1
+array, DateTime source
+0
+1
+array, Dynamic source
+0
+single-element tuple
+0
+the date itself still matches
+1
+map value
+0
+1
+noon is not midnight, midnight matches
+0
+1

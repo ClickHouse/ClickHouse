@@ -2122,18 +2122,40 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (src.isNull())
             return src;
 
+        /// A date or time `Field` is a plain number that does not carry the alternative it was converted to, and
+        /// `ColumnVariant::insert` picks the first alternative whose column accepts it. So a `DateTime` value that
+        /// fits the storage of an earlier `Date` / `Date32` alternative (`43200` for `1970-01-01 12:00:00`) would be
+        /// read back as a day number (`2088-04-11`). A value of a date or time alternative is therefore returned only
+        /// if `ColumnVariant` inserts it into that alternative; otherwise the alternative is skipped.
+        const auto lands_in_alternative = [&](const Field & value, const IDataType & variant)
+        {
+            if (!WhichDataType(removeLowCardinality(variant)).isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+                return true;
+            auto variant_column = type_variant->createColumn();
+            if (!variant_column->tryInsert(value))
+                return false;
+            const auto expected_discriminator = type_variant->tryGetVariantDiscriminator(variant.getName());
+            return expected_discriminator
+                && assert_cast<const ColumnVariant &>(*variant_column).globalDiscriminatorAt(0) == *expected_discriminator;
+        };
+
         /// If we have type hint and Variant contains such type, no need to convert field.
-        if (from_type_hint && type_variant->tryGetVariantDiscriminator(from_type_hint->getName()))
+        if (from_type_hint && type_variant->tryGetVariantDiscriminator(from_type_hint->getName()) && lands_in_alternative(src, *from_type_hint))
             return src;
 
         /// A converted value is accepted only if the alternative's column can hold it. Some typed
         /// conversions keep an exact bound that the column cannot store (a `Date32` before 1970 converted
         /// to `DateTime` gives a negative `Int64` timestamp), which is fine for a comparison but cannot be
-        /// inserted into the `Variant` column; such an alternative is skipped.
+        /// inserted into the `Variant` column; such an alternative is skipped, as is one whose value
+        /// `ColumnVariant` would insert into another alternative (see `lands_in_alternative`).
+        /// A strict conversion also never truncates the time of day of a `DateTime` / `DateTime64` into a `Date` /
+        /// `Date32` alternative, including when the `DateTime` alternative is skipped for the reason above.
         const auto convert_to_alternative = [&](const IDataType & variant, bool strict_pass) -> Field
         {
+            if (strict_pass && isDateTimeElementWithTimeOfDay(src, variant, from_type_hint))
+                return {};
             Field res = tryConvertFieldToType(src, variant, from_type_hint, format_settings, strict_pass, strict_pass ? false : convert_inexact_floats);
-            if (res.isNull() || variant.createColumn()->tryInsert(res))
+            if (res.isNull() || (variant.createColumn()->tryInsert(res) && lands_in_alternative(res, variant)))
                 return res;
             return {};
         };
@@ -2171,6 +2193,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             if (!which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
                 || !which_alternative.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
                 return src;
+            if (strict && isDateTimeElementWithTimeOfDay(src, *alternative, from_type_hint))
+                return {};
 
             Field converted = convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
             /// `fromDayNum` returns a signed timestamp, which the `DateTime` column of a `Variant` does not accept.
