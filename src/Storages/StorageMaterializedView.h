@@ -195,14 +195,15 @@ private:
 
     void checkStatementCanBeForwarded() const;
 
-    ContextMutablePtr createRefreshContext(const String & log_comment) const;
+    /// One refresh passes the same `view_metadata` here and to `prepareRefresh`: an `ALTER` can run between the two calls.
+    ContextMutablePtr createRefreshContext(const StorageInMemoryMetadata & view_metadata, const String & log_comment) const;
     /// Prepare to refresh a refreshable materialized view: create temporary table (if needed) and
     /// form the insert-select query.
     /// out_temp_table_id may be assigned before throwing an exception, in which case the caller
     /// must drop the temp table before rethrowing.
     std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope>
-    prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
-        const CursorTreeNodePtr & stream_cursor) const;
+    prepareRefresh(RefreshMode mode, const StorageInMemoryMetadata & view_metadata, ContextMutablePtr refresh_context,
+        std::optional<StorageID> & out_temp_table_id, const CursorTreeNodePtr & stream_cursor) const;
     std::optional<StorageID> exchangeTargetTable(StorageID fresh_table, ContextPtr refresh_context) const;
     void dropTempTable(const StorageID & table, ContextMutablePtr refresh_context, String & out_exception);
 

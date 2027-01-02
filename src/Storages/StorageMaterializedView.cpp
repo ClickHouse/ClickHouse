@@ -873,12 +873,11 @@ bool StorageMaterializedView::optimize(
     return storage_ptr->optimize(query, metadata_snapshot, partition, final, deduplicate, deduplicate_by_columns, cleanup, local_context);
 }
 
-ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & log_comment) const
+ContextMutablePtr StorageMaterializedView::createRefreshContext(const StorageInMemoryMetadata & view_metadata, const String & log_comment) const
 {
     ContextPtr table_context = getContext();
     ClientInfo client_info = table_context->getClientInfo();
-    auto view_metadata = getInMemoryMetadataPtr(getContext(), false);
-    auto refresh_context = view_metadata->getSQLSecurityOverriddenContext(table_context, &client_info);
+    auto refresh_context = view_metadata.getSQLSecurityOverriddenContext(table_context, &client_info);
     /// The view query is stored SQL: read table names in it as written.
     refresh_context->setAllowCompoundTableIdentifierQualification(false);
     if (refresh_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
@@ -909,8 +908,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
 }
 
 std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope>
-StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
-    const CursorTreeNodePtr & stream_cursor) const
+StorageMaterializedView::prepareRefresh(RefreshMode mode, const StorageInMemoryMetadata & view_metadata, ContextMutablePtr refresh_context,
+    std::optional<StorageID> & out_temp_table_id, const CursorTreeNodePtr & stream_cursor) const
 {
     const bool append = mode != RefreshMode::Replace;
     const bool incremental = mode == RefreshMode::AppendIncremental;
@@ -918,8 +917,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
     auto inner_table_id = getTargetTableId();
     StorageID target_table = inner_table_id;
 
-    auto view_metadata = getInMemoryMetadataPtr(refresh_context, false);
-    auto select_query = view_metadata->getSelectQuery().select_query->clone();
+    auto select_query = view_metadata.getSelectQuery().select_query->clone();
     InterpreterSetQuery::applySettingsFromQuery(select_query, refresh_context);
 
     if (incremental)

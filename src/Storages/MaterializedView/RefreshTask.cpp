@@ -1712,7 +1712,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
     try
     {
-        refresh_context = view->createRefreshContext(log_comment);
+        const auto view_metadata = view->getInMemoryMetadataPtr(view->getContext(), /*bypass_metadata_cache=*/ false);
+        refresh_context = view->createRefreshContext(*view_metadata, log_comment);
 
         const bool incremental = isIncremental();
 
@@ -1751,7 +1752,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             query_for_logging = "(create target table)";
             normalized_query_hash = normalizedQueryHash(query_for_logging, false);
             QueryScope query_scope;
-            std::tie(refresh_query, query_scope) = view->prepareRefresh(refresh_mode, refresh_context, table_to_drop, stream_cursor);
+            std::tie(refresh_query, query_scope) = view->prepareRefresh(refresh_mode, *view_metadata, refresh_context, table_to_drop, stream_cursor);
             new_table_id = refresh_query->table_id;
             if (table_to_drop.has_value())
                 execution.temp_table_created.store(true);
