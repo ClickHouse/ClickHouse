@@ -55,3 +55,8 @@ $CLICKHOUSE_CLIENT --query "
     SELECT ProfileEvents['DelayedInserts'] FROM system.query_log
     WHERE current_database = currentDatabase() AND query_id = '$query_id' AND type = 'QueryFinish';
 "
+
+$CLICKHOUSE_CLIENT --query "
+    DROP TABLE crossing SYNC;
+    DROP TABLE delayed SYNC;
+"

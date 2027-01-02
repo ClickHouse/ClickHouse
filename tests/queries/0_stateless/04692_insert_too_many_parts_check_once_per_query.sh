@@ -119,3 +119,15 @@ $CLICKHOUSE_CLIENT --query "
     SELECT ProfileEvents['DelayedInserts'] FROM system.query_log
     WHERE current_database = currentDatabase() AND query_id = '$query_id' AND type = 'QueryFinish';
 "
+
+$CLICKHOUSE_CLIENT --query "
+    DROP TABLE mv_1;
+    DROP TABLE mv_2;
+    DROP TABLE src;
+    DROP TABLE converged;
+    DROP TABLE alias_front;
+    DROP TABLE alias_target;
+    DROP TABLE crossing;
+    DROP TABLE full_table;
+    DROP TABLE delayed;
+"

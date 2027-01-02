@@ -43,4 +43,4 @@ OPTIMIZE TABLE buf;
 SELECT groupArray(n) FROM (SELECT n FROM dst ORDER BY n);
 "
 
-${CLICKHOUSE_CLIENT} --multiquery "DROP TABLE hidden_view SYNC; DROP TABLE deeper_view SYNC; DROP USER IF EXISTS ${STRICT}, ${LOOSE}"
+${CLICKHOUSE_CLIENT} --multiquery "DROP TABLE hidden_view SYNC; DROP TABLE deeper_view SYNC; DROP TABLE mv_direct; DROP TABLE mv_buffer; DROP TABLE src; DROP TABLE buf; DROP TABLE alias; DROP TABLE deeper; DROP TABLE hidden; DROP TABLE dst; DROP USER IF EXISTS ${STRICT}, ${LOOSE}"

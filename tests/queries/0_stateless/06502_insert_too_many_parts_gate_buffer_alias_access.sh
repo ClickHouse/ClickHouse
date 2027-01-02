@@ -35,4 +35,7 @@ $CLICKHOUSE_CLIENT --user "$user" -q "INSERT INTO public_buffer VALUES (1)" 2>&1
 $CLICKHOUSE_CLIENT -q "
     SELECT n FROM private_dst ORDER BY n;
     DROP USER $user;
+    DROP TABLE public_buffer;
+    DROP TABLE public_alias;
+    DROP TABLE private_dst;
 "

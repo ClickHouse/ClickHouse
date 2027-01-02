@@ -34,3 +34,14 @@ SELECT n FROM dst ORDER BY n;
 ALTER TABLE dst MODIFY SETTING parts_to_throw_insert = 1000;
 INSERT INTO src SETTINGS materialized_views_ignore_errors = 1, parallel_view_processing = 1, max_insert_threads = 1 VALUES (3);
 SELECT n FROM dst WHERE n % 1000 = 3 ORDER BY n;
+
+DROP TABLE aa_alias;
+DROP TABLE zz_direct;
+DROP TABLE src;
+DROP TABLE alias;
+DROP TABLE mv_hidden_buf_alias;
+DROP TABLE mv_hidden_buf;
+DROP TABLE hidden;
+DROP TABLE buf_alias;
+DROP TABLE buf;
+DROP TABLE dst;
