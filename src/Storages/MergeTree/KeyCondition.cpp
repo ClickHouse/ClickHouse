@@ -34,6 +34,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IFunctionDateOrDateTime.h>
 #include <Functions/geometryConverters.h>
+#include <Common/CurrentThread.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HashTable/HashTable.h>
@@ -42,6 +43,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/MortonUtils.h>
 #include <Common/likePatternToRegexp.h>
+#include <Common/ThreadStatus.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
@@ -64,6 +66,7 @@
 #include <Core/Settings.h>
 #include <Core/ConstantValue.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/getEffectiveMaxThreads.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
@@ -72,6 +75,7 @@
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
+#include <base/getThreadId.h>
 #include <base/itoa.h>
 
 #include <algorithm>
@@ -97,8 +101,12 @@ namespace Setting
     extern const SettingsBool analyze_index_match_key_by_structure;
     extern const SettingsBool analyze_index_with_space_filling_curves;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsUInt64 max_threads_for_indexes;
     extern const SettingsBool optimize_idempotent_and_involutive_functions;
     extern const SettingsTimezone session_timezone;
+    extern const SettingsBool use_concurrency_control;
+    extern const SettingsBool use_concurrency_control_for_indexes;
+    extern const SettingsBool use_constant_folding_in_index_analysis;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -117,6 +125,22 @@ extern const int TOO_SLOW;
 
 namespace
 {
+
+size_t getMaxThreadsForIndexAnalysis(const Context & context)
+{
+    const auto & settings = context.getSettingsRef();
+
+    /// Only the thread that runs the query sorts on several threads: its other threads (readers) build conditions concurrently.
+    /// With constant folding, the query thread is itself one of the threads that build a condition for each partition.
+    const auto thread_group = CurrentThread::getGroup();
+    if (settings[Setting::use_constant_folding_in_index_analysis] || !thread_group || thread_group->master_thread_id != getThreadId())
+        return 1;
+
+    size_t max_threads = getEffectiveMaxThreads(context);
+    if (settings[Setting::max_threads_for_indexes])
+        max_threads = std::min<size_t>(max_threads, settings[Setting::max_threads_for_indexes]);
+    return max_threads;
+}
 
 /// A strict comparison does not survive a relaxed constant: after the constant has been
 /// transformed by a non-injective monotonic key function, only the non-strict bound is
@@ -2187,6 +2211,9 @@ KeyCondition::KeyCondition(
     , date_time_overflow_behavior_ignore(
           context->getSettingsRef()[Setting::date_time_overflow_behavior] == FormatSettings::DateTimeOverflowBehavior::Ignore)
     , validate_enum_literals_in_operators(context->getSettingsRef()[Setting::validate_enum_literals_in_operators])
+    , max_threads_for_set_index(getMaxThreadsForIndexAnalysis(*context))
+    , use_concurrency_control_for_set_index(
+          context->getSettingsRef()[Setting::use_concurrency_control] && context->getSettingsRef()[Setting::use_concurrency_control_for_indexes])
     , multiple_key_columns_per_condition(context->getSettingsRef()[Setting::analyze_index_with_multiple_key_columns_per_condition])
 {
     size_t key_index = 0;
@@ -4977,7 +5004,9 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
     const DataTypes & set_types,
     SetAtomCandidate candidate,
     const DataTypePtr & has_element_type,
-    const Set * source_set)
+    const Set * source_set,
+    size_t max_threads,
+    bool use_concurrency_control)
 {
     chassert(set_types.size() == set_columns.size());
     if (candidate.column_mappings.empty())
@@ -5033,7 +5062,8 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
     indexes_mapping.reserve(candidate.column_mappings.size());
     for (auto & mapping : candidate.column_mappings)
         indexes_mapping.push_back(std::move(mapping.index_mapping));
-    element.set_index = std::make_shared<MergeTreeSetIndex>(atom_set_columns, std::move(indexes_mapping), source_set);
+    element.set_index = std::make_shared<MergeTreeSetIndex>(
+        atom_set_columns, std::move(indexes_mapping), source_set, max_threads, use_concurrency_control);
 
     /// MergeTreeSetIndex constructor can sort and deduplicate the indexes mapping.
     const auto & adjusted_indexes_mapping = element.set_index->getIndexesMapping();
@@ -5071,12 +5101,14 @@ void KeyCondition::appendSetAtoms(
     /// Component and packed-tuple mappings can coexist even when they constrain the same key column.
     /// Key coverage only limits the additional wrapped-set candidates below.
     if (auto atom = tryPrepareSetAtom(
-            set_columns, set_types, std::move(analysis.componentwise_candidate), has_element_type, source_set))
+            set_columns, set_types, std::move(analysis.componentwise_candidate), has_element_type, source_set,
+            max_threads_for_set_index, use_concurrency_control_for_set_index))
         group.atoms.emplace_back(std::move(*atom));
 
     if (analysis.packed_tuple_candidate)
         if (auto atom = tryPrepareSetAtom(
-                set_columns, set_types, std::move(*analysis.packed_tuple_candidate), has_element_type, source_set))
+                set_columns, set_types, std::move(*analysis.packed_tuple_candidate), has_element_type, source_set,
+                max_threads_for_set_index, use_concurrency_control_for_set_index))
             group.atoms.emplace_back(std::move(*atom));
 
     /// Atoms for the predicate's components and whole tuple take priority over additional
@@ -5124,7 +5156,8 @@ void KeyCondition::appendSetAtoms(
             set_candidate.is_relaxed = !is_injective;
 
             auto candidate_atom = tryPrepareSetAtom(
-                set_columns, set_types, std::move(set_candidate), has_element_type, source_set);
+                set_columns, set_types, std::move(set_candidate), has_element_type, source_set, max_threads_for_set_index,
+                use_concurrency_control_for_set_index);
 
             /// Additional atoms for complement predicates must be exact. `tryPrepareSetAtom` can relax
             /// even an injective transform when its mapping covers only some tuple components.

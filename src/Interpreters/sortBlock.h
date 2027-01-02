@@ -27,6 +27,10 @@ void sortBlock(
     Block & block, const PositionalSortDescription & description, UInt64 limit = 0,
     IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable, bool with_ties = false);
 
+/// Same as `sortBlock` without a limit and with an unstable sort, using up to `max_threads` threads for a large block.
+/// With `use_concurrency_control` every thread but the calling one starts only on a granted CPU slot.
+void sortBlockInParallel(Block & block, const SortDescription & description, size_t max_threads, bool use_concurrency_control);
+
 /// Sorts the block by `description` and keeps the first `group_limit` rows of each sort key, which must be
 /// positive. Stable sorting retains the earliest input rows of each key. Dropped rows are removed from the
 /// permutation before output columns are materialized. Without a non-constant sort column, all rows compare

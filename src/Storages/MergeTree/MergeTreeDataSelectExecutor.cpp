@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <condition_variable>
 #include <exception>
 #include <mutex>
 #include <optional>
@@ -75,11 +74,8 @@
 #include <Common/ProfileEvents.h>
 #include <Common/quoteString.h>
 #include <Common/FailPoint.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/ThreadPool.h>
-#include <Common/UniqueLock.h>
-#include <Interpreters/allocateCPUSlots.h>
-#include <Common/Scheduler/CurrentCPULease.h>
+#include <Interpreters/processInParallelOnCPUSlots.h>
 #include <Common/scope_guard_safe.h>
 #include <base/sleep.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -182,215 +178,18 @@ namespace ErrorCodes
 namespace
 {
 
-/// The CPU slot that the current thread runs on. It is created and destroyed on that thread:
-/// a CPU lease charges the workload with the CPU time that the thread has spent in between.
-/// While the thread waits for a read (e.g. from object storage), `CPULeaseParkGuard` gives the slot to other threads.
-struct CPUSlotHolder : boost::noncopyable
-{
-    CPUSlotHolder(AcquiredSlotPtr slot_, bool preemptible)
-        : slot(std::move(slot_))
-        , previous_lease(getCurrentCPUSlot())
-    {
-        if (auto * lease = dynamic_cast<ISlotLease *>(slot.get()))
-        {
-            lease->startConsumption();
-            setCurrentCPUSlot(lease);
-            if (preemptible)
-                renewable_lease = lease;
-        }
-    }
-
-    ~CPUSlotHolder() { setCurrentCPUSlot(previous_lease); }
-
-    /// Reports the CPU time spent to the workload scheduler, which can preempt the thread in return.
-    /// Returns false if it did: the slot is lost, and the thread has to stop.
-    bool renew()
-    {
-        if (!renewable_lease)
-            return true;
-
-        /// Once a millisecond at most, like `PipelineExecutor`: `ISlotLease::renew` makes a system call.
-        const UInt64 now_ns = clock_gettime_ns();
-        if (now_ns - last_renew_ns < 1'000'000)
-            return true;
-        last_renew_ns = now_ns;
-        return renewable_lease->renew();
-    }
-
-    AcquiredSlotPtr slot;
-    ISlotLease * previous_lease;
-    ISlotLease * renewable_lease = nullptr;
-    UInt64 last_renew_ns = 0;
-};
-
-/// Calls `process_part(part_index)` for the parts [0, num_parts), until one of the calls returns false or throws.
-/// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
-///
-/// With `use_concurrency_control` every thread that takes parts runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
-/// - The calling thread always runs: it gets a slot at once and never renews it. Otherwise it could wait forever for
-///   the slot that it holds itself as a thread of `PipelineExecutor` (`mergeTreeAnalyzeIndexes`), and `KILL QUERY`
-///   does not interrupt such a wait. In return, the workload is not charged with its CPU time.
-/// - A pool thread is started for each slot granted along the way, and stops once it is preempted.
 template <typename ProcessPart>
 void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concurrency_control, const ProcessPart & process_part)
 {
-    if (num_threads <= 1)
-    {
-        for (size_t part_index = 0; part_index < num_parts; ++part_index)
-        {
-            if (!process_part(part_index))
-                return;
-        }
-        return;
-    }
-
-    SlotAllocationPtr cpu_slots = use_concurrency_control
-        ? allocateCPUSlots(num_threads, /*lazy_allocation=*/ false, /*blocking=*/ false)
-        : std::make_shared<GrantedAllocation>(num_threads);
-
-    AcquiredSlotPtr calling_thread_slot = cpu_slots->acquire();
-    /// The workload scheduler grants even free slots asynchronously and without a notification. Only its slots are leases.
-    const bool wait_for_slots = dynamic_cast<ISlotLease *>(calling_thread_slot.get()) != nullptr;
-
-    std::atomic<size_t> next_part_index = 0;
-    std::atomic<bool> stopped = false;
-
-    auto has_parts = [&]
-    {
-        return next_part_index.load(std::memory_order_relaxed) < num_parts && !stopped.load(std::memory_order_relaxed);
-    };
-
-    /// Returns false if no part is left or the processing is stopped.
-    auto process_next_part = [&]
-    {
-        if (stopped.load(std::memory_order_relaxed))
-            return false;
-
-        const size_t part_index = next_part_index.fetch_add(1, std::memory_order_relaxed);
-        if (part_index >= num_parts)
-            return false;
-
-        try
-        {
-            if (!process_part(part_index))
-                stopped.store(true, std::memory_order_relaxed);
-        }
-        catch (...)
-        {
-            stopped.store(true, std::memory_order_relaxed);
-            throw;
-        }
-        return true;
-    };
-
-    /// The waiting thread is not joined: it may use the variables of this function only under `mutex`, while not `finished`.
-    struct SlotWaiter
-    {
-        std::mutex mutex;
-        std::condition_variable finished_cv;
-        bool finished TSA_GUARDED_BY(mutex) = false;
-    };
-    auto waiter = makeServerOwned<SlotWaiter>();
-    std::exception_ptr waiter_exception;
-    const ThreadGroupPtr thread_group = getCurrentThreadGroup();
-    const auto component_name = Coordination::getCurrentComponent();
-
-    /// Declared after everything its jobs use: its destructor joins them.
-    ThreadPool pool(
+    processInParallelOnCPUSlots(
+        num_parts,
+        num_threads,
+        use_concurrency_control,
+        ThreadName::MERGETREE_INDEX,
         CurrentMetrics::MergeTreeDataSelectExecutorThreads,
         CurrentMetrics::MergeTreeDataSelectExecutorThreadsActive,
         CurrentMetrics::MergeTreeDataSelectExecutorThreadsScheduled,
-        num_threads - 1);
-
-    /// If the calling thread throws, stop the jobs before the pool joins them.
-    SCOPE_EXIT({ stopped.store(true, std::memory_order_relaxed); });
-
-    auto start_thread = [&](AcquiredSlotPtr granted_slot)
-    {
-        pool.scheduleOrThrowOnError(
-            attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot), component_name] mutable
-            {
-                /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
-                /// explicitly: index analysis may read from a Keeper-backed disk.
-                auto local_component_guard = Coordination::setCurrentComponent(component_name);
-                CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
-                while (process_next_part() && slot_holder.renew())
-                    ;
-            }));
-    };
-
-    /// Starts a thread for each granted slot, but only while parts are left: a thread that finds no part
-    /// releases its slot, which is granted here again, and so on without an end.
-    /// Needs `waiter->mutex`: only one of two concurrent `schedule` calls gets the exception of a job that stopped the pool.
-    auto start_threads = [&]
-    {
-        while (has_parts())
-        {
-            auto granted_slot = cpu_slots->tryAcquire();
-            if (!granted_slot)
-                break;
-            start_thread(std::move(granted_slot));
-        }
-    };
-
-    auto wait_for_slots_and_start_threads = [&, waiter]
-    {
-        /// An overloaded server has such a thread for every query, so it looks less often while no slot is granted.
-        std::chrono::milliseconds pause{1};
-        UniqueLock lock(waiter->mutex);
-        while (!waiter->finished && has_parts())
-        {
-            try
-            {
-                if (auto granted_slot = cpu_slots->tryAcquire())
-                {
-                    pause = std::chrono::milliseconds(1);
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGETREE_INDEX);
-                    start_thread(std::move(granted_slot));
-                    start_threads();
-                }
-            }
-            catch (...)
-            {
-                waiter_exception = std::current_exception();
-                stopped.store(true, std::memory_order_relaxed);
-                return;
-            }
-            waiter->finished_cv.wait_for(lock.getUnderlyingLock(), pause);
-            pause = std::min(pause * 2, std::chrono::milliseconds(8));
-        }
-    };
-
-    {
-        /// Main thread cannot be preemptible, since we need at least one thread which will do the job and check for cancellation
-        CPUSlotHolder slot_holder(std::move(calling_thread_slot), /*preemptible=*/ false);
-
-        SCOPE_EXIT({
-            {
-                std::lock_guard lock(waiter->mutex);
-                waiter->finished = true;
-            }
-            waiter->finished_cv.notify_one();
-        });
-
-        if (wait_for_slots)
-        {
-            /// The thread frees its job when it is not attached to the query.
-            ServerOwnedMemoryScope server_owned;
-            ThreadFromGlobalPool(NamedJob{ThreadName::MERGETREE_INDEX, wait_for_slots_and_start_threads}).detach();
-        }
-
-        /// Slots are granted at any time, also after a pool thread has been preempted, so check for them before every part.
-        do
-        {
-            std::lock_guard lock(waiter->mutex);
-            start_threads();
-        } while (process_next_part());
-    }
-
-    if (waiter_exception)
-        std::rethrow_exception(waiter_exception);
-    pool.wait();
+        process_part);
 }
 
 }
