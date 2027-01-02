@@ -70,7 +70,6 @@ bool SerializationArray::isTopLevelArraySizesSubcolumn(const NameAndTypePair & c
     return info && isArraySizesSubcolumn(info->substreams_path);
 }
 
-static constexpr size_t MAX_ARRAY_SIZE = 1ULL << 30;
 static constexpr size_t MAX_ARRAYS_SIZE = 1ULL << 40;
 
 
@@ -225,8 +224,6 @@ namespace
             ColumnArray::Offset current_size = 0;
             readBinaryLittleEndian(current_size, istr);
 
-            if (unlikely(current_size > MAX_ARRAY_SIZE))
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Array size at index {} is too large: {}", i, current_size);
             if (unlikely(__builtin_add_overflow(current_offset, current_size, &current_offset)))
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Deserialization of array offsets will lead to overflow");
 
