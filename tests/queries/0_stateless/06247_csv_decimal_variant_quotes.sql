@@ -1,17 +1,32 @@
--- A quoted CSV field of a Variant that has a Decimal alternative is read by
--- tryReadCSVDecimalText (src/IO/readDecimalText.h): the field keeps its quotes,
--- the decimal is parsed, and the closing quote has to match the opening one.
--- Expected behaviour: docs/reference/formats/CSV/CSV.mdx, "When parsing, all
--- values can be parsed either with or without quotes. Both double and single
--- quotes are supported", and input_format_csv_empty_as_default, "Treat empty
--- fields in CSV input as default values".
--- A quoted decimal without an exponent is not read as a Decimal by a Variant
--- that has a Decimal alternative:
--- https://github.com/ClickHouse/ClickHouse/issues/141039 . This test therefore
--- uses exponent forms only, whose correct result is not in doubt, and never
--- asserts a result of that defect.
-
+-- Regression for #141039. Quoting must not change which Variant alternative wins.
 SET input_format_parallel_parsing = 0;
+
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(Decimal32(2), IPv4)', $$"1.25"$$);
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(Decimal32(2), String)', $$1.25
+"1.25"
+'1.25'
+"1.25e0"
+"0"
+"-1.259"
+"bad"
+"1.2.3"
+"."
+"-"
+"1.25x"
+1.25x
+"1.25e0x"
+$$);
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(Decimal64(4), String)', $$"0.0123"$$);
+
+-- Other alternatives still accept their own quoted values.
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(Decimal32(2), IPv4)', $$"192.0.2.1"$$);
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(UInt32, String)', $$"7"$$);
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(Float64, String)', $$"1.25"$$);
+SELECT v, variantType(v) FROM format(CSV, 'v Variant(Date, String)', $$"2024-01-02"$$);
+
+SELECT v FROM format(CSV, 'v Variant(Decimal32(2), IPv4)', $$"1.25x"$$); -- { serverError INCORRECT_DATA }
+SELECT v FROM format(CSV, 'v Variant(Decimal32(2), IPv4)', $$"1.25'$$); -- { serverError INCORRECT_DATA }
+SELECT v FROM format(CSV, 'v Variant(Decimal32(2), IPv4)', $$"1.25$$); -- { serverError INCORRECT_DATA }
 
 -- Quotes that match: the value is read, and the Decimal alternative wins.
 SELECT v, variantType(v) FROM format(CSV, 'v Variant(Decimal32(2), IPv4)', $$'1.25e1'$$);
