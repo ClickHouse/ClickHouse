@@ -57,6 +57,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -158,6 +159,28 @@ REVERT_RESERVE_SEC = 5 * 60
 # revert becomes a human decision. The investigation is still recorded, with the
 # offending pull request named in it, so the finding is not lost.
 MAX_CULPRIT_AGE_DAYS = 3
+
+# How many days of the base branch the agent can read the changes of. The
+# clones are partial: every commit is there, the trees and the files only of
+# the tip, and the agent cannot fetch the rest on demand, so
+# `fetch_recent_commits` fetches them before it starts. The window is every
+# commit an automatic revert may still name plus a day, because the agent
+# reads the range between the last good and the first bad commit, and the last
+# good one is older than the culprit. Of the 251 verdicts that named a commit
+# between 2026-11-12 and 2026-12-24, 250 named one merged at most 4 days
+# before the investigation. The window is cut by committer date, and on the
+# base branch those run out of order by up to 17 hours, so the spare day can
+# shrink to a few hours; the days a revert covers are not affected.
+READABLE_HISTORY_DAYS = MAX_CULPRIT_AGE_DAYS + 1
+
+# Objects requested per `git fetch` by `fetch_objects`. The root trees of
+# `READABLE_HISTORY_DAYS` days, about 850, fit in one request.
+FETCH_BATCH = 2000
+# How long one such request may take, and how many times it is tried. A
+# request took under a minute and a half from a home connection, and a
+# transfer that stalls halfway has no other bound than the timeout of the job.
+FETCH_TIMEOUT_SEC = 3 * 60
+FETCH_ATTEMPTS = 2
 
 # A failure is visible for a whole day after it stopped, so by the time it is
 # investigated somebody may already have fixed it -- with a follow-up commit
@@ -273,6 +296,10 @@ IMDS_PROBE_URL = "http://169.254.169.254/latest/meta-data/"
 
 # What an investigation can cost at worst, plus the revert that may follow it:
 # no new investigation is started unless that much of `RUN_BUDGET_SEC` is left.
+# It counts the agent runs only, not the clone and not the download of
+# `fetch_recent_commits`. The download happens once per run and each of its
+# requests is bounded by `FETCH_TIMEOUT_SEC`; what normally absorbs it is the
+# quarter of an hour between `RUN_BUDGET_SEC` and the next run.
 INVESTIGATION_RESERVE_SEC = MAX_AGENT_ATTEMPTS * AGENT_TIMEOUT_SEC + REVERT_RESERVE_SEC
 
 TEMP_DIR = "./ci/tmp"
@@ -1642,7 +1669,9 @@ def already_handled(merge_commit: str, number: int, repo: str) -> str:
     return ""
 
 
-def investigation_prompt(failure: Failure, verdict_file: str) -> str:
+def investigation_prompt(
+    failure: Failure, verdict_file: str, readable_commits: str
+) -> str:
     commits = ", ".join(failure.commit_shas)
     checks = ", ".join(f"`{name}`" for name in failure.check_names)
     what = (
@@ -1673,8 +1702,25 @@ goes for every other piece of CI output you read while investigating.
 
 What you have:
 - The repository, checked out at `{BASE_BRANCH}` with full history; `origin/{BASE_BRANCH}` is current.
-  This is your main tool. `git log --oneline <a>..<b>` gives the range, every merge commit message
-  carries `Merge pull request #N` and the branch name, and `git show <sha>` gives the diff.
+  This is your main tool. `git log --first-parent --oneline <a>..<b>` gives the range, every merge
+  commit message carries `Merge pull request #N` and the branch name, and
+  `git show --first-parent <sha>` gives the diff. Keep `--first-parent` in both: without it `git log`
+  also lists the separate commits of the branches of the pull requests, and `git show` of a merge
+  commit also reads the tree of the pull request's branch, which is not here, and fails with
+  `unable to read tree`. When that happens on a commit of the range below, the commit can be read:
+  run it again as `git show --first-parent`.
+  The history has every commit, but the trees and the files only of the `{BASE_BRANCH}` commits of
+  the last {READABLE_HISTORY_DAYS} days, the ones `git log --first-parent {readable_commits}`
+  lists. Among them `git show --first-parent <sha>`, `git diff <a> <b>` and `git show <sha>:<path>`
+  all work. A `git log` that looks at files (`-- <path>`, `-p`, `--stat`, `-S`) needs both
+  `--first-parent` and that range, as in
+  `git log --first-parent {readable_commits} -- <path>`:
+  without `--first-parent` it walks into the branches of the pull requests, without the range it can
+  walk past it, and it fails there, even for a file that changed yesterday. `git blame` needs them
+  as well, and shows every line older than the range as coming from the commit before it, marked `^`.
+  Nothing else can be fetched. On an older commit, and on the separate commits of a pull request's
+  branch, git fails with `unable to read tree`, or says that a path does not exist: that is expected
+  and says nothing about the commit.
 - No GitHub credential, and therefore no working `gh`: this investigation deliberately holds nothing
   that could change anything on GitHub. Do not try to authenticate one. Whatever you cannot answer
   from the checkout and from the database below, leave unanswered and lower your confidence for it.
@@ -1701,9 +1747,9 @@ How to investigate:
      S3, docker or apt failure, a runner that disappeared, or a timeout of an already-slow test.
    Failures like these must not lead to a revert. Say so, and explain what you saw.
 3. If it is a regression, take the commits between the last good and the first bad one
-   (`git log --oneline <last_good>..<first_bad>`), map each to its pull request (the merge commit
-   message carries `Merge pull request #N`), read the diffs with `git show`, and find the one that
-   explains this exact failure.
+   (`git log --first-parent --oneline <last_good>..<first_bad>`), map each to its pull request (the
+   merge commit message carries `Merge pull request #N`), read the diffs with
+   `git show --first-parent`, and find the one that explains this exact failure.
 4. Read the real failure output before concluding: the `test_context_raw` column of the failing rows,
    or the report linked above. Your explanation has to name the mechanism -- which change makes which
    query, assertion or behaviour fail. A pull request merely being in the range is not an explanation,
@@ -1728,6 +1774,11 @@ revert the pull request; the revert is merged as soon as its checks pass.
   left -- for example the mechanism is inferred rather than read from the diff, the failure is
   intermittent, or the test was added by that pull request and has no passing history.
 - `low`: anything less, including a failure that is already fixed or a pull request already reverted.
+A range of several pull requests is narrowed down to one by reading all of them: the commits that
+`git log --first-parent --oneline <last_good>..<first_bad>` lists. If the `git show --first-parent`
+diff of any of those cannot be read, the ones you could read do not narrow it down: answer `low`, or
+`inconclusive`. The separate commits of a pull request's branch do not count: the diff of its merge
+commit covers them.
 Use the `inconclusive` verdict when you cannot tell. "I could not tell" is a useful answer that costs
 nothing; a wrong revert throws away somebody's work and breaks the branch a second time.
 
@@ -2011,12 +2062,12 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
       the workspace paths that unpredictable names keep from everyone else.
     - The agent's environment is built from nothing (`env -i`): no
       `GH_TOKEN`/`GITHUB_TOKEN`, no `AWS_*` keys, nothing inherited at all --
-      only `HOME`, `PATH`, `CODEX_HOME` and a `GH_CONFIG_DIR` pointing at an
-      empty scratch directory, so whatever `gh` the agent runs starts logged
-      out. (`actions/checkout` also used to leave the workflow token in the
-      checkout's git config; this job's checkout is generated with
-      `persist-credentials: false`, so there is no credential there to
-      inherit either.)
+      only `HOME`, `PATH`, `CODEX_HOME`, `GIT_NO_LAZY_FETCH` and a
+      `GH_CONFIG_DIR` pointing at an empty scratch directory, so whatever
+      `gh` the agent runs starts logged out. (`actions/checkout` also used
+      to leave the workflow token in the checkout's git config; this job's
+      checkout is generated with `persist-credentials: false`, so there is
+      no credential there to inherit either.)
     - `workdir` is the clone `investigation_clone` makes for this one run, and
       the agent's writable workspace is that clone: the checkout the
       privileged phase later fetches and pushes from is not it. Whatever the
@@ -2028,9 +2079,11 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
     `gh` needs a token for everything, so the agent has no `gh`. It loses
     nothing it needs: the full history of the base branch is checked out
     locally, the merge commit message carries `Merge pull request #N`, `git
-    show` has the diff, and the CI database is read over plain HTTP with no
-    credentials. The write-capable token is minted in `act`, after the guards
-    have run and this process -- not the agent -- has decided to revert."""
+    show --first-parent` has the diff of every recent commit (see
+    `fetch_recent_commits`), and the CI database is read over plain HTTP with
+    no credentials. The write-capable token is minted in `act`, after the
+    guards have run and this process -- not the agent -- has decided to
+    revert."""
     scrub_gh_credentials()
     confine_agent_user()
     codex = shutil.which("codex")
@@ -2081,6 +2134,10 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
                 f"PATH={shlex.quote(os.environ.get('PATH', '/usr/bin:/bin'))} "
                 f"CODEX_HOME={shlex.quote(codex_home)} "
                 f"GH_CONFIG_DIR={shlex.quote(gh_config_dir)} "
+                # What `fetch_recent_commits` did not fetch cannot be fetched
+                # in the sandbox either. Without this, git downloads the pack
+                # first and fails only when it cannot store it.
+                f"GIT_NO_LAZY_FETCH=1 "
                 f"{shlex.quote(codex)} exec "
                 f"-m gpt-6.1-sol -c 'model_reasoning_effort=xhigh' "
                 f"-s workspace-write "
@@ -2100,10 +2157,156 @@ def run_agent(prompt: str, verdict_file: str, workdir: str) -> str:
         return fd.read()
 
 
-def investigation_clone(path: str, repo: str) -> None:
+def absent_objects(directory: str, oids: List[str]) -> List[str]:
+    """Which of the objects `oids` the repository at `directory` does not
+    have, without fetching any of them to find out."""
+    listing = subprocess.run(
+        ["git", "-C", directory, "cat-file", "--batch-check"],
+        input="".join(f"{oid}\n" for oid in oids),
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    return sorted(
+        {
+            line.split()[0]
+            for line in listing.stdout.splitlines()
+            if line.endswith(" missing")
+        }
+    )
+
+
+def fetch_objects(directory: str, oids: List[str], *options: str) -> None:
+    """Fetch the objects `oids` from `origin` into the repository at
+    `directory`. Without negotiation: the server is asked for exactly these,
+    whatever the repository already has. A request that fails or stalls is
+    tried again, and raises when it fails again."""
+    for start in range(0, len(oids), FETCH_BATCH):
+        batch = oids[start : start + FETCH_BATCH]
+        try:
+            # Verbose, so that an attempt that failed before one that worked
+            # is in the log as well.
+            Shell.check(
+                f"git -C {shlex.quote(directory)} -c fetch.negotiationAlgorithm=noop "
+                f"fetch --quiet --no-tags --no-write-fetch-head --recurse-submodules=no "
+                f"{' '.join(options)} origin --stdin",
+                stdin_str="".join(f"{oid}\n" for oid in batch),
+                strict=True,
+                verbose=True,
+                timeout=FETCH_TIMEOUT_SEC,
+                retries=FETCH_ATTEMPTS,
+            )
+        except RuntimeError as e:
+            # A request stopped by the timeout exits with -15 and says nothing.
+            raise RuntimeError(
+                f"fetching {len(batch)} objects into {directory} failed "
+                f"{FETCH_ATTEMPTS} times, each stopped after {FETCH_TIMEOUT_SEC} s "
+                f"at the latest: {e}"
+            ) from e
+
+
+def changed_files(raw_log: str) -> List[str]:
+    """The file versions an output of `git log --raw --no-abbrev` names: both
+    sides of every change."""
+    oids = set()
+    for line in raw_log.splitlines():
+        if not line.startswith(":"):
+            continue
+        old_mode, new_mode, old, new = line[1:].split()[:4]
+        for mode, oid in ((old_mode, old), (new_mode, new)):
+            # A submodule is a commit of another repository, and the side an
+            # added or a deleted file does not have is all zeros.
+            if mode != "160000" and oid.strip("0"):
+                oids.add(oid)
+    return sorted(oids)
+
+
+def fetch_recent_commits(directory: str) -> str:
+    """Fetch into the repository at `directory` what the commits of the last
+    `READABLE_HISTORY_DAYS` days of the base branch changed, and raise unless
+    all of it is there. Returns the range of those commits.
+
+    The repository is a `--filter=tree:0` clone, which leaves the trees and
+    the files to be fetched when git first needs them. For the agent that
+    never works: the codex sandbox keeps the `.git` of its workspace
+    read-only, the pack cannot be stored (`Unable to create temporary file
+    ... Read-only file system`, `could not fetch <sha> from promisor
+    remote`), and the agent names a culprit from commit messages without
+    reading a single diff. So nothing is left to fetch on demand. One request
+    brings the trees: `--filter=blob:none` on the root tree of a commit sends
+    every tree below it. Another brings both sides of every file the commits
+    changed; the rest of each commit is the same as in the tip, which a
+    checkout has.
+
+    Only what is absent is fetched, so a second call costs the listing, and
+    `investigation_clone` calls this twice: on the job's checkout, where the
+    download happens once per run, and on the clone, which got those objects
+    through `--reference` and is missing only what was merged in between.
+
+    The listing runs with lazy fetching off, and it is what stands between an
+    incomplete clone and the agent: it fails on a tree that is still absent,
+    and a file that is still absent after the fetch raises below. An
+    investigation that cannot read the diffs fails; it does not run blind.
+
+    First-parent commits only. A pull request is blamed and reverted as its
+    merge commit, and the commits of the merged branches would multiply the
+    download for diffs the investigation is not asked to read.
+
+    Making `.git` a writable root of the sandbox instead would let git fetch
+    on demand, one tree hierarchy per commit, and a `git log -- <path>` that
+    leaves these commits would stall for minutes of the agent's timeout. So
+    `run_agent` turns lazy fetching off: such a command fails at once, and
+    the prompt names the range."""
+    git = f"git -C {shlex.quote(directory)}"
+    base = Shell.get_output(
+        f"{git} rev-list -n 1 --first-parent "
+        f"--before={READABLE_HISTORY_DAYS}.days.ago origin/{BASE_BRANCH}",
+        strict=True,
+    ).strip()
+    if not base:
+        raise RuntimeError(
+            f"{directory} has no commit older than {READABLE_HISTORY_DAYS} days"
+        )
+    commits = f"{base}..origin/{BASE_BRANCH}"
+    started = time.monotonic()
+    # `base` itself included: the oldest commit of the range is diffed against it.
+    trees = absent_objects(
+        directory,
+        Shell.get_output(
+            f"{git} log --first-parent --format=%T {base}^..origin/{BASE_BRANCH}",
+            strict=True,
+        ).split(),
+    )
+    fetch_objects(directory, trees, "--filter=blob:none")
+    changed = changed_files(
+        Shell.get_output(
+            f"GIT_NO_LAZY_FETCH=1 {git} log --first-parent --diff-merges=first-parent "
+            f"--raw --no-abbrev --no-renames --format= {commits}",
+            strict=True,
+        )
+    )
+    files = absent_objects(directory, changed)
+    fetch_objects(directory, files)
+    print(
+        f"Fetched {len(trees)} trees and {len(files)} files of the commits "
+        f"{commits} into {directory} in {time.monotonic() - started:.0f} s"
+    )
+    absent = absent_objects(directory, changed)
+    if absent:
+        raise RuntimeError(
+            f"{len(absent)} files that the commits {commits} changed are still "
+            f"absent from {directory} after fetching them, the first one is "
+            f"{absent[0]}"
+        )
+    return commits
+
+
+def investigation_clone(path: str, repo: str) -> str:
     """Make a fresh clone of the repository at `path` for one agent run: the
     tip of the base branch, full commit history, no credential, and no shared
-    mutable git state with the job's own checkout.
+    mutable git state with the job's own checkout. Returns the range of
+    commits whose changes the agent can read in it.
 
     The agent gets a repository of its own because handing it the job's
     checkout would hand it the `.git` the privileged phase trusts afterwards.
@@ -2126,10 +2329,14 @@ def investigation_clone(path: str, repo: str) -> None:
     `git` could not follow it. The dissociated clone stands alone, and shares
     no file the agent could write through either -- which is also what ruled
     out hardlinks. `--filter=tree:0` matches how the checkout itself was
-    unshallowed: the full commit history is present for `git log`, and trees
-    and blobs of older commits are fetched on demand -- from `origin`, which
-    in this clone is the public GitHub URL, so the lazy fetches are anonymous
-    too."""
+    unshallowed: the full commit history is present for `git log`, and the
+    trees and files of the recent commits are fetched here, by
+    `fetch_recent_commits`, because the agent cannot fetch them on demand.
+    Those fetches go to `origin`, which in this clone is the public GitHub
+    URL, so they are anonymous too."""
+    # In the checkout first, so that `--reference` hands the download to every
+    # clone of this run, and then in the clone, for what was merged in between.
+    fetch_recent_commits(".")
     Shell.check(f"rm -rf {shlex.quote(path)}", verbose=True, strict=True)
     Shell.check(
         f"git clone --filter=tree:0 --no-tags --single-branch "
@@ -2138,6 +2345,7 @@ def investigation_clone(path: str, repo: str) -> None:
         verbose=True,
         strict=True,
     )
+    return fetch_recent_commits(path)
 
 
 def reset_worktree() -> None:
@@ -2353,12 +2561,12 @@ def investigate(failure: Failure, index: int, repo: str) -> Investigation:
             os.chmod(attempt_dir, 0o711)
             clone = os.path.join(attempt_dir, f"investigation_{index}")
             verdict_file = os.path.join(clone, "verdict.json")
-            prompt = investigation_prompt(failure, verdict_file)
             try:
                 # A fresh clone per attempt, not per failure: whatever the
                 # previous attempt's agent left in it is exactly what must not
                 # carry over.
-                investigation_clone(clone, repo)
+                readable_commits = investigation_clone(clone, repo)
+                prompt = investigation_prompt(failure, verdict_file, readable_commits)
                 raw = run_agent(prompt, verdict_file, clone)
                 for name, value in parse_verdict(raw).items():
                     setattr(investigation, name, value)
