@@ -553,7 +553,7 @@ private:
             case ROS2Kind::Bytes:
                 return make_intrusive<DataTypeString>();
             case ROS2Kind::Message:
-                if (field.is_time && paths.isWhole())
+                if (field.is_time && paths.areTypesFromSchema())
                 {
                     typed_field.is_time = true;
                     return make_intrusive<DataTypeDateTime64>(9);

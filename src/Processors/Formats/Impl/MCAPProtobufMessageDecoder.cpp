@@ -172,7 +172,7 @@ public:
         res.kind = ProtobufTypedField::Kind::Message;
 
         /// A recursive field is left out unless the query names it.
-        if (paths.isWhole() && std::ranges::contains(open_types, &message_type))
+        if (paths.areTypesFromSchema() && std::ranges::contains(open_types, &message_type))
             return res;
         if (open_types.size() == mcap_max_message_depth)
             return std::unexpected(fmt::format("the schema has more than {} message types inside of each other", mcap_max_message_depth));
@@ -186,7 +186,7 @@ public:
             const ProtobufField & field = *message_type.field(i);
             const MCAPFieldPaths field_paths = paths.get(field.name());
             /// So is a group of proto2, because `ProtobufSerializer` does not read groups.
-            if (field_paths.empty() || (isGroup(field) && paths.isWhole()))
+            if (field_paths.empty() || (isGroup(field) && paths.areTypesFromSchema()))
                 continue;
 
             auto child = buildField(field, field_paths);
@@ -305,7 +305,7 @@ private:
                 res.type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
                 return res;
             case ProtobufField::CPPTYPE_MESSAGE:
-                if (field.message_type()->full_name() != "google.protobuf.Timestamp" || !paths.isWhole())
+                if (field.message_type()->full_name() != "google.protobuf.Timestamp" || !paths.areTypesFromSchema())
                     return buildMessage(*field.message_type(), paths);
                 res.kind = ProtobufTypedField::Kind::Timestamp;
                 res.read_type = make_intrusive<DataTypeTuple>(

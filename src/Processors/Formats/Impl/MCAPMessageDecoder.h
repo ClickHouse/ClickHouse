@@ -24,6 +24,8 @@ struct MCAPMessageColumn
     String path;
     String name;
     DataTypePtr type;
+    /// Only for `JSON`: the paths that the query reads, empty for all.
+    NameSet json_paths;
 
     [[nodiscard]] bool isJSON() const;
 };
@@ -37,8 +39,8 @@ public:
     static MCAPFieldPaths all() { return MCAPFieldPaths(Paths{""}); }
 
     [[nodiscard]] bool empty() const { return paths.empty(); }
-    /// Needed as a whole and not only some of its fields.
-    [[nodiscard]] bool isWhole() const;
+    /// The query does not choose the types of the fields. In `JSON` it never does: a value must not depend on the other paths read.
+    [[nodiscard]] bool areTypesFromSchema() const;
     [[nodiscard]] MCAPFieldPaths get(std::string_view field) const;
     [[nodiscard]] MCAPFieldPaths getMapValues() const;
 
@@ -49,8 +51,9 @@ private:
     using Paths = VectorWithMemoryTracking<String>;
 
     Paths paths;
+    bool is_json = false;
 
-    explicit MCAPFieldPaths(Paths paths_) : paths(std::move(paths_)) {}
+    explicit MCAPFieldPaths(Paths paths_, bool is_json_ = false) : paths(std::move(paths_)), is_json(is_json_) {}
     void add(const String & path, const DataTypePtr & type);
 };
 

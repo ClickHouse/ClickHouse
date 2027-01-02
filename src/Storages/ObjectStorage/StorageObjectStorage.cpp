@@ -432,7 +432,8 @@ StorageObjectStorage::StorageObjectStorage(
     ///  * If the table contains files in different formats, with only some of them supporting
     ///    prewhere, things break.
     supports_prewhere = configuration->supportsPrewhere() && format_supports_prewhere;
-    supports_tuple_elements = format_supports_prewhere;
+    supports_tuple_elements = !format_unresolved
+        && FormatFactory::instance().checkIfFormatSupportsTupleElements(configuration->format, context, format_settings);
 
     StorageInMemoryMetadata metadata;
     metadata.setColumns(columns);

@@ -192,6 +192,7 @@ protected:
     /// Reads through the `url` table function also check `READ ON URL` for expanded URLs and redirect targets.
     bool check_redirect_access = false;
     bool supports_prewhere = false;
+    bool supports_tuple_elements = false;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
     NamesAndTypesList file_columns;
     /// How the surface the user invoked (`url`, the `URL` engine, `urlCluster`, ...) is named when a

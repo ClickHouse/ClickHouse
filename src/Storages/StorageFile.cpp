@@ -2264,6 +2264,7 @@ void StorageFile::setStorageMetadata(const CommonArguments & args)
     setInMemoryMetadata(storage_metadata);
 
     supports_prewhere = format_name != "Distributed" && FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, args.getContext(), format_settings);
+    supports_tuple_elements = format_name != "Distributed" && FormatFactory::instance().checkIfFormatSupportsTupleElements(format_name, args.getContext(), format_settings);
 }
 
 static std::chrono::seconds getLockTimeout(const ContextPtr & context)
@@ -2446,6 +2447,7 @@ StorageFileSource::StorageFileSource(
     , serialization_hints(info.serialization_hints)
     , map_columns_read_by_keys(info.map_columns_read_by_keys)
     , map_columns_read_by_values(info.map_columns_read_by_values)
+    , json_paths_to_read(info.json_paths_to_read)
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , max_block_size(max_block_size_)
@@ -3122,6 +3124,7 @@ Chunk StorageFileSource::generate()
             input_format->setBucketsToRead(split_file ? split_file->buckets.at(split_file_bucket) : buckets_to_read);
             input_format->setSerializationHints(serialization_hints);
             input_format->setMapColumnsReadByOneSide(map_columns_read_by_keys, map_columns_read_by_values);
+            input_format->setJSONPathsToRead(json_paths_to_read);
 
             if (need_only_count)
                 input_format->needOnlyCount();
@@ -3730,7 +3733,7 @@ void StorageFile::read(
         storage_snapshot,
         context,
         supportsSubsetOfColumns(context),
-        /*supports_tuple_elements=*/ supports_prewhere,
+        supports_tuple_elements,
         PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 
     if (query_info.prewhere_info)
@@ -4289,6 +4292,7 @@ public:
                 }
                 input_format->setSerializationHints(info.serialization_hints);
                 input_format->setMapColumnsReadByOneSide(info.map_columns_read_by_keys, info.map_columns_read_by_values);
+                input_format->setJSONPathsToRead(info.json_paths_to_read);
 
                 QueryPipelineBuilder builder;
                 builder.init(Pipe(input_format));

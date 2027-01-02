@@ -36,6 +36,8 @@ public:
     size_t getApproxRowsReadForChunk() const override { return num_rows_read; }
     std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const override { return {num_rows_read, num_bytes_read}; }
 
+    void setJSONPathsToRead(const NameToNameSetMap & paths) override { json_paths_to_read = paths; }
+
     void resetReadBuffer() override;
 
 protected:
@@ -47,6 +49,7 @@ private:
     const bool is_remote;
     const FormatParserSharedResourcesPtr parser_shared_resources;
     const FormatFilterInfoPtr format_filter_info;
+    NameToNameSetMap json_paths_to_read;
 
     bool is_open = false;
     MCAPChannels channels;

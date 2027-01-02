@@ -43,7 +43,7 @@ SELECT _file, count(), sum(message.x) FROM file('$DATA_DIR/{ros2,unchunked,zstd}
 SELECT '=== a field of a value that is not a message ===';
 SELECT message.header.stamp.sec FROM file('$DATA_DIR/ros2.mcap', MCAP, 'sequence UInt32, \`message.header.stamp.sec\` Int32') ORDER BY sequence LIMIT 1 SETTINGS input_format_mcap_topic = '/sample';
 SELECT * FROM file('$DATA_DIR/ros2.mcap', MCAP, '\`message.header.stamp\` DateTime64(9), \`message.header.stamp.sec\` Int32') SETTINGS input_format_mcap_topic = '/sample'; -- { serverError INCORRECT_DATA }
-SELECT message.last.x FROM file('$DATA_DIR/ros2.mcap', MCAP, 'message Tuple(last Tuple(x Int32))') SETTINGS input_format_mcap_topic = '/sample'; -- { serverError TYPE_MISMATCH }
+SELECT message.last.x FROM file('$DATA_DIR/ros2.mcap', MCAP, 'message Tuple(last Tuple(x Int32))') SETTINGS input_format_mcap_topic = '/sample'; -- { serverError INCORRECT_DATA }
 
 SELECT '=== errors ===';
 SELECT message FROM file('$TMP_DIR/messages/encodings.mcap', MCAP, 'message Tuple(x Float64)') SETTINGS input_format_mcap_topic = '/ros1'; -- { serverError BAD_ARGUMENTS }

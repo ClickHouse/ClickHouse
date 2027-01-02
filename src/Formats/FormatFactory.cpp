@@ -1590,6 +1590,19 @@ bool FormatFactory::checkIfFormatSupportsPrewhere(const String & name, const Con
     return target.prewhere_support_checker && target.prewhere_support_checker(format_settings);
 }
 
+void FormatFactory::markFormatSupportsTupleElements(const String & name)
+{
+    auto & target = getOrCreateCreators(name).supports_tuple_elements;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as supporting tuple elements", name);
+    target = true;
+}
+
+bool FormatFactory::checkIfFormatSupportsTupleElements(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+{
+    return getCreators(name).supports_tuple_elements || checkIfFormatSupportsPrewhere(name, context, format_settings_);
+}
+
 void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)
 {
     auto & target = getOrCreateCreators(name).num_rows_depend_on_column_names_checker;

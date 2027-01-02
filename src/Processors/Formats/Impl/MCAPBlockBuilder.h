@@ -22,7 +22,9 @@ public:
     /// By `message_columns`. Each thread has its own.
     using Decoders = VectorWithMemoryTracking<ChannelDecoders>;
 
-    MCAPBlockBuilder(const Block & header_, const MCAPChannels & channels_, const FormatSettings & format_settings_);
+    /// `json_paths` are by column, see `ReadFromFormatInfo::json_paths_to_read`.
+    MCAPBlockBuilder(
+        const Block & header_, const NameToNameSetMap & json_paths, const MCAPChannels & channels_, const FormatSettings & format_settings_);
 
     /// Call it after adding channels.
     void update();

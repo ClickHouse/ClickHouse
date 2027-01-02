@@ -69,10 +69,23 @@ bool MCAPMessageColumn::isJSON() const
     return path.empty() && !isTuple(removeNullable(type));
 }
 
+/// `ProtobufSerializer` reads a message with a field `null` only as a whole.
+static String cutBeforeFieldNull(const String & path)
+{
+    const size_t pos = fmt::format(".{}.", path).find(".null.");
+    return pos == String::npos ? path : path.substr(0, pos == 0 ? 0 : pos - 1);
+}
+
 MCAPFieldPaths::MCAPFieldPaths(const MCAPMessageColumns & columns)
+    : is_json(std::ranges::all_of(columns, &MCAPMessageColumn::isJSON))
 {
     for (const auto & column : columns)
-        add(column.path, column.type);
+    {
+        if (column.json_paths.empty())
+            add(column.path, column.type);
+        for (const auto & path : column.json_paths)
+            paths.push_back(cutBeforeFieldNull(path));
+    }
 }
 
 void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
@@ -98,14 +111,18 @@ void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
 
 MCAPFieldPaths MCAPFieldPaths::getMapValues() const
 {
+    /// In `JSON` the keys are a part of the paths.
+    if (is_json)
+        return all();
+
     /// Empty if the query needs only the keys.
     MCAPFieldPaths res = get(map_values);
     return res.empty() ? all() : res;
 }
 
-bool MCAPFieldPaths::isWhole() const
+bool MCAPFieldPaths::areTypesFromSchema() const
 {
-    return std::ranges::any_of(paths, [](const auto & path) { return path.empty(); });
+    return is_json || std::ranges::any_of(paths, &String::empty);
 }
 
 MCAPFieldPaths MCAPFieldPaths::get(std::string_view field) const
@@ -118,12 +135,12 @@ MCAPFieldPaths MCAPFieldPaths::get(std::string_view field) const
         else if (path.size() > field.size() && path.starts_with(field) && path[field.size()] == '.')
             res.push_back(path.substr(field.size() + 1));
     }
-    return MCAPFieldPaths(std::move(res));
+    return MCAPFieldPaths(std::move(res), is_json);
 }
 
 DataTypePtr MCAPFieldPaths::makeTuple(const DataTypes & types, const Names & names) const
 {
-    const bool needs_names = !std::ranges::all_of(paths, &String::empty);
+    const bool needs_names = !is_json && !std::ranges::all_of(paths, &String::empty);
     if (needs_names || DataTypeTuple::hasValidElementNames(names))
         return make_intrusive<DataTypeTuple>(types, names);
     return make_intrusive<DataTypeTuple>(types);

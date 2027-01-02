@@ -134,7 +134,7 @@ void MCAPBlockInputFormat::open()
 
     const auto & header = getPort().getHeader();
     filter.emplace(header, channels, format_settings, format_filter_info.get());
-    builder.emplace(header, channels, format_settings);
+    builder.emplace(header, json_paths_to_read, channels, format_settings);
 
     if (summary && !need_only_count && hasAllMCAPChunksAndChannels(*summary) && openParts(*file, *summary))
         return;
@@ -334,6 +334,7 @@ void registerInputFormatMCAP(FormatFactory & factory)
                 std::move(format_filter_info));
         });
     factory.markFormatSupportsSubsetOfColumns("MCAP");
+    factory.markFormatSupportsTupleElements("MCAP");
 
     factory.setDocumentation("MCAP", Documentation{
         .description = R"DOCS_MD(
@@ -428,8 +429,11 @@ SETTINGS input_format_mcap_topic = '/imu/velocity'
 
 ## One topic or many topics {#one-topic-or-many-topics}
 
-The setting `input_format_mcap_topic` changes the type of the `message` column.
-Use it whenever a query reads one topic, it is also faster.
+The messages of one topic have one schema, so ClickHouse knows their fields before
+it runs the query, and `message` is a `Tuple`. Each topic has its own schema, so
+the messages of several topics are `JSON`, where every row can have other fields.
+The setting `input_format_mcap_topic` chooses between them. Use it whenever a query
+reads one topic.
 
 |  | With the setting | Without the setting |
 |--|------------------|---------------------|
@@ -439,6 +443,10 @@ Use it whenever a query reads one topic, it is also faster.
 | A nested message as a whole | `message.header` | `message.^header` |
 | A field of an array of messages | `message.points.x` | `message.points[].x` |
 | A name that no message has, for example a typo | An error | `NULL` |
+
+In both cases the format decodes only the fields that the query names, so
+`message.header.stamp` of a camera does not copy the image. JSON messages are parsed
+as a whole.
 
 Without the setting one query can compare topics with different fields:
 
@@ -729,9 +737,9 @@ These messages are not decoded:
   is left out, see [Types of the fields](#types-of-the-fields)
 
 Their `message` is `NULL`, and the other topics and columns work as usual. A
-query that reads such a topic into a `Tuple` gets an error with the reason. For a
-schema with too many fields, name the fields that you need in the structure of
-the table function.
+query that reads such a topic into a `Tuple` gets an error with the reason. If the
+reason is the number of fields or the field `null`, a query can still read single
+fields, such as `message.id`.
 
 Images, videos and other compressed data inside of a message stay as bytes.
 
@@ -752,7 +760,8 @@ maps and their elements. The setting `schema_inference_make_columns_nullable`
 changes it.
 
 Without it the values in `JSON` have the same types, a nested message and a map
-become paths, and an array of messages is an array of `JSON`.
+become paths, and an array of messages is an array of `JSON`. A map with thousands of
+different keys is faster to read as a `Map`, with the setting.
 
 - An array of ROS 2 with a fixed size, such as `uint8[9]`, is `Array(UInt8)`.
   `reinterpret(message.x, 'String')` and `reinterpret(message.x, 'Array(UInt8)')`

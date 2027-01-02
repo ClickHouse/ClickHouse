@@ -242,6 +242,7 @@ private:
     bool use_table_fd = false;      /// Use table_fd instead of path
 
     bool supports_prewhere = false;
+    bool supports_tuple_elements = false;
 
     /// One query may read this table from several sources at once: one per stream, one for the lazy-materialization
     /// pass, one per table expression in a self-join. A repeat Read by the query already holding it is admitted.
@@ -520,6 +521,7 @@ private:
     SerializationInfoByName serialization_hints;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;
+    NameToNameSetMap json_paths_to_read;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
     NamesAndTypesList hive_partition_columns_read_by_defaults;
 

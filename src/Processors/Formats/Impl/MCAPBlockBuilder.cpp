@@ -69,7 +69,8 @@ decltype(auto) decodeWithContext(const MCAPChannel & channel, const MCAPSchema &
 
 }
 
-MCAPBlockBuilder::MCAPBlockBuilder(const Block & header_, const MCAPChannels & channels_, const FormatSettings & format_settings_)
+MCAPBlockBuilder::MCAPBlockBuilder(
+    const Block & header_, const NameToNameSetMap & json_paths, const MCAPChannels & channels_, const FormatSettings & format_settings_)
     : header(header_)
     , channels(channels_)
     , format_settings(format_settings_)
@@ -92,7 +93,9 @@ MCAPBlockBuilder::MCAPBlockBuilder(const Block & header_, const MCAPChannels & c
             columns.push_back({*source, position, nullptr});
             continue;
         }
-        MCAPMessageColumn message_column{source ? String() : column.name.substr(message_field_prefix.size()), column.name, column.type};
+        MCAPMessageColumn message_column{source ? String() : column.name.substr(message_field_prefix.size()), column.name, column.type, {}};
+        if (const auto it = json_paths.find(column.name); message_column.isJSON() && it != json_paths.end())
+            message_column.json_paths = it->second;
         auto & decoded = message_column.isJSON() ? json : fields;
         decoded.columns.push_back(std::move(message_column));
         decoded.positions.push_back(position);

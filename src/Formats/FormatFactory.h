@@ -247,6 +247,7 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
+        bool supports_tuple_elements{false};
         NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
         Documentation documentation;
     };
@@ -429,6 +430,10 @@ public:
 
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+
+    /// Whether the format can read `t.x` without the rest of the tuple `t`. A format with PREWHERE always can.
+    void markFormatSupportsTupleElements(const String & name);
+    [[nodiscard]] bool checkIfFormatSupportsTupleElements(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
     void markInputFormatIsText(const String & name);
     [[nodiscard]] bool checkIfInputFormatIsText(const String & name) const;
