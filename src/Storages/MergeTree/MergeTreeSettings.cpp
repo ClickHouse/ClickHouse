@@ -369,6 +369,9 @@ e.g. splitByChar('.', host) and splitByChar('.', ver): both have the same text b
 When disabled, each Array column gets its own independent offset file, dotted names carry no special
 semantics, and a scalar column may coexist with dotted Array columns sharing the same prefix
 (e.g. n UInt32 alongside n.a Array(String)). This setting is immutable after table creation.
+
+An `INSERT` through a `Distributed` table that sends the data in the background (`distributed_foreground_insert = 0`)
+requires equal array sizes even if the table on the shard disables this setting.
 )", 0, \
         {"26.4", true, true, "When set to false, Array columns with dotted names that share a common prefix are treated as independent columns instead of sharing offset files as part of legacy Nested semantics"}) \
     DECLARE(MergeTreeSerializationInfoVersion, serialization_info_version, "with_types", R"(

@@ -232,6 +232,17 @@ bool sharesNestedOffsets(const StoragePtr & storage, size_t depth = 0)
     auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
     return !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 }
+
+/// Whether another INSERT, run within this query, checks the sizes by the setting of the table it writes to.
+/// A block that a `Distributed` table queues is checked here: a shard would refuse it again on every retry.
+bool nestedInsertChecksArraySizes(const StoragePtr & storage, const Settings & settings)
+{
+    if (castStorage<StorageAlias>(storage, DeferredTable::Load))
+        return true;
+
+    auto distributed = castStorage<StorageDistributed>(storage, DeferredTable::Load);
+    return distributed && distributed->insertsSynchronously(settings);
+}
 }
 
 
@@ -2260,7 +2271,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     /// We have to make this assertion before writing to table, because storage engine may assume that they have equal sizes.
     /// NOTE It'd better to do this check in serialization of nested structures (in place when this assumption is required),
     /// but currently we don't have methods for serialization of nested structures "as a whole".
-    if (sharesNestedOffsets(inner_storage))
+    if (sharesNestedOffsets(inner_storage) && !nestedInsertChecksArraySizes(inner_storage, insert_context->getSettingsRef()))
         result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
 
     if (!inner_storage->supportsSparseSerialization())
