@@ -448,6 +448,28 @@ def test_missing_columns(started_cluster):
     simple_mongo_table.drop()
 
 
+def test_empty_array(started_cluster):
+    client = get_mongo_connection(started_cluster, with_credentials=False)
+    collection = client["test_empty_array"]["arrays"]
+    collection.drop()
+    collection.insert_many(
+        [
+            {"id": 1, "a": []},
+            {"id": 2, "a": ["x"]},
+            {"id": 3, "a": None},
+            {"id": 4},
+            {"id": 5, "a": [""]},
+            {"id": 6, "a": [None]},
+        ]
+    )
+
+    node = started_cluster.instances["node"]
+    table = "mongodb('mongo_no_cred:27017', 'test_empty_array', 'arrays', '', '', structure='id Int32, a Array(Nullable(String))')"
+    assert node.query(f"SELECT id FROM {table} WHERE empty(a) ORDER BY id") == "1\n3\n4\n"
+    assert node.query(f"SELECT id FROM {table} WHERE notEmpty(a) ORDER BY id") == "2\n5\n6\n"
+    collection.drop()
+
+
 def test_oid(started_cluster):
     mongo_connection = get_mongo_connection(started_cluster)
     db = mongo_connection["test_oid"]
