@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan
+# Tags: long, no-fasttest, no-msan
+# long: ~300 statements; the flaky check runs copies of the test in parallel, and it takes 150-186 s there under ASan
 # no-fasttest: uniqTheta requires datasketches
 # no-msan: ~300 statements cost ~280 s under MSan; 05899 and 06070 run intersectAggregations under MSan
 
@@ -56,6 +57,7 @@ function rejected()
         Tuple) echo "$1TupleState(tuple(number))" ;;
         ArgMin) echo "$1ArgMinState(number, number)" ;;
         ArgMax) echo "$1ArgMaxState(number, number)" ;;
+        Sparkbar) echo "$1SparkbarState(10, 0, 19)(number, number)" ;;
         SimpleState) echo "$1ArraySimpleState([number])" ;;
     esac
 }
@@ -160,6 +162,16 @@ function check_type()
                     else
                         echo "SELECT '$f', '$c', 'not constructible';"
                         echo "SELECT ${f}SimpleState(number) FROM numbers(20); -- { serverError BAD_ARGUMENTS }"
+                    fi
+                    ;;
+                Sparkbar)
+                    # `-Sparkbar` needs a numeric result of the nested function.
+                    if [ "$f" = groupUniqArray ]; then
+                        echo "SELECT '$f', '$c', 'not constructible';"
+                        echo "SELECT $(rejected "$f" "$c") FROM numbers(20); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }"
+                    else
+                        echo "SELECT '$f', '$c', toTypeName($(rejected "$f" "$c")), 'rejected' FROM $(rows "$f");"
+                        echo "SELECT intersectAggregations($(rejected "$f" "$c"), $(rejected "$f" "$c")) FROM $(rows "$f"); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }"
                     fi
                     ;;
                 ForEach|Distinct|Resample|OrNull|OrDefault|Map|Tuple|ArgMin|ArgMax)

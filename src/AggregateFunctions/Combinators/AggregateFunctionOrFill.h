@@ -500,6 +500,17 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_function; }
 
+    void collectIfConditions(AggregateFunctionIfConditions & conditions) const override
+    {
+        nested_function->collectIfConditions(conditions);
+    }
+
+    /// The arguments are passed to the nested function as is, so the nested function decides which of them may be a bare `NULL`.
+    [[nodiscard]] UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNullThroughCombinators() const override
+    {
+        return nested_function->getArgumentsThatCanBeOnlyNullThroughCombinators();
+    }
+
     /// After `Nullable(Tuple)` was introduced, Tuple's `canBeInsideNullable` now returns true,
     /// which changed the default null adapter for Tuple-returning functions:
     ///   - single-arg: from `<false, false>` to `<true, true>` (flag byte added to serialization).

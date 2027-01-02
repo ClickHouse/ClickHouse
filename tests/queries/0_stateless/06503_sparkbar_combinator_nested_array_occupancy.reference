@@ -1,0 +1,22 @@
+empty array
+[█ █]
+[█ █]
+all arrays empty
+[]
+all elements rejected by the inner -If
+[█ █]
+[█ █]
+[█ █]
+some elements pass
+[███]
+nullable inner condition
+[█ █]
+outer -If over -Array
+[  █]
+nested -Array -Array
+[█ █]
+grouped
+0	[█ █]
+1	[█ █]
+merged states
+[█ █]

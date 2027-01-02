@@ -41,6 +41,10 @@ private:
 
     size_t last_col;
 
+    /// The key is a bare `NULL`: no row belongs to any interval. Usually the `Null` adapter skips these rows,
+    /// but the factory does not add it for nested functions with `is_window_function` (`anyRespectNulls`).
+    bool key_is_only_null;
+
     Key begin;
     Key end;
     size_t step;
@@ -60,6 +64,7 @@ public:
         : IAggregateFunctionHelper<AggregateFunctionResample<Key>>{arguments, params, createResultType(nested_function_)}
         , nested_function{nested_function_}
         , last_col{arguments.size() - 1}
+        , key_is_only_null{arguments.back()->onlyNull()}
         , begin{begin_}
         , end{end_}
         , step{step_}
@@ -172,6 +177,9 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
+        if (key_is_only_null)
+            return;
+
         Key key;
 
         if constexpr (static_cast<Key>(-1) < 0)
@@ -333,6 +341,17 @@ public:
         col_offsets.getData().resize_assume_reserved(col_offsets.size() - 1);
         for (size_t i = total; i > 0; --i)
             nested_function->rollbackInsertResult(place + (i - 1) * size_of_data, col.getData());
+    }
+
+    /// The nested function receives the arguments at the same positions (the extra argument is the last one).
+    /// If the nested function keeps its result type for bare `NULL` arguments (`-Sparkbar`), a bare `NULL` in the
+    /// extra argument keeps it as well: the `Null` adapter skips every row, as for a typed `Nullable` `NULL`.
+    [[nodiscard]] UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNullThroughCombinators() const override
+    {
+        auto result = nested_function->getArgumentsThatCanBeOnlyNullThroughCombinators();
+        if (!result.empty())
+            result.insert(this->argument_types.size() - 1);
+        return result;
     }
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_function; }

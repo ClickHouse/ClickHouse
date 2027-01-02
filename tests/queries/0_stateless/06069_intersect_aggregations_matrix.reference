@@ -11,6 +11,7 @@ uniqExact	OrDefault	AggregateFunction(uniqExactOrDefault, UInt64)	rejected
 uniqExact	OrNull	AggregateFunction(uniqExactOrNull, UInt64)	rejected
 uniqExact	Resample	AggregateFunction(uniqExactResample(0, 20, 10), UInt64, UInt64)	rejected
 uniqExact	SimpleState	not constructible
+uniqExact	Sparkbar	AggregateFunction(uniqExactSparkbar(10, 0, 19), UInt64, UInt64)	rejected
 uniqExact	State	AggregateFunction(uniqExactState, UInt64)	4	1
 uniqExact	Tuple	AggregateFunction(uniqExactTuple, Tuple(UInt64))	rejected
 uniq	ArgMax	AggregateFunction(1, uniqArgMax, UInt64, UInt64)	rejected
@@ -25,6 +26,7 @@ uniq	OrDefault	AggregateFunction(1, uniqOrDefault, UInt64)	rejected
 uniq	OrNull	AggregateFunction(1, uniqOrNull, UInt64)	rejected
 uniq	Resample	AggregateFunction(1, uniqResample(0, 20, 10), UInt64, UInt64)	rejected
 uniq	SimpleState	not constructible
+uniq	Sparkbar	AggregateFunction(1, uniqSparkbar(10, 0, 19), UInt64, UInt64)	rejected
 uniq	State	AggregateFunction(uniqState, UInt64)	4	1
 uniq	Tuple	AggregateFunction(1, uniqTuple, Tuple(UInt64))	rejected
 uniqTheta	ArgMax	AggregateFunction(uniqThetaArgMax, UInt64, UInt64)	rejected
@@ -39,6 +41,7 @@ uniqTheta	OrDefault	AggregateFunction(uniqThetaOrDefault, UInt64)	rejected
 uniqTheta	OrNull	AggregateFunction(uniqThetaOrNull, UInt64)	rejected
 uniqTheta	Resample	AggregateFunction(uniqThetaResample(0, 20, 10), UInt64, UInt64)	rejected
 uniqTheta	SimpleState	not constructible
+uniqTheta	Sparkbar	AggregateFunction(uniqThetaSparkbar(10, 0, 19), UInt64, UInt64)	rejected
 uniqTheta	State	AggregateFunction(uniqThetaState, UInt64)	4	1
 uniqTheta	Tuple	AggregateFunction(uniqThetaTuple, Tuple(UInt64))	rejected
 groupUniqArray	ArgMax	AggregateFunction(groupUniqArrayArgMax, UInt64, UInt64)	rejected
@@ -53,6 +56,7 @@ groupUniqArray	OrDefault	AggregateFunction(groupUniqArrayOrDefault, UInt64)	reje
 groupUniqArray	OrNull	AggregateFunction(groupUniqArrayOrNull, UInt64)	rejected
 groupUniqArray	Resample	AggregateFunction(groupUniqArrayResample(0, 20, 10), UInt64, UInt64)	rejected
 groupUniqArray	SimpleState	SimpleAggregateFunction(groupUniqArrayArray, Array(UInt64))	rejected
+groupUniqArray	Sparkbar	not constructible
 groupUniqArray	State	AggregateFunction(groupUniqArrayState, UInt64)	['10','11','8','9']	1
 groupUniqArray	Tuple	AggregateFunction(groupUniqArrayTuple, Tuple(UInt64))	rejected
 groupBitmap	ArgMax	AggregateFunction(groupBitmapArgMax, UInt64, UInt64)	rejected
@@ -67,6 +71,7 @@ groupBitmap	OrDefault	AggregateFunction(groupBitmapOrDefault, UInt64)	rejected
 groupBitmap	OrNull	AggregateFunction(groupBitmapOrNull, UInt64)	rejected
 groupBitmap	Resample	AggregateFunction(groupBitmapResample(0, 20, 10), UInt64, UInt64)	rejected
 groupBitmap	SimpleState	not constructible
+groupBitmap	Sparkbar	AggregateFunction(groupBitmapSparkbar(10, 0, 19), UInt64, UInt64)	rejected
 groupBitmap	State	AggregateFunction(groupBitmapState, UInt64)	4	1
 groupBitmap	Tuple	AggregateFunction(groupBitmapTuple, Tuple(UInt64))	rejected
 -- mixed representations

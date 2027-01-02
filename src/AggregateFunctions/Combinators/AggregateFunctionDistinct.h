@@ -567,6 +567,17 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
+    void collectIfConditions(AggregateFunctionIfConditions & conditions) const override
+    {
+        nested_func->collectIfConditions(conditions);
+    }
+
+    /// The arguments are passed to the nested function as is, so the nested function decides which of them may be a bare `NULL`.
+    [[nodiscard]] UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNullThroughCombinators() const override
+    {
+        return nested_func->getArgumentsThatCanBeOnlyNullThroughCombinators();
+    }
+
     [[nodiscard]] AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr & nested_function,
         const DataTypes & arguments,
