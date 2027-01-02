@@ -6,6 +6,7 @@
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTask.h>
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
@@ -21,6 +22,7 @@
 #include <Storages/StorageMergeTree.h>
 
 #include <IO/PackedFilesWriter.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 
@@ -95,31 +97,12 @@ public:
             return {};
         }
 
-        auto kills = ownKills();
-
-        /// Before the first deref of `own_part`: a write that stages anything must publish the part
-        /// that resolves it, and `own_kills` is a bitmap for that part itself.
-        if (!own_part && (own_kills || !kills.empty()))
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "UNIQUE KEY write staged {} bitmap(s) but publishes no part to resolve them against",
-                kills.size() + (own_kills ? 1 : 0));
-
-        if (own_kills && !kills.emplace(own_part->info, own_kills).second)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "UNIQUE KEY write has both a delta and its own bitmap for part {}", own_part->name);
+        writeKills(kills_per_part);
 
         StagedWrite staged;
-
-        for (const auto & [target, bitmap] : kills)
-        {
-            /// The name is the member's, not the index's: the store is keyed by info
-            DeleteBitmapFileOps::addBitmap(pack, {0, target.getPartNameV1()}, *bitmap);
+        for (const auto & [target, _] : written_kills)
             staged.targets.push_back(target);
-
-            LOG_TRACE(log, "UNIQUE KEY {} (partition {}): staged a {}-row delete bitmap for part {} in {}",
-                writeKind(), partitionId(), bitmap->cardinality(), target.getPartNameV1(), own_part->name);
-        }
+        staged.kills_own_rows = own_kills != nullptr;
 
         /// Added to `pack` by `prepare`.
         staged.carried = std::move(carried_ahead);
@@ -127,10 +110,6 @@ public:
             LOG_TRACE(log, "UNIQUE KEY {} (partition {}): carried the delete bitmap of part {} "
                 "at csn {} into {}",
                 writeKind(), partitionId(), link.target.getPartNameV1(), link.csn, own_part->name);
-
-        /// One pack holds all of the part's bitmaps.
-        if (pack.hasModifiedFiles())
-            recordPackChecksum(DeleteBitmapFileOps::writePack(own_part->getDataPartStorage(), pack, need_sync));
 
         return staged;
     }
@@ -143,30 +122,83 @@ protected:
     /// what this leaves behind. False means there is nothing to commit.
     virtual bool resolveConflicts() = 0;
 
-    void recordPackChecksum(const MergeTreeDataPartChecksum & checksum)
+    /// Writes `kills` and `own_kills`. Does nothing if `own_part` already holds them.
+    void writeKills(KillsByPart kills)
     {
-        own_part->checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = checksum;
+        /// Only a merge carries bitmaps, and it writes once. So does a write with `own_kills`, which only `stage` knows.
+        if (carried_ahead.empty() && !own_kills && sameKills(kills, written_kills))
+            return;
 
+        if (!written_kills.empty())
+            removePack();
+
+        const auto add_bitmap = [&](const String & target, const DeleteBitmap & bitmap)
         {
-            auto out = own_part->getDataPartStorage().writeFile("checksums.txt", 4096, {});
-            own_part->checksums.write(*out);
-            if (need_sync)
-                out->sync();
-            out->finalize();
-        }
+            DeleteBitmapFileOps::addBitmap(*pack, {0, target}, bitmap);
+            LOG_TRACE(log, "UNIQUE KEY {} (partition {}): wrote a {}-row delete bitmap for part {} in {}",
+                writeKind(), partitionId(), bitmap.cardinality(), target, own_part->name);
+        };
 
-        own_part->setBytesOnDisk(own_part->checksums.getTotalSizeOnDisk());
+        /// The name is the member's, not the index's: the store is keyed by info
+        for (const auto & [target, bitmap] : kills)
+            add_bitmap(target.getPartNameV1(), *bitmap);
+        if (own_kills)
+            add_bitmap(DeleteBitmapFileOps::OWN_TARGET, *own_kills);
+
+        writePackAndChecksums();
+        written_kills = std::move(kills);
     }
 
-    KillsByPart ownKills()
+    static bool sameKills(const KillsByPart & lhs, const KillsByPart & rhs)
     {
-        KillsByPart prepared;
+        return std::ranges::equal(lhs, rhs, [](const auto & l, const auto & r)
+        {
+            return l.first == r.first && (l.second == r.second || l.second->toVector() == r.second->toVector());
+        });
+    }
 
-        for (const auto & [part_info, kill] : kills_per_part)
-            if (kill && !kill->empty())
-                prepared.emplace(part_info, kill);
+    void removePack()
+    {
+        own_part->getDataPartStorage().removeFile(DeleteBitmapFileOps::PACKED_FILE_NAME);
+        own_part->checksums.remove(DeleteBitmapFileOps::PACKED_FILE_NAME);
+        pack = std::make_unique<PackedFilesWriter>();
+    }
 
-        return prepared;
+    /// In one storage transaction, so that a throw leaves no blobs behind
+    void writePackAndChecksums()
+    {
+        auto & storage = own_part->getDataPartStorage();
+        /// After `removePack`, or `writePack` would still see the old pack and throw
+        if (!storage.hasActiveTransaction())
+            storage.beginTransaction();
+
+        /// Syncs the directory on scope exit, after the files are written and synced.
+        auto sync_guard = need_sync ? storage.getDirectorySyncGuard() : nullptr;
+        /// Uploaded together: nothing reads the part before `publish`.
+        std::vector<std::unique_ptr<WriteBufferFromFileBase>> files;
+        /// Does nothing to a finalized file
+        SCOPE_EXIT({
+            for (auto & file : files)
+                file->cancel();
+        });
+
+        /// One pack holds all of the part's bitmaps. Before `checksums.txt`, as it adds the pack's entry.
+        if (pack->hasModifiedFiles())
+            files.push_back(DeleteBitmapFileOps::writePack(storage, *pack, own_part->checksums));
+
+        files.push_back(storage.writeFile("checksums.txt", 4096, {}));
+        own_part->checksums.write(*files.back());
+        files.back()->preFinalize();
+
+        for (auto & file : files)
+        {
+            file->finalize();
+            if (need_sync)
+                file->sync();
+        }
+        storage.commitTransaction();
+
+        own_part->setBytesOnDisk(own_part->checksums.getTotalSizeOnDisk());
     }
 
     DeleteBitmapStore & delete_bitmap_store;
@@ -176,15 +208,17 @@ protected:
 
     /// The bitmaps a merge added to `pack` before the partition guard
     std::vector<DeleteBitmapStore::BitmapLink> carried_ahead;
-    /// The bitmaps `own_part` holds, written by `stage`
-    PackedFilesWriter pack;
+    /// The bitmaps `own_part` holds, written by `writeKills`
+    std::unique_ptr<PackedFilesWriter> pack = std::make_unique<PackedFilesWriter>();
 
     /// The part generated by this write
     MergeTreeMutableDataPartPtr own_part;
     /// The rows this write kills in the part it publishes, if any (a merge's late kills, an IGNORE's conflicting rows)
     DeleteBitmapPtr own_kills;
     /// The rows this write kills in parts OTHER than `own_part`, one delta per target
-    std::map<MergeTreePartInfo, ConstDeleteBitmapPtr> kills_per_part;
+    KillsByPart kills_per_part;
+    /// The kills in the pack on disk. Out of date if another write commits after `prepare`; `stage` then writes the pack again.
+    KillsByPart written_kills;
 };
 
 /// Rename `part` and make it active, but not visible to other transactions.
@@ -220,7 +254,15 @@ public:
     [[nodiscard]] std::string_view writeKind() const override { return "INSERT"; }
 
     /// Probes the parts that are active now, so that `finishProbe` finds little left to probe under the partition guard
-    void prepare() override { probeNewParts(); }
+    void prepare() override
+    {
+        dropStaleRows();
+        probeNewParts();
+        /// Both runs write: the first in parallel with other INSERTs, as only one is pending at a time; the second what changed since.
+        /// TODO(unique-key): write the bitmap of `ignore` here too. It is written in `stage`.
+        if (temp_part.unique_key_conflict_action == UniqueKeyConflictAction::Overwrite)
+            writeKills(computeKillsPerPart());
+    }
     [[nodiscard]] bool optimizeRepeatedPrepare() const override { return true; }
 
     const IMergeTreeDataPart & publish(
@@ -451,6 +493,8 @@ UniqueKeyCommitBase::KillsByPart UniqueKeyTxnCommit::InsertCommit::computeKillsP
     KillsByPart kills_by_part;
     for (const auto & [part, found_rows] : probed_parts)
     {
+        if (found_rows.empty())
+            continue;
         auto kills = std::make_shared<DeleteBitmap>();
         for (const auto & row : found_rows)
             kills->add(row.row_number);
@@ -556,7 +600,7 @@ public:
         {
             /// The name carries the newest version in the union: this part did not create the kills and its own
             /// csn says nothing about when they apply.
-            DeleteBitmapFileOps::addBitmap(pack, {bitmap.link.csn, bitmap.link.target.getPartNameV1()}, bitmap.readUnion());
+            DeleteBitmapFileOps::addBitmap(*pack, {bitmap.link.csn, bitmap.link.target.getPartNameV1()}, bitmap.readUnion());
             carried_ahead.push_back(bitmap.link);
         }
 
@@ -603,11 +647,7 @@ protected:
             throw Exception(ErrorCodes::ABORTED, "Injected failure of a UNIQUE KEY merge before it publishes");
         });
 
-        MergeTreeData::Transaction transaction(storage, commit_txn.get());
-        storage.merger_mutator.renameMergedTemporaryPart(
-            own_part, request.source_parts, commit_txn, transaction);
-        transaction.commit();
-
+        request.publish(commit_txn);
         return *own_part;
     }
 
@@ -624,9 +664,23 @@ private:
 DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
 {
     const auto & sources = request.source_parts;
-    const auto & read_snapshot = request.read_snapshot;
-    const auto & offsets = request.merged_part_offsets;
     const IMergeTreeDataPart & merged_part = *request.merged_part;
+
+    /// A mutation has one source and keeps every row in place, dead ones too.
+    if (!request.merge_task)
+    {
+        const IMergeTreeDataPart & source = *sources.front();
+        if (merged_part.rows_count != source.rows_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "UNIQUE KEY mutation: mutated part {} has {} rows, its source part {} had {}",
+                merged_part.name, merged_part.rows_count, source.name, source.rows_count);
+        auto kills = std::make_shared<DeleteBitmap>();
+        kills->merge(*delete_bitmap_store.readLatestBitmap(source.info));
+        return kills->empty() ? nullptr : kills;
+    }
+
+    const auto & read_snapshot = request.merge_task->getDeleteBitmapSnapshot();
+    const auto & offsets = request.merge_task->getUniqueKeyMergedPartOffsets();
 
     if (merged_part.rows_count == 0)
         return nullptr;
@@ -687,8 +741,13 @@ public:
     {
     }
 
+    /// The part removes its directory before `marker_tmp_dir_holder` gives up the claim on it.
+    ~DeleteCommit() override { own_part.reset(); }
+
     String partitionId() const override { return request.partition_id; }
     std::string_view writeKind() const override { return "DELETE"; }
+
+    void prepare() override;
 
     size_t committedRows() const
     {
@@ -716,23 +775,46 @@ private:
     /// A concurrent operation can drop the part directly, so double-check
     void checkPartExistence();
 
-    /// Create a marker part to carry this commit's csn, and stage the bitmaps for all the target parts.
-    void stageOwnerMarkerPart();
+    /// Create a marker part to carry this commit's csn, under a temporary number.
+    void createOwnerMarkerPart();
 
     StorageMergeTree & storage;
     DeleteRequest & request;
 
-    std::unique_ptr<PlainCommittingBlockHolder> marker_block_holder;
+    std::unique_ptr<BlockAllocation> marker_allocation;
     scope_guard marker_tmp_dir_holder;
 
     std::vector<ResolvedTarget> target_parts;
 };
 
+void UniqueKeyTxnCommit::DeleteCommit::prepare()
+{
+    chassert(!request.rows_by_part.empty());
+    for (const auto & entry : request.rows_by_part)
+    {
+        /// Outdated is no verdict yet: the merge that replaced the part may be uncommitted, and roll back.
+        auto target = storage.getPartIfExists(entry.part_name, {MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
+        if (!target)
+            throw Exception(ErrorCodes::ABORTED,
+                "UNIQUE KEY DELETE conflicts with other operation: part {} was removed, rerun the DELETE", entry.part_name);
+
+        target_parts.push_back({std::move(target), entry.rows});
+    }
+    createOwnerMarkerPart();
+
+    for (const auto & t : target_parts)
+        /// The row finder groups by part, so a repeat means the request was built wrong --
+        /// and silently dropping one of the two would under-delete.
+        if (!kills_per_part.emplace(t.part->info, t.kills).second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "UNIQUE KEY DELETE has two row sets for part {}", t.part->name);
+
+    writeKills(kills_per_part);
+}
+
 bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
 {
     checkPartExistence();
-    if (target_parts.empty())
-        return false;
 
     /// The scan skipped rows dead at the snapshot, so a matched row dead now was killed after it.
     for (const auto & t : target_parts)
@@ -752,14 +834,9 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
         }
     }
 
-    stageOwnerMarkerPart();
-
-    for (const auto & t : target_parts)
-        /// The row finder groups by part, so a repeat means the request was built wrong --
-        /// and silently dropping one of the two would under-delete.
-        if (!kills_per_part.emplace(t.part->info, t.kills).second)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "UNIQUE KEY DELETE has two row sets for part {}", t.part->name);
+    marker_allocation = std::make_unique<BlockAllocation>(
+        log, storage.allocateBlockNumber(CommittingBlock::Op::NewPart), /*deduplication_log_=*/nullptr, *own_part,
+        /*deduplication_hashes=*/std::vector<DeduplicationHash>{});
 
     return true;
 }
@@ -774,7 +851,6 @@ const IMergeTreeDataPart & UniqueKeyTxnCommit::DeleteCommit::publish(
 void UniqueKeyTxnCommit::DeleteCommit::checkPartExistence()
 {
     const auto & parts_in_partition = request.rows_by_part;
-    target_parts.reserve(parts_in_partition.size());
 
     LOG_TRACE(log, "UNIQUE KEY DELETE (partition {}): resolving {} target part(s)",
         partitionId(), parts_in_partition.size());
@@ -793,35 +869,27 @@ void UniqueKeyTxnCommit::DeleteCommit::checkPartExistence()
                 "UNIQUE KEY DELETE conflicts with other operation on part {}, rerun the DELETE",
                 entry.part_name);
         }
-
-        target_parts.push_back({std::move(target), entry.rows});
     }
 }
 
-void UniqueKeyTxnCommit::DeleteCommit::stageOwnerMarkerPart()
+void UniqueKeyTxnCommit::DeleteCommit::createOwnerMarkerPart()
 {
-    marker_block_holder = storage.allocateBlockNumber(CommittingBlock::Op::NewPart);
-    const Int64 block_number = marker_block_holder->block.number;
-    chassert(block_number >= 0);
+    const Int64 temp_index = storage.insert_increment.get();
 
-    MergeTreePartInfo new_part_info{request.partition_id, block_number, block_number, /*level=*/0};
+    MergeTreePartInfo new_part_info{request.partition_id, temp_index, temp_index, /*level=*/0};
     String new_part_name = new_part_info.getPartNameAndCheckFormat(storage.format_version);
     auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), /*bypass_metadata_cache=*/false);
 
     std::tie(own_part, marker_tmp_dir_holder) = storage.createEmptyPart(
         new_part_info, target_parts.front().part->partition, new_part_name, metadata_snapshot,
         request.transaction.getTransaction(), /*patch_part_index=*/std::nullopt);
-
-    LOG_TRACE(log, "UNIQUE KEY DELETE (partition {}): staged the 0-row marker part {} at block {}",
-        request.partition_id, own_part->name, block_number);
 }
 
 
 size_t UniqueKeyTxnCommit::deleteRows(StorageMergeTree & storage, DeleteRequest request)
 {
     DeleteCommit op(storage, request);
-    if (storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op) == INVALID_CSN)
-        return 0;  /// nothing was staged, so nothing committed
+    storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op);
 
     const size_t rows = op.committedRows();
 
@@ -830,6 +898,14 @@ size_t UniqueKeyTxnCommit::deleteRows(StorageMergeTree & storage, DeleteRequest 
         request.partition_id, rows, request.rows_by_part.size());
 
     return rows;
+}
+
+void StorageMergeTree::publishUniqueKeyMerge(
+    MutableDataPartPtr & part, const DataPartsVector & source_parts, const MergeTreeTransactionPtr & txn)
+{
+    MergeTreeData::Transaction transaction(*this, txn.get());
+    merger_mutator.renameMergedTemporaryPart(part, source_parts, txn, transaction);
+    transaction.commit();
 }
 
 }

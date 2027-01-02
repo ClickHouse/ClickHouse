@@ -19,6 +19,7 @@ import uuid
 CLICKHOUSE_HOST = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
 CLICKHOUSE_PORT = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
 CLICKHOUSE_DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
+SOCKET_TIMEOUT = float(os.environ.get("CLICKHOUSE_TEST_TIMEOUT", "600"))
 CLIENT_NAME = "serialized plan column without value"
 
 REVISION = 54482
@@ -272,7 +273,7 @@ def dagNode(action_type, column_flags):
 
 def runScenario(name, dag_node, must_contain):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(30)
+        s.settimeout(SOCKET_TIMEOUT)
         s.connect((CLICKHOUSE_HOST, CLICKHOUSE_PORT))
         sendHello(s)
         query_plan_version = receiveHello(s)

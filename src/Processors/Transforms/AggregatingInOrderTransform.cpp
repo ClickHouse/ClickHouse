@@ -59,7 +59,7 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
     , max_block_size(max_block_size_)
     , max_block_bytes(max_block_bytes_)
     , params(std::move(params_))
-    , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
+    , aggregates_mask(getAggregatesMask(params->params.keys_size, params->params.aggregates_size))
     , sort_description(group_by_description_)
     , aggregate_columns(params->params.aggregates_size)
     , many_data(std::move(many_data_))
@@ -498,7 +498,7 @@ void AggregatingInOrderTransform::generate()
 FinalizeAggregatedTransform::FinalizeAggregatedTransform(SharedHeader header, const AggregatingTransformParamsPtr & params_)
     : ISimpleTransform({std::move(header)}, {std::make_shared<const Block>(params_->getHeader())}, true)
     , params(params_)
-    , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
+    , aggregates_mask(getAggregatesMask(params->params.keys_size, params->params.aggregates_size))
 {
 }
 
