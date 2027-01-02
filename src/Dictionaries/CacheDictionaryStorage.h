@@ -862,7 +862,8 @@ private:
             const auto cell_place_value = place_value & size_overlap_mask;
             const auto & cell = cells[cell_place_value];
 
-            if (cell.key != key)
+            /// Empty cells are zero-filled, so they match the simple key 0.
+            if (cell.key != key || cell.deadline == 0)
                 continue;
 
             if (unlikely(now > cell.deadline + max_lifetime_seconds))
