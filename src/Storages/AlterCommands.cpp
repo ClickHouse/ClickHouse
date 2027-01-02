@@ -99,7 +99,6 @@ namespace ErrorCodes
 
 namespace MergeTreeSetting
 {
-    extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
@@ -1179,52 +1178,26 @@ void AlterCommand::apply(
             }
         }
 
-        const auto & ast_stat_decl = statistics_decl->as<const ASTStatisticsDeclaration &>();
-        if (ast_stat_decl.types)
+        if (!statistics_decl->as<const ASTStatisticsDeclaration &>().types)
+            throw Exception(
+                ErrorCodes::ILLEGAL_STATISTICS,
+                "Cannot add statistics without `TYPE` because the effective `auto_statistics_types` of the table is empty");
+
+        auto stats_vec = ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns);
+        for (auto & [stats_column_name, stats] : stats_vec)
         {
-            auto stats_vec = ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns);
-            for (const auto & [stats_column_name, stats] : stats_vec)
+            if (statistics_types_from_settings)
             {
-                metadata.columns.modify(stats_column_name,
-                    [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
-            }
-        }
-        else
-        {
-            if (!settings_defaults)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ADD STATISTICS` without `TYPE` is supported only for MergeTree tables");
-
-            for (const auto & stats_column_name : statistics_columns)
-            {
-                if (!metadata.columns.hasPhysical(stats_column_name))
-                    throw Exception(ErrorCodes::INCORRECT_QUERY, "Incorrect column name {}", stats_column_name);
-            }
-
-            /// Read from `metadata` because a preceding command of the same `ALTER` may have changed the setting.
-            const Field types_in_table = metadata.getSettingChange("auto_statistics_types");
-            const String types_str = types_in_table.isNull()
-                ? (*settings_defaults)[MergeTreeSetting::auto_statistics_types].value
-                : types_in_table.safeGet<String>();
-            if (types_str.empty())
-                throw Exception(
-                    ErrorCodes::ILLEGAL_STATISTICS,
-                    "Cannot add statistics without `TYPE` because the effective `auto_statistics_types` is empty");
-
-            const auto types_ast = parseStatisticsTypes(types_str);
-            for (const auto & stats_column_name : statistics_columns)
-            {
-                const auto column_type = metadata.columns.getPhysical(stats_column_name).type;
-                const auto stats = MergeTreeStatisticsFactory::instance().cloneWithSupportedStatistics(
-                    ColumnStatisticsDescription::fromStatisticsDescriptionAST(types_ast, stats_column_name, column_type), column_type);
+                stats = MergeTreeStatisticsFactory::instance().cloneWithSupportedStatistics(stats, stats.data_type);
                 if (stats.empty())
                     throw Exception(
                         ErrorCodes::ILLEGAL_STATISTICS,
-                        "Cannot add statistics for column {} of type {}: none of the table's `auto_statistics_types` ('{}') support this data type",
-                        backQuoteIfNeed(stats_column_name), column_type->getName(), types_str);
-
-                metadata.columns.modify(stats_column_name,
-                    [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
+                        "Cannot add statistics for column {} of type {}: none of the table's `auto_statistics_types` ({}) support this data type",
+                        backQuoteIfNeed(stats_column_name), stats.data_type->getName(), fmt::join(statistics_types, ", "));
             }
+
+            metadata.columns.modify(stats_column_name,
+                [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
         }
     }
     else if (type == DROP_STATISTICS)
@@ -1921,8 +1894,7 @@ bool AlterCommand::isDropOrRename() const
         || type == Type::RENAME_COLUMN;
 }
 
-std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(
-    StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets, const MergeTreeSettings * settings_defaults) const
+std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets) const
 {
     if (!getMutationStageDecision(metadata, context).requires_mutation)
     {
@@ -1930,7 +1902,7 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(
         /// to the metadata so that subsequent commands see the updated state. For example,
         /// ADD COLUMN followed by RENAME COLUMN needs the new column to be visible.
         if (!ignore)
-            apply(metadata, context, share_nested_offsets, /*columns_before_alter=*/ nullptr, settings_defaults);
+            apply(metadata, context, share_nested_offsets);
         return {};
     }
 
@@ -1983,7 +1955,7 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(
     const auto & settings = context->getSettingsRef();
     result.max_parser_depth = settings[Setting::max_parser_depth];
     result.max_parser_backtracks = settings[Setting::max_parser_backtracks];
-    apply(metadata, context, share_nested_offsets, /*columns_before_alter=*/ nullptr, settings_defaults);
+    apply(metadata, context, share_nested_offsets);
     return result;
 }
 
@@ -2234,10 +2206,11 @@ void AlterCommands::apply(
 }
 
 
-void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets)
+void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets, const String & auto_statistics_types)
 {
     auto columns = metadata.columns;
     std::unordered_set<String> columns_with_full_type_modify;
+    bool auto_statistics_types_changed = false;
 
     /// Used to tell whether a command restates the definition the table already has, so it must not
     /// depend on whether the redundant parentheses were written on one side and not on the other.
@@ -2392,6 +2365,32 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
         {
             if (ast_to_str(command.order_by) == ast_to_str(metadata.sorting_key.definition_ast))
                 command.ignore = true;
+        }
+        else if (command.type == AlterCommand::MODIFY_SETTING || command.type == AlterCommand::RESET_SETTING)
+        {
+            if (command.settings_changes.tryGet("auto_statistics_types") || command.settings_resets.contains("auto_statistics_types"))
+                auto_statistics_types_changed = true;
+        }
+        else if (command.type == AlterCommand::ADD_STATISTICS)
+        {
+            auto & statistics_decl = command.statistics_decl->as<ASTStatisticsDeclaration &>();
+            if (statistics_decl.types)
+                continue;
+
+            /// `auto_statistics_types` is the value before this `ALTER`, so it would silently add the wrong types.
+            if (auto_statistics_types_changed)
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot change `auto_statistics_types` and then `ADD STATISTICS` without `TYPE` in a single ALTER query. "
+                    "Use separate queries or specify `TYPE`");
+
+            /// With no types to add, `apply` throws, after the checks whether the table supports statistics at all.
+            if (auto_statistics_types.empty())
+                continue;
+
+            statistics_decl.set(statistics_decl.types, parseStatisticsTypes(auto_statistics_types)->as<ASTFunction &>().arguments);
+            command.statistics_types = statistics_decl.getTypeNames();
+            command.statistics_types_from_settings = true;
         }
     }
 
@@ -3074,13 +3073,7 @@ static MutationCommand createMaterializeTTLCommand()
     return command;
 }
 
-MutationCommands AlterCommands::getMutationCommands(
-    StorageInMemoryMetadata metadata,
-    bool materialize_ttl,
-    ContextPtr context,
-    bool with_alters,
-    bool share_nested_offsets,
-    const MergeTreeSettings * settings_defaults) const
+MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters, bool share_nested_offsets) const
 {
     /// Save a copy of the original metadata before applying commands.
     /// We need it for isTTLAlter check below, because apply() updates TTL in metadata,
@@ -3100,7 +3093,7 @@ MutationCommands AlterCommands::getMutationCommands(
     MutationCommands result;
     for (const auto & alter_cmd : *this)
     {
-        if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets, settings_defaults); mutation_cmd)
+        if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
         {
             result.push_back(*mutation_cmd);
         }

@@ -16,6 +16,7 @@ CREATE TABLE t_stats_default
 )
 ENGINE = MergeTree ORDER BY id;
 
+ALTER TABLE t_stats_default ADD STATISTICS alias_col; -- { serverError INCORRECT_QUERY }
 ALTER TABLE t_stats_default ADD STATISTICS user_id, type, tags;
 SELECT name, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_stats_default' ORDER BY name;
 SELECT create_table_query LIKE '%`user_id` UInt64 STATISTICS(basic, uniq_v2)%'
@@ -48,7 +49,11 @@ ALTER TABLE t_stats_custom ADD STATISTICS IF NOT EXISTS f64;
 ALTER TABLE t_stats_custom ADD STATISTICS s, arr;
 SELECT name, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_stats_custom' ORDER BY name;
 
-ALTER TABLE t_stats_custom (MODIFY SETTING auto_statistics_types = 'tdigest'), (ADD STATISTICS id);
+-- The types are resolved before the `ALTER`, so the setting cannot be changed by the same query.
+ALTER TABLE t_stats_custom (MODIFY SETTING auto_statistics_types = 'tdigest'), (ADD STATISTICS id); -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_stats_custom (RESET SETTING auto_statistics_types), (ADD STATISTICS id); -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_stats_custom MODIFY SETTING auto_statistics_types = 'tdigest';
+ALTER TABLE t_stats_custom ADD STATISTICS id;
 SELECT name, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_stats_custom' AND name = 'id';
 
 ALTER TABLE t_stats_custom (ADD COLUMN new_col UInt64), (ADD STATISTICS new_col);
@@ -66,7 +71,6 @@ ALTER TABLE t_stats_err ADD STATISTICS id, s; -- { serverError ILLEGAL_STATISTIC
 SELECT create_table_query NOT LIKE '%`id` UInt64 STATISTICS%' FROM system.tables WHERE database = currentDatabase() AND name = 't_stats_err';
 
 ALTER TABLE t_stats_default ADD STATISTICS no_such_col; -- { serverError ILLEGAL_STATISTICS }
-ALTER TABLE t_stats_default ADD STATISTICS alias_col; -- { serverError INCORRECT_QUERY }
 ALTER TABLE t_stats_default MODIFY STATISTICS user_id; -- { clientError SYNTAX_ERROR }
 ALTER TABLE t_stats_default ADD STATISTICS untouched TYPE; -- { clientError SYNTAX_ERROR }
 ALTER TABLE t_stats_default ADD STATISTICS untouched SETTINGS allow_statistics = 0; -- { serverError INCORRECT_QUERY }
@@ -86,11 +90,14 @@ SELECT name, statistics FROM system.columns WHERE database = currentDatabase() A
 ALTER TABLE t_stats_multi (ADD STATISTICS id), (CLEAR STATISTICS id);
 SELECT name, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_stats_multi' ORDER BY name;
 
--- After the reset, the default types are used, and they support `String`, unlike `tdigest`.
-ALTER TABLE t_stats_multi (RESET SETTING auto_statistics_types), (ADD STATISTICS s), (DROP STATISTICS id);
-SELECT create_table_query LIKE '%`s` String STATISTICS(basic, uniq_v2)%' AND create_table_query NOT LIKE '%`id` UInt64 STATISTICS%'
-FROM system.tables WHERE database = currentDatabase() AND name = 't_stats_multi';
+SELECT '--- 5. Through an `Alias` table, the types of the target table are used ---';
+DROP TABLE IF EXISTS t_stats_alias;
+CREATE TABLE t_stats_alias ENGINE = Alias('t_stats_multi');
+ALTER TABLE t_stats_multi DROP STATISTICS id;
+ALTER TABLE t_stats_alias ADD STATISTICS id;
+SELECT name, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_stats_multi' ORDER BY name;
 
+DROP TABLE t_stats_alias;
 DROP TABLE t_stats_default;
 DROP TABLE t_stats_custom;
 DROP TABLE t_stats_err;

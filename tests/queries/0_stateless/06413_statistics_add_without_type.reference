@@ -27,4 +27,6 @@ id	TDigest(auto)
 s	
 id	TDigest
 s	
-1
+--- 5. Through an `Alias` table, the types of the target table are used ---
+id	TDigest
+s	

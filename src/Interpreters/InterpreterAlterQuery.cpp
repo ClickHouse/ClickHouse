@@ -79,6 +79,7 @@ namespace DB
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -271,19 +272,20 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     commands.validate(table, context);
 
     bool share_nested = true;
-    const MergeTreeSettings * settings_defaults = nullptr;
+    String auto_statistics_types;
     if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
     {
-        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-        settings_defaults = merge_tree->supportsReplication() ? &context->getReplicatedMergeTreeSettings() : &context->getMergeTreeSettings();
+        const auto table_settings = merge_tree->getSettings();
+        share_nested = (*table_settings)[MergeTreeSetting::share_nested_offsets];
+        auto_statistics_types = (*table_settings)[MergeTreeSetting::auto_statistics_types];
     }
 
     StorageInMemoryMetadata metadata_copy = *metadata;
-    commands.prepare(metadata_copy, share_nested);
+    commands.prepare(metadata_copy, share_nested, auto_statistics_types);
     table->checkAlterIsPossible(commands, context);
     /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
     removeImplicitStatistics(metadata_copy.columns);
-    commands.apply(metadata_copy, context, share_nested, settings_defaults);
+    commands.apply(metadata_copy, context, share_nested);
 
 }
 
@@ -687,10 +689,15 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 #endif
 
             bool share_nested = true;
+            String auto_statistics_types;
             if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
-                share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+            {
+                const auto table_settings = merge_tree->getSettings();
+                share_nested = (*table_settings)[MergeTreeSetting::share_nested_offsets];
+                auto_statistics_types = (*table_settings)[MergeTreeSetting::auto_statistics_types];
+            }
 
-            alter_commands->prepare(*metadata_snapshot, share_nested);
+            alter_commands->prepare(*metadata_snapshot, share_nested, auto_statistics_types);
             table->checkAlterIsPossible(*alter_commands, context);
             checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
             context->onQueryExecutionStarted();
