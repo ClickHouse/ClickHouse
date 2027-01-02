@@ -291,11 +291,10 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 {
                     if (arguments.size() == 2)
                         return makeASTFunction("repeat", asString(arguments[0]), arguments[1]);
-                    /// With a delimiter the result is a join, not a plain repeat.
+                    /// A lambda in `arrayMap` could shadow a column in the value expression.
                     return makeASTFunction(
                         "arrayStringConcat",
-                        makeASTFunction("arrayMap", makeASTFunction("lambda", makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")), asString(arguments[0])),
-                                        makeASTFunction("range", arguments[1])),
+                        makeASTFunction("replicate", asString(arguments[0]), makeASTFunction("range", arguments[1])),
                         asString(arguments[2]));
                 }});
         result.emplace(
