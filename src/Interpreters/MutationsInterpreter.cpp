@@ -2453,6 +2453,11 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             break;
         }
     }
+    std::unordered_map<String, size_t> first_writing_stage;
+    for (size_t i = 0; i < prepared_stages.size(); ++i)
+        for (const auto & [column_name, _] : prepared_stages[i].column_to_updated)
+            first_writing_stage.try_emplace(column_name, i);
+
     /// A part read skips the optimizer's text index transforms; a validation applies them too, so that `ALTER` rejects what they reject.
     const MergeTreeData * text_index_table = source.isMutatingDataPart() || !settings.can_execute ? source.getMergeTreeData() : nullptr;
 
@@ -2535,11 +2540,30 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         /// Note: the table may not be registered if the expression doesn't
         /// reference any columns (e.g. MATERIALIZE COLUMN with a constant default).
         const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node);
+        NamesAndTypesList subcolumns_of_written_columns;
         if (table_expression_data)
         {
+            /// Includes the sources of ALIAS expressions, which are read but not selected.
+            NameSet derived_subcolumns;
+            auto col_options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+            for (const auto & column_name : table_expression_data->getColumnNames())
+            {
+                if (input_columns_set.contains(column_name))
+                    continue;
+                auto column = storage_snapshot->tryGetColumn(col_options, column_name);
+                if (!column || !column->isSubcolumn() || !input_columns_set.contains(column->getNameInStorage()))
+                    continue;
+                auto writer = first_writing_stage.find(column->getNameInStorage());
+                if (writer != first_writing_stage.end() && writer->second < static_cast<size_t>(i))
+                {
+                    subcolumns_of_written_columns.push_back(*column);
+                    derived_subcolumns.insert(column_name);
+                }
+            }
+
             for (const auto & selected_name : table_expression_data->getSelectedColumnsNames())
             {
-                if (input_columns_set.contains(selected_name))
+                if (input_columns_set.contains(selected_name) || derived_subcolumns.contains(selected_name))
                     continue;
 
                 /// Virtual column (e.g. `_part`, `_partition_id`).
@@ -2554,7 +2578,6 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 /// Subcolumn (e.g. `json.a` for a JSON/Dynamic parent column).
                 /// The read infrastructure (MergeTreeSequentialSource, IMergeTreeReader)
                 /// already supports reading subcolumns transparently.
-                auto col_options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
                 if (auto column = storage_snapshot->tryGetColumn(col_options, selected_name))
                 {
                     input_columns.emplace_back(column->type, column->name);
@@ -2570,6 +2593,38 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
         stage.new_actions_chain = std::make_unique<ActionsChain>(ExpressionActionsSettings(context));
         auto & actions_chain = *stage.new_actions_chain;
+
+        auto make_step_dag = [&]() -> ActionsDAG
+        {
+            if (actions_chain.getStepsSize() > 0)
+                return ActionsDAG(actions_chain.getLastStepAvailableOutputColumns());
+            auto step_columns = input_columns;
+            for (const auto & subcolumn : subcolumns_of_written_columns)
+                step_columns.emplace_back(subcolumn.type, subcolumn.name);
+            return ActionsDAG(step_columns);
+        };
+
+        auto add_step = [&](ActionsAndProjectInputsFlagPtr actions)
+        {
+            /// A subcolumn of a column an earlier stage wrote is computed from that column, not read from the part.
+            /// It is an input until here: a text index on a subcolumn is matched by the name of the input.
+            if (actions_chain.getStepsSize() == 0 && !subcolumns_of_written_columns.empty())
+            {
+                ActionsDAG dag(input_columns);
+                for (const auto & subcolumn : subcolumns_of_written_columns)
+                {
+                    auto name_type = make_intrusive<DataTypeString>();
+                    Field name(subcolumn.getSubcolumnName());
+                    const auto & name_node = dag.addColumn(name_type->createColumnConst(1, name), name_type, calculateConstantActionNodeName(name));
+                    const auto & value = dag.addFunction(FunctionFactory::instance().get("getSubcolumn", execution_context),
+                        {&dag.findInOutputs(subcolumn.getNameInStorage()), &name_node}, subcolumn.name);
+                    dag.getOutputs().push_back(&value);
+                }
+                dag.mergeInplace(std::move(actions->dag));
+                actions->dag = std::move(dag);
+            }
+            actions_chain.addStep(std::make_unique<ActionsChainStep>(std::move(actions)));
+        };
 
         /// 4. Build filter step (combine all filter expressions with AND).
         if (!stage.filters.empty())
@@ -2619,7 +2674,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             }
 
             auto filter_actions = std::make_shared<ActionsAndProjectInputsFlag>();
-            filter_actions->dag = ActionsDAG(input_columns);
+            filter_actions->dag = make_step_dag();
             /// Use PlannerActionsVisitor directly instead of
             /// buildActionsDAGFromExpressionNode, because the latter
             /// replaces DAG outputs with only the expression results.
@@ -2688,17 +2743,12 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
             if (text_index_table)
                 QueryPlanOptimizations::applyTextIndexTransforms(filter_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(filter_actions)));
+            add_step(std::move(filter_actions));
         }
 
         /// 5. Build update step.
         if (!stage.column_to_updated.empty())
         {
-            auto available_columns_for_step = actions_chain.getStepsSize() > 0
-                ? actions_chain.getLastStepAvailableOutputColumns()
-                : input_columns;
-
             /// Reuse the resolved expressions whose sets were collected above. Resolving the ASTs
             /// again produces unaliased subqueries with different set keys, registering and building
             /// a second copy of each set. The update expressions follow the filters in the expression list,
@@ -2709,7 +2759,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 updates_begin, updates_begin + stage.column_to_updated.size() + (counted_update_condition ? 1 : 0)));
 
             auto update_actions = std::make_shared<ActionsAndProjectInputsFlag>();
-            update_actions->dag = ActionsDAG(available_columns_for_step);
+            update_actions->dag = make_step_dag();
             PlannerActionsVisitor update_visitor(planner_context, empty_correlated_columns, false);
             auto [update_expression_nodes, update_correlated_subtrees] = update_visitor.visit(update_actions->dag, update_tree);
             update_correlated_subtrees.assertEmpty("in mutation update");
@@ -2793,8 +2843,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
             if (text_index_table && stage.has_command_assignments)
                 QueryPlanOptimizations::applyTextIndexTransforms(update_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(update_actions)));
+            add_step(std::move(update_actions));
         }
 
         /// 6. Build initial step if chain is empty (needed for first stage).
@@ -2817,11 +2866,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
         /// 7. Build projection step - keep only output_columns.
         {
-            auto available_columns_for_proj = actions_chain.getStepsSize() > 0
-                ? actions_chain.getLastStepAvailableOutputColumns()
-                : input_columns;
-
-            ActionsDAG proj_dag(available_columns_for_proj);
+            ActionsDAG proj_dag = make_step_dag();
             ActionsDAG::NodeRawConstPtrs proj_outputs;
             /// Iterate all_columns (metadata order) for deterministic output
             /// ordering.  Consumers like EmbeddedRocksDBSink expect columns
@@ -2844,8 +2889,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             auto proj_actions = std::make_shared<ActionsAndProjectInputsFlag>();
             proj_actions->dag = std::move(proj_dag);
             proj_actions->project_input = true;
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(proj_actions)));
+            add_step(std::move(proj_actions));
         }
 
         actions_chain.finalize();
