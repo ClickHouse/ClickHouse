@@ -1,0 +1,9 @@
+t_x	TableProxy	[]	0
+n	UInt32	0
+NAMED_COLLECTION_DOESNT_EXIST
+mv_y	MaterializedView
+t_y	TableProxy
+mv_y	1
+mv_y	Scheduling	1
+1
+REFRESH_FAILED

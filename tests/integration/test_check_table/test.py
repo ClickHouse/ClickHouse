@@ -445,15 +445,17 @@ def test_check_replicated_does_not_block_shutdown(started_cluster, engine):
 NAMED_COLLECTION_CONFIG = """<clickhouse>
     <named_collections>
         <nc_check_table>
-            <url>http://127.0.0.1:1/x</url>
-            <format>CSV</format>
+            <kafka_broker_list>127.0.0.1:1</kafka_broker_list>
+            <kafka_topic_list>topic</kafka_topic_list>
+            <kafka_group_name>group</kafka_group_name>
+            <kafka_format>CSV</kafka_format>
         </nc_check_table>
     </named_collections>
 </clickhouse>"""
 
 
 def test_check_table_access_before_table_load(started_cluster):
-    # A table whose load fails at startup: its `URL` engine refers to a named collection that is
+    # A table whose load fails at startup: its `Kafka` engine refers to a named collection that is
     # removed from the config before the restart. A user without `CHECK` on it must get `ACCESS_DENIED`
     # and not the load error, which carries the `ATTACH` DDL of the table. The same holds when the
     # table is only reachable through an `Alias` table or an `Overlay` database the user may check.
@@ -465,7 +467,7 @@ def test_check_table_access_before_table_load(started_cluster):
         "1",
     )
     node1.query("CREATE DATABASE db_load")
-    node1.query("CREATE TABLE db_load.t_broken (s String) ENGINE = URL(nc_check_table)")
+    node1.query("CREATE TABLE db_load.t_broken (s String) ENGINE = Kafka(nc_check_table)")
     node1.query("CREATE TABLE db_load.t_ok (s String) ENGINE = MergeTree ORDER BY s")
     node1.query("INSERT INTO db_load.t_ok VALUES ('x')")
     node1.query("CREATE TABLE db_load.a_broken ENGINE = Alias(db_load, t_broken)")
