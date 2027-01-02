@@ -2607,10 +2607,11 @@ public:
 
         if (state == 0)
         {
+            const std::string_view first_token(pos->begin, pos->size());
             if (parseIntervalKindArgument(pos, expected, interval_kind))
             {
                 action = Action::OPERAND;
-                parsed_interval_kind = true;
+                unit_name = first_token;
             }
 
             state = 1;
@@ -2627,8 +2628,14 @@ public:
 protected:
     bool getResultImpl(ASTPtr & node) override
     {
-        if (parsed_interval_kind)
+        if (!unit_name.empty())
         {
+            /// In the two-argument form the unit word is a case-sensitive identifier.
+            if (elements.size() == 1)
+            {
+                node = makeASTFunction(function_name, make_intrusive<ASTIdentifier>(String(unit_name)), elements[0]);
+                return true;
+            }
             if (elements.size() != 2)
                 return false;
 
@@ -2644,7 +2651,7 @@ protected:
 private:
     IntervalKind interval_kind;
     const char * function_name;
-    bool parsed_interval_kind = false;
+    std::string_view unit_name;
 };
 
 bool isDateDiffFunctionName(std::string_view name)
