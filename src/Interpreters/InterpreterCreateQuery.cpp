@@ -3528,9 +3528,9 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (create.refresh_strategy && !create.refresh_strategy->isAppend() && isFreshDefinition(mode))
     {
-        if (database && database->getEngineName() != "Atomic" && database->getEngineName() != "Replicated")
+        if (database && !database->supportsAtomicTableReplacement())
             throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "Refreshable materialized views (except with APPEND) only support Atomic and Replicated database engines, but database {} has engine {}", create.getDatabase(), database->getEngineName());
+                "Refreshable materialized views (except with APPEND) require atomic table replacement, but database {} with engine {} does not support it", create.getDatabase(), database->getEngineName());
 
         std::string message;
         if (!supportsAtomicRename(&message))
@@ -5334,6 +5334,7 @@ BlockIO InterpreterCreateQuery::execute()
         && !isExternalEngineReplacedWithNull(*create.storage, settings[Setting::restore_replace_external_engines_to_null])
         && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
     {
+        /// The expressions are checked before they are replaced with their values, see `createTable`.
         StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, getContext());
         TableFunctionRemote::evaluateArgumentsOfRemoteEngine(
             *create.storage->engine, /* secure = */ create.storage->engine->name == "RemoteSecure", getContext());
