@@ -15,7 +15,7 @@ struct ExtractString
     {
         size_t old_size = res_data.size();
         ReadBufferFromMemory in(pos, end - pos);
-        if (!tryReadJSONStringInto(res_data, in, default_json_settings))
+        if (!readJSONStringInto<ColumnString::Chars, bool, true>(res_data, in, default_json_settings))
             res_data.resize(old_size);
     }
 
