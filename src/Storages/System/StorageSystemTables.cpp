@@ -86,9 +86,6 @@ ColumnPtr getFilteredDatabases(const ActionsDAG::Node * predicate, ContextPtr co
 
     for (const auto & database_name : databases | std::views::keys)
     {
-        if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-            continue; /// We don't want to show the internal database for temporary tables in system.tables
-
         if (database_name_filter && !database_name_filter(database_name))
             continue;
 

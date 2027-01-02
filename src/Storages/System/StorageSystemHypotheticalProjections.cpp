@@ -52,9 +52,12 @@ void StorageSystemHypotheticalProjections::fillData(
     for (const auto & entry : entries)
     {
         /// Hide entries whose table no longer exists (DROP TABLE).
+        /// A table keeps its UUID when it is renamed, so its current name is taken from the catalog by the UUID.
+        /// A temporary table is not renamed, and it is not in the map of UUIDs of the catalog:
+        /// the store has just forgotten the entries of the temporary tables that no longer exist.
         String database_name = entry.table_id.getDatabaseName();
         String table_name = entry.table_id.getTableName();
-        if (entry.table_id.uuid != UUIDHelpers::Nil)
+        if (entry.table_id.uuid != UUIDHelpers::Nil && database_name != DatabaseCatalog::TEMPORARY_DATABASE)
         {
             auto [db, storage] = DatabaseCatalog::instance().tryGetByUUID(entry.table_id.uuid);
             if (!db || !storage)

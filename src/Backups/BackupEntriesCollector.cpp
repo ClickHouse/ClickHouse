@@ -446,6 +446,22 @@ void BackupEntriesCollector::gatherDatabasesMetadata()
                             /* except_data_table_names= */ element.except_data_tables);
                     }
                 }
+
+                /// And the temporary tables of the session: their database is not among the databases of the catalog.
+                if (!element.except_databases.contains(DatabaseCatalog::TEMPORARY_DATABASE))
+                {
+                    gatherDatabaseMetadata(
+                        DatabaseCatalog::TEMPORARY_DATABASE,
+                        /* throw_if_database_not_found= */ false,
+                        /* backup_create_database_query= */ false,
+                        /* table_name= */ {},
+                        /* throw_if_table_not_found= */ false,
+                        /* partitions= */ {},
+                        /* exclude_table_data= */ false,
+                        /* all_tables= */ true,
+                        /* except_table_names= */ element.except_tables,
+                        /* except_data_table_names= */ element.except_data_tables);
+                }
                 break;
             }
         }
@@ -475,7 +491,13 @@ void BackupEntriesCollector::gatherDatabaseMetadata(
     if (it == database_infos.end())
     {
         DatabasePtr database;
-        if (throw_if_database_not_found)
+        if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        {
+            /// The temporary tables of the session are kept in a backup under the name of their database,
+            /// which is not a database of the catalog. `DatabaseMemory::getTablesForBackup` returns the tables of the session only.
+            database = DatabaseCatalog::instance().getDatabaseForTemporaryTables();
+        }
+        else if (throw_if_database_not_found)
         {
             database = DatabaseCatalog::instance().getDatabase(database_name);
         }
