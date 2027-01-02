@@ -1118,7 +1118,7 @@ df.write()
 
 | Key | Default | Description | Since |
 |-----|---------|-------------|-------|
-| `spark.clickhouse.client.queryTimeout` | `60s` | Timeout the connector applies to each query and ping it waits on. Because the Java client runs requests synchronously by default, it doesn't stop a slow query: bound queries with `max_execution_time` and `socket_timeout` instead. Inserts have no connector-level timeout. See [Connector-internal timeouts](#timeout-connector). | 0.10.1 |
+| `spark.clickhouse.client.queryTimeout` | `60s` | How long metadata and DDL queries, such as schema lookups and `CREATE TABLE`, wait for ClickHouse to send data before they fail. Doesn't limit reads and inserts of table data. See [Connector-internal timeouts](#timeout-connector). | 0.10.1 |
 | `spark.clickhouse.ignoreUnsupportedTransform` | `true` | ClickHouse supports complex expressions as sharding keys or partition values, for example `toYYYYMM(event_date)` or `intHash64(user_id)`, that Spark can't currently evaluate. If `true`, ignore them and log a warning; otherwise fail fast with an exception. See [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding) for the risk with `convertLocal`. | 0.4.0 |
 | `spark.clickhouse.read.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect: the ClickHouse Java client always asks the server for compressed responses and decompresses them itself. | 0.5.0 |
 | `spark.clickhouse.read.distributed.convertLocal` | `true` | When reading a Distributed table, read the local tables instead. If `true`, `spark.clickhouse.read.distributed.useClusterNodes` is ignored. | 0.1.0 |
@@ -1409,26 +1409,25 @@ df.write()
 
 ## Timeout configuration {#timeout-configuration}
 
-Timeouts apply at three independent layers: the connector, the Java client, and the ClickHouse server. When a timeout
-fires, first work out which layer it came from.
+Timeouts apply at three layers: the connector, the Java client, and the ClickHouse server. When a timeout fires, first
+work out which layer it came from.
 
 ### Connector-internal timeouts {#timeout-connector}
 
 | Behavior | Default | Configurable via |
 |---|---|---|
-| Query / ping timeout | **60 seconds** | `spark.clickhouse.client.queryTimeout` (since 0.10.1) |
-| Insert timeout | **None** | Not configurable at the connector level. Bound stalled inserts with the Java client's `option.socket_timeout` (see below) |
+| Metadata and DDL query timeout | **60 seconds** | `spark.clickhouse.client.queryTimeout` (since 0.10.1) |
+| Table read, insert, `DELETE FROM` and `DROP TABLE` timeout | **None** | Not configurable at the connector level. Bound them with the Java client's `option.socket_timeout` (see below) |
 
-The connector waits on each Java client `query(...)` call it makes (reads, DDL and metadata queries) with
-`spark.clickhouse.client.queryTimeout`. However, the Java client runs requests synchronously by default: the call
-returns only after the server has answered, so the timeout is checked too late to stop a slow or stuck query, and a
-query that runs longer than the timeout still succeeds. Reading the response is also outside the timeout. To bound
-queries, use the server-side `max_execution_time` setting and the Java client's `socket_timeout` (both below). This
-is tracked in [#653](https://github.com/ClickHouse/spark-clickhouse-connector/issues/653).
+Metadata and DDL queries, such as schema lookups, read planning, `CREATE TABLE` and `TRUNCATE TABLE`, fail when
+ClickHouse sends no data for `spark.clickhouse.client.queryTimeout`. A slow response that keeps sending data doesn't
+time out. Raise the value if your DDL needs longer. `DELETE FROM` and `DROP TABLE` aren't limited, because they can wait
+until ClickHouse has removed the data. The timeout doesn't stop the query on the server: to do that, or to bound table
+reads, use the server-side `max_execution_time` setting (below).
 
-Before 0.10.1 the value was hard-coded at 60 seconds. From 0.10.1, override it in the Spark session configuration, for
-example `spark.conf.set("spark.clickhouse.client.queryTimeout", "300s")`. The value uses Spark's `TimeUnit` syntax
-(`ms`, `s`, `m`, …) and must be positive.
+Before 0.10.1 the value was hard-coded at 60 seconds, and before 0.11.1 slow queries didn't time out. Override it in the
+Spark session configuration, for example `spark.conf.set("spark.clickhouse.client.queryTimeout", "300s")`. The value
+uses Spark's `TimeUnit` syntax (`ms`, `s`, `m`, …) and must be positive.
 
 Inserts have no connector-level timeout. With the Java client's default `socket_timeout` of `0`, a stalled or very slow
 insert hangs until a network device terminates the connection, which can produce a **"Broken pipe"** error. Set
@@ -1444,7 +1443,7 @@ These options control the TCP/HTTP connection lifecycle. Pass them to the ClickH
 
 | Catalog property | Default | Unit | What it controls |
 |---|---|---|---|
-| `option.socket_timeout` | `0` (unlimited) | ms | Deadline for each TCP read/write operation. `0` means no deadline: the call blocks indefinitely if the server stops responding. |
+| `option.socket_timeout` | `0` (unlimited) | ms | Deadline for each TCP read/write operation. `0` means no deadline: the call blocks indefinitely if the server stops responding. When set, it applies to every request and replaces `spark.clickhouse.client.queryTimeout`. |
 | `option.connection_timeout` | not set (Java client default) | ms | Time allowed to establish a new TCP connection to ClickHouse. |
 | `option.connection_ttl` | `-1` (unlimited) | ms | Maximum lifetime of a pooled connection, after which it's retired and not reused. **Set this below the idle timeout of any network appliance between Spark and ClickHouse** (for example `300000` for AWS NLB). |
 | `option.http_keep_alive_timeout` | server default | ms | How long an idle connection is kept for reuse. A value greater than `0` replaces the server's keep-alive timeout; `0` or unset keeps the server's value, and doesn't disable keep-alive. On network paths with aggressive idle-connection cutoffs, set it below the cutoff, or use `connection_ttl`. |
