@@ -42,10 +42,18 @@ SELECT geoToMGRS(MGRSToGeo('31UDQ4825111935').1, MGRSToGeo('31UDQ4825111935').2)
 SELECT '-- vectorized over a table';
 SELECT geoToMGRS(lon, lat, 4) FROM values('lon Float64, lat Float64', (2.294497, 48.858222), (55.2744, 25.1972), (151.2093, -33.8688)) ORDER BY lon;
 
+-- A missing zone is NULL, but an explicit zero is invalid.
+SELECT zone, isNull(geoToUTM(55., 37., zone))
+FROM values('zone Nullable(UInt8)', (NULL), (40), (41)) ORDER BY zone NULLS FIRST;
+SELECT zone, isNull(geoToUTM(55., 37., nullIf(zone, 0)))
+FROM values('zone UInt8', (0), (40)) ORDER BY zone;
+SELECT isNull(geoToUTM(55., 37., CAST(NULL, 'Nullable(UInt8)')));
+
 SELECT '-- error handling';
 SELECT geoToUTM(0., 85.); -- { serverError ARGUMENT_OUT_OF_BOUND }
 SELECT geoToUTM(0., -81.); -- { serverError ARGUMENT_OUT_OF_BOUND }
 SELECT geoToUTM(181., 0.); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT geoToUTM(55., 37., zone) FROM values('zone Nullable(UInt8)', (NULL), (0)); -- { serverError BAD_ARGUMENTS }
 SELECT geoToUTM(0., 0., 0); -- { serverError BAD_ARGUMENTS }
 SELECT geoToUTM(0., 0., 61); -- { serverError BAD_ARGUMENTS }
 SELECT UTMToGeo(500000., 0., 0, 1); -- { serverError BAD_ARGUMENTS }
