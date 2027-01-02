@@ -495,14 +495,16 @@ private:
     std::mutex snapshot_write_mutex;
     /// Protected by `snapshot_write_mutex`.
     SnapshotBase snapshot_base;
-    /// Whether the last listing of the object storage has skipped a directory because of a removal that is not committed
-    /// (see `loadRemoteLayout`). Set under `load_mutex`; the tasks of the listing set it, so it is atomic.
+    /// Whether the last listing of the object storage has skipped a directory because of a removal that is not committed,
+    /// or has left alone a replacement of a file that is not committed, whose target it may lack (see `loadRemoteLayout`).
+    /// Set under `load_mutex`; the tasks of the listing set it, so it is atomic.
     std::atomic<bool> last_listing_skipped_pending_removal = false;
     /// The state lacks a directory of a storage shared with other servers because of such a removal. If the removal is
     /// rolled back, the directory is where it was, and neither the snapshot file nor the state of the server that rolled
     /// it back changes, so nobody would publish it again. Such a state is not published: the object storage is listed
     /// again first, and while the removal is there, the file is written without the state, so the readers list the
-    /// object storage and see the directory under its path. Protected by `snapshot_write_mutex`.
+    /// object storage and see the directory under its path. The same for the target of a replacement that is not
+    /// committed. Protected by `snapshot_write_mutex`.
     bool state_lacks_directories_of_pending_removals = false;
     /// The version of `fs` that this server could not publish, so it replaced the snapshot file with a file without
     /// the state. Every state that is published after that includes the changes up to this version: it is built by

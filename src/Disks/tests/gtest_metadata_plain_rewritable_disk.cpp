@@ -4,6 +4,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/MetadataStorageFromPlainRewritableObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/PlainRewritableSnapshotFile.h>
+#include <IO/ReadBufferFromFile.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/PrefixPath.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/WriteMode.h>
@@ -6048,6 +6049,69 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedReplacementUnderPathSharedWith
     metadata = restartMetadataStorage(test);
     EXPECT_EQ(allObjects(object_storage, test), objects_before);
     EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part/target").front().remote_path), "the target file");
+}
+
+/// A server that lists the storage while another server replaces a file under a path that several servers write to
+/// does not see the target between the deletion of its blob and the copy. The replacement can still be undone, and
+/// the server that undoes it does not change its own state, so nobody would publish the target again: the state of
+/// such a listing is not published, as one that lacks a directory whose removal is not committed.
+TEST_F(MetadataPlainRewritableDiskTest, ListingDuringReplacementUnderPathSharedWithOtherServersIsNotPublished)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "ListingDuringReplacementUnderPathSharedWithOtherServersIsNotPublished";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/part");
+        size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part/source").serialize(), "the source file");
+        tx->createMetadataFile("table/part/source", {StoredObject("source", "source", size)});
+        size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part/target").serialize(), "the target file");
+        tx->createMetadataFile("table/part/target", {StoredObject("target", "target", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    const auto target_blob = metadata->getStorageObjects("table/part/target").front().remote_path;
+
+    /// The replacement leaves its marker and the backup of the target behind.
+    {
+        FailPointInjection::enableFailPoint("plain_object_storage_fail_after_copy_on_file_move");
+        SCOPE_EXIT(FailPointInjection::disableFailPoint("plain_object_storage_fail_after_copy_on_file_move"));
+
+        writer->is_writer = false;
+        auto tx = metadata->createTransaction();
+        tx->replaceFile("table/part/source", "table/part/target");
+        EXPECT_ANY_THROW(tx->commit(DB::NoCommitOptions{}));
+    }
+    metadata->shutdown();
+
+    /// The storage as it is between the deletion of the blob of the target and the copy of the source.
+    object_storage->removeObjectIfExists(StoredObject(target_blob));
+
+    /// Another server that starts leaves the replacement alone, so its state has no target.
+    {
+        MetadataStorageFromPlainRewritableObjectStorage other(object_storage, "", hard_links_enabled);
+        EXPECT_FALSE(other.existsFile("table/part/target"));
+        other.shutdown();
+    }
+
+    /// It has not published that state. The snapshot file is looked at directly: the local object storage keeps no
+    /// attributes of the objects, so a read-only disk does not use the file here and lists the object storage.
+    const auto snapshot_key = fmt::format("{}/__meta/{}", object_storage->getCommonKeyPrefix(), PlainRewritableLayout::SNAPSHOT_FILE_NAME);
+    ReadBufferFromFile in(snapshot_key);
+    const auto published = readPlainRewritableSnapshot(in);
+    if (published)
+    {
+        bool has_target = false;
+        for (const auto & [path, directory] : *published)
+            if (path.starts_with("table/part") && directory.files.contains("target"))
+                has_target = true;
+        EXPECT_TRUE(has_target);
+    }
 }
 
 /// A directory is found by its path, and under a path that other servers write to as well the path may refer to

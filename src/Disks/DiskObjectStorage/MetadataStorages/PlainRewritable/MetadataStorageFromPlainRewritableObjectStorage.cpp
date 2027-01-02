@@ -638,7 +638,13 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     {
         const bool resolves = markers_to_resolve.contains(removed_name);
         if (!resolves && !is_read_only_disk)
+        {
+            /// The blob of the target may be deleted at the moment, so the listing may lack the target, and if the
+            /// replacement is undone, the server that undoes it does not publish anything: such a state must not be
+            /// published, as one that lacks a directory whose removal is not committed.
+            last_listing_skipped_pending_removal.store(true);
             continue;
+        }
 
         const auto backup_key = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, removed_name);
         const auto target_key = layout->constructFileObjectKey(pending_replace.directory_remote_path, pending_replace.file_name);
