@@ -330,15 +330,27 @@ NameSet injectRequiredColumns(
         /// (to be resolvable by the StorageSnapshot). This handles cases where the table schema has changed
         /// since the part was created: columns may have been added (not in the part) or dropped (not in metadata).
         const auto & part_columns = data_part_info_for_reader.getColumns();
+        const bool share_nested = (*data_part_info_for_reader.getStorageSettings())[MergeTreeSetting::share_nested_offsets];
         NamesAndTypesList available_columns;
+        bool has_column_without_values_to_read = false;
         for (const auto & column : part_columns)
         {
-            if (storage_snapshot->tryGetColumn(options, column.name))
+            const bool is_dropped = alter_conversions && alter_conversions->isColumnDropped(column.name, share_nested);
+            if (!is_dropped && storage_snapshot->tryGetColumn(options, column.name))
                 available_columns.push_back(column);
+            else if (is_dropped || storage_snapshot->metadata->getColumns().has(column.name))
+                has_column_without_values_to_read = true;
         }
 
         if (available_columns.empty())
+        {
+            /// The part stores only columns that are `ALIAS` or `EPHEMERAL` by now, or that a pending mutation drops. Reading one
+            /// evaluates its expression instead, which can throw. The number of rows comes from the index granularity.
+            if (has_column_without_values_to_read)
+                return injected_columns;
+
             available_columns = part_columns;
+        }
 
         const auto minimum_size_column_name = data_part_info_for_reader.getColumnNameWithMinimumCompressedSize(available_columns);
         columns.push_back(minimum_size_column_name);
@@ -682,18 +694,6 @@ MergeTreeReadTaskColumns getReadTaskColumns(
 
     const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
-    auto get_columns = [&](const Names & names)
-    {
-        NamesAndTypesList columns;
-        for (const auto & name : names)
-        {
-            /// `injectRequiredColumns` adds a column that is `EPHEMERAL` by now if the part stores no other to know the number of rows.
-            auto column = storage_snapshot->tryGetColumn(options, name);
-            columns.push_back(column ? *column : storage_snapshot->metadata->getColumns().getColumn(GetColumnsOptions::Ephemeral, name));
-        }
-        return columns;
-    };
-
     auto add_step = [&](const PrewhereExprStep & step)
     {
         /// Computation results from previous steps might be used in the current step as well. In such a case these
@@ -743,7 +743,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
                 columns_from_previous_steps.insert(name);
         }
 
-        result.pre_columns.push_back(get_columns(columns_to_read_in_step));
+        result.pre_columns.push_back(storage_snapshot->getColumnsByNames(options, columns_to_read_in_step));
     };
 
     for (const auto & step : mutation_steps)
@@ -772,7 +772,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
             post_column_names.push_back(name);
     }
 
-    result.columns = get_columns(post_column_names);
+    result.columns = storage_snapshot->getColumnsByNames(options, post_column_names);
     return result;
 }
 

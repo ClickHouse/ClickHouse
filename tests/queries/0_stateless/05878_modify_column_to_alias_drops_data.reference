@@ -36,6 +36,17 @@ only q added again done	104	99
 only two	0	7	8
 only two stores	['id']
 only q attached	0	7
+only q attached small	0	7
+only q throwing	
+only q throwing	5	5
+only q patch	5
+only q patch	6
+only q patch	5
+only q patch	6
+queued	1	8	
+same alter	1	43	UInt64
+cleared attached	7	[5]	[0]
+cleared attached stores	['n.a']
 drop index	1	0
 add index mutations	0
 ttl	1	0	5

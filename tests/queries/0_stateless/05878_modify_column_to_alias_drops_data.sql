@@ -24,6 +24,12 @@ DROP TABLE IF EXISTS t_only_q_pending;
 DROP TABLE IF EXISTS t_only_q_added_again;
 DROP TABLE IF EXISTS t_only_two;
 DROP TABLE IF EXISTS t_only_q_attached;
+DROP TABLE IF EXISTS t_only_q_attached_small;
+DROP TABLE IF EXISTS t_only_q_throwing;
+DROP TABLE IF EXISTS t_only_q_patch;
+DROP TABLE IF EXISTS t_queued;
+DROP TABLE IF EXISTS t_same_alter;
+DROP TABLE IF EXISTS t_cleared_attached;
 DROP TABLE IF EXISTS t_drop_index;
 DROP TABLE IF EXISTS t_add_index;
 DROP TABLE IF EXISTS t_ttl;
@@ -237,6 +243,75 @@ ALTER TABLE t_only_q_attached ATTACH PARTITION ALL;
 ALTER TABLE t_only_q_attached MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7);
 SELECT 'only q attached', id, q FROM t_only_q_attached;
 
+-- The same when the column that the table does not have any more is the smaller one.
+CREATE TABLE t_only_q_attached_small (q UInt32, r UInt8) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_only_q_attached_small VALUES (42, 1);
+ALTER TABLE t_only_q_attached_small DETACH PARTITION ALL;
+ALTER TABLE t_only_q_attached_small DROP COLUMN r;
+ALTER TABLE t_only_q_attached_small ADD COLUMN id UInt64;
+ALTER TABLE t_only_q_attached_small ATTACH PARTITION ALL;
+ALTER TABLE t_only_q_attached_small MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7);
+SELECT 'only q attached small', id, q FROM t_only_q_attached_small;
+
+-- The expression is not evaluated when only other columns are read: here it throws on the default value of `s`.
+CREATE TABLE t_only_q_throwing (q UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+INSERT INTO t_only_q_throwing VALUES (42);
+ALTER TABLE t_only_q_throwing ADD COLUMN s String;
+SYSTEM STOP MERGES t_only_q_throwing;
+ALTER TABLE t_only_q_throwing MODIFY COLUMN q UInt32 ALIAS toUInt32(s) SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT 'only q throwing', s FROM t_only_q_throwing;
+SYSTEM START MERGES t_only_q_throwing;
+ALTER TABLE t_only_q_throwing UPDATE s = '5' WHERE 1;
+SELECT 'only q throwing', s, q FROM t_only_q_throwing;
+
+-- The same when the part has a pending lightweight update.
+CREATE TABLE t_only_q_patch (q UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_only_q_patch VALUES (42), (43);
+ALTER TABLE t_only_q_patch ADD COLUMN id UInt64 DEFAULT 5;
+SYSTEM STOP MERGES t_only_q_patch;
+UPDATE t_only_q_patch SET id = 6 WHERE q = 42;
+ALTER TABLE t_only_q_patch MODIFY COLUMN q UInt32 EPHEMERAL 0 SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT 'only q patch', id FROM t_only_q_patch ORDER BY id;
+SYSTEM START MERGES t_only_q_patch;
+OPTIMIZE TABLE t_only_q_patch FINAL;
+SELECT 'only q patch', id FROM t_only_q_patch ORDER BY id;
+
+-- The mutation of the first conversion does not read the columns converted after it.
+CREATE TABLE t_queued (id UInt64, q UInt32, r UInt32, e UInt32) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+INSERT INTO t_queued VALUES (1, 42, 43, 44);
+ALTER TABLE t_queued ADD COLUMN s String;
+SYSTEM STOP MERGES t_queued;
+ALTER TABLE t_queued MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7) SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_queued MODIFY COLUMN r UInt32 ALIAS toUInt32(s) SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_queued MODIFY COLUMN e UInt32 EPHEMERAL 0 SETTINGS alter_sync = 0, mutations_sync = 0;
+SYSTEM START MERGES t_queued;
+ALTER TABLE t_queued DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'queued', id, q, s FROM t_queued;
+
+CREATE TABLE t_same_alter (id UInt64, q UInt32, r UInt32) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+INSERT INTO t_same_alter VALUES (1, 42, 43);
+ALTER TABLE t_same_alter MODIFY COLUMN q UInt32 EPHEMERAL, MODIFY COLUMN r UInt64;
+SELECT 'same alter', *, toTypeName(r) FROM t_same_alter;
+
+-- A part keeps a column that was cleared before the part was attached, so it does not get another one.
+CREATE TABLE t_cleared_attached (q UInt32, `n.a` Array(UInt32) DEFAULT [5])
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/05878_t_cleared_attached', 'r1') ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+INSERT INTO t_cleared_attached VALUES (42, [1, 2]);
+ALTER TABLE t_cleared_attached DETACH PARTITION ALL;
+ALTER TABLE t_cleared_attached CLEAR COLUMN n.a;
+ALTER TABLE t_cleared_attached ADD COLUMN n.b Array(UInt32);
+ALTER TABLE t_cleared_attached ATTACH PARTITION ALL;
+ALTER TABLE t_cleared_attached MODIFY COLUMN q UInt32 ALIAS 7;
+SELECT 'cleared attached', q, n.a, n.b FROM t_cleared_attached;
+SELECT 'cleared attached stores', groupArray(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_cleared_attached' AND active AND column NOT LIKE '\\_%';
+
 -- An earlier clause of the ALTER may drop or add the index that reads the column.
 CREATE TABLE t_drop_index (id UInt64, q UInt32, INDEX i q TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_drop_index VALUES (1, 42);
@@ -279,6 +354,12 @@ DROP TABLE t_only_q_pending;
 DROP TABLE t_only_q_added_again;
 DROP TABLE t_only_two;
 DROP TABLE t_only_q_attached;
+DROP TABLE t_only_q_attached_small;
+DROP TABLE t_only_q_throwing;
+DROP TABLE t_only_q_patch;
+DROP TABLE t_queued;
+DROP TABLE t_same_alter;
+DROP TABLE t_cleared_attached;
 DROP TABLE t_drop_index;
 DROP TABLE t_add_index;
 DROP TABLE t_ttl;

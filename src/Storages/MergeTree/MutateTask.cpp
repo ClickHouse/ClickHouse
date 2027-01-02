@@ -1278,6 +1278,11 @@ static void splitAndModifyMutationCommands(
                     continue;
                 }
 
+                /// The column stored values before it became `ALIAS` or `EPHEMERAL`. Reading it by its name evaluates its expression
+                /// instead, which can throw.
+                if (table_columns.has(column.name) && !table_columns.hasPhysical(column.name))
+                    continue;
+
                 for_interpreter.emplace_back(
                     MutationCommand{.type = MutationCommand::Type::READ_COLUMN, .column_name = column.name, .data_type = column.type});
             }
@@ -5243,23 +5248,30 @@ static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands 
     return discarded;
 }
 
-/// A part cannot be left without columns. If the commands drop the last column of the part that the table stores, the new part gets
-/// the default values of another one.
+/// A part cannot be left without columns. If the new part would store no column that the table stores, because the commands drop it
+/// or it is `ALIAS` or `EPHEMERAL` by now, the part gets the default values of another one.
 static void addColumnIfAllAreDropped(
     const MergeTreeDataPartPtr & part,
     const StorageMetadataPtr & metadata_snapshot,
     const AlterConversions & alter_conversions,
+    const ContextPtr & context,
     MutationCommands & commands)
 {
-    if (std::ranges::none_of(commands, [](const auto & command) { return command.type == MutationCommand::DROP_COLUMN; }))
-        return;
+    /// `alter_conversions` also has the drops that this mutation does not apply, such as a `CLEAR COLUMN` that ran before the part
+    /// was attached. The new part keeps a column under such a name.
+    MutationCommands drops_and_renames;
+    std::ranges::copy_if(commands, std::back_inserter(drops_and_renames), [](const auto & command)
+    {
+        return command.type == MutationCommand::DROP_COLUMN || command.type == MutationCommand::RENAME_COLUMN;
+    });
+    const AlterConversions applied_conversions(drops_and_renames, {}, context);
 
     const auto & columns = metadata_snapshot->getColumns();
     const bool share_nested_offsets = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
     bool stores_column_of_table = false;
     for (const auto & column : part->getColumns())
     {
-        if (alter_conversions.isColumnDropped(column.name, share_nested_offsets))
+        if (applied_conversions.isColumnDropped(column.name, share_nested_offsets))
         {
             stores_column_of_table = true;
             continue;
@@ -5268,7 +5280,7 @@ static void addColumnIfAllAreDropped(
         const auto name = alter_conversions.columnHasNewName(column.name) ? alter_conversions.getColumnNewName(column.name) : column.name;
         if (columns.hasPhysical(name) || name == RowExistsColumn::name)
             return;
-        stores_column_of_table |= columns.has(name);
+        stores_column_of_table |= columns.has(name) || alter_conversions.isColumnDropped(column.name, share_nested_offsets);
     }
 
     /// A mutation fails on a part that stores only columns unknown to the table, because adding them back recovers its data.
@@ -5276,8 +5288,17 @@ static void addColumnIfAllAreDropped(
         return;
 
     auto candidates = columns.getAllPhysical();
-    std::erase_if(candidates, [&](const auto & column) { return alter_conversions.isColumnDropped(column.name, share_nested_offsets); });
-    const auto new_column = ExpressionActions::getSmallestColumn(candidates.empty() ? columns.getAllPhysical() : candidates);
+    auto prefer = [&](auto && predicate)
+    {
+        auto preferred = candidates;
+        std::erase_if(preferred, [&](const auto & column) { return !predicate(column.name); });
+        if (!preferred.empty())
+            candidates = std::move(preferred);
+    };
+    prefer([&](const String & name) { return !alter_conversions.isColumnDropped(name, share_nested_offsets); });
+    /// A default expression can throw on the default values of the columns that it reads.
+    prefer([&](const String & name) { return !columns.hasDefault(name); });
+    const auto new_column = ExpressionActions::getSmallestColumn(candidates);
 
     /// If the table has only columns added again after a drop, the part gets one of them. Its values in the source part are not read,
     /// see `AlterConversions::isColumnDropped`.
@@ -5705,7 +5726,7 @@ bool MutateTask::prepare()
         });
     }
 
-    addColumnIfAllAreDropped(ctx->source_part, ctx->metadata_snapshot, *alter_conversions, ctx->commands_for_part);
+    addColumnIfAllAreDropped(ctx->source_part, ctx->metadata_snapshot, *alter_conversions, ctx->context, ctx->commands_for_part);
 
     /// Coalesce before splitting so a `DROP` or `RENAME` that the split omits
     /// remains a grouping barrier. Keep file-rename planning based on the
