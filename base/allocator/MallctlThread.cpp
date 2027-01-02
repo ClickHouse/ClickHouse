@@ -140,12 +140,12 @@ int threadArena(
 
         if (config::have_per_cpu_arena && perCPUArenaEnabled(options.per_cpu_arena))
         {
-            if (new_idx < perCPUArenaIdxLimit(options.per_cpu_arena))
+            if (new_idx < perCPUArenaIdxLimit())
             {
                 /// Setting `thread.arena` to an arena in the auto range means "resume automatic per-CPU selection"
                 /// rather than pinning to a specific per-CPU arena: a thread bound to a manual arena is never
                 /// reclaimed by percpu (see `arenaChooseImpl`), so without this it would stay pinned forever.
-                perCPUArenaUpdate(thread_state, perCPUArenaChooseClamped());
+                perCPUArenaUpdate(thread_state, perCPUArenaChoose());
                 return 0;
             }
         }

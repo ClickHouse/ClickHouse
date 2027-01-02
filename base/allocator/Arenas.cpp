@@ -5,7 +5,16 @@
 #include <allocator/Format.h>
 #include <allocator/ThreadCache.h>
 
+#include <climits>
 #include <cstdlib>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+
+#if defined(__FreeBSD__)
+#include <pthread_np.h>
+#include <sys/cpuset.h>
+#endif
 
 namespace jemalloc
 {
@@ -16,6 +25,153 @@ constinit Arena * a0 = nullptr;
 constinit unsigned num_arenas_auto = 0;
 constinit unsigned manual_arena_base = 0;
 constinit Mutex arenas_lock;
+constinit uint16_t per_cpu_arena_map[PER_CPU_ARENA_MAX_CPUS] = {};
+constinit unsigned per_cpu_arena_num_groups = 0;
+
+/// --- Per-CPU arena map (percpu_arena.c) ----------------------------------------------------------------------------
+
+namespace
+{
+
+/// Writes up to `max_cpus` ids of the CPUs this thread is allowed to run on into `cpus`, in ascending order, and returns
+/// how many were written. Returns 0 if the mask is unavailable. If the mask contains more than `max_cpus` CPUs, `cpus`
+/// contains the first `max_cpus` ids and `max_cpus` is returned.
+/// jemalloc: os_cpu_affinity_cpus
+unsigned affinityCPUs(unsigned * cpus, unsigned max_cpus)
+{
+#if defined(__linux__) || defined(__FreeBSD__)
+    if (max_cpus == 0)
+        return 0;
+#if defined(__FreeBSD__)
+    cpuset_t set;
+#else
+    cpu_set_t set;
+#endif
+    int error;
+    if constexpr (config::have_sched_setaffinity)
+        error = sched_getaffinity(0, sizeof(set), &set);
+    else
+        error = pthread_getaffinity_np(pthread_self(), sizeof(set), &set);
+    if (error != 0)
+        return 0;
+
+    unsigned n = 0;
+    /// The mask is a fixed-size bit set; it names no CPU beyond its width.
+    for (unsigned cpu = 0; cpu < sizeof(set) * 8 && n < max_cpus; ++cpu)
+    {
+        if (CPU_ISSET(cpu, &set))
+            cpus[n++] = cpu;
+    }
+    return n;
+#else
+    (void)cpus;
+    (void)max_cpus;
+    return 0;
+#endif
+}
+
+/// Stores in `*key` the smallest id of the logical CPUs on the physical core of `cpu`, so that all of them share one
+/// key. Returns true, leaving `*key` untouched, if the core membership is unknown; only Linux reports it.
+/// jemalloc: os_cpu_core_key
+bool cpuCoreKey(unsigned cpu, unsigned * key)
+{
+#if defined(__linux__)
+    /// The kernel prints the list in ascending order ("0,88", "0-3", "8"), so its leading number is the smallest CPU id
+    /// on the core.
+    char path[80];
+    format(path, sizeof(path), "/sys/devices/system/cpu/cpu%u/topology/thread_siblings_list", cpu);
+    int fd = openFile(path, O_RDONLY | O_CLOEXEC);
+    if (fd == -1)
+        return true;
+    char buf[16];
+    ssize_t num_read = readFD(fd, buf, sizeof(buf) - 1);
+    closeFile(fd);
+    if (num_read <= 0)
+        return true;
+    buf[num_read] = '\0';
+    const char * end;
+    uintmax_t first = strToUIntMax(buf, &end, 10);
+    if (end == buf || first > UINT_MAX)
+        return true;
+    *key = unsigned(first);
+    return false;
+#else
+    (void)cpu;
+    (void)key;
+    return true;
+#endif
+}
+
+/// jemalloc: PERCPU_ARENA_UNMAPPED
+constexpr uint16_t PER_CPU_ARENA_UNMAPPED = UINT16_MAX;
+
+}
+
+void perCPUArenaMapBuild(
+    uint16_t * map, size_t map_length, const unsigned * cpus, const unsigned * keys, unsigned num_cpus_mapped, unsigned * num_groups)
+{
+    ALLOCATOR_ASSERT(map_length > 0);
+    ALLOCATOR_ASSERT(num_cpus_mapped > 0);
+
+    /// `map[key]` doubles as the key -> group table. That is consistent: a key is a CPU on the same core, so it belongs
+    /// to the same group, and it also sends a disallowed sibling of an allowed CPU to the arena of its core.
+    for (size_t c = 0; c < map_length; ++c)
+        map[c] = PER_CPU_ARENA_UNMAPPED;
+    unsigned n = 0;
+    for (unsigned pos = 0; pos < num_cpus_mapped; ++pos)
+    {
+        unsigned cpu = cpus[pos];
+        if (cpu >= map_length)
+            continue;
+        unsigned key = keys[pos] < map_length ? keys[pos] : cpu;
+        if (map[key] == PER_CPU_ARENA_UNMAPPED)
+        {
+            ALLOCATOR_ASSERT(n < MALLOCX_ARENA_LIMIT);
+            map[key] = uint16_t(n++);
+        }
+        map[cpu] = map[key];
+    }
+    if (n == 0)
+    {
+        /// No representable CPU ids; use one fallback arena.
+        n = 1;
+    }
+
+    /// CPU ids we know nothing about keep a bounded fallback. If the process later moves to a CPU that was not allowed
+    /// at boot, the index stays valid even though it may not preserve the affinity rank mapping.
+    for (size_t c = 0; c < map_length; ++c)
+    {
+        if (map[c] == PER_CPU_ARENA_UNMAPPED)
+            map[c] = uint16_t(c % n);
+    }
+
+    *num_groups = n;
+}
+
+unsigned perCPUArenaBoot(PerCPUArenaMode mode)
+{
+    ALLOCATOR_ASSERT(num_cpus > 0 && num_cpus <= PER_CPU_ARENA_MAX_CPUS);
+    ALLOCATOR_ASSERT(perCPUArenaEnabled(mode));
+
+    /// The boot runs under `init_lock`, so static scratch buffers are safe and keep these off the stack of the caller.
+    static constinit unsigned cpus[PER_CPU_ARENA_MAX_CPUS] = {};
+    static constinit unsigned keys[PER_CPU_ARENA_MAX_CPUS] = {};
+    /// Only trust the mask if it accounts for every CPU we counted; otherwise assume ids `0 .. num_cpus - 1`, which say
+    /// nothing about cores.
+    bool trusted = affinityCPUs(cpus, PER_CPU_ARENA_MAX_CPUS) == num_cpus;
+    for (unsigned pos = 0; pos < num_cpus; ++pos)
+    {
+        if (!trusted)
+            cpus[pos] = pos;
+        keys[pos] = cpus[pos];
+        /// A CPU whose core is unknown keeps its own id as key, and so its own arena: never merge CPUs on a guess.
+        if (mode == PerCPUArenaMode::PerPhysicalCPU && trusted)
+            cpuCoreKey(cpus[pos], &keys[pos]);
+    }
+
+    perCPUArenaMapBuild(per_cpu_arena_map, PER_CPU_ARENA_MAX_CPUS, cpus, keys, num_cpus, &per_cpu_arena_num_groups);
+    return per_cpu_arena_num_groups;
+}
 
 /// --- Bootstrap allocation ------------------------------------------------------------------------------------------
 
@@ -206,7 +362,7 @@ Arena * arenaChooseHard(ThreadState & thread_state, bool internal)
 
     if (config::have_per_cpu_arena && perCPUArenaEnabled(options.per_cpu_arena))
     {
-        unsigned choose = perCPUArenaChooseClamped();
+        unsigned choose = perCPUArenaChoose();
         result = arenaGet(thread_state_ptr, choose, true);
         /// The arena may fail to initialize (out of memory). Unlike jemalloc, report the failure to the caller
         /// instead of dereferencing a null pointer.

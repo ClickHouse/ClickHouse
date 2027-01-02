@@ -140,76 +140,6 @@ long affinityCPUCount()
 }
 #endif
 
-/// The highest CPU id in the affinity mask, or -1 if unknown.
-/// jemalloc: malloc_cpu_max_affinity_id (static)
-int mallocCPUMaxAffinityID()
-{
-#if defined(__linux__) || defined(__FreeBSD__)
-    CPUSet set;
-    if constexpr (config::have_sched_setaffinity)
-        sched_getaffinity(0, sizeof(set), &set);
-    else
-        pthread_getaffinity_np(pthread_self(), sizeof(set), &set);
-    for (int i = int(sizeof(set) * 8); i-- > 0;)
-    {
-        if (CPU_ISSET(i, &set))
-            return i;
-    }
-#endif
-    return -1;
-}
-
-/// The bound on the CPU ids returned by `sched_getcpu` (`nr_cpu_ids` on Linux). Fixed at boot, unlike the affinity
-/// mask or the online set. Returns 0 if unknown.
-/// jemalloc: malloc_ncpus_possible (static)
-unsigned mallocNumCPUsPossible()
-{
-#if defined(__linux__)
-    char buf[64];
-
-    int fd = openFile("/sys/devices/system/cpu/possible", O_RDONLY | O_CLOEXEC);
-    if (fd == -1)
-        return 0;
-    ssize_t num_read = readFD(fd, buf, sizeof(buf) - 1);
-    closeFile(fd);
-    /// Full buffer: possibly truncated mid-number.
-    if (num_read <= 0 || num_read == ssize_t(sizeof(buf) - 1))
-        return 0;
-
-    /// Range list, e.g. "0-63\n"; use the max id + 1, the set may have holes.
-    unsigned max_id = 0;
-    unsigned current = 0;
-    bool seen_digit = false;
-    for (ssize_t i = 0; i < num_read; ++i)
-    {
-        if (buf[i] >= '0' && buf[i] <= '9')
-        {
-            current = current * 10 + unsigned(buf[i] - '0');
-            seen_digit = true;
-        }
-        else
-        {
-            if (seen_digit && current > max_id)
-                max_id = current;
-            current = 0;
-            seen_digit = false;
-        }
-    }
-    if (seen_digit && current > max_id)
-        max_id = current;
-    if (max_id + 1 >= MALLOCX_ARENA_LIMIT)
-        return 0;
-    /// online <= possible on a real kernel; a smaller bound means the file is masked (e.g. by a container) and cannot
-    /// be trusted.
-    long cpu_online = sysconf(_SC_NPROCESSORS_ONLN);
-    if (cpu_online > 0 && max_id + 1 < unsigned(cpu_online))
-        return 0;
-    return max_id + 1;
-#else
-    return 0;
-#endif
-}
-
 }
 
 bool mallocIsInitializer()
@@ -230,27 +160,6 @@ unsigned mallocNumCPUs()
     result = sysconf(_SC_NPROCESSORS_ONLN);
 #endif
     return (result == -1) ? 1 : unsigned(result);
-}
-
-/// Ensure that the number of CPUs is deterministic, i.e. it is the same based on: the affinity mask,
-/// `_SC_NPROCESSORS_ONLN`, `_SC_NPROCESSORS_CONF`, since otherwise tricky things are possible with percpu arenas in use.
-/// jemalloc: malloc_cpu_count_is_deterministic
-bool mallocCPUCountIsDeterministic()
-{
-    long cpu_online = sysconf(_SC_NPROCESSORS_ONLN);
-    long cpu_configuration = sysconf(_SC_NPROCESSORS_CONF);
-    if (cpu_online != cpu_configuration)
-        return false;
-#if defined(__linux__) || defined(__FreeBSD__)
-    long cpu_affinity = affinityCPUCount();
-    if (cpu_affinity != cpu_configuration)
-        return false;
-    /// Matching counts are not enough: `sched_getcpu` returns raw ids, so a holey or offset mask (e.g. cpuset {4} with
-    /// masked sysfs) still breaks percpu indexing.
-    if (mallocCPUMaxAffinityID() + 1 != cpu_affinity)
-        return false;
-#endif
-    return true;
 }
 
 namespace
@@ -396,31 +305,6 @@ bool mallocInitHardRecursible()
     malloc_init_state = malloc_init_recursible;
 
     num_cpus = mallocNumCPUs();
-    num_cpus_possible = mallocNumCPUsPossible();
-    if (options.per_cpu_arena != PerCPUArenaMode::Disabled)
-    {
-        bool cpu_count_is_deterministic = mallocCPUCountIsDeterministic();
-        /// percpu mode sizes arenas by `num_cpus_possible`, which bounds `sched_getcpu` regardless of the affinity
-        /// mask, so a non-deterministic CPU count is harmless.
-        int max_affinity_id = mallocCPUMaxAffinityID();
-        bool per_cpu_safe = (options.per_cpu_arena == PerCPUArenaMode::PerCPUUninitialized
-                             || options.per_cpu_arena == PerCPUArenaMode::PerCPU)
-            && num_cpus_possible >= num_cpus && max_affinity_id >= 0 && unsigned(max_affinity_id) < num_cpus_possible;
-        if (!cpu_count_is_deterministic && !per_cpu_safe)
-        {
-            /// If the number of CPUs is not deterministic, and narenas is not specified, disable per CPU arenas since
-            /// they may not detect CPU IDs properly.
-            if (options.num_arenas == 0)
-            {
-                options.per_cpu_arena = PerCPUArenaMode::Disabled;
-                writeMessage("<jemalloc>: Number of CPUs detected is not deterministic. Per-CPU arena disabled.\n");
-                if (options.abort_configuration)
-                    mallocAbortInvalidConfiguration();
-                if (options.abort)
-                    abort();
-            }
-        }
-    }
 
     if constexpr (config::have_pthread_atfork && !config::mutex_init_callback && !config::zone)
     {
@@ -500,25 +384,13 @@ bool mallocInitNumArenas(ThreadState * thread_state)
                     abort();
                 return true;
             }
-            /// NB: `opt.percpu_arena` isn't fully initialized yet.
-            if (perCPUArenaAsInitialized(options.per_cpu_arena) == PerCPUArenaMode::PerPhysicalCPU && num_cpus % 2 != 0)
-            {
-                printMessage(
-                    "<jemalloc>: invalid configuration -- per physical CPU arena with odd number (%u) of CPUs (no hyper "
-                    "threading?).\n",
-                    num_cpus);
-                if (options.abort)
-                    abort();
-            }
-            unsigned n = perCPUArenaIdxLimit(perCPUArenaAsInitialized(options.per_cpu_arena));
+            /// NB: `opt.percpu_arena` isn't fully initialized yet, so no `arenaChoose` can reach the map until
+            /// `mallocInitPerCPU` promotes it.
+            unsigned n = perCPUArenaBoot(perCPUArenaAsInitialized(options.per_cpu_arena));
             if (options.num_arenas < n)
             {
-                /// If narenas is specified with percpu_arena enabled, actual narenas is set as the greater of the two.
-                /// `perCPUArenaChoose` will be free to use any of the arenas based on CPU id. This is conservative (at
-                /// a small cost) but ensures correctness.
-                ///
-                /// If for some reason the ncpus determined at boot is not the actual number (e.g. because of affinity
-                /// setting from numactl), reserving narenas this way provides a workaround for percpu_arena.
+                /// The CPU-to-arena map targets n automatic arenas, indexed [0, n). Ensure that every target belongs to
+                /// the registered automatic arena range.
                 options.num_arenas = n;
             }
         }
@@ -546,6 +418,8 @@ bool mallocInitNumArenas(ThreadState * thread_state)
 void mallocInitPerCPU()
 {
     options.per_cpu_arena = perCPUArenaAsInitialized(options.per_cpu_arena);
+    ALLOCATOR_ASSERT(
+        !perCPUArenaEnabled(options.per_cpu_arena) || (per_cpu_arena_num_groups > 0 && per_cpu_arena_num_groups <= num_arenas_auto));
 }
 
 /// jemalloc: malloc_init_hard_finish

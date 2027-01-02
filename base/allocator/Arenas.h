@@ -143,61 +143,67 @@ ALLOCATOR_ALWAYS_INLINE CPUIDType mallocGetcpu()
 #endif
 }
 
+/// The size of the CPU id -> arena index table. The CPU-register fallbacks of `mallocGetcpu` mask with 0xfff, so 4096
+/// entries cover every id they can produce. Other backends may return a larger id; `perCPUArenaChoose` handles those
+/// without indexing the table. The whole table is populated at boot; entries past the known CPUs wrap modulo the group
+/// count, so the read path needs no bounds handling beyond the range check against the table size.
+/// jemalloc: PERCPU_ARENA_MAX_CPUS
+inline constexpr unsigned PER_CPU_ARENA_MAX_CPUS = 4096;
+
+/// CPU id -> arena index. Immutable once `perCPUArenaBoot` returns; the read path is lock-free and never revalidates,
+/// so a CPU coming online later keeps whatever entry the boot gave it.
+/// jemalloc: percpu_arena_map
+extern constinit uint16_t per_cpu_arena_map[PER_CPU_ARENA_MAX_CPUS];
+
+/// The number of distinct arena indices the map produces (at most `num_arenas_auto`).
+/// jemalloc: percpu_arena_ngroups
+extern constinit unsigned per_cpu_arena_num_groups;
+
+/// Fills `map[0 .. map_length)` and `*num_groups`. CPUs in `cpus` (ids, in rank order) that fit in the map get dense
+/// group indices in order of the first appearance of their keys; CPUs with equal keys share a group. Keys are CPU ids:
+/// the CPU's own id for percpu, the smallest CPU id of its core for phycpu (the smallest CPU of a core has itself as
+/// its key). Pure (exposed for testing with synthetic topologies). CPU ids outside the map are skipped; if none fit,
+/// one fallback arena is used.
+/// jemalloc: percpu_arena_map_build
+void perCPUArenaMapBuild(
+    uint16_t * map, size_t map_length, const unsigned * cpus, const unsigned * keys, unsigned num_cpus_mapped, unsigned * num_groups);
+
+/// Builds the global map from the affinity mask (and, for phycpu, the core topology from Linux sysfs), sets
+/// `per_cpu_arena_num_groups` and returns it: the number of automatic arenas the map requires. Called by
+/// `mallocInitNumArenas` under `init_lock` before the number of arenas is sized, with the mode in its initialized
+/// encoding (`options.per_cpu_arena` is still uninitialized, so nothing reads the map yet). Requires
+/// `num_cpus <= PER_CPU_ARENA_MAX_CPUS`.
+/// jemalloc: percpu_arena_boot
+unsigned perCPUArenaBoot(PerCPUArenaMode mode);
+
 /// Return the chosen arena index based on current cpu.
 /// jemalloc: percpu_arena_choose
 ALLOCATOR_ALWAYS_INLINE unsigned perCPUArenaChoose()
 {
     ALLOCATOR_ASSERT(config::have_per_cpu_arena && perCPUArenaEnabled(options.per_cpu_arena));
+    ALLOCATOR_ASSERT(per_cpu_arena_num_groups > 0);
 
     CPUIDType cpuid = mallocGetcpu();
     ALLOCATOR_ASSERT(cpuid >= 0);
 
-    unsigned arena_idx;
-    if ((options.per_cpu_arena == PerCPUArenaMode::PerCPU) || (unsigned(cpuid) < num_cpus / 2))
+    unsigned cpu = unsigned(cpuid);
+    if (ALLOCATOR_UNLIKELY(cpu >= PER_CPU_ARENA_MAX_CPUS))
     {
-        arena_idx = unsigned(cpuid);
-    }
-    else
-    {
-        ALLOCATOR_ASSERT(options.per_cpu_arena == PerCPUArenaMode::PerPhysicalCPU);
-        /// Hyper threads on the same physical CPU share arena.
-        arena_idx = unsigned(cpuid) - num_cpus / 2;
+        /// Reachable only where `sched_getcpu` reports an id the table cannot hold, i.e. a kernel built for more than
+        /// `PER_CPU_ARENA_MAX_CPUS` processors. Keep the result in range rather than indexing off the end of the table.
+        return cpu % per_cpu_arena_num_groups;
     }
 
-    return arena_idx;
+    return per_cpu_arena_map[cpu];
 }
 
 /// Return the limit of percpu auto arena range, i.e. arenas[0 .. ind_limit).
 /// jemalloc: percpu_arena_ind_limit
-ALLOCATOR_ALWAYS_INLINE unsigned perCPUArenaIdxLimit(PerCPUArenaMode mode)
+ALLOCATOR_ALWAYS_INLINE unsigned perCPUArenaIdxLimit()
 {
-    ALLOCATOR_ASSERT(config::have_per_cpu_arena && perCPUArenaEnabled(mode));
-    if (mode == PerCPUArenaMode::PerPhysicalCPU && num_cpus > 1)
-    {
-        if (num_cpus % 2)
-        {
-            /// This likely means a misconfig.
-            return num_cpus / 2 + 1;
-        }
-        return num_cpus / 2;
-    }
-    /// Cover every possible CPU id, not just the affinity mask: arenas are indexed by the raw `sched_getcpu`. Unused
-    /// slots are never initialized.
-    if (mode == PerCPUArenaMode::PerCPU && num_cpus_possible > num_cpus)
-        return num_cpus_possible;
-    return num_cpus;
-}
-
-/// As `perCPUArenaChoose`, but clamped: the affinity mask can grow past a masked (lying) `cpu/possible` file, so wrap
-/// instead of indexing past the reserved arena range.
-/// jemalloc: percpu_arena_choose_clamped
-ALLOCATOR_ALWAYS_INLINE unsigned perCPUArenaChooseClamped()
-{
-    unsigned arena_idx = perCPUArenaChoose();
-    unsigned idx_limit = perCPUArenaIdxLimit(options.per_cpu_arena);
-    if (ALLOCATOR_UNLIKELY(arena_idx >= idx_limit))
-        arena_idx %= idx_limit;
-    return arena_idx;
+    ALLOCATOR_ASSERT(config::have_per_cpu_arena && perCPUArenaEnabled(options.per_cpu_arena));
+    ALLOCATOR_ASSERT(per_cpu_arena_num_groups > 0);
+    return per_cpu_arena_num_groups;
 }
 
 /// Migrates the thread to the arena of `cpu` (and reassociates its tcache).
@@ -244,9 +250,9 @@ ALLOCATOR_ALWAYS_INLINE Arena * arenaChooseImpl(ThreadState & thread_state, Aren
     /// Note that for percpu arena, if the current arena is outside of the auto percpu arena range, (i.e. thread is
     /// assigned to a manually managed arena), then percpu arena is skipped.
     if (config::have_per_cpu_arena && perCPUArenaEnabled(options.per_cpu_arena) && !internal
-        && (arenaIdxGet(result) < perCPUArenaIdxLimit(options.per_cpu_arena)) && (result->last_thread != &thread_state))
+        && (arenaIdxGet(result) < perCPUArenaIdxLimit()) && (result->last_thread != &thread_state))
     {
-        unsigned idx = perCPUArenaChooseClamped();
+        unsigned idx = perCPUArenaChoose();
         if (arenaIdxGet(result) != idx)
         {
             perCPUArenaUpdate(thread_state, idx);
