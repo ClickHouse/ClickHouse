@@ -1598,6 +1598,21 @@
         <!-- <flush_on_crash>false</flush_on_crash> -->
     </opentelemetry_span_log>
 
+    <!-- Sends all OpenTelemetry spans that the server records to an OTLP/HTTP endpoint (for example, an OpenTelemetry
+         Collector), in addition to writing them to the log above. `endpoint` is required; the headers are added to every request.
+    <opentelemetry_exporter>
+        <endpoint>http://localhost:4318/v1/traces</endpoint>
+        <headers>
+            <Authorization>__SECRET__</Authorization>
+        </headers>
+        <compress>true</compress>
+        <max_batch_size>512</max_batch_size>
+        <max_queue_size>65536</max_queue_size>
+        <flush_interval_milliseconds>1000</flush_interval_milliseconds>
+        <timeout_milliseconds>10000</timeout_milliseconds>
+    </opentelemetry_exporter>
+    -->
+
 
     <!-- Crash log. Stores stack traces for fatal errors.
          This table is normally empty. -->

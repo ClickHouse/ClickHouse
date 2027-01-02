@@ -68,6 +68,12 @@ public:
             return toString(v);
         }, value);
     }
+
+    template <typename Visitor>
+    [[nodiscard]] decltype(auto) visitValue(Visitor && visitor) const
+    {
+        return std::visit(std::forward<Visitor>(visitor), value);
+    }
 };
 
 using SpanAttributes = std::vector<SpanAttribute>;

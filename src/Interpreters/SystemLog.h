@@ -1749,6 +1749,8 @@ LIST_OF_ALL_SYSTEM_LOGS(FORWARD_DECLARATION)
 #undef FORWARD_DECLARATION
 /// NOLINTEND(bugprone-macro-parentheses)
 
+class OpenTelemetrySpanExporter;
+
 /// Returns `true` if the configuration contains any system log section
 /// (e.g. `query_log`, `processors_profile_log`).
 bool hasAnySystemLogConfigured(const Poco::Util::AbstractConfiguration & config);
@@ -1775,6 +1777,9 @@ public:
         LIST_OF_CLOUD_SYSTEM_LOGS(DECLARE_PUBLIC_MEMBERS)
     #endif
 #undef DECLARE_PUBLIC_MEMBERS
+
+    /// Set when `opentelemetry_exporter` is configured.
+    std::shared_ptr<OpenTelemetrySpanExporter> span_exporter;
 
 private:
     [[nodiscard]] std::vector<ISystemLog *> getAllLogs() const;

@@ -10,6 +10,7 @@
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/Logger.h>
+#include <Common/OpenTelemetrySpanExporter.h>
 #include <Common/SystemLogBase.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
@@ -587,6 +588,15 @@ SystemLogs::SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConf
                 BucketedMetricLog::DOCUMENTATION_SOURCE);
     }
 
+    if (config.has("opentelemetry_exporter"))
+    {
+        if (!opentelemetry_span_log)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `opentelemetry_exporter` section requires the `opentelemetry_span_log` log to be enabled");
+
+        span_exporter = std::make_shared<OpenTelemetrySpanExporter>(OpenTelemetrySpanExporterSettings::fromConfig(config));
+        opentelemetry_span_log->exporter = span_exporter;
+    }
+
     bool should_prepare = global_context->getServerSettings()[ServerSetting::prepare_system_log_tables_on_startup];
     try
     {
@@ -596,6 +606,9 @@ SystemLogs::SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConf
             if (should_prepare || log->mustBePreparedAtStartup())
                 log->prepareTable();
         }
+
+        if (span_exporter)
+            span_exporter->startup();
     }
     catch (...)
     {
@@ -846,6 +859,18 @@ void SystemLogs::shutdown()
         try
         {
             log->shutdown();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+    }
+
+    if (span_exporter)
+    {
+        try
+        {
+            span_exporter->shutdown();
         }
         catch (...)
         {

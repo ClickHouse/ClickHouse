@@ -1164,6 +1164,41 @@ Example:
 </opentelemetry_span_log>
 ```
 
+## opentelemetry_exporter {#opentelemetry_exporter}
+
+Sends every OpenTelemetry span that the server records (the rows of [`system.opentelemetry_span_log`](/reference/system-tables/opentelemetry_span_log)) to an OTLP/HTTP endpoint, for example, an OpenTelemetry Collector. The `endpoint` is required. Requires `opentelemetry_span_log` to be enabled.
+
+The spans are sent from a background thread in batches, as OTLP/JSON compressed with gzip. The queue of the exporter is bounded, so a query is never delayed by the endpoint; the spans that do not fit are dropped with a message in the server log. A request that fails with 408, 429, 502, 503, 504 or a network error is sent again after a delay of 5 seconds to 5 minutes (`Retry-After` is honored within this range). Any other answer drops the spans of that request. On shutdown, the request in flight is completed and one more is sent, then the rest is dropped.
+
+The `sampled` flag of the incoming `traceparent` is not consulted: every recorded trace is exported.
+
+Example:
+
+```xml
+<opentelemetry_exporter>
+    <endpoint>http://localhost:4318/v1/traces</endpoint>
+    <headers>
+        <Authorization>__SECRET__</Authorization>
+    </headers>
+    <compress>true</compress>
+    <max_batch_size>512</max_batch_size>
+    <max_queue_size>65536</max_queue_size>
+    <flush_interval_milliseconds>1000</flush_interval_milliseconds>
+    <timeout_milliseconds>10000</timeout_milliseconds>
+</opentelemetry_exporter>
+```
+
+| Setting | Description | Default |
+|---|---|---|
+| `endpoint` | The OTLP/HTTP URL of the traces with the full path, e.g. `http://host:4318/v1/traces`. Required. | - |
+| `headers` | The headers added to every request, as child elements: the name of the element is the header. | - |
+| `compress` | Compress the requests with gzip. | `true` |
+| `max_batch_size` | The maximum number of spans in one batch. | `512` |
+| `max_queue_size` | The maximum number of spans waiting to be sent. The queue is also limited to 64 MB. | `65536` |
+| `flush_interval_milliseconds` | How long the spans of one batch are collected. | `1000` |
+| `timeout_milliseconds` | The time limit of one request, including the resolution of the host name of the endpoint. | `10000` |
+| `ca_path` | The certificate authority for `https`: a file or a directory in the format of OpenSSL. Empty is the default certificates of the system. | - |
+
 ## openSSL {#openSSL}
 SSL client/server configuration.
 

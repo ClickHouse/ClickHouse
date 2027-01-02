@@ -1,0 +1,4 @@
+1
+server exit code: 0
+requests: 1 or more; the Host header of every request: localhost, port aside
+retry warnings in the server log: 0

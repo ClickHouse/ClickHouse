@@ -2815,6 +2815,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "azure_queue_log",
         "asynchronous_metric_log",
         "opentelemetry_span_log",
+        "opentelemetry_exporter",
         "query_views_log",
         "zookeeper_log",
         "session_log",
