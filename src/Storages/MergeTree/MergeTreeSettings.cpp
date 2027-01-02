@@ -3523,6 +3523,16 @@ CustomDiskRegistrationPtr MergeTreeSettingsImpl::loadFromQuery(
     }
 
     addImmutableSettingsIfAbsent(storage_def.settings->changes);
+
+    /// The server's `merge_tree` defaults can name a custom disk (`disk`) or its implicit storage policy (`storage_policy`)
+    /// as well. The table uses the disk without naming it, so keep it registered for this table as if it was in its definition.
+    /// The default `disk` is used even with an explicit `storage_policy`, whose registration is not needed then.
+    if (auto default_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
+            (*this)[MergeTreeSetting::disk].changed ? (*this)[MergeTreeSetting::disk].value : String{},
+            (*this)[MergeTreeSetting::storage_policy].value, storage_def.settings->changes, context))
+        custom_disk_registration = std::move(default_disk_registration);
+
+    return custom_disk_registration;
 }
 
 void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & changes) const
@@ -3535,14 +3545,6 @@ void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & chang
 
     APPLY_FOR_IMMUTABLE_MERGE_TREE_SETTINGS(ADD_IF_ABSENT)
 #undef ADD_IF_ABSENT
-
-    /// The server's `merge_tree` defaults can name a custom disk (`disk`) or its implicit storage policy (`storage_policy`)
-    /// as well. The table uses the disk without naming it, so keep it registered for this table as if it was in its definition.
-    /// The default `disk` is used even with an explicit `storage_policy`, whose registration is not needed then.
-    if (auto default_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
-            (*this)[MergeTreeSetting::disk].changed ? (*this)[MergeTreeSetting::disk].value : String{},
-            (*this)[MergeTreeSetting::storage_policy].value, changes, context))
-        custom_disk_registration = std::move(default_disk_registration);
 
     /// `leader_election` decides who owns the table's shared data: a node that loads the same table with
     /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`, and the cleanup of a
@@ -3558,8 +3560,6 @@ void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & chang
             "this setting from the server-wide default, because the ownership of its data must not change with "
             "the configuration of the server. Add `leader_election = 1` or `leader_election = 0` to the `SETTINGS` "
             "of the table definition, or remove the setting from the server-wide default");
-
-    return custom_disk_registration;
 }
 
 void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool background_pool_auto_lowered) const

@@ -9497,8 +9497,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (new_metadata.hasSettingsChanges())
     {
         /// `getSettingsChanges` returns a clone, keep it alive while its changes are referenced.
-        const ASTPtr new_settings_ast = new_metadata.getSettingsChanges();
-        const auto & new_changes = new_settings_ast->as<const ASTSetQuery &>().changes;
+        const ASTPtr new_settings_changes_ast = new_metadata.getSettingsChanges();
+        const auto & new_changes = new_settings_changes_ast->as<const ASTSetQuery &>().changes;
         if (const Field * new_policy = new_changes.tryGet("storage_policy"))
         {
             const ASTPtr old_settings_ast = old_metadata.hasSettingsChanges() ? old_metadata.getSettingsChanges() : nullptr;
