@@ -6,7 +6,6 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
 #include <Common/PODArray.h>
-#include <Common/iota.h>
 #include <Common/logger_useful.h>
 
 namespace DB
@@ -33,47 +32,6 @@ ColumnRawPtrs extractRawColumns(const Block & block, const PositionalSortDescrip
     }
 
     return result;
-}
-
-size_t getFilterMask(const ColumnRawPtrs & raw_block_columns, const Columns & threshold_columns,
-                     const PositionalSortDescription & description, size_t num_rows, IColumn::Filter & filter,
-                     PaddedPODArray<UInt64> & rows_to_compare, PaddedPODArray<Int8> & compare_results, bool keep_equal)
-{
-    filter.resize(num_rows);
-    compare_results.resize(num_rows);
-
-    if (description.size() == 1)
-    {
-        /// Fast path for single column
-        raw_block_columns[0]->compareColumn(*threshold_columns[0], 0, nullptr, compare_results,
-                              description[0].direction, description[0].nulls_direction);
-    }
-    else
-    {
-        rows_to_compare.resize(num_rows);
-        iota(rows_to_compare.data(), num_rows, UInt64(0));
-
-        size_t size = description.size();
-        for (size_t i = 0; i < size; ++i)
-        {
-            raw_block_columns[i]->compareColumn(*threshold_columns[i], 0, &rows_to_compare, compare_results,
-                                  description[i].direction, description[i].nulls_direction);
-
-            if (rows_to_compare.empty())
-                break;
-        }
-    }
-
-    size_t result_size_hint = 0;
-
-    for (size_t i = 0; i < num_rows; ++i)
-    {
-        /// Leave only rows that are less then row from rhs.
-        filter[i] = compare_results[i] < (keep_equal ? 1 : 0);
-        result_size_hint += filter[i];
-    }
-
-    return result_size_hint;
 }
 
 int compareWithThreshold(
@@ -258,9 +216,8 @@ void PartialSortingTransform::transform(Chunk & chunk)
         Columns block_columns_holder;
         auto block_columns = extractRawColumns(block, description, block_columns_holder);
 
-        size_t result_size_hint = getFilterMask(
-                block_columns, sort_description_threshold_columns,
-                description, rows_num, filter, rows_to_compare, compare_results, with_ties);
+        size_t result_size_hint = filterBySortKey(
+            block_columns, sort_description_threshold_columns, description, rows_num, filter, rows_to_compare, compare_results, with_ties);
 
         /// FinishSortingTransform outputs a group of rows with an equal sorted prefix only when it receives a row of
         /// the next group. Keep such a row (the last one, the input is sorted by the prefix) although it is not needed.

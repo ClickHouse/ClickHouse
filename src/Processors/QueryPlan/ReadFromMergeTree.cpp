@@ -7605,6 +7605,31 @@ static const char * readTypeToString(ReadFromMergeTree::ReadType type)
     }
 }
 
+/// Use the same step splitter as the reader. The original `PREWHERE` DAG used for
+/// index analysis and cache keys does not contain the derived bounds.
+String ReadFromMergeTree::describePrewhereBounds(const RangesInDataParts & parts) const
+{
+    if (!reader_settings.optimize_prewhere_lexicographic_bounds || !reader_settings.enable_multiple_prewhere_read_steps
+        || reader_settings.read_in_order || !query_info.prewhere_info || !query_info.prewhere_info->need_filter
+        || isPrewhereDeferredAfterFinal())
+        return {};
+
+    const auto & dag = query_info.prewhere_info->prewhere_actions;
+    if (std::ranges::none_of(dag.getNodes(), [](const auto & node) { return node.function_base && node.function_base->getName() == "or"; })
+        || !canReadPrewhereColumnsAhead(parts))
+        return {};
+
+    auto settings = reader_settings;
+    settings.read_ahead_prewhere_columns = true;
+    PrewhereExprInfo prewhere;
+    tryBuildPrewhereSteps(query_info.prewhere_info, actions_settings, prewhere, &settings, &index_read_tasks);
+    Names bounds;
+    for (const auto & step : prewhere.steps)
+        if (step->is_implied_filter)
+            bounds.push_back(step->filter_column_name);
+    return fmt::format("{}", fmt::join(bounds, ", "));
+}
+
 void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
 {
     const auto & result = getAnalysisResult();
@@ -7643,6 +7668,9 @@ void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
 
     if (query_info.prewhere_info)
     {
+        if (const auto bounds = describePrewhereBounds(result.parts_with_ranges); !bounds.empty())
+            format_settings.out << prefix << "Derived PREWHERE bounds: " << bounds << '\n';
+
         const auto pretty_expression = format_settings.pretty
             ? QueryPlanFormat::formatColumnPretty(query_info.prewhere_info->prewhere_column_name, format_settings.pretty_names)
             : String{};
@@ -7759,6 +7787,8 @@ void ReadFromMergeTree::describeActions(JSONBuilder::JSONMap & map) const
     if (query_info.prewhere_info)
     {
         std::unique_ptr<JSONBuilder::JSONMap> prewhere_filter_map = std::make_unique<JSONBuilder::JSONMap>();
+        if (const auto bounds = describePrewhereBounds(result.parts_with_ranges); !bounds.empty())
+            prewhere_filter_map->add("Derived PREWHERE bounds", bounds);
         prewhere_filter_map->add("Prewhere filter column", query_info.prewhere_info->prewhere_column_name);
         prewhere_filter_map->add("Prewhere filter remove filter column", query_info.prewhere_info->remove_prewhere_column);
         auto expression = std::make_shared<ExpressionActions>(query_info.prewhere_info->prewhere_actions.clone());

@@ -1243,11 +1243,7 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
         PrewhereExprInfo prewhere_steps;
         if (context->getSettingsRef()[Setting::enable_multiple_prewhere_read_steps]
             && !query_info.prewhere_info->prewhere_actions.hasNonDeterministicOrStatefulFunctions()
-            && tryBuildPrewhereSteps(
-                query_info.prewhere_info,
-                actions_settings,
-                prewhere_steps,
-                /*force_short_circuit_execution*/ false))
+            && tryBuildPrewhereSteps(query_info.prewhere_info, actions_settings, prewhere_steps))
         {
             for (const auto & step : prewhere_steps.steps)
             {

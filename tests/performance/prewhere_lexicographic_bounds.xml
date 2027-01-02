@@ -1,0 +1,41 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <enable_multiple_prewhere_read_steps>1</enable_multiple_prewhere_read_steps>
+        <use_query_cache>0</use_query_cache>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>
+        CREATE TABLE t_prewhere_lexicographic (clustered UInt64, scattered UInt64, same_key UInt64, event_id String)
+        ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1024
+    </create_query>
+    <fill_query>
+        INSERT INTO t_prewhere_lexicographic
+        SELECT intDiv(number, 16), cityHash64(number) % 65536, 1, concat(leftPad(toString(number), 10, '0'), repeat('x', 128))
+        FROM numbers(1048576)
+    </fill_query>
+
+    <!-- Only the first 5% of granules need the wide column. -->
+    <query>
+        SELECT clustered, event_id FROM t_prewhere_lexicographic
+        PREWHERE clustered &lt; toUInt64(3276) OR (clustered = toUInt64(3276) AND event_id > '0000052420')
+        ORDER BY clustered DESC, event_id LIMIT 100 FORMAT Null
+    </query>
+
+    <!-- About 95% of the rows pass, so every granule needs the wide column. -->
+    <query>
+        SELECT scattered, event_id FROM t_prewhere_lexicographic
+        PREWHERE scattered &lt; toUInt64(62259) OR (scattered = toUInt64(62259) AND event_id > '0000524288')
+        ORDER BY scattered DESC, event_id LIMIT 100 FORMAT Null
+    </query>
+
+    <!-- Every row ties on the first key and requires a string comparison. -->
+    <query>
+        SELECT same_key, event_id FROM t_prewhere_lexicographic
+        PREWHERE same_key &lt; toUInt64(1) OR (same_key = toUInt64(1) AND event_id > '0000524288')
+        ORDER BY same_key DESC, event_id LIMIT 100 FORMAT Null
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS t_prewhere_lexicographic</drop_query>
+</test>

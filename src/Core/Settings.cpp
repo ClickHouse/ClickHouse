@@ -1405,6 +1405,15 @@ Move all viable conditions from WHERE to PREWHERE
     DECLARE(Bool, enable_multiple_prewhere_read_steps, true, R"(
 Move more conditions from WHERE to PREWHERE and do reads from disk and filtering in multiple steps if there are multiple conditions combined with AND
 )", 0) \
+    DECLARE(Bool, optimize_prewhere_lexicographic_bounds, true, R"(
+Defer reading later columns of a lexicographic `PREWHERE` condition in an unordered `MergeTree` read.
+For example, `a < x OR (a = x AND b > y)` implies `a <= x`. Applying this bound first can skip reading
+`b` for entire granules. The full comparison still decides which rows to keep, including ties on `a`.
+
+If the bound filters too few rows, the reader skips it until the full condition becomes selective again.
+Requires [enable_multiple_prewhere_read_steps](#enable_multiple_prewhere_read_steps).
+)", 0, \
+        {"27.1", false, true, "Use an adaptive first-column bound for lexicographic `PREWHERE` conditions."}) \
     DECLARE(Bool, move_primary_key_columns_to_end_of_prewhere, true, R"(
 Move PREWHERE conditions containing primary key columns to the end of AND chain. It is likely that these conditions are taken into account during primary key analysis and thus will not contribute a lot to PREWHERE filtering.
 Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.

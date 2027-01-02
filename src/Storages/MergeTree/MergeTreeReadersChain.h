@@ -76,12 +76,7 @@ private:
         const Block & previous_header,
         Columns & columns) const;
 
-    void executePrewhereActions(
-        MergeTreeRangeReader & reader,
-        ReadResult & result,
-        const Block & previous_header,
-        bool is_last_reader,
-        bool keep_additional_columns);
+    void executePrewhereActions(size_t index, ReadResult & result);
 
     void readPatches(const Block & result_header, std::vector<MarkRanges> & patch_ranges, ReadResult & read_result);
 

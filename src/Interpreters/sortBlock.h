@@ -12,6 +12,18 @@ class SortDescription;
 class PositionalSortDescription;
 using IColumnPermutation = PaddedPODArray<size_t>;
 
+/// Keep rows that precede a given row in sort order. Only ties reach the next key.
+/// Both sides must use matching, non-constant columns with native ordering.
+size_t filterBySortKey(
+    const ColumnRawPtrs & columns,
+    const Columns & threshold,
+    const PositionalSortDescription & description,
+    size_t num_rows,
+    IColumn::Filter & filter,
+    PaddedPODArray<UInt64> & rows_to_compare,
+    PaddedPODArray<Int8> & compare_results,
+    bool keep_equal);
+
 /// Estimates permutation and scratch memory for `sortBlock` and `sortBlockAndLimitGroupRows`.
 /// Input columns and their reordered copies are excluded and must be accounted for separately.
 size_t estimateSortingWorkspace(size_t rows);

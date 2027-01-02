@@ -143,8 +143,7 @@ std::vector<std::vector<size_t>> splitIntoSteps(const ActionsDAG & dag, const Ac
     const auto prewhere_info = prewhereOf(dag, conditions);
     PrewhereExprInfo prewhere;
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> step_conditions;
-    EXPECT_TRUE(tryBuildPrewhereSteps(
-        prewhere_info, ExpressionActionsSettings{}, prewhere, false, false, nullptr, &step_conditions));
+    EXPECT_TRUE(tryBuildPrewhereSteps(prewhere_info, ExpressionActionsSettings{}, prewhere, nullptr, nullptr, &step_conditions));
     std::vector<std::vector<size_t>> indices;
     for (const auto & step : step_conditions)
     {
