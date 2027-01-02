@@ -27,6 +27,7 @@
 #include <base/sleep.h>
 #include <base/unit.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -195,14 +196,28 @@ void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
         }
     };
 
+    const char * error = nullptr;
     if (auto result = Base::load_from_stream(callback); !result)
     {
-        const char * error = result.error.release();
+        error = result.error.release();
         if (exception)
             std::rethrow_exception(exception);
-        /// See the comment in MergeTreeIndexGranuleVectorSimilarity::deserializeBinary why we throw here
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", error);
     }
+    else if (size() == 0)
+    {
+        /// ClickHouse never writes an index without vectors. Its vector size is not backed by any data, but `try_reserve` allocates
+        /// a buffer of that size for every thread.
+        error = "The index has no vectors";
+    }
+    else if (!std::ranges::contains(quantizationToScalarKind | std::views::values, scalar_kind()))
+    {
+        /// USearch loads more scalar kinds than it can convert the reference vector to: for the others the function pointer is null.
+        error = "The scalar kind is not supported";
+    }
+
+    /// See the comment in MergeTreeIndexGranuleVectorSimilarity::deserializeBinary why we throw here
+    if (error)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", error);
 
     /// USearch pre-allocates internal data structures for at most N threads. This makes the implicit assumption that the caller (this
     /// class) uses at most this number of threads. The problem here is that there is no such guarantee in ClickHouse because of potential
@@ -630,9 +645,17 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
         throw Exception(ErrorCodes::INCORRECT_QUERY, "The dimension of the reference vector in the query ({}) does not match the dimension in the index ({})",
             parameters->reference_vector.size(), index->dimensions());
 
+    /// An undamaged index, cached or not, can differ from the definition too: after `DROP INDEX, ADD INDEX` until the mutation has run.
+    if (index->metric_kind() != metric_kind)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The metric of the stored vector similarity index ({}) does not match the index definition ({}). "
+            "If no mutation is pending, please drop the index and create it again",
+            unum::usearch::metric_kind_name(index->metric_kind()), unum::usearch::metric_kind_name(metric_kind));
+
+    /// The scalar kind of the stored index can differ in the same way.
     checkVectorIsSane(
         parameters->reference_vector.data(), parameters->reference_vector.size(),
-        granule->scalar_kind, ErrorCodes::INCORRECT_QUERY, "reference vector in the SELECT query");
+        index->scalar_kind(), ErrorCodes::INCORRECT_QUERY, "reference vector in the SELECT query");
 
     /// An index holds at most UInt32 max entries.
     if (parameters->limit > std::numeric_limits<UInt32>::max())
