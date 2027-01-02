@@ -913,7 +913,8 @@ bool MergeTreeReaderWide::columnsCacheKeepsStripe(size_t stripe)
         const auto & existing = cachedEntryFor(pos, first_mark);
         if (existing && existing->coversMarks(first_mark, end_mark))
             continue;
-        if (!columnsCacheKeepsRun(existing, first_mark, end_mark, static_cast<size_t>(part_bytes_per_row[pos] * static_cast<double>(stripe_rows))))
+        const auto stripe_bytes = static_cast<size_t>(part_bytes_per_row[pos] * static_cast<double>(stripe_rows));
+        if (!columnsCacheKeepsRun(pos, existing, first_mark, end_mark, stripe_bytes))
             return false;
     }
     return true;
@@ -1320,7 +1321,7 @@ bool MergeTreeReaderWide::writeStripeToColumnsCache(
             continue;
         /// See `finishAccumulatedGranules`. The column is still uniquely owned here.
         res_columns[pos]->shrinkToFit();
-        if (!columnsCacheKeepsRun(existing, first_mark, end_mark, res_columns[pos]->allocatedBytes()))
+        if (!columnsCacheKeepsRun(pos, existing, first_mark, end_mark, res_columns[pos]->allocatedBytes()))
             continue;
         ColumnPtr column = std::move(res_columns[pos]);
         shared_columns[pos] = column;
@@ -1379,8 +1380,8 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
     }
 
     /// The copies are kept by the cache, the large ones in the arena of `JemallocCacheArena::getHugePageArenaIndex`.
-    /// The thread switches to it once per call at most, and only for a copy of at least a huge page: a switch costs
-    /// more than copying a granule of a small column, which the arena does not back with huge pages anyway.
+    /// The thread switches to it once per call at most, and only for a copy of at least a huge page: for a granule
+    /// of a small column, a switch costs more than the huge pages of the arena save.
     std::optional<ScopedJemallocThreadArena> cache_arena;
     auto use_cache_arena = [&](size_t bytes)
     {
@@ -1414,7 +1415,7 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
             /// Nor is a run whose entry the cache would not keep, estimated from the rows read.
             const size_t run_bytes = column->empty() ? 0 : static_cast<size_t>(static_cast<double>(column->byteSize())
                 * static_cast<double>(granularity.getRowsCountInRange(run_first_mark, run_end)) / static_cast<double>(column->size()));
-            if (!column->empty() && !columnsCacheKeepsRun(existing, run_first_mark, run_end, run_bytes))
+            if (!column->empty() && !columnsCacheKeepsRun(pos, existing, run_first_mark, run_end, run_bytes))
                 continue;
 
             use_cache_arena(run_bytes);

@@ -288,13 +288,13 @@ public:
     /// Does not update hit/miss profile events; the reader counts them per granule it reads.
     std::vector<MappedPtr> getMany(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe);
 
+    /// nullptr for the keys that are not in the cache.
+    std::vector<MappedPtr> getMany(const std::vector<Key> & keys);
+
     /// `getMany` that neither touches the priorities of the entries nor marks them as used: for a reader that
     /// looks at the entries to decide whether to read the column from the cache, and calls `getMany` if it does.
     /// An entry that such a reader leaves alone must not stay in the cache because of it.
     std::vector<MappedPtr> getManyWithoutAccess(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe) const;
-
-    /// nullptr for the keys that are not in the cache.
-    std::vector<MappedPtr> getMany(const std::vector<Key> & keys);
 
     /// Insert the entries of several stripes. The key of every entry is `entry->key`.
     ///
@@ -446,11 +446,16 @@ public:
     /// does not insert one, and the readers do not build one.
     bool keepsEntry(const Key & key, size_t weight) const;
 
-    /// Whether an entry of `weight` is worth the work of building it for the cache, whatever its key: two such entries
-    /// fit the share of a shard that the policy never reserves for protected entries. The cache may keep a heavier one,
-    /// see `keepsEntry`, but two of them whose keys fall into the same shard evict one another on every read, each time
-    /// for the price of building the entry, and each of them evicts most of the unprotected entries of the shard.
-    [[nodiscard]] bool hasRoomForEntry(size_t weight) const { return weight <= unreserved_shard_size.load(std::memory_order_relaxed) / 2; }
+    /// Leave room for two entries of this weight so that two stripes in the same shard do not evict each
+    /// other on every read. Normally we can use the guaranteed probationary space without locking the shard.
+    /// With `columns_cache_size_ratio = 1`, `SLRU` can protect the entire shard, but until it does, new
+    /// entries can still use the space left by the currently protected entries.
+    [[nodiscard]] bool hasRoomForEntry(const Key & key, size_t weight) const
+    {
+        if (unreserved_share == 0)
+            return weight <= shards[shardIndex(key)]->maxSizeOfEntry(key) / 2;
+        return weight <= unreserved_shard_size.load(std::memory_order_relaxed) / 2;
+    }
 
     /// The size as configured by `columns_cache_size`: what `system.server_settings` reports, so
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.

@@ -341,7 +341,8 @@ protected:
     /// of `existing`, the entry of the stripe that the lookup found: the run, or the union of the two (see
     /// `ColumnsCache::mergeEntries` and `ColumnsCache::hasRoomForEntry`). A run it has no room for is neither copied nor
     /// written.
-    [[nodiscard]] bool columnsCacheKeepsRun(const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const;
+    [[nodiscard]] bool columnsCacheKeepsRun(
+        size_t pos, const ColumnsCache::MappedPtr & existing, size_t first_mark, size_t end_mark, size_t bytes) const;
 
     /// Queue an entry for the granules [first_mark, end_mark) of the result column at `pos`.
     void addPendingColumnsCacheEntry(size_t pos, size_t first_mark, size_t end_mark, ColumnPtr column);

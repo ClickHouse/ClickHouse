@@ -348,6 +348,15 @@ std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const std::vector<Key
 
     std::vector<MappedPtr> result(keys.size());
 
+    /// A read of a few granules looks up one stripe: one shard, without grouping the keys by shard.
+    if (keys.size() == 1)
+    {
+        result[0] = shardOf(keys[0]).get(keys[0]);
+        if (result[0])
+            result[0]->used.store(true, std::memory_order_relaxed);
+        return result;
+    }
+
     /// The keys spread over the shards; each shard is locked once for its keys.
     std::vector<std::vector<size_t>> positions_by_shard(shards.size());
     for (size_t i = 0; i < keys.size(); ++i)

@@ -33,10 +33,11 @@ std::optional<unsigned> tryGetCreatedArenaIndex();
 /// is not available.
 unsigned getHugePageArenaIndex();
 
-/// `getHugePageArenaIndex` for a buffer of `bytes`, but 0 for a buffer smaller than a huge page:
-/// the arena treats only extents of at least a huge page differently, and routing to it costs two
-/// `thread.arena` calls, each moving the thread cache from one arena to the other, which is too
-/// much to pay per granule of small columns.
+/// `getHugePageArenaIndex` for a buffer of `bytes`, but 0 for a buffer smaller than a huge page.
+/// A small buffer would get memory advised for huge pages there as well, since jemalloc grows the
+/// arena by extents of at least a huge page, but routing to the arena costs two `thread.arena`
+/// calls, each moving the thread cache from one arena to the other: for the small columns copied
+/// per granule, that costs more than the huge pages save.
 unsigned getHugePageArenaIndex(size_t bytes);
 
 /// Purge dirty pages only in the cache arena, returning memory to the OS.
