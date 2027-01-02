@@ -20,7 +20,7 @@ namespace DB
 {
 
 /// Stores conncections initiated by remote tasks and allows local tasks to find them.
-class ExchangeConnections : boost::noncopyable
+class ExchangeConnections : noncopyable
 {
 public:
     ExchangeConnections() = default;

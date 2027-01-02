@@ -54,7 +54,7 @@ using EvictionInfoPtr = std::unique_ptr<EvictionInfo>;
 /// Aggregated eviction info:
 /// - contains QueueEvictionInfo per queue_id
 /// - aggregates all methods among all QueueEvictionInfo's.
-class EvictionInfo : public AbslFlatHashMap<QueueID, QueueEvictionInfoPtr>, private boost::noncopyable
+class EvictionInfo : public AbslFlatHashMap<QueueID, QueueEvictionInfoPtr>, private noncopyable
 {
 public:
     EvictionInfo() = default;
@@ -125,7 +125,7 @@ struct EvictionCandidate
     size_t disk_accounted_size;
 };
 
-class EvictionCandidates : private boost::noncopyable
+class EvictionCandidates : private noncopyable
 {
 public:
     using AfterEvictWriteCallback = std::function<void(const CachePriorityGuard::WriteLock & lk)>;

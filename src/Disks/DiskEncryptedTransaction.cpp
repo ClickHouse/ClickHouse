@@ -2,7 +2,6 @@
 
 #include <IO/FileEncryptionCommon.h>
 #include <Common/Exception.h>
-#include <boost/algorithm/hex.hpp>
 #include <IO/ReadBufferFromEncryptedFile.h>
 #include <IO/ReadBufferFromFileDecorator.h>
 #include <IO/ReadBufferFromString.h>

@@ -28,7 +28,7 @@
 #include <Parsers/ParserSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <boost/algorithm/hex.hpp>
+#include <Common/Hex.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
@@ -608,14 +608,14 @@ String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, 
     String content_hash_hex;
     auto hash = encodeSHA256(salted_content);
     content_hash_hex.resize(hash.size() * 2);
-    boost::algorithm::hex(hash.begin(), hash.end(), content_hash_hex.data());
+    hexString<false>(reinterpret_cast<UInt8 *>(content_hash_hex.data()), hash.data(), hash.size());
 
     static constexpr size_t CONTENT_SAMPLE_MAX_LEN = 32;
     size_t content_sample_len = std::min(CONTENT_SAMPLE_MAX_LEN, hashing_content.size());
 
     String content_sample;
     content_sample.resize(content_sample_len * 2);
-    boost::algorithm::hex(hashing_content.begin(), hashing_content.begin() + content_sample_len, content_sample.data());
+    hexString<false>(reinterpret_cast<UInt8 *>(content_sample.data()), hashing_content.data(), content_sample_len);
 
     if (file_extention.empty())
         return fmt::format("{}-{}", content_sample, content_hash_hex);

@@ -7,7 +7,7 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <filesystem>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -165,7 +165,7 @@ private:
     void preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & last_processed_file_per_partition) override;
 };
 
-struct ObjectStorageQueueOrderedFileMetadata::BucketHolder : private boost::noncopyable
+struct ObjectStorageQueueOrderedFileMetadata::BucketHolder : private noncopyable
 {
     BucketHolder(
         const Bucket & bucket_,

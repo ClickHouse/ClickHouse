@@ -2,7 +2,7 @@
 
 #include <Common/Exception.h>
 
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 
 #include <openssl/bio.h>
 #include <openssl/crypto.h>
@@ -60,7 +60,7 @@ public:
     class Subjects
     {
     public:
-        using container = boost::container::flat_set<String>;
+        using container = std::flat_set<String>;
         enum class Type
         {
             CN,

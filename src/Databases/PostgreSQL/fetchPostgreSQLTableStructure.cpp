@@ -12,8 +12,7 @@
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Core/PostgreSQL/Utils.h>
 #include <base/FnTraits.h>
@@ -60,9 +59,9 @@ template<typename T>
 std::set<String> fetchPostgreSQLTablesList(T & tx, const String & postgres_schema)
 {
     Names schemas;
-    boost::split(schemas, postgres_schema, [](char c){ return c == ','; });
+    splitByAnyOf(schemas, postgres_schema, ",");
     for (String & key : schemas)
-        boost::trim(key);
+        key = String(trimWhitespace(key));
 
     std::set<std::string> tables;
     if (schemas.size() <= 1)
@@ -151,7 +150,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
             if (close_bracket_pos != std::string::npos)
             {
                 std::string precision_str = type.substr(open_bracket_pos + 1, close_bracket_pos - open_bracket_pos - 1);
-                boost::trim(precision_str);
+                precision_str = std::string(trimWhitespace(precision_str));
                 precision = parse<UInt32>(precision_str);
             }
         }
@@ -177,12 +176,12 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
             std::string args = type.substr(open_bracket_pos + 1, type.size() - open_bracket_pos - 2);
             auto comma_pos = args.find(',');
             std::string precision_str = args.substr(0, comma_pos);
-            boost::trim(precision_str);
+            precision_str = std::string(trimWhitespace(precision_str));
             precision = parse<UInt32>(precision_str);
             if (comma_pos != std::string::npos)
             {
                 std::string scale_str = args.substr(comma_pos + 1);
-                boost::trim(scale_str);
+                scale_str = std::string(trimWhitespace(scale_str));
                 scale = parse<UInt32>(scale_str);
             }
 

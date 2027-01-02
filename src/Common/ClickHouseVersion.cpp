@@ -3,7 +3,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 
 #include <fmt/ranges.h>
 
@@ -18,7 +18,7 @@ namespace ErrorCodes
 ClickHouseVersion::ClickHouseVersion(std::string_view version)
 {
     Strings split;
-    boost::split(split, version, [](char c){ return c == '.'; });
+    splitByPredicate(split, version, [](char c){ return c == '.'; });
     components.reserve(split.size());
     if (split.empty())
         throw Exception{ErrorCodes::BAD_ARGUMENTS, "Cannot parse ClickHouse version here: {}", version};

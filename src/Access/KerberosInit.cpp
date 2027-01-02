@@ -3,7 +3,7 @@
 #include <Common/logger_useful.h>
 #include <Poco/Logger.h>
 #include <filesystem>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <fmt/format.h>
 #if USE_KRB5
 #include <krb5.h>
@@ -33,7 +33,7 @@ struct K5Data
 /**
  * This class implements programmatic implementation of kinit.
  */
-class KerberosInit : boost::noncopyable
+class KerberosInit : noncopyable
 {
 public:
     void init(const String & keytab_file, const String & principal, const String & cache_name, bool force);

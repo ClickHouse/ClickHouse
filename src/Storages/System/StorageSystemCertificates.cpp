@@ -17,9 +17,7 @@
 #include <Common/Crypto/X509Certificate.h>
 #include <Server/CertificateReloader.h>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/constants.hpp>
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 #include <Poco/DateTimeFormatter.h>
 #include <Poco/File.h>
@@ -56,7 +54,7 @@ static std::unordered_set<std::string> parse_dir(const std::string & dir)
     std::unordered_set<std::string> ret;
     /// The list separator of `SSL_CERT_DIR` and of the CA paths recorded by `Poco::Net::Context`:
     /// `:`, but `;` on Windows, where `:` follows the drive letter.
-    boost::split(ret, dir, boost::is_any_of(std::string(1, Poco::Path::pathSeparator())), boost::token_compress_on);
+    splitByPredicate(ret, dir, [](char c) { return c == Poco::Path::pathSeparator(); }, true);
     return ret;
 }
 

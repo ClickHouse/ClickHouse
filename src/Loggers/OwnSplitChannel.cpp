@@ -18,6 +18,8 @@
 #include <base/sleep.h>
 #include <base/scope_guard.h>
 
+#include <unistd.h>
+
 #if defined(MEMORY_SANITIZER)
 #include <sanitizer/msan_interface.h>
 #endif

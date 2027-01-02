@@ -29,7 +29,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 
 namespace ProfileEvents
@@ -382,7 +382,7 @@ public:
             VectorWithMemoryTracking<String> quoted_arguments_with_parameters;
             for (const auto & argument : command_arguments_with_parameters)
                 quoted_arguments_with_parameters.push_back("\"" + argument + "\"");
-            String quoted_arguments_string = boost::algorithm::join(quoted_arguments_with_parameters, ", ");
+            String quoted_arguments_string = fmt::format("{}", fmt::join(quoted_arguments_with_parameters, ", "));
 
             String error_message = getCurrentExceptionMessage(true /* with_stacktrace */);
 

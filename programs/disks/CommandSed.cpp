@@ -8,7 +8,7 @@
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 
 #include <thread>
 
@@ -118,7 +118,7 @@ public:
         /// It could hang if the user intentionally writes a large output to stderr (e.g., sed 'w /dev/stderr' foo.txt).
         String stderr_content;
         readStringUntilEOF(stderr_content, command->err);
-        boost::trim(stderr_content);
+        stderr_content = String(trimWhitespace(stderr_content));
 
         /// Check sed's exit status before the feeder error. If sed exits early (e.g. an invalid
         /// expression), the feeder thread sees a broken pipe when writing to stdin. So sed

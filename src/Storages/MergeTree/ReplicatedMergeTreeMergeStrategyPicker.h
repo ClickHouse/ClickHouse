@@ -5,7 +5,7 @@
 #include <mutex>
 #include <vector>
 #include <atomic>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -39,7 +39,7 @@ struct ReplicatedMergeTreeLogEntryData;
 /// or not execute merge on any of replicas during execute_merges_on_single_replica_time_threshold interval.
 /// (so it may be a bad idea to set that threshold to high values).
 ///
-class ReplicatedMergeTreeMergeStrategyPicker: public boost::noncopyable
+class ReplicatedMergeTreeMergeStrategyPicker: public noncopyable
 {
 public:
     explicit ReplicatedMergeTreeMergeStrategyPicker(StorageReplicatedMergeTree & storage_);

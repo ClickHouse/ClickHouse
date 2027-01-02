@@ -7,9 +7,8 @@
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <IO/WriteHelpers.h>
+#include <Common/StringUtils.h>
 #include <base/find_symbols.h>
-
-#include <boost/algorithm/string/trim.hpp>
 
 
 namespace DB
@@ -56,7 +55,7 @@ void Macros::setPublicMacros(const String & list)
     public_macros.clear();
     splitInto<','>(public_macros, list);
     for (auto & macro : public_macros)
-        boost::algorithm::trim(macro);
+        macro = String(trimWhitespace(macro));
 }
 
 bool Macros::isPublic(std::string_view key) const

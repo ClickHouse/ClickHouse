@@ -6,7 +6,7 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <memory>
 #include <functional>
@@ -37,7 +37,7 @@ struct ClassifierSettings
  * problems during configuration update. Do not hold instances longer than required.
  * Should be created on query start and destructed when query is done.
  */
-class IClassifier : private boost::noncopyable
+class IClassifier : private noncopyable
 {
 public:
     virtual ~IClassifier() = default;
@@ -59,7 +59,7 @@ using ClassifierPtr = std::shared_ptr<IClassifier>;
  * configuration, creating all required `ISchedulerNode` objects and
  * managing their lifespan.
  */
-class IResourceManager : private boost::noncopyable
+class IResourceManager : private noncopyable
 {
 public:
     virtual ~IResourceManager() = default;

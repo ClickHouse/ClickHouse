@@ -19,8 +19,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -318,7 +317,7 @@ void StorageObjectStorageConfiguration::initialize(
         /// again as fresh ones (with `CREATE`) every time they are used.
         const auto is_codec = [](const String & method)
         {
-            return !method.empty() && !boost::iequals(method, "auto") && !boost::iequals(method, "none");
+            return !method.empty() && !equalsCaseInsensitive(method, "auto") && !equalsCaseInsensitive(method, "none");
         };
         /// On a disk, the engine arguments are the only source of `compression_method`.
         const bool explicit_compression_method = configuration_to_initialize.compression_method_user_provided || !disk_name.empty();
@@ -349,7 +348,7 @@ void StorageObjectStorageConfiguration::initialize(
             const auto is_supported = std::any_of(
                 supported_formats.begin(),
                 supported_formats.end(),
-                [&](const auto & supported) { return boost::iequals(supported, configuration_to_initialize.format); });
+                [&](const auto & supported) { return equalsCaseInsensitive(supported, configuration_to_initialize.format); });
 
             if (!supported_formats.empty() && !is_supported)
             {
@@ -430,12 +429,12 @@ void StorageObjectStorageConfiguration::addPath(const Path & path)
 void StorageObjectStorageConfiguration::setSchemaHash(const String & hash)
 {
     schema_hash = hash;
-    boost::replace_all(read_path.path, SCHEMA_HASH_WILDCARD, schema_hash);
+    replaceAll(read_path.path, SCHEMA_HASH_WILDCARD, schema_hash);
 
     if (getPaths().size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected exactly one path when setting schema hash, got {}", getPaths().size());
     auto path = getRawPath();
-    boost::replace_all(path.path, SCHEMA_HASH_WILDCARD, schema_hash);
+    replaceAll(path.path, SCHEMA_HASH_WILDCARD, schema_hash);
     setRawPath(path);
     setPaths({path});
 }
@@ -656,7 +655,7 @@ String StorageObjectStorageConfiguration::getURIForAccessCheck(const String & wr
         /// `setSchemaHash` expands `{_schema_hash}` in the getRawPath().path, but not in the getRawURI().
         /// So we need to replace the SCHEMA_HASH_WILDCARD in the granted_uri_path with the schema_hash.
         if (!schema_hash.empty())
-            boost::replace_all(granted_uri_path, SCHEMA_HASH_WILDCARD, schema_hash);
+            replaceAll(granted_uri_path, SCHEMA_HASH_WILDCARD, schema_hash);
         /// A data lake adds a '/' to the path, which the URI can lack.
         if (granted_path.ends_with('/') && !granted_uri_path.ends_with('/'))
             granted_path.pop_back();
@@ -702,7 +701,7 @@ StorageObjectStorageConfiguration::Path StorageObjectStorageConfiguration::getPa
     auto raw_path = getRawPath();
 
     if (!schema_hash.empty())
-        boost::replace_all(raw_path.path, SCHEMA_HASH_WILDCARD, schema_hash);
+        replaceAll(raw_path.path, SCHEMA_HASH_WILDCARD, schema_hash);
 
     if (!partition_strategy)
     {
@@ -728,7 +727,7 @@ bool StorageObjectStorageConfiguration::Path::hasGlobsIgnorePlaceholders() const
     if (!hasPartitionWildcard() && !hasSchemaHashWildcard())
         return hasGlobs();
     String cleaned = PartitionedSink::replaceWildcards(path, "");
-    boost::replace_all(cleaned, StorageObjectStorageConfiguration::SCHEMA_HASH_WILDCARD, "");
+    replaceAll(cleaned, StorageObjectStorageConfiguration::SCHEMA_HASH_WILDCARD, "");
     return cleaned.find_first_of("*?{") != std::string::npos;
 }
 

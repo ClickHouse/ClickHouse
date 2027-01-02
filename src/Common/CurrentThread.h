@@ -82,7 +82,7 @@ public:
     /// and restores it on exit, so a thread attaching to the group within the scope stays detached
     /// too. The records still reach the server-side logs. For sections whose diagnostics may carry
     /// data the client's user has no right to see.
-    struct HideLogsFromClientScope : private boost::noncopyable
+    struct HideLogsFromClientScope : private ::noncopyable
     {
         HideLogsFromClientScope();
         ~HideLogsFromClientScope();
@@ -155,7 +155,7 @@ public:
     static ThrottlerPtr getWriteThrottler();
 
     /// Scoped attach/detach of IO resource links
-    struct IOSchedulingScope : private boost::noncopyable
+    struct IOSchedulingScope : private ::noncopyable
     {
         IOSchedulingScope(ResourceLink read_resource_link, ResourceLink write_resource_link)
         {
@@ -199,7 +199,7 @@ public:
     };
 
     /// Scoped attach/detach of read throttler
-    struct ReadThrottlingScope : private boost::noncopyable
+    struct ReadThrottlingScope : private ::noncopyable
     {
         explicit ReadThrottlingScope(const ThrottlerPtr & read_throttler_)
         {
@@ -221,7 +221,7 @@ public:
     };
 
     /// Scoped attach/detach of write throttler
-    struct WriteThrottlingScope : private boost::noncopyable
+    struct WriteThrottlingScope : private ::noncopyable
     {
         explicit WriteThrottlingScope(const ThrottlerPtr & write_throttler_)
         {

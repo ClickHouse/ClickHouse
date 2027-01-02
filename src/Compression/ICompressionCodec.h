@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST_fwd.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Compression/CompressionInfo.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
@@ -34,7 +34,7 @@ using CompressionStatePtr = std::unique_ptr<CompressionState>;
 /**
 * Represents interface for compression codecs like LZ4, ZSTD, etc.
 */
-class ICompressionCodec : private boost::noncopyable
+class ICompressionCodec : private noncopyable
 {
 public:
     virtual ~ICompressionCodec() = default;

@@ -13,7 +13,7 @@
 #include <string>
 #include <unordered_map>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -26,7 +26,7 @@ using FunctionFactoryData = std::pair<FunctionCreator, FunctionDocumentation>;
   * The provided Context is guaranteed to outlive the created function. Functions may use it for
   * things like settings, current database, permission checks, etc.
   */
-class FunctionFactory : private boost::noncopyable, public IFactoryWithAliases<FunctionFactoryData>
+class FunctionFactory : private noncopyable, public IFactoryWithAliases<FunctionFactoryData>
 {
 public:
     static FunctionFactory & instance();

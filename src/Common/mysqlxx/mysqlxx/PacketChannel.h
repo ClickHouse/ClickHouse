@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string_view>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/PODArray.h>
 #include <mysqlxx/Protocol.h>
@@ -21,7 +21,7 @@ namespace mysqlxx
   * With the compressed protocol the stream of packets is additionally cut into pieces with a header of their own,
   * and every piece is compressed with zlib unless it is too short or does not get smaller.
   */
-class PacketChannel : private boost::noncopyable
+class PacketChannel : private noncopyable
 {
 public:
     explicit PacketChannel(Transport & transport_) : transport(transport_) {}

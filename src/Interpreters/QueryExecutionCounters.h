@@ -4,7 +4,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <memory>
 #include <mutex>
@@ -45,7 +45,7 @@ struct QueryExecutionCounters
     static void markSpilledToDisk(std::string_view operator_name);
 
     /// A region in which the pipeline of one query is built more than once, e.g. a materialized view.
-    class [[nodiscard]] RepeatedPipelineBuildScope : private boost::noncopyable
+    class [[nodiscard]] RepeatedPipelineBuildScope : private ::noncopyable
     {
     public:
         explicit RepeatedPipelineBuildScope(String scope);

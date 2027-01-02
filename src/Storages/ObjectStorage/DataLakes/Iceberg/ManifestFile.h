@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -93,7 +93,7 @@ struct ManifestFileCacheableInfo
 };
 
 /// Description of Data file in manifest file
-struct ParsedManifestFileEntry : boost::noncopyable
+struct ParsedManifestFileEntry : noncopyable
 {
     FileContentType content_type;
     /// The original path as stored in the Iceberg metadata.

@@ -9,7 +9,7 @@ struct ClusterFunctionReadTaskResponse;
 
 /// Base class for working with multiple replicas (connections)
 /// from one shard within a single thread
-class IConnections : boost::noncopyable
+class IConnections : noncopyable
 {
 public:
     /// Send all scalars to replicas.

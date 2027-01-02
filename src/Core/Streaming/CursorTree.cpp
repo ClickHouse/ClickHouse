@@ -4,9 +4,9 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
+
+#include <fmt/ranges.h>
 
 #include <variant>
 #include <vector>
@@ -32,7 +32,7 @@ void collapseTreeImpl(MapWithMemoryTracking<String, Int64> & collapsed_tree, Vec
         path.push_back(k);
 
         if (std::holds_alternative<Int64>(v))
-            collapsed_tree[boost::algorithm::join(path, ".")] = std::get<Int64>(v);
+            collapsed_tree[fmt::format("{}", fmt::join(path, "."))] = std::get<Int64>(v);
         else
             collapseTreeImpl(collapsed_tree, path, std::get<CursorTreeNodePtr>(v).get());
 
@@ -66,7 +66,7 @@ Int64 getCursorValue(const Field & field, const String & dotted_path)
 VectorWithMemoryTracking<String> getCursorPath(const String & dotted_path)
 {
     VectorWithMemoryTracking<String> path;
-    boost::split(path, dotted_path, boost::is_any_of("."));
+    splitByAnyOf(path, dotted_path, ".");
     if (path.size() > MAX_CURSOR_TREE_DEPTH)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cursor path is too deep: {} components, the maximum is {}", path.size(), MAX_CURSOR_TREE_DEPTH);
 

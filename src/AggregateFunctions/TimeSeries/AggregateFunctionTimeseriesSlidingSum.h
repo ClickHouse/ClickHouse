@@ -8,7 +8,7 @@
 
 #include <Common/DequeWithMemoryTracking.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -58,7 +58,7 @@ namespace DB
 ///       `SummaryType::MAX_SUMMARIES_TO_RECOMPUTE` values are left. With exactly that many left it stays in two stacks,
 ///       so a window of a steady size does not switch at every grid point.
 template <typename SummaryType>
-class AggregateFunctionTimeseriesSlidingSum : private boost::noncopyable
+class AggregateFunctionTimeseriesSlidingSum : private noncopyable
 {
 public:
     /// The timestamps with the scale of the grid (see `AggregateFunctionTimeseriesBase`).

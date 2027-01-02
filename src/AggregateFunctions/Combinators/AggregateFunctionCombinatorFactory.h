@@ -14,7 +14,7 @@ struct Settings;
 
 /** Create aggregate function combinator by matching suffix in aggregate function name.
   */
-class AggregateFunctionCombinatorFactory final: private boost::noncopyable
+class AggregateFunctionCombinatorFactory final: private noncopyable
 {
 private:
     struct CombinatorPair

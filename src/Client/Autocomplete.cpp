@@ -25,6 +25,7 @@
 #include <Parsers/TokenIterator.h>
 #include <Parsers/parseQuery.h>
 #include <base/scope_guard.h>
+#include <unistd.h>
 
 
 namespace DB

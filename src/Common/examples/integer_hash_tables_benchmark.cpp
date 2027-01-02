@@ -11,6 +11,7 @@
 #include <Common/Stopwatch.h>
 
 #include <base/types.h>
+#include <unistd.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Common/HashTable/HashMap.h>

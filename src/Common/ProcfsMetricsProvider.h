@@ -1,7 +1,7 @@
 #pragma once
 
 #include <sys/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 #if defined(OS_LINUX)
@@ -10,7 +10,7 @@ struct taskstats;
 namespace DB
 {
 /// Provides several essential per-task metrics by reading data from Procfs (when available).
-class ProcfsMetricsProvider : private boost::noncopyable
+class ProcfsMetricsProvider : private noncopyable
 {
 public:
     explicit ProcfsMetricsProvider(pid_t /*tid*/);

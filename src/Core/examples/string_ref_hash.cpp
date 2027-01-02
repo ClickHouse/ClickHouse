@@ -4,6 +4,7 @@
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <Examples/clickhouse_examples.h>
+#include <unistd.h>
 
 
 /** Calculates StringViewHash from stdin. For debugging.

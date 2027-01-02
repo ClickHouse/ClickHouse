@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <atomic>
 
 #include <openssl/provider.h>
@@ -8,7 +8,7 @@
 namespace DB
 {
 
-struct OpenSSLInitializer : private boost::noncopyable
+struct OpenSSLInitializer : private noncopyable
 {
 public:
     /// Defined out of line: a static local in a header-defined function gives every shared

@@ -3,7 +3,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/types.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/PODArray_fwd.h>
 
 namespace DB
@@ -59,7 +59,7 @@ public:
 
 using ProjectionIndexPtr = std::shared_ptr<IProjectionIndex>;
 
-class ProjectionIndexFactory : private boost::noncopyable
+class ProjectionIndexFactory : private noncopyable
 {
 public:
     static ProjectionIndexFactory & instance();

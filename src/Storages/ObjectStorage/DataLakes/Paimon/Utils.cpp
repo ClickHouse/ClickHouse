@@ -5,7 +5,7 @@
 #include <ranges>
 #include <utility>
 #include <vector>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <double-conversion/double-conversion.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -292,9 +292,9 @@ String formatTimestampCastToString(const Paimon::Timestamp & timestamp, UInt32 p
 static bool isLegacyPartitionName(const PaimonTableSchema & table_schema)
 {
     auto it = table_schema.options.find(PAIMON_PARTITION_LEGACY_NAME);
-    if (it == table_schema.options.end() || boost::iequals(it->second, "true"))
+    if (it == table_schema.options.end() || equalsCaseInsensitive(it->second, "true"))
         return true;
-    if (boost::iequals(it->second, "false"))
+    if (equalsCaseInsensitive(it->second, "false"))
         return false;
     throw Exception(
         ErrorCodes::BAD_ARGUMENTS,

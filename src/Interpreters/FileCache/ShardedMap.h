@@ -8,7 +8,7 @@
 #include <functional>
 #include <mutex>
 #include <unordered_map>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace FileCacheUtils
@@ -18,7 +18,7 @@ namespace FileCacheUtils
 /// concurrent operations on different keys rarely contend. `lock_wait_event`
 /// records time spent waiting on a contended shard lock.
 template <typename Key, typename Value, size_t num_shards = 32>
-class ShardedMap : private boost::noncopyable
+class ShardedMap : private noncopyable
 {
 public:
     using Map = std::unordered_map<Key, Value>;

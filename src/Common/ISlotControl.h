@@ -5,7 +5,7 @@
 #include <memory>
 #include <base/types.h>
 #include <base/defines.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -37,7 +37,7 @@ using SlotCount = UInt64;
 constexpr SlotCount UnlimitedSlots = std::numeric_limits<SlotCount>::max();
 
 /// Acquired slot holder. Slot is considered to be acquired as long as the object exists.
-class IAcquiredSlot : public std::enable_shared_from_this<IAcquiredSlot>, boost::noncopyable
+class IAcquiredSlot : public std::enable_shared_from_this<IAcquiredSlot>, noncopyable
 {
 public:
     const size_t slot_id; /// Unique identifier of a slot within specific ISlotAllocation.
@@ -86,7 +86,7 @@ using SlotLeasePtr = std::shared_ptr<ISlotLease>;
 
 /// Request for allocation of slots from ISlotControl.
 /// Allows for more slots to be acquired and the whole request to be canceled.
-class ISlotAllocation : public std::enable_shared_from_this<ISlotAllocation>, boost::noncopyable
+class ISlotAllocation : public std::enable_shared_from_this<ISlotAllocation>, noncopyable
 {
 public:
     virtual ~ISlotAllocation() = default;
@@ -125,7 +125,7 @@ public:
 
 using SlotAllocationPtr = std::shared_ptr<ISlotAllocation>;
 
-class ISlotControl : boost::noncopyable
+class ISlotControl : noncopyable
 {
 public:
     virtual ~ISlotControl() = default;

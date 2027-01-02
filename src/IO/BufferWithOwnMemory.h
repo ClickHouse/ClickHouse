@@ -1,7 +1,7 @@
 #pragma once
 
 #include <IO/BufferBase.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/Allocator.h>
 
@@ -26,7 +26,7 @@ namespace ErrorCodes
   * Also allows to allocate aligned piece of memory (to use with O_DIRECT, for example).
   */
 template <typename Allocator = Allocator<false>>
-struct Memory : boost::noncopyable, Allocator
+struct Memory : noncopyable, Allocator
 {
     static constexpr size_t pad_right = PADDING_FOR_SIMD - 1;
 

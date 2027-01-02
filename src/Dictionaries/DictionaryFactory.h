@@ -23,7 +23,7 @@ namespace DB
 
 /** Create dictionary according to its layout.
   */
-class DictionaryFactory : private boost::noncopyable
+class DictionaryFactory : private noncopyable
 {
 public:
 

@@ -4,7 +4,7 @@
 #include <list>
 #include <mutex>
 #include <atomic>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Event.h>
 #include <base/types.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>

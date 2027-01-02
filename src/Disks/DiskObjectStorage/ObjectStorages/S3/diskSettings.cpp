@@ -5,7 +5,6 @@
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <boost/algorithm/string/predicate.hpp>
 #include <Common/logger_useful.h>
 #include <Common/Macros.h>
 #include <Common/Throttler.h>
@@ -241,7 +240,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
             && !client_configuration.google_adc_client_secret.empty()
             && !client_configuration.google_adc_refresh_token.empty())
             || !client_configuration.google_service_account_key.empty();
-        if (boost::iequals(client_configuration.http_client, "gcp_oauth") && !has_explicit_gcp_adc)
+        if (equalsCaseInsensitive(client_configuration.http_client, "gcp_oauth") && !has_explicit_gcp_adc)
             client_configuration.http_client.clear();
     }
 
@@ -275,7 +274,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// Not request-auth material, so it survives the metadata-load clear above.
     headers.append(auth_settings.getRequestPayerHeaders());
 
-    const bool uses_gcp_oauth = boost::iequals(client_configuration.http_client, "gcp_oauth");
+    const bool uses_gcp_oauth = equalsCaseInsensitive(client_configuration.http_client, "gcp_oauth");
     const bool uses_bearer_token = S3::usesBearerToken(credentials_provider);
     /// `headers` have the initial token.
     if (uses_bearer_token)

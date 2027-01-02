@@ -31,7 +31,7 @@ template
     size_t capacity
 >
 class SmallTable :
-    private boost::noncopyable,
+    private ::noncopyable,
     protected Cell::State
 {
 protected:

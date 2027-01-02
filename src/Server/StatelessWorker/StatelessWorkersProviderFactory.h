@@ -2,7 +2,7 @@
 
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Core/Types.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <functional>
 #include <map>
 
@@ -20,7 +20,7 @@ namespace DB
 /// Builds stateless-worker providers. A provider kind is registered under the configuration key that
 /// selects it (its worker source, e.g. `host`), relative to a cluster's configuration; a cluster sets
 /// exactly one worker source.
-class StatelessWorkersProviderFactory : private boost::noncopyable
+class StatelessWorkersProviderFactory : private noncopyable
 {
 public:
     struct ProviderKind

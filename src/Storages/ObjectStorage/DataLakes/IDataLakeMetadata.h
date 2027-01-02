@@ -1,7 +1,7 @@
 #pragma once
 #include <memory>
 #include <IO/Progress.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <fmt/format.h>
 
 #include <Common/SettingsChanges.h>
@@ -70,7 +70,7 @@ struct DataLakeReadEstimate
     std::shared_ptr<const ConditionSelectivityEstimator> estimator;
 };
 
-class IDataLakeMetadata : boost::noncopyable
+class IDataLakeMetadata : noncopyable
 {
 public:
     virtual ~IDataLakeMetadata() = default;

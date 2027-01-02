@@ -5,7 +5,7 @@
 #include <utility>
 #include <base/types.h>
 #include <Core/Names.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/LoggingFormatStringHelpers.h>
 
 
@@ -19,7 +19,7 @@ using LoggerPtr = std::shared_ptr<Poco::Logger>;
 /// A singleton implementing DNS names resolving with optional DNS cache
 /// The cache is being updated asynchronous in separate thread (see DNSCacheUpdater)
 /// or it could be updated manually via drop() method.
-class DNSResolver : private boost::noncopyable
+class DNSResolver : private noncopyable
 {
 public:
     using IPAddresses = std::vector<Poco::Net::IPAddress>;

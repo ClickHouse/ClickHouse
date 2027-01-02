@@ -18,7 +18,6 @@
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/RequestResponse.h>
 #include <base/scope_guard.h>
-#include <boost/algorithm/string/split.hpp>
 #include <fmt/core.h>
 #include <fmt/format.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>

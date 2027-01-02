@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <base/types.h>
 #include <Core/Types.h>
 #include <functional>
@@ -15,7 +15,7 @@ class ReadBufferFromFileBase;
 class SeekableReadBuffer;
 
 /// Interface for reading an archive.
-class IArchiveReader : public std::enable_shared_from_this<IArchiveReader>, boost::noncopyable
+class IArchiveReader : public std::enable_shared_from_this<IArchiveReader>, noncopyable
 {
 public:
     virtual ~IArchiveReader() = default;

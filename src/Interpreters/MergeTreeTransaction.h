@@ -3,7 +3,7 @@
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
 #include <base/scope_guard.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/Stopwatch.h>
 #include <Common/TransactionID.h>
 #include <Common/ZooKeeper/IKeeper.h>
@@ -27,7 +27,7 @@ class NonTransactionalRemovalLocks;
 /// This object is responsible for tracking all changes that some transaction is making in MergeTree tables.
 /// It collects all changes that queries of current transaction made in data part sets of all MergeTree tables
 /// to either make them visible when transaction commits or undo when transaction rolls back.
-class MergeTreeTransaction : public std::enable_shared_from_this<MergeTreeTransaction>, private boost::noncopyable
+class MergeTreeTransaction : public std::enable_shared_from_this<MergeTreeTransaction>, private noncopyable
 {
     friend class TransactionManager;
 public:
@@ -282,7 +282,7 @@ private:
 /// The locks have no kind (`LockKind::NONE`), so only `VersionMetadataOnDisk` parts are locked.
 /// SharedMergeTree parts stop before the lock: marked removed in memory (transactions off), or
 /// found removed or gone by the re-read (transactions on).
-class NonTransactionalRemovalLocks : private boost::noncopyable
+class NonTransactionalRemovalLocks : private noncopyable
 {
 public:
     NonTransactionalRemovalLocks() = default;

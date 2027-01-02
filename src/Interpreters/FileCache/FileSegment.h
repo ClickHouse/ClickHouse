@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <optional>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Interpreters/FileCache/Guards.h>
 
@@ -65,7 +65,7 @@ struct CreateFileSegmentSettings
         : kind(kind_), unbounded(kind == FileSegmentKind::Ephemeral) {}
 };
 
-class FileSegment : private boost::noncopyable
+class FileSegment : private noncopyable
 {
 friend struct LockedKey;
 friend class FileCache; /// Because of reserved_size in tryReserve().
@@ -433,7 +433,7 @@ private:
     std::atomic<size_t> hits_count = 0; /// cache hits.
 
     /// Owns the `FileSegmentEfficiency` of the file segment, which the first cache hit creates without a lock.
-    class EfficiencyOwner : private boost::noncopyable
+    class EfficiencyOwner : private ::noncopyable
     {
     public:
         ~EfficiencyOwner();
@@ -451,7 +451,7 @@ private:
 };
 
 
-struct FileSegmentsHolder final : private boost::noncopyable
+struct FileSegmentsHolder final : private noncopyable
 {
     FileSegmentsHolder() = default;
 

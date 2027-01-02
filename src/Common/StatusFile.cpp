@@ -8,6 +8,7 @@
 #include <Common/ErrnoException.h>
 #include <base/errnoToString.h>
 #include <base/defines.h>
+#include <unistd.h>
 #include <base/pathToString.h>
 
 #include <IO/PlatformFileIO.h>

@@ -179,7 +179,7 @@ struct StringHashTableLookupResult
 };
 
 template <typename SubMaps>
-class StringHashTable : private boost::noncopyable
+class StringHashTable : private noncopyable
 {
 protected:
     // Map for storing empty string

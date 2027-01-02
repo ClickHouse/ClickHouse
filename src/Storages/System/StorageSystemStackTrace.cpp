@@ -1,6 +1,7 @@
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #include <poll.h>
+#include <unistd.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <chrono>

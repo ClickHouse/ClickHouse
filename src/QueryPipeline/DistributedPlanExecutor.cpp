@@ -249,7 +249,7 @@ private:
 /// It just holds a queue of chunks in memory.
 /// The exchange of the result of a common subplan is written completely before its readers start, and has several
 /// readers, so it keeps its chunks and each reader reads all of them from its own position.
-class InMemoryExchange : boost::noncopyable
+class InMemoryExchange : noncopyable
 {
 public:
     InMemoryExchange(const String & name_, bool keeps_chunks_)
@@ -381,7 +381,7 @@ using InMemoryExchangePtr = std::shared_ptr<InMemoryExchange>;
 
 
 /// A map of in-memory exchanges addressed by their logical names
-class InMemoryExchanges : boost::noncopyable
+class InMemoryExchanges : noncopyable
 {
 public:
     InMemoryExchangePtr getExchange(const String & query_id, const String & exchange_id, bool keeps_chunks)

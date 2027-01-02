@@ -19,7 +19,7 @@
 #include <sys/types.h>
 #include <dirent.h>
 
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 #include <base/errnoToString.h>
 #include <Common/logger_useful.h>
@@ -474,7 +474,7 @@ std::vector<size_t> PerfEventsCounters::eventIndicesFromString(const std::string
     }
 
     std::vector<std::string> event_names;
-    boost::split(event_names, events_list, [](char c) { return c == ','; });
+    splitByPredicate(event_names, events_list, [](char c) { return c == ','; });
 
     for (auto & event_name : event_names)
     {

@@ -4,7 +4,7 @@
 #include <Core/Field.h>
 #include <Parsers/IAST_fwd.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <functional>
 #include <memory>
 #include <set>
@@ -13,7 +13,7 @@
 namespace DB
 {
 
-class TokenizerFactory final : private boost::noncopyable
+class TokenizerFactory final : private noncopyable
 {
 public:
     using Creator = std::function<std::unique_ptr<ITokenizer>(const FieldVector &)>;

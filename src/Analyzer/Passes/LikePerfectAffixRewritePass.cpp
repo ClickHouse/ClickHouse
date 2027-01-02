@@ -11,8 +11,6 @@
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 
-#include <boost/algorithm/string.hpp>
-
 namespace DB
 {
 namespace Setting

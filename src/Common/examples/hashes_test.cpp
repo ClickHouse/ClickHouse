@@ -1,6 +1,7 @@
 #include <iostream>
 #include <iomanip>
 #include <city.h>
+#include <unistd.h>
 #include <Common/Stopwatch.h>
 #include <Common/SipHash.h>
 #include <IO/ReadBufferFromFileDescriptor.h>

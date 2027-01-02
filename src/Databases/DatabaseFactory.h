@@ -29,7 +29,7 @@ static inline ValueType safeGetLiteralValue(const ASTPtr &ast, const String &eng
     return static_cast<ValueType>(ast->as<ASTLiteral>()->value.safeGet<ValueType>());
 }
 
-class DatabaseFactory : private boost::noncopyable, public IHints<>
+class DatabaseFactory : private noncopyable, public IHints<>
 {
 public:
 

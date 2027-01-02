@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/Crypto/KeyPair.h>
 #include <Common/Crypto/X509Certificate.h>
@@ -39,7 +39,7 @@ struct VersionedCertificate
 };
 
 
-class Client : private boost::noncopyable
+class Client : private noncopyable
 {
 public:
     static Client & instance();

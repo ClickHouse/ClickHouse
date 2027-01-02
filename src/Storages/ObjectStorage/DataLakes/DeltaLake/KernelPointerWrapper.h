@@ -1,6 +1,6 @@
 #pragma once
 #include <Core/Types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DeltaLake
 {
@@ -11,7 +11,7 @@ namespace DeltaLake
  * This class represents a RAII wrapper to manage such objects.
  */
 template <typename KernelType, void (*free_function)(KernelType *)>
-struct KernelPointerWrapper : boost::noncopyable
+struct KernelPointerWrapper : noncopyable
 {
     KernelPointerWrapper() : ptr(nullptr) {}
 

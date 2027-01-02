@@ -16,7 +16,7 @@
 #include <Disks/DirectoryIterator.h>
 
 #include <memory>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Timestamp.h>
 #include <filesystem>
 #include <optional>
@@ -671,7 +671,7 @@ using Disks = std::vector<DiskPtr>;
 /**
  * Information about reserved size on particular disk.
  */
-class IReservation : boost::noncopyable
+class IReservation : noncopyable
 {
 public:
     /// Get reservation size.

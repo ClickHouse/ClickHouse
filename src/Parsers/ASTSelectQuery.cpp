@@ -16,8 +16,6 @@
 #include <Parsers/QueryParameterVisitor.h>
 #include <Common/StringUtils.h>
 
-#include <boost/algorithm/string/predicate.hpp>
-
 #include <span>
 
 #include <base/EnumReflection.h>
@@ -54,7 +52,7 @@ void formatLimitExpression(const IAST & expression, std::span<const std::string_
     bool need_parens = false;
     for (auto word : words)
     {
-        if (boost::iequals(first_word, word))
+        if (equalsCaseInsensitive(first_word, word))
         {
             need_parens = true;
             break;

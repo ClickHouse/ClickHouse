@@ -1,4 +1,5 @@
 #include <array>
+#include <iterator>
 #include <memory>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 

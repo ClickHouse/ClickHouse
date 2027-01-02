@@ -27,7 +27,7 @@ using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 
 
 /// Collects backup entries for all databases and tables which should be put to a backup.
-class BackupEntriesCollector : private boost::noncopyable
+class BackupEntriesCollector : private noncopyable
 {
 public:
     BackupEntriesCollector(

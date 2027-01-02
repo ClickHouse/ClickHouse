@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Interpreters/InterserverIOHandler.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <base/types.h>
 
 namespace DB
@@ -10,7 +10,7 @@ namespace DB
 class StatelessTaskExecutor;
 
 /// Endpoint for serving merge requests.
-class StatelessWorkerEndpoint final : public InterserverIOEndpoint, private boost::noncopyable
+class StatelessWorkerEndpoint final : public InterserverIOEndpoint, private noncopyable
 {
 public:
     StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size);

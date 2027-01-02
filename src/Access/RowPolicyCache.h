@@ -3,6 +3,7 @@
 #include <Access/EnabledRowPolicies.h>
 #include <base/scope_guard.h>
 #include <mutex>
+#include <flat_set>
 #include <map>
 #include <unordered_map>
 
@@ -21,7 +22,7 @@ public:
     explicit RowPolicyCache(const AccessControl & access_control_);
     ~RowPolicyCache();
 
-    std::shared_ptr<const EnabledRowPolicies> getEnabledRowPolicies(const UUID & user_id, const boost::container::flat_set<UUID> & enabled_roles);
+    std::shared_ptr<const EnabledRowPolicies> getEnabledRowPolicies(const UUID & user_id, const std::flat_set<UUID> & enabled_roles);
 
 private:
     struct PolicyInfo

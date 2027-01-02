@@ -13,7 +13,7 @@
 
 #include <base/defines.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <memory>
 #include <mutex>
@@ -23,7 +23,7 @@
 namespace DB::GPU
 {
 
-struct GPUKernel : private boost::noncopyable
+struct GPUKernel : private noncopyable
 {
     std::string name;
     cudaLibrary_t library = nullptr;

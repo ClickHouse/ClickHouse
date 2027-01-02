@@ -7,7 +7,7 @@
 #include <vector>
 #include <memory>
 
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 #include <Processors/Formats/Impl/ORC/Reader.h>
 #include <Processors/Formats/Impl/Parquet/FooterMetadata.h>
 
@@ -127,7 +127,7 @@ public:
             strs.push_back(name_type.name + ":" + name_type.type->getName() + idx->hyperrectangle[i].toString());
             ++i;
         }
-        return boost::algorithm::join(strs, "|");
+        return fmt::format("{}", fmt::join(strs, "|"));
     }
 
     virtual FileFormat getFormat() const = 0;

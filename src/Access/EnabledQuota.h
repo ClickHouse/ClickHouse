@@ -5,8 +5,8 @@
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 #include <Poco/Net/IPAddress.h>
-#include <boost/container/flat_set.hpp>
-#include <boost/noncopyable.hpp>
+#include <flat_set>
+#include <base/noncopyable.h>
 #include <boost/smart_ptr/atomic_shared_ptr.hpp>
 #include <atomic>
 #include <chrono>
@@ -24,14 +24,14 @@ struct QuotaUsage;
 
 
 /// Instances of `EnabledQuota` are used to track resource consumption.
-class EnabledQuota : public boost::noncopyable
+class EnabledQuota : public noncopyable
 {
 public:
     struct Params
     {
         UUID user_id;
         String user_name;
-        boost::container::flat_set<UUID> enabled_roles;
+        std::flat_set<UUID> enabled_roles;
         Poco::Net::IPAddress client_address;
         String forwarded_address;
         String client_key;

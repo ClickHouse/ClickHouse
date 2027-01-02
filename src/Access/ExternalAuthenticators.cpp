@@ -13,6 +13,7 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 
+#include <iterator>
 #include <optional>
 #include <utility>
 

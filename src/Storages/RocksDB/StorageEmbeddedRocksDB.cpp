@@ -637,7 +637,7 @@ static void dumpRocksDB(rocksdb::DB & db, WriteBuffer & out)
 
 /// Lazily dumps all key-value pairs of a RocksDB table into a single compressed backup entry.
 /// The constructor runs under the lock of the backup on the table, `generate` runs after the lock is released.
-class EmbeddedRocksDBBackup : public IBackupEntriesLazyBatch, boost::noncopyable
+class EmbeddedRocksDBBackup : public IBackupEntriesLazyBatch, noncopyable
 {
 public:
     EmbeddedRocksDBBackup(

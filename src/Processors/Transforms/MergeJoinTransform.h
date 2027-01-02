@@ -10,7 +10,7 @@
 #include <vector>
 #include <array>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/SortCursor.h>
@@ -65,7 +65,7 @@ struct MatchedRanges
 };
 
 /// Remembers previous key if it was joined in previous block
-class AnyJoinState : boost::noncopyable
+class AnyJoinState : noncopyable
 {
 public:
     void set(size_t source_num, const FullMergeJoinCursor & cursor);
@@ -87,7 +87,7 @@ public:
 };
 
 /// Accumulate blocks with same key and cross-join them
-class AllJoinState : boost::noncopyable
+class AllJoinState : noncopyable
 {
 public:
     struct Range
@@ -180,7 +180,7 @@ private:
 };
 
 
-class AsofJoinState : boost::noncopyable
+class AsofJoinState : noncopyable
 {
 public:
     void set(const FullMergeJoinCursor & rcursor, size_t rpos);

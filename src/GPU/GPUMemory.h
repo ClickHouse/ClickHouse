@@ -18,7 +18,7 @@
 #include <cuda/memory_pool>
 #include <cuda/stream_ref>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <cstddef>
 #include <atomic>
@@ -51,7 +51,7 @@ struct QueryDeviceMemoryUsage
 /// group is of no query. It is only counted, no limit of a query applies to it.
 ///
 /// Its peak is also the profile event `GPUQueryMemoryPeakBytes` of the query, which grows by as much as the peak does.
-class QueryDeviceMemory : private boost::noncopyable
+class QueryDeviceMemory : private noncopyable
 {
 public:
     static QueryDeviceMemory & instance();
@@ -98,7 +98,7 @@ private:
 /// The `GPUDevice` makes the pool at the start of the server and drains it at shutdown, but the pool is a static, which
 /// is destroyed only at the exit of the process: a buffer may be freed after the device is gone, by a query that
 /// outlived the shutdown, and `PinnedAllocator::free` must not throw.
-class PinnedMemoryPool : private boost::noncopyable
+class PinnedMemoryPool : private noncopyable
 {
 public:
     static PinnedMemoryPool & instance();

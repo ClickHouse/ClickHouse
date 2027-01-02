@@ -1,5 +1,6 @@
 #pragma once
 
+#include <flat_set>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -25,8 +26,8 @@ public:
         const std::vector<UUID> & current_roles_with_admin_option);
 
     std::shared_ptr<const EnabledRoles> getEnabledRoles(
-        boost::container::flat_set<UUID> current_roles,
-        boost::container::flat_set<UUID> current_roles_with_admin_option);
+        std::flat_set<UUID> current_roles,
+        std::flat_set<UUID> current_roles_with_admin_option);
 
 private:
     void ensureSubscribed() TSA_REQUIRES(mutex);

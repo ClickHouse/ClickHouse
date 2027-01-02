@@ -2,7 +2,7 @@
 
 #include <Common/Exception.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
+#include <Common/StringUtils.h>
 #include <fmt/format.h>
 
 #if USE_AVRO
@@ -27,7 +27,7 @@ FileNamesGenerator::FileNamesGenerator(
     : table_location(table_location_)
     , use_uuid_in_metadata(use_uuid_in_metadata_)
     , compression_method(compression_method_)
-    , format_name(boost::to_lower_copy(format_name_))
+    , format_name(toLowerCopyASCII(format_name_))
 {
     if (!table_location.empty() && table_location.back() != '/')
         table_location += '/';

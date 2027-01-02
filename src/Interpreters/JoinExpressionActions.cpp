@@ -8,7 +8,7 @@
 #include <tuple>
 #include <unordered_set>
 #include <Core/Block.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Functions/isNotDistinctFrom.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -94,7 +94,7 @@ size_t BitSet::hashImpl() const
     return hash;
 }
 
-struct JoinExpressionActions::Data : boost::noncopyable
+struct JoinExpressionActions::Data : noncopyable
 {
     Data() = default;
 

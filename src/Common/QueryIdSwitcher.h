@@ -1,7 +1,7 @@
 #pragma once
 
 #include <string>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -18,7 +18,7 @@ namespace DB
  *
  * Does nothing if the current thread is not initialized.
  */
-class QueryIdSwitcher : private boost::noncopyable
+class QueryIdSwitcher : private noncopyable
 {
 public:
     explicit QueryIdSwitcher(const std::string & new_query_id);

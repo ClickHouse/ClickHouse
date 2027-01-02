@@ -11,12 +11,12 @@
 #include <Storages/PartitionCommands.h>
 #include <Poco/Logger.h>
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <boost/algorithm/string.hpp>
 
 
 namespace CurrentMetrics
@@ -318,7 +318,7 @@ try
     /// check case sensitivity
     {
         std::unique_lock lock(case_sensitivity_check_mutex);
-        is_case_insensitive = existsFile(boost::to_upper_copy(path));
+        is_case_insensitive = existsFile(toUpperCopyASCII(path));
         is_case_sensitivity_checked = true;
     }
 
@@ -345,7 +345,7 @@ bool IDisk::isCaseInsensitive()
     try
     {
         createFile(path);
-        is_case_insensitive = existsFile(boost::to_upper_copy(path));
+        is_case_insensitive = existsFile(toUpperCopyASCII(path));
         is_case_sensitivity_checked = true;
         removeFile(path);
     }

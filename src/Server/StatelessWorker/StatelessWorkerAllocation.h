@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation_fwd.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 
@@ -24,7 +24,7 @@ struct StatelessWorkerAddress
 
 /// Per-query RAII handle over the workers a provider handed out; the destructor returns them to
 /// the provider. Holds the worker addresses for the caller to dial.
-class StatelessWorkerAllocation : private boost::noncopyable
+class StatelessWorkerAllocation : private noncopyable
 {
 public:
     ~StatelessWorkerAllocation();

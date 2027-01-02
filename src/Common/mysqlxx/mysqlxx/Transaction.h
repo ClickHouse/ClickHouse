@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <mysqlxx/Connection.h>
 
@@ -11,7 +11,7 @@ namespace mysqlxx
 /** Transaction RAII.
   * If commit() was not called before destroy, it will be rolled back.
   */
-class Transaction : private boost::noncopyable
+class Transaction : private noncopyable
 {
 public:
     explicit Transaction(Connection & conn_)

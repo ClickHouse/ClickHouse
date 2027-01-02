@@ -19,7 +19,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
-#include <boost/algorithm/string.hpp>
 
 #include <unistd.h>
 #include <bit>
@@ -664,7 +663,7 @@ String FeatureFlagsCommand::run()
     for (const auto & [feature_flag, name] : magic_enum::enum_entries<KeeperFeatureFlag>())
     {
         std::string feature_flag_string(name);
-        boost::to_lower(feature_flag_string);
+        toLowerASCII(feature_flag_string);
         append(feature_flag_string, feature_flags.isEnabled(feature_flag));
     }
 

@@ -4,7 +4,7 @@
 #include <optional>
 #include <memory>
 #include <future>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/Stopwatch.h>
 #include <Common/Priority.h>
 
@@ -24,7 +24,7 @@ using PageCacheCellPtr = std::shared_ptr<PageCacheCell>;
   * For example, this interface may not suffice if you want to serve 10 000 000 of 4 KiB requests per second.
   * This interface is fairly limited.
   */
-class IAsynchronousReader : private boost::noncopyable
+class IAsynchronousReader : private noncopyable
 {
 public:
     /// For local filesystems, the file descriptor is simply integer

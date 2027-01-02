@@ -5,17 +5,13 @@
 #include <Common/Exception.h>
 #include <Common/LibSSHInitializer.h>
 #include <Common/NoDumpAllocator.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/clibssh.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Parsers/StorageID.h>
 #include <base/scope_guard.h>
-
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 
 #include <array>
 #include <chrono>
@@ -931,19 +927,21 @@ private:
     /// The file names are format strings for libssh, with `%`-sequences that expand to various directories.
     static String escapeFormatString(const String & value)
     {
-        return boost::replace_all_copy(value, "%", "%%");
+        String result = value;
+        replaceAll(result, "%", "%%");
+        return result;
     }
 
     /// If `host_key` is a public key rather than a fingerprint, returns its type and its base64 representation.
     std::optional<std::pair<String, String>> parseExpectedPublicKey() const
     {
-        const String host_key = boost::trim_copy(parameters.host_key);
+        const String host_key{trimWhitespace(parameters.host_key)};
         if (host_key.empty() || host_key.starts_with(SHA256_FINGERPRINT_PREFIX))
             return std::nullopt;
 
         /// The format of the `.pub` files is `type key [comment]`, and the one of the known hosts files is `hosts type key [comment]`.
         std::vector<String> tokens;
-        boost::split(tokens, host_key, boost::is_any_of(" \t"), boost::token_compress_on);
+        splitByAnyOf(tokens, host_key, " \t", /* token_compress = */ true);
         for (size_t i = 0; i + 1 < tokens.size(); ++i)
             if (ssh_key_type_from_name(tokens[i].c_str()) != SSH_KEYTYPE_UNKNOWN)
                 return std::pair{tokens[i], tokens[i + 1]};
@@ -992,7 +990,9 @@ private:
             else
             {
                 /// The fingerprint is base64 without padding, but it is easy to have it with padding from another tool.
-                matches = boost::trim_right_copy_if(boost::trim_copy(parameters.host_key), boost::is_any_of("=")) == fingerprint;
+                std::string_view expected_fingerprint = trimWhitespace(parameters.host_key);
+                trimRight(expected_fingerprint, '=');
+                matches = expected_fingerprint == fingerprint;
             }
 
             if (!matches)

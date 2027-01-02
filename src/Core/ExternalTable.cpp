@@ -27,6 +27,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <base/scope_guard.h>
+#include <unistd.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Poco/Net/MessageHeader.h>

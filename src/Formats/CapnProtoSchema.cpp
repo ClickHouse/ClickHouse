@@ -13,7 +13,6 @@
 #include <Formats/CapnProtoSchemaCompiler.h>
 #include <Formats/FormatSchemaInfo.h>
 #include <base/scope_guard.h>
-#include <boost/algorithm/string/join.hpp>
 
 namespace DB
 {

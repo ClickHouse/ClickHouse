@@ -32,7 +32,7 @@ Block permuteBlockIfNeeded(const Block & block, const IColumnPermutation * permu
 
 /// Writes data part to disk in different formats.
 /// Calculates and serializes primary and skip indices if needed.
-class IMergeTreeDataPartWriter : private boost::noncopyable
+class IMergeTreeDataPartWriter : private noncopyable
 {
 public:
     IMergeTreeDataPartWriter(

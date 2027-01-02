@@ -32,8 +32,8 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Storages/StreamingStorageRegistry.h>
+#include <Common/StringUtils.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -414,9 +414,9 @@ Names StorageRabbitMQ::parseSettings(String settings_list)
     Names result;
     if (settings_list.empty())
         return result;
-    boost::split(result, settings_list, [](char c){ return c == ','; });
+    splitByPredicate(result, settings_list, [](char c){ return c == ','; });
     for (String & key : result)
-        boost::trim(key);
+        key = std::string(trimWhitespace(key));
 
     return result;
 }
@@ -659,7 +659,7 @@ void StorageRabbitMQ::bindExchange(AMQP::Connection & rabbit_channel)
             for (const auto & header : routing_keys)
             {
                 std::vector<String> matching;
-                boost::split(matching, header, [](char c){ return c == '='; });
+                splitByPredicate(matching, header, [](char c){ return c == '='; });
                 bind_headers.addString(matching[0], matching[1]);
             }
 

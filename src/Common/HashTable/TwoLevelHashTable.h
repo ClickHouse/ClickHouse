@@ -42,7 +42,7 @@ template
     size_t BITS_FOR_BUCKET = DEFAULT_BITS_FOR_BUCKET
 >
 class TwoLevelHashTable :
-    private boost::noncopyable,
+    private ::noncopyable,
     protected Hash            /// empty base optimization
 {
     static_assert(BITS_FOR_BUCKET < 32, "the bucket is taken from the low 32 bits of the hash");

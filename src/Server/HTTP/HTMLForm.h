@@ -3,7 +3,7 @@
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadHelpers.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/NameValueCollection.h>
 #include <Poco/URI.h>
@@ -13,7 +13,7 @@ namespace DB
 
 struct Settings;
 
-class HTMLForm : public Poco::Net::NameValueCollection, private boost::noncopyable
+class HTMLForm : public Poco::Net::NameValueCollection, private noncopyable
 {
 public:
     class PartHandler;

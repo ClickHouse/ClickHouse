@@ -1,12 +1,12 @@
 #pragma once
 #include <Common/ZooKeeper/Common.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace zkutil
 {
 
-class ZooKeeperCachingGetter : boost::noncopyable
+class ZooKeeperCachingGetter : noncopyable
 {
 public:
     enum class SessionStatus : uint8_t

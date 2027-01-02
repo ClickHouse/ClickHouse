@@ -67,6 +67,8 @@ AIOContext & AIOContext::operator=(AIOContext && rhs) noexcept
 
 #    include <Common/Exception.h>
 
+#    include <unistd.h>
+
 
 /** Small wrappers for asynchronous I/O.
   */

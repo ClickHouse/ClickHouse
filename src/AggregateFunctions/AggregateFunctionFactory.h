@@ -57,7 +57,7 @@ struct AggregateFunctionWithProperties
 
 /** Creates an aggregate function by name.
   */
-class AggregateFunctionFactory final : private boost::noncopyable, public IFactoryWithAliases<AggregateFunctionWithProperties>
+class AggregateFunctionFactory final : private noncopyable, public IFactoryWithAliases<AggregateFunctionWithProperties>
 {
 public:
     static AggregateFunctionFactory & instance();

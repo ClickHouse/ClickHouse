@@ -4,7 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <unistd.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <gtest/gtest.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>

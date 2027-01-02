@@ -4,7 +4,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/CurrentMetrics.h>
 #include <Poco/URI.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace CurrentMetrics
 {
@@ -27,7 +27,7 @@ struct MoveInfo
     UInt64 thread_id{};
 };
 
-struct MovesListElement : private boost::noncopyable
+struct MovesListElement : private noncopyable
 {
     const StorageID table_id;
     const std::string part_name;

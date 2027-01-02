@@ -13,6 +13,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Formats/FormatFactory.h>
 #include <Storages/HivePartitioningUtils.h>
+#include <unistd.h>
 
 
 namespace DB

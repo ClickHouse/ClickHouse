@@ -12,7 +12,7 @@
 #include <Common/assert_cast.h>
 
 #include <deque>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -28,7 +28,7 @@ namespace
 
 /// One part's existing rows, a block at a time as the rewrite reaches them: `_row_exists` from `pipeline` when the part
 /// has one, minus the rows `delete_bitmap` kills.
-class PartRowExists : private boost::noncopyable
+class PartRowExists : private noncopyable
 {
 public:
     PartRowExists(std::optional<QueryPipeline> pipeline_, size_t rows_count_, ConstDeleteBitmapPtr delete_bitmap_)

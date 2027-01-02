@@ -180,7 +180,7 @@ std::optional<UUID> SettingsProfilesCache::getDefaultProfileId() const
 std::shared_ptr<const EnabledSettings> SettingsProfilesCache::getEnabledSettings(
     const UUID & user_id,
     const SettingsProfileElements & settings_from_user,
-    const boost::container::flat_set<UUID> & enabled_roles,
+    const std::flat_set<UUID> & enabled_roles,
     const SettingsProfileElements & settings_from_enabled_roles)
 {
     std::lock_guard lock{mutex};

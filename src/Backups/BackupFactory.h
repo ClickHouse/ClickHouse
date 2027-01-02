@@ -18,7 +18,7 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
 #include <Parsers/IAST_fwd.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -29,7 +29,7 @@ class Context;
 using ContextPtr = std::shared_ptr<const Context>;
 
 /// Factory for implementations of the IBackup interface.
-class BackupFactory : boost::noncopyable
+class BackupFactory : noncopyable
 {
 public:
     using OpenMode = IBackup::OpenMode;

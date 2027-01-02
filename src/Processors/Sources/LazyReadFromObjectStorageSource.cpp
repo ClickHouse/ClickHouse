@@ -7,7 +7,7 @@
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -270,7 +270,7 @@ void LazyReadFromObjectStorageSource::updatePipeline(PipelineUpdate & update)
         info.format_header, modified_format_settings.aggregate_function_input_format);
     const Block & parsed_header = header_to_parse ? *header_to_parse : info.format_header;
     const bool reads_vortex = std::ranges::any_of(
-        files, [&](const auto & file) { return boost::iequals(file.object->getFileFormat().value_or(configuration->format), "Vortex"); });
+        files, [&](const auto & file) { return equalsCaseInsensitive(file.object->getFileFormat().value_or(configuration->format), "Vortex"); });
     const auto lazy_read_leaf_columns = reads_vortex ? std::nullopt : countLeafColumns(parsed_header);
     /// A source of the main pass reads one file at a time, and every file that returned rows is registered.
     size_t main_read_streams = 0;

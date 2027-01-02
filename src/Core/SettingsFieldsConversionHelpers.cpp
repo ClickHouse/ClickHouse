@@ -4,9 +4,9 @@
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 #include <Common/NaNUtils.h>
+#include <Common/StringUtils.h>
 #include <base/demangle.h>
 
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <cmath>
 #include <limits>
@@ -28,9 +28,9 @@ bool stringToBoolSettingValue(const String & str)
         return false;
     if (str == "1")
         return true;
-    if (boost::iequals(str, "false"))
+    if (equalsCaseInsensitive(str, "false"))
         return false;
-    if (boost::iequals(str, "true"))
+    if (equalsCaseInsensitive(str, "true"))
         return true;
     throw Exception(ErrorCodes::CANNOT_PARSE_BOOL, "Cannot parse bool from string '{}'", str);
 }

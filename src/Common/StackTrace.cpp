@@ -29,8 +29,6 @@
 #endif
 #include <fmt/format.h>
 
-#include <boost/algorithm/string/split.hpp>
-
 #if defined(THREAD_SANITIZER)
 #include <absl/debugging/stacktrace.h>
 #endif

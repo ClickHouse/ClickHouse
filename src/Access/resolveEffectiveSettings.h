@@ -7,7 +7,7 @@
 #include <Access/SettingsProfileElement.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 
 #include <functional>
 #include <map>
@@ -56,7 +56,7 @@ ResolvedSettingsProfileElements resolveSettingsProfileElements(
     const std::optional<UUID> & default_profile_id,
     const SettingsProfilesByID & all_profiles,
     const UUID & user_id,
-    const boost::container::flat_set<UUID> & enabled_roles,
+    const std::flat_set<UUID> & enabled_roles,
     const SettingsProfileElements & settings_from_enabled_roles,
     const SettingsProfileElements & settings_from_user,
     const std::function<bool(const UUID & profile_id)> & skip_profile = {});

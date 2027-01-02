@@ -15,6 +15,7 @@
 
 #include <base/simd.h>
 #include <base/types.h>
+#include <unistd.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <Compression/CompressedReadBuffer.h>

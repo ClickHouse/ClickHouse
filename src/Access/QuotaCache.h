@@ -4,6 +4,7 @@
 #include <base/scope_guard.h>
 #include <memory>
 #include <mutex>
+#include <flat_set>
 #include <map>
 #include <unordered_map>
 
@@ -25,7 +26,7 @@ public:
     std::shared_ptr<const EnabledQuota> getEnabledQuota(
         const UUID & user_id,
         const String & user_name,
-        const boost::container::flat_set<UUID> & enabled_roles,
+        const std::flat_set<UUID> & enabled_roles,
         const std::shared_ptr<Poco::Net::IPAddress> & address,
         const String & forwarded_address,
         const String & client_key);

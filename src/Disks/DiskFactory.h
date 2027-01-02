@@ -5,7 +5,7 @@
 #include <Common/Documentation.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <functional>
@@ -22,7 +22,7 @@ using DisksMap = std::map<String, DiskPtr, std::less<>>;
 /**
  * Disk factory. Responsible for creating new disk objects.
  */
-class DiskFactory final : private boost::noncopyable
+class DiskFactory final : private noncopyable
 {
 public:
     using Creator = std::function<DiskPtr(

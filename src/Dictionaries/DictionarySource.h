@@ -6,7 +6,7 @@
 #include <Core/Types.h>
 #include <Dictionaries/IDictionary.h>
 #include <Processors/Chunk.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -26,7 +26,7 @@ struct DictionaryBlockNumber : public ChunkInfoCloneable<DictionaryBlockNumber>
 };
 
 class DictionarySourceCoordinator final : public std::enable_shared_from_this<DictionarySourceCoordinator>
-                                        , private boost::noncopyable
+                                        , private ::noncopyable
 {
 public:
     using ReadColumnsFunc = std::function<Columns (const Strings &, const DataTypes &, const Columns &, const DataTypes &, const Columns &)>;

@@ -6,7 +6,7 @@
 namespace DB
 {
 
-class RemoteFileMetadataFactory : private boost::noncopyable
+class RemoteFileMetadataFactory : private noncopyable
 {
 public:
     using MetadataCreator = std::function<IRemoteFileMetadataPtr()>;

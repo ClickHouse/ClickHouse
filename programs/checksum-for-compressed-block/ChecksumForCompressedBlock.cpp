@@ -1,4 +1,5 @@
 #include <city.h>
+#include <unistd.h>
 #include <iostream>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>

@@ -24,7 +24,7 @@ struct rusage
 #include <sys/resource.h>
 #endif
 #include <pthread.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 #if defined(OS_LINUX)
@@ -221,7 +221,7 @@ struct PerfEventValue
 
 static constexpr size_t NUMBER_OF_RAW_EVENTS = 22;
 
-struct PerfDescriptorsHolder : boost::noncopyable
+struct PerfDescriptorsHolder : noncopyable
 {
     int descriptors[NUMBER_OF_RAW_EVENTS]{};
 

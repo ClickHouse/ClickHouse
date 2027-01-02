@@ -13,8 +13,7 @@
 #include <stack>
 #include <random>
 
-#include <boost/core/noncopyable.hpp>
-#include <boost/heap/priority_queue.hpp>
+#include <base/noncopyable.h>
 #include <pcg_random.hpp>
 
 #include <Poco/Event.h>
@@ -23,6 +22,7 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ThreadWithStackSize.h>
 #include <Common/Priority.h>
+#include <Common/StablePriorityQueue.h>
 #include <base/scope_guard.h>
 
 class JobWithPriority;
@@ -247,7 +247,7 @@ private:
     bool threads_remove_themselves = true;
     const bool shutdown_on_exception = true;
 
-    boost::heap::priority_queue<JobWithPriority,boost::heap::stable<true>> jobs;
+    StablePriorityQueue<JobWithPriority> jobs;
     typename ThreadFromThreadPool::ThreadList threads;
     std::exception_ptr first_exception;
     std::stack<OnDestroyCallback> on_destroy_callbacks;
@@ -320,7 +320,7 @@ using FreeThreadPool = ThreadPoolImpl<GlobalThreadType>;
   * - address sanitizer and thread sanitizer will not fail due to global limit on number of created threads.
   * - program will work faster in gdb;
   */
-class GlobalThreadPool : public FreeThreadPool, private boost::noncopyable
+class GlobalThreadPool : public FreeThreadPool, private noncopyable
 {
     static std::unique_ptr<GlobalThreadPool> the_instance;
 
@@ -377,7 +377,7 @@ void startThreadFromGlobalPool(
   *
   */
 template <bool propagate_opentelemetry_context = true, bool global_trace_collector_allowed = true>
-class ThreadFromGlobalPoolImpl : boost::noncopyable
+class ThreadFromGlobalPoolImpl : noncopyable
 {
 public:
     ThreadFromGlobalPoolImpl() = default;

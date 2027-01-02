@@ -5,14 +5,14 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/IAST_fwd.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
 
 class Context;
 
-class InterpreterFactory : private boost::noncopyable
+class InterpreterFactory : private noncopyable
 {
 public:
     static InterpreterFactory & instance();

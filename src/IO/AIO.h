@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #if defined(OS_LINUX)
 
@@ -31,7 +31,7 @@ int io_submit(aio_context_t ctx, long nr, struct iocb * iocbpp[]); /// NOLINT
 int io_getevents(aio_context_t ctx, long min_nr, long max_nr, io_event * events, struct timespec * timeout); /// NOLINT
 
 
-struct AIOContext : private boost::noncopyable
+struct AIOContext : private noncopyable
 {
     aio_context_t ctx = 0;
 
@@ -68,7 +68,7 @@ int io_submit(int ctx, long nr, struct iocb * iocbpp[]);
 int io_getevents(int ctx, long min_nr, long max_nr, struct kevent * events, struct timespec * timeout);
 
 
-struct AIOContext : private boost::noncopyable
+struct AIOContext : private noncopyable
 {
     int ctx;
 
@@ -113,7 +113,7 @@ int io_submit(aio_context_t ctx, long nr, struct iocb * iocbpp[]);
 int io_getevents(aio_context_t ctx, long min_nr, long max_nr, struct io_event * events, struct timespec * timeout);
 
 
-struct AIOContext : private boost::noncopyable
+struct AIOContext : private noncopyable
 {
     aio_context_t ctx = nullptr;
 

@@ -15,7 +15,7 @@
 
 #include <Storages/MergeTree/RequestResponse.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <optional>
 #include <vector>
@@ -63,7 +63,7 @@ using ExternalTablesData = std::vector<ExternalTableDataPtr>;
 
 class QueryPlan;
 
-class IServerConnection : boost::noncopyable
+class IServerConnection : noncopyable
 {
 public:
     virtual ~IServerConnection() = default;

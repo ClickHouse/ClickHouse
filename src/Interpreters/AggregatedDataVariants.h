@@ -12,7 +12,7 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 class MemoryTracker;
@@ -28,7 +28,7 @@ struct HashMethodContextSettings;
 class Arena;
 class Aggregator;
 
-struct AggregatedDataVariants : private boost::noncopyable
+struct AggregatedDataVariants : private noncopyable
 {
     /** Working with states of aggregate functions in the pool is arranged in the following (inconvenient) way:
       * - when aggregating, states are created in the pool using IAggregateFunction::create (inside - `placement new` of arbitrary structure);

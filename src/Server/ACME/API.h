@@ -8,7 +8,7 @@
 
 #include <Poco/JSON/Parser.h>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <memory>
 #include <string>
@@ -56,7 +56,7 @@ using DirectoryPtr = std::shared_ptr<Directory>;
 using Domains = std::vector<std::string>;
 using OrderCallback = std::function<void(std::string)>;
 
-class API : private boost::noncopyable
+class API : private noncopyable
 {
 public:
     struct Configuration

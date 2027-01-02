@@ -5,7 +5,7 @@
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <mutex>
 
 
@@ -18,7 +18,7 @@ class ASTDropHandlerQuery;
 /// In-memory registry of SQL-defined HTTP handlers, backed by SQLDefinedHandlersMetadataStorage.
 /// Mirrors NamedCollectionFactory: lazily loaded, kept in sync across replicas via a background task
 /// when the storage is replicated (Keeper).
-class SQLDefinedHandlersFactory : private boost::noncopyable
+class SQLDefinedHandlersFactory : private noncopyable
 {
 public:
     /// How many times a replicated write re-reads the set and retries when it changed concurrently.

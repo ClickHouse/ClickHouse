@@ -2,8 +2,7 @@
 #include <base/defines.h>
 #include <Common/StringUtils.h>
 
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/split.hpp>
+#include <fmt/ranges.h>
 
 
 namespace DB
@@ -12,14 +11,14 @@ namespace DB
 /// Create Identifier from parts
 Identifier::Identifier(const std::vector<std::string> & parts_)
     : parts(parts_)
-    , full_name(boost::algorithm::join(parts, "."))
+    , full_name(fmt::format("{}", fmt::join(parts, ".")))
 {
 }
 
 /// Create Identifier from parts
 Identifier::Identifier(std::vector<std::string> && parts_)
     : parts(std::move(parts_))
-    , full_name(boost::algorithm::join(parts, "."))
+    , full_name(fmt::format("{}", fmt::join(parts, ".")))
 {
 }
 
@@ -27,13 +26,13 @@ Identifier::Identifier(std::vector<std::string> && parts_)
 Identifier::Identifier(const std::string & full_name_)
     : full_name(full_name_)
 {
-    boost::split(parts, full_name, [](char c) { return c == '.'; });
+    splitByAnyOf(parts, full_name, ".");
 }
 
 /// Create Identifier from full name, full name is split with '.' as separator.
 Identifier::Identifier(std::string && full_name_) : full_name(std::move(full_name_))
 {
-    boost::split(parts, full_name, [](char c) { return c == '.'; });
+    splitByAnyOf(parts, full_name, ".");
 }
 
 void Identifier::popFirst(size_t parts_to_remove_size)
@@ -48,7 +47,7 @@ void Identifier::popFirst(size_t parts_to_remove_size)
         result_parts.push_back(std::move(parts[i]));
 
     parts = std::move(result_parts);
-    full_name = boost::algorithm::join(parts, ".");
+    full_name = fmt::format("{}", fmt::join(parts, "."));
 }
 
 void Identifier::popLast(size_t parts_to_remove_size)

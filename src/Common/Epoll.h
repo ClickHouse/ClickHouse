@@ -42,7 +42,7 @@ enum EpollFlags : uint32_t
 #include <mutex>
 #include <unordered_set>
 #endif
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Logger.h>
 
 namespace DB

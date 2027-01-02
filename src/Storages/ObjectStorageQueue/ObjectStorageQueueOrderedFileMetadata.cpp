@@ -11,7 +11,7 @@
 #include <numeric>
 #include <set>
 
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 #include <fmt/ranges.h>
 
 namespace ProfileEvents
@@ -50,8 +50,8 @@ namespace
     /// `date=2025-01-01/city=New_Orlean` changes to `date=2025-01-01_city=New__Orlean`
     void normalizeHivePart(std::string & hive_part)
     {
-        boost::replace_all(hive_part, "_", "__");
-        boost::replace_all(hive_part, "/", "_");
+        replaceAll(hive_part, "_", "__");
+        replaceAll(hive_part, "/", "_");
     }
 
     /// Helper for HIVE mode: return hive part of path

@@ -5,7 +5,7 @@
 #include <base/arithmeticOverflow.h>
 #include <base/extended_types.h>
 
-#include <boost/integer/common_factor.hpp>
+#include <Common/greatestCommonDivisor.h>
 
 
 namespace DB
@@ -36,7 +36,7 @@ struct LCMImpl : public GCDLCMImpl<A, B, LCMImpl<A, B>, NameLCM>
         using Base = GCDLCMImpl<A, B, LCMImpl<A, B>, NameLCM>;
         const Unsigned abs_a = Base::absoluteValue(a);
         const Unsigned val2 = Base::absoluteValue(b);
-        const Unsigned val1 = static_cast<Unsigned>(abs_a / boost::integer::gcd(abs_a, val2)); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
+        const Unsigned val1 = static_cast<Unsigned>(abs_a / greatestCommonDivisor(abs_a, val2)); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
 
         /// Overflow in implementation specific way.
         return ResultType(common::mulIgnoreOverflow(val1, val2));
