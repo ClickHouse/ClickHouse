@@ -65,11 +65,22 @@ CREATE TABLE kv_map (k Map(String, Float64)) ENGINE = EmbeddedRocksDB PRIMARY KE
 INSERT INTO kv_map VALUES (map('a', 0.));
 SELECT 'Map', count() FROM (SELECT map('a', -0.)::Map(String, Float64) AS k) AS l INNER JOIN kv_map AS r ON l.k = r.k SETTINGS join_algorithm = 'direct,hash';
 
+-- An `Alias` is joined as the table it points to.
+DROP TABLE IF EXISTS kv_both_alias;
+CREATE TABLE kv_both_alias ENGINE = Alias('kv_both');
+SELECT 'Alias', toString(r.k), v FROM (SELECT -0. AS k) AS l INNER JOIN kv_both_alias AS r ON l.k = r.k ORDER BY ALL;
+
+DROP TABLE IF EXISTS kv_tuple_alias;
+CREATE TABLE kv_tuple_alias ENGINE = Alias('kv_tuple');
+SELECT 'Alias, Tuple', count() FROM (SELECT (-0., 1)::Tuple(Float64, UInt8) AS k) AS l INNER JOIN kv_tuple_alias AS r ON l.k = r.k SETTINGS join_algorithm = 'direct,hash';
+
 DROP TABLE IF EXISTS kv_keeper_map SYNC;
 CREATE TABLE kv_keeper_map (k Float64, v String) ENGINE = KeeperMap('/' || currentDatabase() || '/06507_kv_keeper_map') PRIMARY KEY k;
 INSERT INTO kv_keeper_map VALUES (0., 'positive'), (-0., 'negative'), (1., 'one');
 SELECT 'KeeperMap', toString(l.k), toString(r.k), v FROM kv_left AS l INNER JOIN kv_keeper_map AS r ON l.k = r.k ORDER BY ALL;
 
+DROP TABLE kv_both_alias;
+DROP TABLE kv_tuple_alias;
 DROP TABLE kv_left;
 DROP TABLE kv_both;
 DROP TABLE kv_positive;

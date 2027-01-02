@@ -35,6 +35,9 @@ LowCardinality(Float64)	2
 Tuple	2
 Array	2
 Map	1
+Alias	-0	negative
+Alias	0	positive
+Alias, Tuple	2
 KeeperMap	-0	-0	negative
 KeeperMap	-0	0	positive
 KeeperMap	0	-0	negative

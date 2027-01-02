@@ -35,24 +35,24 @@ SELECT '-- a matcher goes through a function over a range, past the scalar argum
 
 SELECT 'quantile_over_time(0.5, m[1m]) / on(host) n{host="h1"}' AS query,
     arraySort(groupUniqArray(arrayStringConcat(extractAll(explain, '= \'([a-z0-9]+)\''), ' '))) AS selectors
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', 'quantile_over_time(0.5, m[1m]) / on(host) n{host="h1"}', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', 'quantile_over_time(0.5, m[1m]) / on(host) n{host="h1"}', time = 110))
 WHERE explain LIKE '%Filter column:%metric_name%';
 
 SELECT 'predict_linear(m[1m], 60) / on(host) n{host="h1"}' AS query,
     arraySort(groupUniqArray(arrayStringConcat(extractAll(explain, '= \'([a-z0-9]+)\''), ' '))) AS selectors
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', 'predict_linear(m[1m], 60) / on(host) n{host="h1"}', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', 'predict_linear(m[1m], 60) / on(host) n{host="h1"}', time = 110))
 WHERE explain LIKE '%Filter column:%metric_name%';
 
 SELECT '-- a matcher goes through an operator with a scalar, on either side of the operator';
 
 SELECT '(2 * m) / on(host) n{host="h1"}' AS query,
     arraySort(groupUniqArray(arrayStringConcat(extractAll(explain, '= \'([a-z0-9]+)\''), ' '))) AS selectors
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', '(2 * m) / on(host) n{host="h1"}', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', '(2 * m) / on(host) n{host="h1"}', time = 110))
 WHERE explain LIKE '%Filter column:%metric_name%';
 
 SELECT '(m * 2) / on(host) n{host="h1"}' AS query,
     arraySort(groupUniqArray(arrayStringConcat(extractAll(explain, '= \'([a-z0-9]+)\''), ' '))) AS selectors
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', '(m * 2) / on(host) n{host="h1"}', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', '(m * 2) / on(host) n{host="h1"}', time = 110))
 WHERE explain LIKE '%Filter column:%metric_name%';
 
 -- A matcher of the metric name which is not an equality can select more than one metric, so the operator could make
@@ -61,25 +61,25 @@ SELECT '-- but not when the input of the operator is not one metric selected by 
 
 SELECT '(2 * {__name__=~"m"}) / on(host) n{host="h1"}' AS query,
     arraySort(groupUniqArray(arrayStringConcat(extractAll(explain, '= \'([a-z0-9]+)\''), ' '))) AS selectors
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', '(2 * {__name__=~"m"}) / on(host) n{host="h1"}', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_empty', '(2 * {__name__=~"m"}) / on(host) n{host="h1"}', time = 110))
 WHERE explain LIKE '%Filter column:%metric_name%';
 
 -- The results of the same queries. The pushdown only decides which series are read, so every query returns the
 -- series of `h1`: the median of (1, 3) is 2, `predict_linear` extrapolates 3 + 60 * 0.2, and `2 * 3` is 6.
 SELECT '-- the results, with the matchers pushed down';
-SELECT tags, value FROM prometheusQuery('ts', 'quantile_over_time(0.5, m[1m]) / on(host) n{host="h1"}', 110) ORDER BY ALL;
-SELECT tags, value FROM prometheusQuery('ts', 'predict_linear(m[1m], 60) / on(host) n{host="h1"}', 110) ORDER BY ALL;
-SELECT tags, value FROM prometheusQuery('ts', '(2 * m) / on(host) n{host="h1"}', 110) ORDER BY ALL;
-SELECT tags, value FROM prometheusQuery('ts', '(m * 2) / on(host) n{host="h1"}', 110) ORDER BY ALL;
-SELECT tags, value FROM prometheusQuery('ts', '(2 * {__name__=~"m"}) / on(host) n{host="h1"}', 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery('ts', 'quantile_over_time(0.5, m[1m]) / on(host) n{host="h1"}', time = 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery('ts', 'predict_linear(m[1m], 60) / on(host) n{host="h1"}', time = 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery('ts', '(2 * m) / on(host) n{host="h1"}', time = 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery('ts', '(m * 2) / on(host) n{host="h1"}', time = 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery('ts', '(2 * {__name__=~"m"}) / on(host) n{host="h1"}', time = 110) ORDER BY ALL;
 
 -- The pushdown runs before the converter checks the types of the arguments, so it also looks for the
 -- label-preserving argument of a node which has none, and these queries must still fail with the type error.
 -- Prometheus rejects both too: `rate` needs a range vector, and a subquery needs an instant vector, which a scalar
 -- becomes only through `vector()` (as in 05338_promql_range_function_over_scalar_subquery).
 SELECT '-- a shape with no label-preserving argument is still rejected by the type check';
-SELECT * FROM prometheusQuery('ts', 'rate(m) / on(host) n{host="h1"}', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts', 'avg_over_time((2 * 3)[1m:30s]) / on(host) n{host="h1"}', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'rate(m) / on(host) n{host="h1"}', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts', 'avg_over_time((2 * 3)[1m:30s]) / on(host) n{host="h1"}', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 DROP TABLE ts_empty;
 DROP TABLE ts;

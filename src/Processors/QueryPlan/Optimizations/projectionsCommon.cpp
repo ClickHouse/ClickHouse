@@ -27,9 +27,15 @@
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/IAST.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <functional>
 
@@ -40,6 +46,7 @@ namespace Setting
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool force_index_by_date;
     extern const SettingsBool force_primary_key;
     extern const SettingsMaxThreads max_threads;
@@ -63,7 +70,8 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     if (reading->getStorageMetadata()->hasUniqueKey())
         return std::unexpected("the table has a UNIQUE KEY");
 
-    if (reading->getAnalyzedResult() && reading->getAnalyzedResult()->readFromProjection())
+    /// A projection read shipped in a distributed plan has its projection parts before it is analyzed.
+    if (reading->readsProjectionParts() || (reading->getAnalyzedResult() && reading->getAnalyzedResult()->readFromProjection()))
         return std::unexpected("the read is already served by a projection");
 
     /// A distributed read (make_distributed_plan) was already turned into a sharded read by an
@@ -147,7 +155,8 @@ PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading)
     return {};
 }
 
-bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
+/// Whether `node` of a query filter is the constant that the literal `literal` of a projection `WHERE` gives.
+static bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
 {
     if (node.type != ActionsDAG::ActionType::COLUMN || !node.column)
         return false;
@@ -174,7 +183,8 @@ bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
     return accurateEquals(value, literal);
 }
 
-bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context)
+/// Whether resolving the functions of `node` with `context` in the time zone of merges gives the types that `node` has.
+static bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context)
 {
     if (node.type == ActionsDAG::ActionType::ALIAS)
         return hasTypesOfContext(*node.children.front(), context);
@@ -202,6 +212,204 @@ bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context
         /// the settings of `context` can forbid what the query that resolved `node` allows, e.g. a `CAST` to `Time`
         return false;
     }
+}
+
+static void extractConjunctsFromAST(const ASTPtr & expr, VectorWithMemoryTracking<ASTPtr> & result)
+{
+    if (const auto * func = expr->as<ASTFunction>(); func && func->name == "and" && func->arguments)
+    {
+        for (const auto & child : func->arguments->children)
+            extractConjunctsFromAST(child, result);
+    }
+    else
+    {
+        result.push_back(expr);
+    }
+}
+
+/// The analyzer qualifies query inputs with `__tableN.`, while the projection's `WHERE` uses unqualified names.
+static std::string_view stripTableQualifier(std::string_view name)
+{
+    static constexpr std::string_view prefix = "__table";
+    if (!name.starts_with(prefix))
+        return name;
+
+    size_t pos = prefix.size();
+    while (pos < name.size() && std::isdigit(static_cast<unsigned char>(name[pos])))
+        ++pos;
+
+    if (pos > prefix.size() && pos < name.size() && name[pos] == '.')
+        return name.substr(pos + 1);
+
+    return name;
+}
+
+/// Compare the structure because the analyzer adds table qualifiers and literal type suffixes to query column names.
+static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
+        node = node->children.front();
+
+    if (const auto * func = ast->as<ASTFunction>())
+    {
+        if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
+            return false;
+        if (node->function_base->getName() != func->name)
+            return false;
+
+        const ASTs empty;
+        const auto & ast_args = func->arguments ? func->arguments->children : empty;
+        if (node->children.size() != ast_args.size())
+            return false;
+
+        for (size_t i = 0; i < ast_args.size(); ++i)
+            if (!matchDAGNodeToAST(node->children[i], ast_args[i]))
+                return false;
+
+        return true;
+    }
+
+    if (const auto * ident = ast->as<ASTIdentifier>())
+    {
+        if (node->type != ActionsDAG::ActionType::INPUT)
+            return false;
+        return stripTableQualifier(node->result_name) == ident->name();
+    }
+
+    if (const auto * literal = ast->as<ASTLiteral>())
+        return isConstantOfLiteral(*node, literal->value);
+
+    return false;
+}
+
+static bool containsAliases(const ASTPtr & expr)
+{
+    if (!expr)
+        return false;
+    if (!expr->tryGetAlias().empty())
+        return true;
+    for (const auto & child : expr->children)
+        if (containsAliases(child))
+            return true;
+    return false;
+}
+
+static bool containsNonDeterministicFunctions(const ASTPtr & expr, const ContextPtr & context)
+{
+    if (!expr)
+        return false;
+    if (const auto * func = expr->as<ASTFunction>())
+    {
+        auto resolver = FunctionFactory::instance().tryGet(func->name, context);
+        if (!resolver || !resolver->isDeterministic() || !resolver->isDeterministicInScopeOfQuery())
+            return true;
+    }
+    for (const auto & child : expr->children)
+        if (containsNonDeterministicFunctions(child, context))
+            return true;
+    return false;
+}
+
+/// A filter from an enclosing query may have been resolved with different settings from those of the read.
+static bool matchesProjectionConjunct(const ActionsDAG::Node * atom, const ASTPtr & conjunct, const ContextPtr & context)
+{
+    return matchDAGNodeToAST(atom, conjunct) && hasTypesOfContext(*atom, context);
+}
+
+bool doesQueryFilterImplyProjectionWhere(
+    const ActionsDAG::Node * query_filter_node,
+    const ASTPtr & projection_where,
+    const ASTPtr & projection_query_ast,
+    const ContextPtr & context)
+{
+    if (!projection_where)
+        return true;
+
+    /// Projection rows were filtered with the server's `cast_keep_nullable`.
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
+    if (!query_filter_node)
+        return false;
+
+    if (containsAliases(projection_where))
+        return false;
+    if (containsNonDeterministicFunctions(projection_where, context))
+        return false;
+
+    /// A `WITH` alias may appear as a plain identifier in `WHERE`. Aliases in the `SELECT` list have already been resolved.
+    if (projection_query_ast)
+    {
+        const auto * projection_select = projection_query_ast->as<ASTSelectQuery>();
+        if (projection_select && projection_select->with())
+            return false;
+    }
+
+    VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
+    extractConjunctsFromAST(projection_where, proj_conjuncts);
+
+    /// Unwrap the `_projection_filter` alias added by `QueryDAG::build` before splitting a top-level `and`.
+    const auto * filter_root = query_filter_node;
+    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
+        filter_root = filter_root->children.front();
+
+    auto query_atoms = ActionsDAG::extractConjunctionAtoms(filter_root);
+
+    for (const auto & proj_conj : proj_conjuncts)
+    {
+        bool found = std::any_of(
+            query_atoms.begin(),
+            query_atoms.end(),
+            [&](const auto * atom) { return matchesProjectionConjunct(atom, proj_conj, context); });
+        if (!found)
+            return false;
+    }
+
+    return true;
+}
+
+const ActionsDAG::Node * buildResidualFilterNode(
+    const ActionsDAG::Node * query_filter_node,
+    const ASTPtr & projection_where,
+    ActionsDAG & dag,
+    const ContextPtr & context)
+{
+    if (!query_filter_node || !projection_where)
+        return query_filter_node;
+
+    const auto * filter_root = query_filter_node;
+    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
+        filter_root = filter_root->children.front();
+
+    auto query_atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_root);
+
+    VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
+    extractConjunctsFromAST(projection_where, proj_conjuncts);
+
+    ActionsDAG::NodeRawConstPtrs residual_atoms;
+    for (const auto * atom : query_atoms)
+    {
+        bool matched = std::any_of(
+            proj_conjuncts.begin(),
+            proj_conjuncts.end(),
+            [&](const ASTPtr & proj_conj) { return matchesProjectionConjunct(atom, proj_conj, context); });
+        if (!matched)
+            residual_atoms.push_back(atom);
+    }
+
+    if (residual_atoms.size() == query_atoms.size())
+        return query_filter_node; /// Nothing was stripped
+
+    if (residual_atoms.empty())
+        return nullptr; /// All conjuncts matched — no residual filter
+
+    if (residual_atoms.size() == 1)
+        return residual_atoms.front();
+
+    FunctionOverloadResolverPtr func_builder_and =
+        std::make_unique<FunctionToOverloadResolverAdaptor>(
+            std::make_shared<FunctionAnd>());
+
+    return &dag.addFunction(func_builder_and, std::move(residual_atoms), {});
 }
 
 void QueryDAG::appendExpression(const ActionsDAG & expression)

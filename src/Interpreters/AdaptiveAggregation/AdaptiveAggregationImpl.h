@@ -255,6 +255,19 @@ struct AdaptiveAggregationSession
     /// `Aggregator::prepareAdaptiveMerge` keeps it only if the merge can prune by `top_k_threshold`.
     std::unique_ptr<AdaptiveTopKPruning> top_k_pruning;
 
+    /// The first sample decides for all producers. The merge can use bins only if every producer
+    /// accounted for its staged rows (see `Aggregator::accountAdaptiveLearningRows`).
+    enum class CountBins : UInt8
+    {
+        Undecided,
+        Collect,
+        Skip,
+    };
+
+    std::atomic<CountBins> count_bins{CountBins::Undecided};
+
+    [[nodiscard]] bool skipCountBins() const { return count_bins.load(std::memory_order_relaxed) == CountBins::Skip; }
+
     /// The threshold of a top-K that the merge threads share (see `AdaptiveTopKThreshold`). It has no role
     /// while the producers run: `Aggregator::prepareAdaptiveMerge` creates it after the finish barrier for
     /// every bucket merge of a top-K except a positive sum or an `avg` without pruning.
@@ -339,9 +352,10 @@ struct AdaptiveMergeTask
     PaddedPODArray<AggregateDataPtr> record_places;
     RowPointers records;
     PaddedPODArray<UInt32> diverged_records;
-    AdaptiveRecordRanges ranges;
+    VectorWithMemoryTracking<std::string_view> ranges;
     std::vector<std::pair<UInt64, UInt64>> best_counts_and_hashes;
     PaddedPODArray<UInt64> best_hashes;
+    PaddedPODArray<UInt64> best_hash_bits;
 
     /// Where the states of a spilled group are read back before they merge into those of its key, and the
     /// arena of the memory that they allocate (see `Aggregator::mergeSpilledStates`).
@@ -362,9 +376,9 @@ struct AdaptiveMergeTask
 };
 
 /// Whether `Method` keeps the NULL key in a slot of its own outside the cells of its table (see
-/// `AggregationDataWithNullKey`), as the methods of a single `Nullable` or `LowCardinality` key do.
+/// `AggregationDataWithNullKey`), as the methods of a single `Nullable` key do.
 template <typename Method>
-constexpr bool keeps_null_key_slot = Method::low_cardinality_optimization || Method::one_key_nullable_optimization;
+constexpr bool keeps_null_key_slot = Method::one_key_nullable_optimization;
 
 /// How the frozen local table took the rows of a block: the hits, and the rows of the NULL key, which go to
 /// the key's slot without a lookup (see `AdaptiveAggregationProducer::FrozenState`). The other rows are
@@ -682,7 +696,7 @@ struct AdaptiveAggregationProducer
     /// only at finish. The bins cover all of the producer's tables, so a spill never resets them.
     void ensureTopKBins()
     {
-        if (!session->top_k_pruning || top_k_bins.isAllocated())
+        if (!session->top_k_pruning || top_k_bins.isAllocated() || session->skipCountBins())
             return;
         top_k_bins.allocate(session->top_k_pruning->bound());
     }
