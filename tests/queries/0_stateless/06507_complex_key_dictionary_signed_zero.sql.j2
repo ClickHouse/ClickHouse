@@ -1,0 +1,72 @@
+-- `-0.` and `0.` are one key in all `complex_key_*` layouts, on load and on lookup.
+-- `COMPLEX_KEY_SSD_CACHE` is in `05895_complex_key_dictionary_float_lookup_layouts`.
+-- `COMPLEX_KEY_RANGE_HASHED` keeps every row of a duplicate key, so a source with both zeros gives two rows there.
+
+CREATE TABLE src_both_zeros (k Float64, v String, lo UInt64, hi UInt64) ENGINE = Memory;
+INSERT INTO src_both_zeros VALUES (-0., 'zero', 0, 10), (0., 'zero', 0, 10), (1.5, 'other', 0, 10);
+
+CREATE TABLE src_negative_zero (k Float64, v String, lo UInt64, hi UInt64) ENGINE = Memory;
+INSERT INTO src_negative_zero VALUES (-0., 'zero', 0, 10), (1.5, 'other', 0, 10);
+
+{% for layout, options, range_argument in [
+    ('COMPLEX_KEY_HASHED()', 'LIFETIME(0)', ''),
+    ('COMPLEX_KEY_HASHED(SHARDS 2)', 'LIFETIME(0)', ''),
+    ('COMPLEX_KEY_SPARSE_HASHED()', 'LIFETIME(0)', ''),
+    ('COMPLEX_KEY_HASHED_ARRAY()', 'LIFETIME(0)', ''),
+    ('COMPLEX_KEY_RANGE_HASHED()', 'LIFETIME(0) RANGE(MIN lo MAX hi)', ', 5'),
+    ('COMPLEX_KEY_CACHE(SIZE_IN_CELLS 128)', 'LIFETIME(3600)', ''),
+    ('COMPLEX_KEY_DIRECT()', '', ''),
+] -%}
+
+SELECT '{{ layout }}';
+
+{% if 'HASHED' in layout -%}
+CREATE DICTIONARY dict (k Float64, v String, lo UInt64, hi UInt64)
+PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src_both_zeros')) LAYOUT({{ layout }}) {{ options }};
+SELECT k, v FROM dict ORDER BY k;
+DROP DICTIONARY dict;
+{% endif -%}
+
+CREATE DICTIONARY dict (k Float64, v String, lo UInt64, hi UInt64)
+PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src_negative_zero')) LAYOUT({{ layout }}) {{ options }};
+SELECT dictHas('dict', tuple(k){{ range_argument }}), dictGetOrDefault('dict', 'v', tuple(k){{ range_argument }}, 'miss')
+FROM (SELECT arrayJoin([0., -0., 1.5, 2.]) AS k);
+DROP DICTIONARY dict;
+
+{% endfor -%}
+
+SELECT 'other key types';
+CREATE TABLE src_types (id UInt8, f32 Float32, arr Array(Float64), map Map(String, Float64), v String) ENGINE = Memory;
+INSERT INTO src_types VALUES (1, -0., [-0.], {'a': -0.}, 'stored negative'), (2, 0., [0.], {'a': 0.}, 'stored positive');
+CREATE DICTIONARY dict_types (id UInt8, f32 Float32, arr Array(Float64), map Map(String, Float64), v String)
+PRIMARY KEY id, f32, arr, map SOURCE(CLICKHOUSE(TABLE 'src_types')) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(0);
+SELECT id, zero, dictGetOrDefault('dict_types', 'v', (id, zero, [zero], map('a', zero)), 'miss')
+FROM (SELECT arrayJoin([1, 2]) AS id, arrayJoin([0., -0.]) AS zero)
+ORDER BY id, toString(zero);
+
+SELECT 'JOIN';
+CREATE TABLE src_positive_zero (k Float64, v String) ENGINE = Memory;
+INSERT INTO src_positive_zero VALUES (0., 'zero'), (1.5, 'other');
+CREATE DICTIONARY dict_hashed (k Float64, v String)
+PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src_positive_zero')) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(0);
+CREATE DICTIONARY dict_direct (k Float64, v String)
+PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'src_positive_zero')) LAYOUT(COMPLEX_KEY_DIRECT());
+
+{% for dict in ['dict_hashed', 'dict_direct'] -%}
+{% for join_algorithm in ['direct', 'hash'] -%}
+SELECT '{{ dict }}', '{{ join_algorithm }}';
+SELECT l.k, d.k, d.v
+FROM (SELECT number AS n, [0., -0., 1.5, 2.][number + 1] AS k FROM numbers(4)) AS l
+LEFT JOIN {{ dict }} AS d ON l.k = d.k
+ORDER BY l.n
+SETTINGS join_algorithm = '{{ join_algorithm }}', join_use_nulls = 1;
+{% endfor -%}
+{% endfor -%}
+
+DROP DICTIONARY dict_direct;
+DROP DICTIONARY dict_hashed;
+DROP DICTIONARY dict_types;
+DROP TABLE src_positive_zero;
+DROP TABLE src_types;
+DROP TABLE src_negative_zero;
+DROP TABLE src_both_zeros;

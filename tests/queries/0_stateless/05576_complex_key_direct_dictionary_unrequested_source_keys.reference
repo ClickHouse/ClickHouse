@@ -1,22 +1,22 @@
 dictHas
 1
-0
+1
 1
 0
-0
+1
 0
 dictGetOrDefault
 1
-42
+1
 2
 42
-42
+1
 42
 direct JOIN matched keys
 0	1
 1	2
-direct JOIN unmatched keys
-0	0
+direct JOIN negative zero and another NaN
+0	1
 1	0
 hash JOIN
 0	1

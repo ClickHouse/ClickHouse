@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
@@ -149,6 +150,7 @@ public:
 
     /** Convert key columns for getColumn, hasKeys functions to match dictionary key column types.
       * Default implementation convert key columns into DictionaryStructure key types.
+      * It also replaces `-0.` with `0.`, so that the source is asked for the key as the dictionary stores it.
       * Subclass can override this method if keys for getColumn, hasKeys functions
       * are different from DictionaryStructure keys. Or to prevent implicit conversion of key columns.
       */
@@ -169,15 +171,16 @@ public:
         {
             const auto & key_attribute_type = key_attributes_types[key_attribute_type_index];
             auto & key_type = key_types[key_attribute_type_index];
+            auto & key_column = key_columns[key_attribute_type_index];
 
-            if (key_attribute_type->equals(*key_type))
-                continue;
+            if (!key_attribute_type->equals(*key_type))
+            {
+                ColumnWithTypeAndName column_to_cast = {key_column, key_type, ""};
+                key_column = castColumnAccurate(column_to_cast, key_attribute_type);
+                key_type = key_attribute_type;
+            }
 
-            auto & key_column_to_cast = key_columns[key_attribute_type_index];
-            ColumnWithTypeAndName column_to_cast = {key_column_to_cast, key_type, ""};
-            auto cast_column = castColumnAccurate(column_to_cast, key_attribute_type);
-            key_column_to_cast = std::move(cast_column);
-            key_type = key_attribute_type;
+            key_column = replaceNegativeZeros(key_column);
         }
     }
 

@@ -13,6 +13,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -691,6 +692,12 @@ public:
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Column type mismatch for simple key expected UInt64");
 
             simple_keys = vector_col->getData().data();
+        }
+        else
+        {
+            /// `-0.` and `0.` are one key, but they serialize to different bytes.
+            for (auto & key_column : key_columns)
+                key_column = replaceNegativeZeros(key_column);
         }
 
         keys_size = key_columns.front()->size();

@@ -179,8 +179,7 @@ bool isBoolLike(const IDataType & type)
 /// equal-typed probe, yet the key constant the rewrite folds in does not compare equal to that value read
 /// from a column; a convertible probe is cast for `dictGet` while the emitted comparison keeps it uncast.
 /// `Dynamic` and `JSON` always report a dynamic structure, a `Variant` over fixed alternatives does not.
-/// A floating point key diverges as well: a dictionary lookup tells `-0.0` from `0.0` by the representation,
-/// while `IN` matches them as equal (see `replaceNegativeZeros`).
+/// A floating point key is left to the lookup too, which finds a `NaN` key by its representation, while `=` does not.
 /// So does a `Bool`: the lookup matches the stored byte, while `IN` over a `Bool` key treats every nonzero byte as `true`.
 bool keyTypeBreaksInverseLookupEquivalence(const IDataType & key_type)
 {
@@ -342,9 +341,8 @@ bool convertSimpleKeyProbe(QueryTreeNodePtr & key_expr_node, const ContextPtr & 
 /// or `Map` values do not propagate through the container comparison, so `nulls_propagate` is reset
 /// below them.
 /// Equality compares floating-point values numerically: `NaN` equals nothing, although the lookup
-/// finds a `NaN` key, and `0` equals `-0`, although the lookup tells them apart. `Array`, `Map` and
-/// `Tuple` comparisons recurse into the same numeric comparison of their elements, so floating-point
-/// values are checked at any nesting depth.
+/// finds a `NaN` key. `Array`, `Map` and `Tuple` comparisons recurse into the same numeric comparison
+/// of their elements, so floating-point values are checked at any nesting depth.
 bool keyColumnDiffersUnderEquality(const Field & component, bool nulls_propagate)
 {
     switch (component.getType())
@@ -354,7 +352,7 @@ bool keyColumnDiffersUnderEquality(const Field & component, bool nulls_propagate
         case Field::Types::Float64:
         {
             const Float64 value = component.safeGet<Float64>();
-            return std::isnan(value) || value == 0;
+            return std::isnan(value);
         }
         case Field::Types::Tuple:
             return std::ranges::any_of(
@@ -660,7 +658,7 @@ public:
 
                 /// A single key can use equality unless equality matches different rows than the lookup.
                 /// Keep membership for keys containing `NULL`, where equality would turn a false lookup
-                /// predicate into `NULL` for non-null probes, and for floating-point `NaN` and zero keys.
+                /// predicate into `NULL` for non-null probes, and for floating-point `NaN` keys.
                 if (keys_size == 1 && !keyDiffersUnderEquality(keys_array.front()))
                 {
                     const Field & single_key_field = keys_array.front();
