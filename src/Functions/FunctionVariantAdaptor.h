@@ -70,6 +70,8 @@ public:
 
     bool isStateful() const override { return function_overload_resolver->isStateful(); }
 
+    bool isBlockDependent() const override { return function_overload_resolver->isBlockDependent(arguments); }
+
     bool isDeterministic() const override { return function_overload_resolver->isDeterministic(); }
 
     bool isDeterministicInScopeOfQuery() const override { return function_overload_resolver->isDeterministicInScopeOfQuery(); }

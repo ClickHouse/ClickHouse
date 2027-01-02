@@ -112,6 +112,10 @@ public:
     /// (for example, a subquery with its own `SETTINGS`) in which the aggregate is used.
     static bool getCastFixedStringToStringStripTrailingZeros();
 
+    /// The registered spelling of an aggregate function name written in any case, combinator suffixes
+    /// included (`uniqexactif` -> `uniqExactIf`), or `nullopt` when nothing matches.
+    [[nodiscard]] std::optional<String> tryGetNameWithCombinatorsIgnoringCase(const String & name) const;
+
     [[nodiscard]] FunctionDocumentation getDocumentation(const String & name) const;
 
 private:

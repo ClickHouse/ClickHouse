@@ -175,7 +175,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash, size_t bytes)
     {
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
-            chassert(format.routingHash(record) == hash);
+            chassert(format.routingHash(record, Method::Data::getBucketFromHash(hash)) == hash);
         else
             chassert(format.readKey(record, hash) == unalignedLoad<RecordKey>(staged_keys + i * sizeof(RecordKey)));
         chassert(format.bytes(record) == bytes);

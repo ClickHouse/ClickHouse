@@ -190,7 +190,9 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
         {
             /// The filter column was const before push-down (e.g., AND short-circuits to constant false)
             /// but became non-const after extracting the constant parts. Restore constness.
-            result->is_filter_const_after_push_down = filter->constifyFilterColumn(original_filter_const_column);
+            /// The filter step must stay, because the conjunct that made the column constant, such as `max(x) + NULL`,
+            /// may not be pushed down. So we do not mark the filter as constant after push-down.
+            filter->constifyFilterColumn(original_filter_const_column);
         }
         else
         {
@@ -1238,7 +1240,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
     if (is_filter_column_const_before && !join_filter_push_down_actions.is_filter_const_after_all_push_downs)
     {
-        join_filter_push_down_actions.is_filter_const_after_all_push_downs = filter->constifyFilterColumn(original_filter_const_column);
+        /// The filter step must stay, because the conjunct that made the column constant, such as `max(x) + NULL`,
+        /// may not be pushed down. So we do not mark the filter as constant after push-down.
+        filter->constifyFilterColumn(original_filter_const_column);
     }
     else
     {
@@ -1273,7 +1277,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> array_joins_from_pre_filter;
         for (const auto & node : pre_filter_dag.getNodes())
         {
-            if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+            if (node.isArrayJoin())
                 array_joins_from_pre_filter.insert(&node);
         }
 
@@ -1833,7 +1837,8 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             NameSet index_hint_inputs;
             auto identifiers_in_predicate = findIdentifiersOfNode(&filter_node, index_hint_inputs);
 
-            const auto & grouping_sets = aggregating ? aggregating->getGroupingSetsParamsList() : merging_aggregated->getGroupingSetsParamsList();
+            const GroupingSetsParamsList grouping_sets
+                = aggregating ? aggregating->getGroupingSetsParamsList() : merging_aggregated->getGroupingSetsParamsList();
             /// A grouping set without keys returns a row for an empty input, like an aggregation without keys.
             if (std::ranges::any_of(grouping_sets, [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }))
                 return 0;
@@ -1845,8 +1850,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 index_hints = ActionsDAG::PushDownIndexHints::None;
         }
 
-        const auto & params = aggregating ? aggregating->getParams() : merging_aggregated->getParams();
-        const auto & keys = params.keys;
+        const Names keys = aggregating ? aggregating->getKeyNames() : merging_aggregated->getKeyNames();
         /** The filter is applied either to aggregation keys or aggregation result
           * (columns under aggregation is not available in outer scope, so we can't have a filter for them).
           * The filter for the aggregation result is not pushed down, so the only valid case is filtering aggregation keys.

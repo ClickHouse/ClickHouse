@@ -25,30 +25,30 @@ SELECT 'h', map('job', 'api'),
 INSERT INTO ts_v11 (metric_name, tags, samples) VALUES ('m', map('job', 'api'), [(toDateTime64(100, 3), 1.5), (toDateTime64(110, 3), 2.5)]);
 
 SELECT '-- the columns over a table storing histograms: an instant vector, a range vector';
-DESCRIBE prometheusQuery(ts, 'm', 110);
-DESCRIBE prometheusQueryRange(ts, 'm', 100, 110, 10);
+DESCRIBE prometheusQuery(ts, 'm', time = 110);
+DESCRIBE prometheusQuery(ts, 'm', start_time = 100, end_time = 110, step = 10);
 
 SELECT '-- over a table of version 11';
-DESCRIBE prometheusQuery(ts_v11, 'm', 110);
-DESCRIBE prometheusQueryRange(ts_v11, 'm', 100, 110, 10);
+DESCRIBE prometheusQuery(ts_v11, 'm', time = 110);
+DESCRIBE prometheusQuery(ts_v11, 'm', start_time = 100, end_time = 110, step = 10);
 
 SELECT '-- a scalar has no histogram column';
-DESCRIBE prometheusQuery(ts, 'scalar(m)', 110);
+DESCRIBE prometheusQuery(ts, 'scalar(m)', time = 110);
 
 SELECT '-- no histograms: a float series, a function over it, an empty result; a histogram-only series yields no row';
-SELECT * FROM prometheusQuery(ts, 'm', 110);
-SELECT * FROM prometheusQuery(ts, 'abs(m)', 110);
-SELECT * FROM prometheusQueryRange(ts, 'm', 100, 110, 10);
-SELECT * FROM prometheusQuery(ts, 'absent(m)', 110);
-SELECT * FROM prometheusQuery(ts, 'h', 110);
-SELECT * FROM prometheusQueryRange(ts, 'h', 100, 110, 10);
-SELECT * FROM prometheusQuery(ts_v11, 'm', 110);
+SELECT * FROM prometheusQuery(ts, 'm', time = 110);
+SELECT * FROM prometheusQuery(ts, 'abs(m)', time = 110);
+SELECT * FROM prometheusQuery(ts, 'm', start_time = 100, end_time = 110, step = 10);
+SELECT * FROM prometheusQuery(ts, 'absent(m)', time = 110);
+SELECT * FROM prometheusQuery(ts, 'h', time = 110);
+SELECT * FROM prometheusQuery(ts, 'h', start_time = 100, end_time = 110, step = 10);
+SELECT * FROM prometheusQuery(ts_v11, 'm', time = 110);
 
 -- The generated SQL casts to `Nullable(Tuple)`, and `clamp` with min > max gives a result known to be empty, built from a structure
 -- with that type.
 SELECT '-- the results do not depend on enable_nullable_tuple_type: a float series, an empty result';
-SELECT * FROM prometheusQuery(ts, 'm', 110) SETTINGS enable_nullable_tuple_type = 0;
-SELECT count() FROM prometheusQuery(ts, 'clamp(m, 2, 1)', 110) SETTINGS enable_nullable_tuple_type = 0;
+SELECT * FROM prometheusQuery(ts, 'm', time = 110) SETTINGS enable_nullable_tuple_type = 0;
+SELECT count() FROM prometheusQuery(ts, 'clamp(m, 2, 1)', time = 110) SETTINGS enable_nullable_tuple_type = 0;
 
 DROP TABLE ts;
 DROP TABLE ts_v11;

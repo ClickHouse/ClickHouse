@@ -23,7 +23,8 @@ static ColumnPtr castColumn(
     const ColumnWithTypeAndName & arg,
     const DataTypePtr & type,
     InternalCastFunctionCache * cache = nullptr,
-    const InternalCastSettings & internal_settings = {})
+    const InternalCastSettings & internal_settings = {},
+    const ContextPtr & context = nullptr)
 {
     if (arg.type->equals(*type) && cast_type != CastType::accurateOrNull)
     {
@@ -47,9 +48,9 @@ static ColumnPtr castColumn(
             ""
         }
     };
-    auto get_cast_func = [from = arg, to = type, cast_type, internal_settings]
+    auto get_cast_func = [from = arg, to = type, cast_type, internal_settings, context]
     {
-        return createInternalCast(from, to, cast_type, {}, nullptr, internal_settings);
+        return createInternalCast(from, to, cast_type, {}, context, internal_settings);
     };
 
     FunctionBasePtr func_cast = cache
@@ -68,6 +69,11 @@ ColumnPtr castColumn(
     InternalCastSettings internal_settings;
     internal_settings.fixed_string_to_string_strip_trailing_zeros = fixed_string_to_string_strip_trailing_zeros;
     return castColumn(CastType::nonAccurate, arg, type, cache, internal_settings);
+}
+
+ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const ContextPtr & context)
+{
+    return castColumn(CastType::nonAccurate, arg, type, nullptr, {}, context);
 }
 
 ColumnPtr castColumn(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const InternalCastSettings & internal_settings)

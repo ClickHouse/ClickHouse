@@ -307,6 +307,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -315,6 +316,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_NOT_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -323,6 +325,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -331,6 +334,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_NOT_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -339,6 +343,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -347,6 +352,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_NOT_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -2144,10 +2150,18 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
                 }
             }
 
-            /// So far we only support the case of two arguments.
+            /// So far we only support the case of two arguments, both `UInt8`, `UInt16` or `UInt32` coordinates.
+            /// This rejects a range mask (`Tuple`) as the first argument, which makes the curve one-dimensional over
+            /// the second argument, and `UInt64`, `Dynamic` and `Variant` arguments, whose values can exceed 32 bits.
+            auto is_supported_coordinate = [](const DataTypePtr & type)
+            {
+                WhichDataType which(removeNullable(removeLowCardinality(type)));
+                return which.isNativeUInt() && !which.isUInt64();
+            };
+
             if (2 == curve.arguments.size()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[0].type))).isUInt64()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[1].type))).isUInt64())
+                && is_supported_coordinate(curve.arguments[0].type)
+                && is_supported_coordinate(curve.arguments[1].type))
                 key_space_filling_curves.push_back(std::move(curve));
         }
     }
@@ -3601,7 +3615,7 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
             if (node->type == ActionsDAG::ActionType::INPUT)
                 return false;
 
-            if (node->type == ActionsDAG::ActionType::ARRAY_JOIN || node->type == ActionsDAG::ActionType::PLACEHOLDER)
+            if (node->isArrayJoin() || node->type == ActionsDAG::ActionType::PLACEHOLDER)
                 return false;
 
             for (const auto * child : node->children)
@@ -6405,6 +6419,8 @@ bool anyFieldBelowTuplesSatisfies(const Field & field, bool (*predicate)(const F
 
 bool hasNullOrNaNInside(const Field & field)
 {
+    if (field.getType() != Field::Types::Tuple)
+        return isRealNullOrNaN(field);
     return anyFieldBelowTuplesSatisfies(field, isRealNullOrNaN);
 }
 
@@ -9674,9 +9690,15 @@ void pushAtomGroupMask(const KeyCondition::RPNElement & group, const ApplyElemen
 
 /// Whether the atom answers NULL - and hence "not true" to `WHERE` - for a NULL argument, instead of
 /// answering true or false as `IS NULL` and `IS NOT NULL` do.
-bool atomIsNullForNullArgument(KeyCondition::RPNElement::Function function)
+bool atomIsNullForNullArgument(const KeyCondition::RPNElement & element)
 {
-    switch (function)
+    /// Only for a bare key. A monotonic wrapper is not applied to the NULL stand-in bound, so the
+    /// range algebra cannot see that the wrapper redefines the predicate for a NULL row - or refuses
+    /// it, as a `CAST` to a non-Nullable type does.
+    if (element.null_is_ordinary_value && element.set_index && !element.set_index->hasMonotonicFunctionsChain())
+        return false;
+
+    switch (element.function)
     {
         case KeyCondition::RPNElement::FUNCTION_IN_RANGE:
         case KeyCondition::RPNElement::FUNCTION_NOT_IN_RANGE:
@@ -9708,13 +9730,15 @@ bool atomIsNullForNullArgument(KeyCondition::RPNElement::Function function)
 /// analysis is gone as soon as one such atom reads a `Nullable` key column whose range may hold a
 /// NULL, or a composite key column whose values may carry a nested `NULL` or `NaN`, which is the same
 /// "neither true nor false" at row level. `IS NULL` and `IS NOT NULL` are excluded: they answer true or false for a NULL as well, so
-/// the algebra describes them exactly. Only `can_be_false` is affected; `can_be_true`, and with it
-/// every pruning decision, is left alone.
+/// the algebra describes them exactly. A set-membership atom that compares a NULL as an ordinary
+/// element - `nullIn`, `has` and their siblings - answers definitely too, and is excluded for the
+/// same reason even though it shares an RPN function with `in`, but only over a bare key. Only
+/// `can_be_false` is affected; `can_be_true`, and with it every pruning decision, is left alone.
 bool KeyCondition::mayReadNullKeyValue(const Hyperrectangle & hyperrectangle, const DataTypes & key_types) const
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
-        if (!atomIsNullForNullArgument(element.function))
+        if (!atomIsNullForNullArgument(element))
             continue;
 
         for (size_t key_column : element.key_columns)
@@ -9729,7 +9753,7 @@ bool KeyCondition::mayClaimNestedNullOrNaN(const DataTypes & key_types) const
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
-        if (!atomIsNullForNullArgument(element.function) || !atomMayClaimNestedNullOrNaN(element))
+        if (!atomIsNullForNullArgument(element) || !atomMayClaimNestedNullOrNaN(element))
             continue;
 
         for (size_t key_column : element.key_columns)
@@ -9748,7 +9772,7 @@ bool KeyCondition::mayReadNullKeyValue(
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
-        if (!atomIsNullForNullArgument(element.function))
+        if (!atomIsNullForNullArgument(element))
             continue;
 
         for (size_t key_column : element.key_columns)
@@ -10411,31 +10435,37 @@ BoolMask KeyCondition::checkInHyperrectangle(
             else
             {
                 /// The upper bound is widened when it holds a nested NULL, as in the overload above.
-                Range sparse_key_range = sparse_hyperrectangle[sparse_pos];
-                const bool upper_bound_widened = fieldHasNullInside(sparse_key_range.right);
+                const Range * key_range_ptr = &sparse_hyperrectangle[sparse_pos];
+                std::optional<Range> key_range_storage;
+                const bool upper_bound_widened = fieldHasNullInside(key_range_ptr->right);
                 if (unlikely(upper_bound_widened))
                 {
-                    sparse_key_range.right = POSITIVE_INFINITY;
-                    sparse_key_range.right_included = true;
+                    key_range_storage = *key_range_ptr;
+                    key_range_storage->right = POSITIVE_INFINITY;
+                    key_range_storage->right_included = true;
+                    key_range_ptr = &*key_range_storage;
                 }
 
-                /// The column may be wrapped in a chain of possibly monotonic functions; for an empty chain
-                /// the helper returns the range unchanged.
-                std::optional<Range> new_range = applyMonotonicFunctionsChainToRange(
-                    std::move(sparse_key_range),
-                    element.monotonic_functions_chain,
-                    element.first_function_number,
-                    sparse_data_types[sparse_pos],
-                    single_point);
+                /// The column may be wrapped in a chain of possibly monotonic functions.
+                if (!element.monotonic_functions_chain.empty())
+                {
+                    key_range_storage = applyMonotonicFunctionsChainToRange(
+                        *key_range_ptr,
+                        element.monotonic_functions_chain,
+                        element.first_function_number,
+                        sparse_data_types[sparse_pos],
+                        single_point);
+                    key_range_ptr = key_range_storage ? &*key_range_storage : nullptr;
+                }
 
-                if (!new_range)
+                if (!key_range_ptr)
                 {
                     /// Cannot determine monotonicity on this range – unknown.
                     rpn_stack.emplace_back(true, true);
                 }
                 else
                 {
-                    const Range & key_range = *new_range;
+                    const Range & key_range = *key_range_ptr;
 
                     bool intersects = element.range.intersectsRange(key_range);
                     bool contains = element.range.containsRange(key_range);
