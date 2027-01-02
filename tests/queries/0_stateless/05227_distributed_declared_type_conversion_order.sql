@@ -9,8 +9,8 @@
 -- `DistinctSortedStreamTransform` sees equal values that are not adjacent - in a debug build an
 -- exception, in a release build duplicates in the DISTINCT result. A shard sorts at every stage
 -- above `FetchColumns`, and a `Distributed` table cannot be read at `FetchColumns`, so
--- `StorageDistributed::getQueryProcessingStage` refuses such a query with ORDER BY when the local
--- copy of the shards' table shows the mismatch, instead of returning wrong rows.
+-- `StorageDistributed::read` refuses such a query with `ORDER BY` when the shard table on this
+-- server shows the mismatch.
 
 DROP TABLE IF EXISTS t_str;
 DROP TABLE IF EXISTS dist_int8;

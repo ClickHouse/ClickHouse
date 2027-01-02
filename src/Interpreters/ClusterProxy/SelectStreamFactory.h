@@ -9,6 +9,7 @@
 #include <QueryPipeline/UnavailableShardTracker.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/StorageSnapshot.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -66,6 +67,8 @@ public:
         /// If we connect to replicas lazily.
         /// (When there is a local replica with big delay).
         bool lazy = false;
+        /// A delayed read chooses between a local plan and TCP in `ReadFromRemote::addLazyPipe`.
+        std::function<void(bool local)> check_lazy_read;
         AdditionalShardFilterGenerator shard_filter_generator{};
     };
 
@@ -85,7 +88,7 @@ public:
         QueryPlanPtrs & local_plans,
         Shards & remote_shards,
         UInt32 shard_count,
-        bool parallel_replicas_enabled,
+        const Cluster::Addresses & replicas,
         AdditionalShardFilterGenerator shard_filter_generator,
         const UnavailableShardTrackerPtr & unavailable_shard_tracker);
 
@@ -93,7 +96,12 @@ public:
     const StorageSnapshotPtr storage_snapshot;
     QueryProcessingStage::Enum processed_stage;
 
+    /// Check the shard table in a database on this server. A delayed read may outlive the factory.
+    std::function<void(const String &)> check_local_table;
+
 private:
+    UnorderedSetWithMemoryTracking<String> checked_databases;
+
     /// The query of the previous shard, which is usually the query of the next one too.
     struct Query
     {
