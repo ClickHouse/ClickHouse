@@ -32,6 +32,13 @@ StoragePtr TableFunctionArrowFlight::executeImpl(
         context);
 }
 
+VectorWithMemoryTracking<size_t> TableFunctionArrowFlight::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
+{
+    VectorWithMemoryTracking<size_t> result;
+    appendNamedCollectionOverrideIndexes(query_node_table_function, result);
+    return result;
+}
+
 ColumnsDescription TableFunctionArrowFlight::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
     return StorageArrowFlight::getTableStructureFromData(connection, config.dataset_name, context);

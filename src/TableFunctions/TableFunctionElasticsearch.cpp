@@ -1,5 +1,3 @@
-#include <Analyzer/FunctionNode.h>
-#include <Analyzer/TableFunctionNode.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier_fwd.h>
@@ -92,15 +90,9 @@ ColumnsDescription TableFunctionElasticsearch::getActualTableStructure(ContextPt
 
 VectorWithMemoryTracking<size_t> TableFunctionElasticsearch::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
-    const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
-
+    /// Every `key = value` and `query(...)` argument is named, at any position, see `ElasticsearchConfiguration::fromArguments`.
     VectorWithMemoryTracking<size_t> result;
-    for (size_t i = 0; i < arguments.size(); ++i)
-    {
-        const auto * function_node = arguments[i]->as<FunctionNode>();
-        if (function_node && function_node->getFunctionName() == "query")
-            result.push_back(i);
-    }
+    appendAllNamedArgumentIndexes(query_node_table_function, result, {"query"});
     return result;
 }
 

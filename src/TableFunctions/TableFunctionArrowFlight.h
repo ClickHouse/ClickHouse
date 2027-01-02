@@ -15,6 +15,7 @@ class TableFunctionArrowFlight : public ITableFunction
 public:
     static constexpr auto name = "arrowFlight";
     String getName() const override { return name; }
+    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
 private:
     StoragePtr executeImpl(
