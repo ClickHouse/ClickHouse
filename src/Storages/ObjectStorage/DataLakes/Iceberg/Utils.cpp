@@ -897,6 +897,8 @@ String readMetadataJSONString(
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergMetadataJSONReadMicroseconds);
 
     ObjectInfo object_info(metadata_file_path);
+    /// A metadata file is never overwritten (a commit writes a new one): read it without an object metadata request (HEAD).
+    object_info.relative_path_with_metadata.metadata = ObjectMetadata::fromTableRecords(std::nullopt);
 
     /// The codec is a property of the file, not of the table: an external writer may publish the next
     /// metadata version under another codec, and the file name says which one it is. A name that
