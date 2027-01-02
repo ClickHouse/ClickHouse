@@ -1082,9 +1082,9 @@ void QueryPlan::takeContextsFrom(const QueryPlan & kept_aside_plan)
 }
 
 
-bool QueryPlan::tryMoveRootFilterToPrewhere()
+bool QueryPlan::tryMoveRootFilterToPrewhere(size_t max_expanded_ast_elements)
 {
-    return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes);
+    return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes, max_expanded_ast_elements);
 }
 
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)

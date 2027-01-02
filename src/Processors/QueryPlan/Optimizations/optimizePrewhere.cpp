@@ -767,11 +767,14 @@ bool optimizePrewhere(
     return left_filter_above_final;
 }
 
-bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
+bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes, size_t max_expanded_ast_elements)
 {
+    Optimization::ExtraSettings merge_settings;
+    merge_settings.max_expanded_ast_elements = max_expanded_ast_elements;
+
     /// Of the filters only the `WHERE` of the query of a view is merged. A row policy or an additional filter must see the rows first.
     auto is_child_where = [&] { return node.children.size() == 1 && node.children.front()->step->getStepDescription() == "WHERE"; };
-    while (tryMergeExpressions(&node, nodes, {}) || (is_child_where() && tryMergeFilters(&node, nodes, {})))
+    while (tryMergeExpressions(&node, nodes, merge_settings) || (is_child_where() && tryMergeFilters(&node, nodes, merge_settings)))
     {
     }
 

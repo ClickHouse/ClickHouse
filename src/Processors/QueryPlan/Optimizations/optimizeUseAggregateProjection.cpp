@@ -707,6 +707,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     const PartitionIdToMaxBlockPtr & max_added_blocks,
     bool allow_implicit_projections,
     size_t max_set_size_for_match,
+    size_t max_expanded_ast_elements,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
     const Names keys = aggregating.getKeyNames();
@@ -728,9 +729,9 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         return candidates;
 
     QueryDAG dag;
-    if (!dag.build(*node.children.front()))
+    if (!dag.build(*node.children.front(), max_expanded_ast_elements))
     {
-        rejectProjections(candidates.reject_reasons, agg_projections, {}, "the steps between the aggregation and the read cannot be rewritten onto a projection");
+        rejectProjections(candidates.reject_reasons, agg_projections, {}, "the steps between the aggregation and the read cannot be rewritten onto a projection, or their filter condition exceeds max_expanded_ast_elements");
         return candidates;
     }
 
@@ -857,6 +858,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     DistinctStep & distinct,
     ReadFromMergeTree & reading,
     size_t max_set_size_for_match,
+    size_t max_expanded_ast_elements,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
     const auto metadata = reading.getStorageMetadata();
@@ -870,9 +872,9 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         return candidates;
 
     QueryDAG dag;
-    if (!dag.build(*node.children.front()))
+    if (!dag.build(*node.children.front(), max_expanded_ast_elements))
     {
-        rejectProjections(candidates.reject_reasons, agg_projections, {}, "the steps between the aggregation and the read cannot be rewritten onto a projection");
+        rejectProjections(candidates.reject_reasons, agg_projections, {}, "the steps between the aggregation and the read cannot be rewritten onto a projection, or their filter condition exceeds max_expanded_ast_elements");
         return candidates;
     }
 
@@ -1287,8 +1289,9 @@ UseProjectionsResult optimizeUseAggregateProjections(
     PartitionIdToMaxBlockPtr max_added_blocks = getMaxAddedBlocks(reading);
 
     const size_t max_set_size_for_match = optimization_settings.max_set_size_for_projection_match;
+    const size_t max_expanded_ast_elements = optimization_settings.max_expanded_ast_elements;
     auto candidates
-        = (distinct ? getAggregateProjectionCandidates(node, *distinct, *reading, max_set_size_for_match, agg_projections)
+        = (distinct ? getAggregateProjectionCandidates(node, *distinct, *reading, max_set_size_for_match, max_expanded_ast_elements, agg_projections)
                     : getAggregateProjectionCandidates(
                           node,
                           *aggregating,
@@ -1296,6 +1299,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
                           max_added_blocks,
                           optimization_settings.optimize_use_implicit_projections,
                           max_set_size_for_match,
+                          max_expanded_ast_elements,
                           agg_projections));
 
     result.projection_reject_reasons = std::move(candidates.reject_reasons);

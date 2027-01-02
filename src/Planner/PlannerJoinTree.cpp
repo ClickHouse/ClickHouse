@@ -161,6 +161,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_columns_to_read;
     extern const SettingsNonZeroUInt64 max_distributed_connections;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsUInt64 max_rows_in_set_to_optimize_join;
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -3507,7 +3508,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         query_plan.addStep(std::move(filter_step));
 
                         /// The `PREWHERE` of a view is the first of the filters.
-                        if (move_prewhere_into_view && !query_plan.tryMoveRootFilterToPrewhere())
+                        if (move_prewhere_into_view
+                            && !query_plan.tryMoveRootFilterToPrewhere(query_context->getSettingsRef()[Setting::max_expanded_ast_elements]))
                             break;
                         move_prewhere_into_view = false;
                     }

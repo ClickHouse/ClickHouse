@@ -1,0 +1,49 @@
+Expression
+  Aggregating
+    Expression
+      Filter
+        Expression
+          ReadFromSystemNumbers
+1
+Expression
+  Aggregating
+    Expression
+      Filter
+        ReadFromSystemNumbers
+Expression
+  Aggregating
+    Expression
+      Filter
+        Expression
+          ReadFromSystemNumbers
+Expression
+  Aggregating
+    Expression
+      Filter
+        Filter
+          ReadFromSystemNumbers
+Expression
+  Aggregating
+    Expression
+      Filter
+        ReadFromSystemNumbers
+Condition: true
+Condition: (val in [0, 0])
+└──ReadFromMergeTree (default.t_05872)
+└──ReadFromMergeTree (default.t_05872_limits)
+└──ReadFromMergeTree (default.t_05872_limits)
+└──ReadFromMergeTree (default.t_05872_limits)
+└──ReadFromMergeTree (p)
+└──ReadFromMergeTree (p)
+ReadFromMergeTree (n)
+8192
+0
+Expression
+  Filter
+    Aggregating
+      Filter
+        Expression
+          ReadFromSystemNumbers
+1
+1
+1

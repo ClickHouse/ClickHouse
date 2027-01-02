@@ -699,7 +699,7 @@ using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree
 /// condition reads columns of the table, so the two plans hash it alike. A join runtime filter is left out: it is known
 /// only when the query runs, so it selects no ranges, and only the join order of one plan may have it. If index
 /// analysis starts to take conditions from somewhere other than `collectFiltersAndLimitOfSource`, collect them here too.
-ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
+ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root, size_t max_expanded_ast_elements)
 {
     ConditionsOfReads conditions_of_reads;
     Stack stack;
@@ -715,7 +715,7 @@ ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
 
             /// Only the steps index analysis took the conditions from: the walk goes up from the read through filters,
             /// expressions and `ARRAY JOIN`, and stops at any other step, such as a join or an aggregation.
-            const auto collected = collectFiltersAndLimitOfSource(stack);
+            const auto collected = collectFiltersAndLimitOfSource(stack, max_expanded_ast_elements);
             ActionsDAG::NodeRawConstPtrs filter_nodes;
             for (const auto & filter : collected.filters)
                 filter_nodes.push_back(&filter.dag.findInOutputs(filter.column_name));
@@ -773,7 +773,8 @@ bool transplantAnalysisToAllReads(
     QueryPlan::Node & single_node_root,
     QueryPlan::Node & replicas_root,
     const TableOccurrences & single_node_table_occurrences,
-    const TableOccurrences & replicas_table_occurrences)
+    const TableOccurrences & replicas_table_occurrences,
+    size_t max_expanded_ast_elements)
 {
     auto single_node_reads = collectReadingSteps(single_node_root);
     auto replicas_reads = collectReadingSteps(replicas_root);
@@ -915,8 +916,8 @@ bool transplantAnalysisToAllReads(
     /// other inputs of the analysis (`differenceInAnalysisInputs`): the analysis holds more than the ranges, such as
     /// the granules a top-K read without a filter can take its rows from. The conditions are compared as the plans have
     /// them now, not as they were analyzed: direct read from a text index has rewritten them in both since.
-    const auto single_node_conditions = collectConditionsOfReads(single_node_root);
-    const auto replicas_conditions = collectConditionsOfReads(replicas_root);
+    const auto single_node_conditions = collectConditionsOfReads(single_node_root, max_expanded_ast_elements);
+    const auto replicas_conditions = collectConditionsOfReads(replicas_root, max_expanded_ast_elements);
     for (const auto & [replicas_read, single_node_read] : paired_by_replicas_read)
     {
         if (replicas_conditions.at(replicas_read) != single_node_conditions.at(single_node_read))
@@ -1703,7 +1704,8 @@ static bool decideAtBoundary(
                         *query_plan.getRootNode(),
                         *replicas->plan->getRootNode(),
                         *replicas->single_node_table_occurrences,
-                        *replicas->replicas_table_occurrences))
+                        *replicas->replicas_table_occurrences,
+                        optimization_settings.max_expanded_ast_elements))
                 {
                     /// `transplantAnalysisToAllReads` has logged which read could not be paired and why.
                     end_undecided();

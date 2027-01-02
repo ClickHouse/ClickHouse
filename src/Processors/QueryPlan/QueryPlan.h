@@ -194,7 +194,7 @@ public:
     void optimize(const QueryPlanOptimizationSettings & optimization_settings);
 
     /// Makes the filter at the root of the plan the `PREWHERE` of the table that the plan reads, if that table can execute it.
-    bool tryMoveRootFilterToPrewhere();
+    bool tryMoveRootFilterToPrewhere(size_t max_expanded_ast_elements);
 
     /// Converts the original plan to distributed plan and replaces the original plan with a plan that
     /// contains a step that executes the distributed plan and a step that receives the result.

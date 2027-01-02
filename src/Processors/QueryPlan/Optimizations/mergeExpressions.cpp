@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Interpreters/ActionsDAG.h>
@@ -90,6 +91,13 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
         if (!canMergeBoundActions(child_expr->getBoundExpression(), *input_header, parent_filter->getBoundExpression()))
             return 0;
 
+        /// The optimizations that analyze a filter condition walk it once per path.
+        const size_t limit = settings.max_expanded_ast_elements;
+        if (limit
+            && getExpandedTreeSizeAfterMerge(
+                   child_expr->getBoundExpression(), parent_filter->getBoundExpression(), parent_filter->getFilterNode(), limit) > limit)
+            return 0;
+
         /// The outputs of the parent are the first outputs of the merged expression.
         const size_t filter_output = parent_filter->getFilterOutput();
         auto merged = mergeBoundActions(child_expr->takeExpression(), *input_header, parent_filter->takeExpression());
@@ -146,6 +154,14 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
             return 0;
 
         const auto * child_filter_node = &child_filter->getFilterNode();
+        if (const size_t limit = settings.max_expanded_ast_elements)
+        {
+            const size_t parent_size = getExpandedTreeSizeAfterMerge(
+                child_filter->getBoundExpression(), parent_filter->getBoundExpression(), parent_filter->getFilterNode(), limit, removed_child_output);
+            if (1 + getExpandedTreeSize(*child_filter_node, limit) + parent_size > limit)
+                return 0;
+        }
+
         auto child_actions = child_filter->takeExpression();
         if (removed_child_output)
             child_actions.dag.getOutputs().erase(child_actions.dag.getOutputs().begin() + *removed_child_output);

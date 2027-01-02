@@ -529,6 +529,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     /// before the aggregation.
     Optimization::ExtraSettings merge_settings;
     merge_settings.max_step_description_length = settings.max_step_description_length;
+    merge_settings.max_expanded_ast_elements = settings.max_expanded_ast_elements;
     while (tryMergeExpressions(below, nodes, merge_settings))
     {
     }

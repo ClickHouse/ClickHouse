@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -15,7 +16,7 @@
 namespace DB::QueryPlanOptimizations
 {
 
-FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
+FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack, size_t max_expanded_ast_elements)
 {
     FiltersAndLimitOfSource result;
     const auto & frame = stack.back();
@@ -44,6 +45,18 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
         return filter_dag;
     };
 
+    /// Index analysis walks the condition once per path.
+    /// A filter that is not added ends the walk, like a step it cannot see through: the source takes its filters as complete.
+    auto add_composed_filter = [&](ActionsDAG filter_dag, const String & column_name)
+    {
+        auto composed = compose(std::move(filter_dag));
+        const auto * node = composed.tryFindInOutputs(column_name);
+        if (max_expanded_ast_elements && node && getExpandedTreeSize(*node, max_expanded_ast_elements) > max_expanded_ast_elements)
+            return false;
+        result.filters.emplace_back(std::move(composed), column_name);
+        return true;
+    };
+
     const auto & storage_prewhere_info = source_step_with_filter->getPrewhereInfo();
     const auto & storage_row_level_filter = source_step_with_filter->getRowLevelFilter();
 
@@ -65,7 +78,8 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
         {
             if (has_stateful_below || hasRowDependentFunctions(filter_step->getExpression()))
                 break;
-            result.filters.emplace_back(compose(filter_step->getExpression().clone()), filter_step->getFilterColumnName());
+            if (!add_composed_filter(filter_step->getExpression().clone(), filter_step->getFilterColumnName()))
+                break;
             expression_dags.push_back(&filter_step->getExpression());
         }
         else if (auto * limit_step = typeid_cast<LimitStep *>(iter->node->step.get()))
@@ -109,7 +123,8 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
             {
                 if (has_stateful_below || hasRowDependentFunctions(*element_filter))
                     break;
-                result.filters.emplace_back(compose(element_filter->clone()), array_join_step->getElementFilterColumnName());
+                if (!add_composed_filter(element_filter->clone(), array_join_step->getElementFilterColumnName()))
+                    break;
             }
         }
         else if (auto * object_filter_step = typeid_cast<ObjectFilterStep *>(iter->node->step.get()))
@@ -134,7 +149,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
     if (!source_step_with_filter)
         return;
 
-    auto collected = collectFiltersAndLimitOfSource(stack);
+    auto collected = collectFiltersAndLimitOfSource(stack, optimization_settings.max_expanded_ast_elements);
     for (auto & filter : collected.filters)
         source_step_with_filter->addFilter(std::move(filter.dag), filter.column_name);
     if (collected.limit)
