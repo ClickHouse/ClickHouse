@@ -208,7 +208,7 @@ SinkPtr PartitionedStorageObjectStorageSink::createSinkForPartition(const String
         check_new_key = [&](const String & new_key) { write_access_check(context, configuration->getURIForAccessCheck(new_key)); };
 
     if (auto new_key = checkAndGetNewFileOnInsertIfNeeded(
-            *object_storage, *configuration, query_settings, file_path, /* sequence_number */1, check_new_key))
+            *object_storage, *configuration, query_settings, file_path, /* sequence_number */1, check_new_key, partition_id))
         file_path = *new_key;
 
     last_written_object_path = file_path;

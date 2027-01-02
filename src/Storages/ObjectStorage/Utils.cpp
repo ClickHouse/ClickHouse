@@ -17,6 +17,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Storages/PartitionedSink.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -64,7 +65,8 @@ std::optional<String> checkAndGetNewFileOnInsertIfNeeded(
     const StorageObjectStorageQuerySettings & settings,
     const String & key,
     size_t sequence_number,
-    const std::function<void(const String & new_key)> & check_new_key)
+    const std::function<void(const String & new_key)> & check_new_key,
+    const String & partition_id)
 {
     if (settings.truncate_on_insert
         || !object_storage.exists(StoredObject(key)))
@@ -74,12 +76,18 @@ std::optional<String> checkAndGetNewFileOnInsertIfNeeded(
     {
         /// Insert the sequence number before the first dot of the file name (the last path component),
         /// so that a dot in a directory name does not move the new file into another directory.
-        auto last_slash = key.find_last_of('/');
-        auto pos = key.find_first_of('.', last_slash == std::string::npos ? 0 : last_slash + 1);
+        /// Number the pattern before expanding the partition id. Otherwise `p_{_partition_id}_part.tsv`
+        /// for `a.b` becomes `p_a.1.b_part.tsv`, the first object of partition `a.1.b`.
+        const bool wildcard = configuration.partition_strategy && configuration.partition_strategy_type == PartitionStrategyFactory::StrategyType::WILDCARD;
+        const String pattern = wildcard ? configuration.getRawPath().path : key;
+        auto last_slash = pattern.find_last_of('/');
+        auto pos = pattern.find_first_of('.', last_slash == std::string::npos ? 0 : last_slash + 1);
         String new_key;
         do
         {
-            new_key = key.substr(0, pos) + "." + std::to_string(sequence_number) + (pos == std::string::npos ? "" : key.substr(pos));
+            new_key = pattern.substr(0, pos) + "." + std::to_string(sequence_number) + (pos == std::string::npos ? "" : pattern.substr(pos));
+            if (wildcard)
+                new_key = PartitionedSink::replaceWildcards(new_key, partition_id);
             ++sequence_number;
             if (check_new_key)
                 check_new_key(new_key);

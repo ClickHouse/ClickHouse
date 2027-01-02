@@ -23,7 +23,8 @@ std::optional<std::string> checkAndGetNewFileOnInsertIfNeeded(
     const StorageObjectStorageQuerySettings & settings,
     const std::string & key,
     size_t sequence_number,
-    const std::function<void(const std::string & new_key)> & check_new_key = {});
+    const std::function<void(const std::string & new_key)> & check_new_key = {},
+    const std::string & partition_id = {});
 
 void resolveSchemaAndFormat(
     ColumnsDescription & columns,
