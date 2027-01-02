@@ -3,6 +3,8 @@
 
 #include <Storages/ColumnDefault.h>
 #include <Storages/MaterializedView/RefreshTask.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -439,10 +441,19 @@ namespace
         /// and the row policies of the source are added to the query only by the analyzer, after the check above,
         /// so an `IN table` or `joinGet` in them is not visible in the query. They are checked here, both when
         /// the view is created and on every refresh, because the settings and the row policies can change in between.
-        auto check_filter = [&](const ASTPtr & filter, const InOperandScope & scope, const String & description)
+        /// A SQL function is expanded into its body only by the analyzer, so the body is expanded here first (the query
+        /// of the view itself is expanded when the view is created). A subquery of the filter reads another table as well.
+        auto check_filter = [&](const ASTPtr & filter_ast, const InOperandScope & scope, const String & description)
         {
-            if (!filter)
+            if (!filter_ast)
                 return;
+            ASTPtr filter = filter_ast->clone();
+            if (!UserDefinedSQLFunctionFactory::instance().empty())
+                UserDefinedSQLFunctionVisitor::visit(filter, settings_context);
+            if (countTableExpressions(*filter) != 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Incremental refresh requires exactly one source table, but {} references other tables (in a subquery)",
+                    description);
             if (auto table = findTableOperand(*filter, scope, settings_context))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Incremental refresh requires exactly one source table, but {} references another table ({}) in `IN` or `joinGet`",
