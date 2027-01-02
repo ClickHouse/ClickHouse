@@ -1,11 +1,14 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPrePostProcessorUtils.h>
 
+#include <Columns/ColumnSet.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Core/ColumnWithTypeAndName.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
@@ -89,16 +92,21 @@ ActionsDAG buildActionsDAGFromAST(ASTPtr expression_ast, const NamesAndTypesList
     actions_dag.project({{expression_name, expression_name}});
     actions_dag.removeUnusedActions();
 
-    /// Every capture is named `__lambda` and `ActionsDAG::mergeNodes` matches by name, so name captures by content.
+    /// Every capture is named `__lambda` and every literal set `__set`, and `ActionsDAG::mergeNodes` matches by name,
+    /// so name them by content.
     for (const auto & node : actions_dag.getNodes())
     {
-        const auto * function_capture = dynamic_cast<const FunctionCapture *>(node.function_base.get());
-        if (!function_capture)
-            continue;
-
-        const auto & capture = function_capture->getCapture();
-        const_cast<ActionsDAG::Node &>(node).result_name = fmt::format(
-            "__text_index_lambda({} -> {} | {})", capture.lambda_arguments.toString(), capture.return_name, fmt::join(capture.captured_names, ", "));
+        auto & result_name = const_cast<ActionsDAG::Node &>(node).result_name;
+        if (const auto * function_capture = dynamic_cast<const FunctionCapture *>(node.function_base.get()))
+        {
+            const auto & capture = function_capture->getCapture();
+            result_name = fmt::format(
+                "__text_index_lambda({} -> {} | {})", capture.lambda_arguments.toString(), capture.return_name, fmt::join(capture.captured_names, ", "));
+        }
+        else if (const auto * column_set = checkAndGetColumnConstData<ColumnSet>(node.column.get()))
+        {
+            result_name = PreparedSets::toString(column_set->getData()->getHash(), {});
+        }
     }
 
     return actions_dag;

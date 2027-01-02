@@ -97,27 +97,27 @@ void addBitmap(PackedFilesWriter & pack, const BitmapFile & file, const DeleteBi
     out->finalize();
 }
 
-/// The file goes straight to its final name: it is written into a part nothing can see before `publish`, and
-/// at most once, so a crash leaves a torn file only in a temporary part.
-MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFilesWriter & pack, bool sync)
+/// The file goes straight to its final name: it is written into a part nothing can see before `publish`,
+/// so a crash leaves a torn file only in a temporary part.
+std::unique_ptr<WriteBufferFromFileBase> writePack(
+    IDataPartStorage & holder, const PackedFilesWriter & pack, MergeTreeDataPartChecksums & out_checksums)
 {
     /// A pack hardlinked from another part would be truncated in place, damaging that part too.
     if (holder.existsFile(PACKED_FILE_NAME))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} already has {}", holder.getPartDirectory(), PACKED_FILE_NAME);
 
-    /// Syncs the directory on scope exit, after the file is written and synced.
-    auto sync_guard = sync ? holder.getDirectorySyncGuard() : nullptr;
     WriteSettings write_settings;
+    /// Later writes and SELECTs read the file, so it is cached whatever this query's setting is. The disk's
+    /// `cache_on_write_operations` still decides.
+    write_settings.enable_filesystem_cache_on_write_operations = true;
     auto buf = holder.writeFile(PACKED_FILE_NAME, /*buf_size=*/4096, WriteMode::Rewrite, write_settings);
     HashingWriteBuffer hashing(*buf);
     pack.finalize(hashing, /*files_order_hint=*/{}, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
     hashing.finalize();
-    const MergeTreeDataPartChecksum checksum{hashing.count(), hashing.getHash()};
-    if (sync)
-        buf->sync();
-    buf->finalize();
+    out_checksums.addFile(PACKED_FILE_NAME, hashing.count(), hashing.getHash());
+    buf->preFinalize();
 
-    return checksum;
+    return buf;
 }
 
 DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const PackedFilesReader * pack, const BitmapFile & file)
@@ -136,12 +136,15 @@ DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const PackedFiles
 void removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync)
 {
     auto & storage = clone.getDataPartStorage();
-    if (!storage.existsFile(PACKED_FILE_NAME))
-        return;
+    /// Not `existsFile`: the disk does not list the files of a clone that is still in a disk transaction.
+    if (clone.checksums.has(PACKED_FILE_NAME))
+    {
+        storage.removeFile(PACKED_FILE_NAME);
+        clone.checksums.remove(PACKED_FILE_NAME);
+    }
 
-    storage.removeFile(PACKED_FILE_NAME);
-    clone.checksums.remove(PACKED_FILE_NAME);
-
+    /// It can be a hardlink, and a write in place would change the source's file too.
+    storage.removeFile("checksums.txt");
     {
         auto out = storage.writeFile("checksums.txt", /*buf_size=*/4096, WriteSettings{});
         clone.checksums.write(*out);

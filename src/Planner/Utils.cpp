@@ -121,7 +121,11 @@ String dumpQueryPipeline(const QueryPlan & query_plan)
     return query_pipeline_buffer.str();
 }
 
-Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUnionMode union_mode, bool use_variant_as_common_type)
+Block buildCommonHeaderForUnion(
+    const SharedHeaders & queries_headers,
+    SelectUnionMode union_mode,
+    bool use_variant_as_common_type,
+    const UnionNode * union_node)
 {
     size_t num_selects = queries_headers.size();
     Block common_header = *queries_headers.front();
@@ -146,6 +150,18 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
                             queries_headers[query_number]->dumpNames());
     }
 
+    NamesAndTypes declared_columns;
+    if (union_node)
+    {
+        declared_columns = union_node->computeProjectionColumns();
+        if (declared_columns.size() != columns_size)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "The plan of {} has {} columns, but the query tree has {}",
+                            toString(union_mode),
+                            columns_size,
+                            declared_columns.size());
+    }
+
     VectorWithMemoryTracking<const ColumnWithTypeAndName *> columns(num_selects);
 
     for (size_t column_number = 0; column_number < columns_size; ++column_number)
@@ -154,7 +170,8 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
             columns[i] = &queries_headers[i]->getByPosition(column_number);
 
         ColumnWithTypeAndName & result_element = common_header.getByPosition(column_number);
-        result_element = getLeastSuperColumn(columns, use_variant_as_common_type);
+        result_element = union_node ? getSuperColumn(columns, declared_columns[column_number].type)
+                                    : getLeastSuperColumn(columns, use_variant_as_common_type);
     }
 
     return common_header;
@@ -762,8 +779,8 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
                 storage.supportsReplication());
 
             auto dummy_table_node = std::make_shared<TableNode>(std::move(storage_dummy), context);
-            if (table_node && table_node->hasTableExpressionModifiers())
-                dummy_table_node->getTableExpressionModifiers() = table_node->getTableExpressionModifiers();
+            dummy_table_node->getTableExpressionModifiers()
+                = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
             if (result_replacement_map)
                 result_replacement_map->emplace(table_expression, dummy_table_node);

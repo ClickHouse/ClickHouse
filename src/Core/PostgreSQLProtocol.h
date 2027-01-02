@@ -1659,9 +1659,10 @@ protected:
         const String & user_name,
         const String & password,
         Session & session,
-        const Poco::Net::SocketAddress & address)
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address)
     {
-        session.authenticate(user_name, password, address);
+        session.authenticate(user_name, password, address, connection_address);
     }
 
 public:
@@ -1674,7 +1675,8 @@ public:
         const String & user_name,
         Session & session,
         Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) = 0;
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address) = 0;
 
     [[nodiscard]] virtual AuthenticationType getType() const = 0;
 
@@ -1688,9 +1690,10 @@ public:
         const String & user_name,
         Session & session,
         [[maybe_unused]] Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) override
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address) override
     {
-        setPassword(user_name, "", session, address);
+        setPassword(user_name, "", session, address, connection_address);
     }
 
     [[nodiscard]] AuthenticationType getType() const override
@@ -1706,7 +1709,8 @@ public:
         const String & user_name,
         Session & session,
         Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) override
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address) override
     {
         mt.send(Messaging::AuthenticationCleartextPassword(), true);
 
@@ -1714,7 +1718,7 @@ public:
         if (type == Messaging::FrontMessageType::PASSWORD_MESSAGE)
         {
             std::unique_ptr<Messaging::PasswordMessage> password = mt.receive<Messaging::PasswordMessage>();
-            setPassword(user_name, password->password, session, address);
+            setPassword(user_name, password->password, session, address, connection_address);
         }
         else
             throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
@@ -1994,7 +1998,8 @@ public:
         const String & user_name,
         Session & session,
         Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) override
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address) override
     {
         static constexpr int num_iterations = 4096;
 
@@ -2024,7 +2029,7 @@ public:
         auth_message += "," + rsp_continue->sasl_mechanism.substr(0, proof_position - 3);
 
         auto credentials = ScramSHA256Credentials(user_name, proof, auth_message, num_iterations);
-        session.authenticate(credentials, address);
+        session.authenticate(credentials, address, connection_address);
     }
 
     [[nodiscard]] AuthenticationType getType() const override
@@ -2052,7 +2057,8 @@ public:
         const String & user_name,
         Session & session,
         Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address)
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address)
     {
         try
         {
@@ -2062,7 +2068,7 @@ public:
             {
                 if (type_to_method.contains(user_authentication_type) && type_to_method[user_authentication_type]->isSupportedForUser(user_name, session))
                 {
-                    type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address);
+                    type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address, connection_address);
                     mt.send(Messaging::AuthenticationOk(), true);
                     LOG_DEBUG(log, "Authentication for user {} was successful.", user_name);
                     return;

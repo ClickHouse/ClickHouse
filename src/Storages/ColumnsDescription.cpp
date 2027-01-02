@@ -2008,7 +2008,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     actions.project(rename_pairs);
 
     for (const auto & action : actions.getNodes())
-        if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (action.isArrayJoin())
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
     if (reject_always_failing_defaults)

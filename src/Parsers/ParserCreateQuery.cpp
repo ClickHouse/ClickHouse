@@ -1825,6 +1825,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     tryGetIdentifierNameInto(as_database, query->as_database);
     tryGetIdentifierNameInto(as_table, query->as_table);
+    query->has_inner_uuid_clause = to_inner_uuid != nullptr;
     query->set(query->select, select);
     query->set(query->targets, targets);
 
