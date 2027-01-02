@@ -1,11 +1,23 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
+#include <Common/assert_cast.h>
 
 #include <optional>
 
 namespace DB
 {
+
+/// The default of `type` as a `ColumnType::ValueType`; for an `Enum` it is the first value, not zero.
+template <typename ColumnType>
+typename ColumnType::ValueType getTypeDefaultValue(const IDataType & type)
+{
+    if (type.isDefaultInsertTrivial())
+        return {};
+    auto column = type.createColumn();
+    type.insertDefaultInto(*column);
+    return assert_cast<const ColumnType &>(*column).getData()[0];
+}
 
 /** Returns true if from_type can be safely cast to to_type.
   *
