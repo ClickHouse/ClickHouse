@@ -18,11 +18,22 @@ SELECT sum(k) FROM t SETTINGS distributed_execution_formats_version = 1, log_com
 SELECT sum(k) FROM t SETTINGS distributed_execution_formats_version = 1000; -- { serverError BAD_ARGUMENTS }
 SELECT sum(k) FROM t SETTINGS distributed_plan_execute_locally = 1, distributed_execution_formats_version = 1, log_comment = '06057_local_version_1';
 
+-- Keep one value per part so that an empty string crosses the exchange as a whole aggregate state.
+CREATE TABLE t_concat (s String) ENGINE = MergeTree ORDER BY tuple();
+SYSTEM STOP MERGES t_concat;
+INSERT INTO t_concat VALUES ('');
+INSERT INTO t_concat VALUES ('x');
+
+-- The merge order is unspecified. Both values must survive either exchange.
+SELECT arraySort(splitByChar(',', groupConcat(',')(s))) FROM t_concat SETTINGS distributed_plan_force_exchange_kind = 'Streaming';
+SELECT arraySort(splitByChar(',', groupConcat(',')(s))) FROM t_concat SETTINGS distributed_plan_force_exchange_kind = 'Persisted';
+DROP TABLE t_concat;
+
 SYSTEM FLUSH LOGS query_log, text_log;
 -- Read `system.query_log` locally: a merge of it can remove a part that the coordinator gave to a worker.
 SET make_distributed_plan = 0;
 
-SELECT '-- default: the tasks ran and carry the newest version, 2.';
+SELECT '-- default: the tasks ran and carry the newest version, 3.';
 SELECT '-- version_1: the tasks ran and carry version 1.';
 SELECT
     q.log_comment,
