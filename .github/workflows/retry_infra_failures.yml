@@ -290,8 +290,12 @@ jobs:
             # Praktika results on S3. The workflow-level result is the same artifact
             # "Finish Workflow" reads for "Mergeable Check", so the two cannot disagree.
             if [ "$should_rerun" = "false" ] && [ -n "$verdicts" ]; then
-              result_url="https://s3.amazonaws.com/clickhouse-test-reports/PRs/${pr_number}/${run_sha}/result_pr.json"
+              # Praktika keeps a run's reports under its normalized workflow name, "pr" for "PR".
+              result_url="https://s3.amazonaws.com/clickhouse-test-reports/PRs/${pr_number}/${run_sha}/pr/result_pr.json"
               result_json=$(curl -sf --compressed "$result_url" 2>/dev/null || true)
+              if [ -z "$result_json" ]; then
+                echo "::warning::Praktika results of run $run_id could not be read from $result_url."
+              fi
 
               failed_jobs=$(echo "$jobs_raw" | jq -r '
                 .jobs[] | select(.conclusion == "failure") |
