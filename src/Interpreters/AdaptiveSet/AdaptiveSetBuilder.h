@@ -9,7 +9,7 @@ namespace DB
 
 /// Whether `createAdaptiveSetBuilder` can build `set`. The caller guarantees that `set` has its header, knows
 /// whether it keeps explicit elements, and has no keys yet. The adaptive build applies to fixed-size
-/// keys of 4 to 32 bytes in the `throw` overflow mode.
+/// keys in the `throw` overflow mode.
 bool canCreateAdaptiveSetBuilder(const Set & set);
 
 /// Creates the builder of the keys of `set` for `num_streams` streams, in which at most `max_build_workers`
