@@ -1969,11 +1969,16 @@ bool AlterCommand::isDropOrRename() const
         || type == Type::RENAME_COLUMN;
 }
 
+bool AlterCommand::stopsStoringColumn(const StorageInMemoryMetadata & metadata) const
+{
+    return type == MODIFY_COLUMN && !ignore && default_expression
+        && (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral)
+        && metadata.columns.hasPhysical(column_name);
+}
+
 bool AlterCommand::stopsStoringUnreferencedColumn(const StorageInMemoryMetadata & metadata) const
 {
-    if (ignore || type != MODIFY_COLUMN || !default_expression
-        || (default_kind != ColumnDefaultKind::Alias && default_kind != ColumnDefaultKind::Ephemeral)
-        || !metadata.columns.hasPhysical(column_name) || metadata.hasUniqueKey())
+    if (!stopsStoringColumn(metadata) || metadata.hasUniqueKey())
         return false;
 
     NameSet names{column_name};

@@ -14,7 +14,8 @@ DROP TABLE IF EXISTS t_pending;
 DROP TABLE IF EXISTS t_created_alias;
 DROP TABLE IF EXISTS t_replicated;
 DROP TABLE IF EXISTS t_indexed;
-DROP TABLE IF EXISTS t_pending_update;
+DROP TABLE IF EXISTS t_pending_read;
+DROP TABLE IF EXISTS t_pending_write;
 DROP TABLE IF EXISTS t_only_q;
 DROP TABLE IF EXISTS t_only_q_ephemeral;
 DROP TABLE IF EXISTS t_only_q_replicated;
@@ -113,17 +114,29 @@ INSERT INTO t_indexed VALUES (1, 42);
 ALTER TABLE t_indexed MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 100);
 SELECT 'indexed mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_indexed';
 
--- A mutation queued before the conversion that reads the column still finishes.
-CREATE TABLE t_pending_update (id UInt64, q UInt32, z UInt32) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_pending_update VALUES (1, 42, 0);
-SYSTEM STOP MERGES t_pending_update;
-ALTER TABLE t_pending_update UPDATE z = q WHERE 1 SETTINGS mutations_sync = 0;
-ALTER TABLE t_pending_update MODIFY COLUMN q UInt32 ALIAS toUInt32(7) SETTINGS alter_sync = 0, mutations_sync = 0;
-SYSTEM START MERGES t_pending_update;
-ALTER TABLE t_pending_update DELETE WHERE 0 SETTINGS mutations_sync = 2;
-SELECT 'pending update', id, q, z FROM t_pending_update;
-SELECT 'pending update mutations', countIf(NOT is_done), countIf(latest_fail_reason != '') FROM system.mutations
-WHERE database = currentDatabase() AND table = 't_pending_update';
+-- The conversion is refused while an unfinished mutation reads or writes the column.
+CREATE TABLE t_pending_read (id UInt64, q UInt32, z UInt32, a UInt32 ALIAS q) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_pending_read VALUES (1, 42, 0);
+SYSTEM STOP MERGES t_pending_read;
+ALTER TABLE t_pending_read UPDATE z = a WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_pending_read MODIFY COLUMN q UInt32 ALIAS toUInt32(7); -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_pending_read;
+ALTER TABLE t_pending_read DELETE WHERE 0 SETTINGS mutations_sync = 2;
+ALTER TABLE t_pending_read MODIFY COLUMN q UInt32 ALIAS toUInt32(7);
+SELECT 'pending read', id, q, z FROM t_pending_read;
+
+CREATE TABLE t_pending_write (q UInt32, r UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_pending_write VALUES (42, 0);
+SYSTEM STOP MERGES t_pending_write;
+ALTER TABLE t_pending_write UPDATE q = 99 WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_pending_write DELETE WHERE q = 0 SETTINGS mutations_sync = 0;
+ALTER TABLE t_pending_write
+    MODIFY COLUMN q UInt32 ALIAS 7,
+    MODIFY COLUMN q REMOVE ALIAS,
+    MODIFY COLUMN r UInt32 ALIAS 8; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_pending_write;
+ALTER TABLE t_pending_write DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'pending write', q, r FROM t_pending_write;
 
 -- A part that stores only the converted column gets the default values of another one.
 CREATE TABLE t_only_q (q UInt32) ENGINE = MergeTree ORDER BY tuple();
@@ -179,14 +192,15 @@ SYSTEM START MERGES t_only_q_pending;
 ALTER TABLE t_only_q_pending DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'only q pending done', id, q FROM t_only_q_pending;
 
--- The same when no column is left that a pending mutation does not drop. The write queued before the drop is not applied.
+-- The same when no column is left that a pending mutation does not drop. The mutations queued after the drop are applied.
 CREATE TABLE t_only_q_added_again (q UInt32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_only_q_added_again VALUES (42);
 ALTER TABLE t_only_q_added_again ADD COLUMN id UInt64;
 SYSTEM STOP MERGES t_only_q_added_again;
-ALTER TABLE t_only_q_added_again UPDATE q = 99 WHERE 1 SETTINGS mutations_sync = 0;
 ALTER TABLE t_only_q_added_again MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7) SETTINGS alter_sync = 0, mutations_sync = 0;
 ALTER TABLE t_only_q_added_again MODIFY COLUMN q REMOVE ALIAS;
+ALTER TABLE t_only_q_added_again UPDATE q = 99 WHERE q = 0 SETTINGS mutations_sync = 0;
+ALTER TABLE t_only_q_added_again DELETE WHERE q = 0 SETTINGS mutations_sync = 0;
 ALTER TABLE t_only_q_added_again MODIFY COLUMN id UInt64 ALIAS toUInt64(q + 5) SETTINGS alter_sync = 0, mutations_sync = 0;
 SELECT 'only q added again', id, q FROM t_only_q_added_again;
 SYSTEM START MERGES t_only_q_added_again;
@@ -248,7 +262,8 @@ DROP TABLE t_pending;
 DROP TABLE t_created_alias;
 DROP TABLE t_replicated;
 DROP TABLE t_indexed;
-DROP TABLE t_pending_update;
+DROP TABLE t_pending_read;
+DROP TABLE t_pending_write;
 DROP TABLE t_only_q;
 DROP TABLE t_only_q_ephemeral;
 DROP TABLE t_only_q_replicated;

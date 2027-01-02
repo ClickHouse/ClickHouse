@@ -15,8 +15,8 @@ pending after merge	1	0
 created alias mutations	0
 replicated	1	0
 indexed mutations	0
-pending update	1	7	7
-pending update mutations	0	0
+pending read	1	7	42
+pending write	99	0
 only q	5	abc	12
 only q	5	abc	12
 only q stores	['id']
@@ -31,7 +31,7 @@ only q block columns stores	['id']
 only q pending	0	0
 only q pending done	0	0
 only q added again	5	0
-only q added again done	5	0
+only q added again done	104	99
 only two	0	7	8
 only two stores	['id']
 only q attached	0	7

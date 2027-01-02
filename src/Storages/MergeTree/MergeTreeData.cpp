@@ -18162,9 +18162,13 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     NameSet dropped_columns;
     NameSet cleared_columns;
     NameSet converted_arrays;
+    NameSet unstored_columns;
     const AlterCommand * read_set_change = nullptr;
     for (const AlterCommand & command : commands)
     {
+        if (command.stopsStoringColumn(old_metadata))
+            unstored_columns.insert(command.column_name);
+
         if (command.type == AlterCommand::MODIFY_COLUMN && share_nested_offsets
             && is_array(old_metadata, command.column_name) && !is_array(new_metadata, command.column_name))
             converted_arrays.insert(command.column_name);
@@ -18189,7 +18193,7 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
                 if (mutation_command.type == MutationCommand::DROP_COLUMN && mutation_command.clear)
                     pending_cleared_columns.insert(mutation_command.column_name);
 
-    if (dropped_columns.empty() && converted_arrays.empty() && pending_cleared_columns.empty())
+    if (dropped_columns.empty() && converted_arrays.empty() && unstored_columns.empty() && pending_cleared_columns.empty())
         return;
 
     /// A part that does not store a member of a `Nested` reads it with the array sizes of another member.
@@ -18239,7 +18243,7 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     {
         for (const MutationCommand & mutation_command : mutation_commands)
         {
-            if (!dropped_columns.empty() || !converted_arrays.empty())
+            if (!dropped_columns.empty() || !converted_arrays.empty() || !unstored_columns.empty())
             {
                 auto old_read = getColumnsReadByMutationCommand(
                     mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
@@ -18256,6 +18260,10 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
 
                         for (const auto & column : converted_arrays)
                             if (gives_sizes_to(column, read_column))
+                                throwAffectedByUnfinishedMutation(mutation_name, "modify", "column", column);
+
+                        for (const auto & column : unstored_columns)
+                            if (affects(read_column, column))
                                 throwAffectedByUnfinishedMutation(mutation_name, "modify", "column", column);
                     }
                 }

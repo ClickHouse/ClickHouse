@@ -5215,9 +5215,10 @@ static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const 
 }
 
 /// A write is discarded if a later drop of the same task removes its column and no current column or subcolumn has its name.
-static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands & commands, const ColumnsDescription & columns)
+static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands & commands, const StorageMetadataPtr & metadata_snapshot)
 {
     std::vector<bool> discarded(commands.size(), false);
+    const auto & columns = metadata_snapshot->getColumns();
     NameSet dropped_later;
     auto is_dropped = [&](const String & name)
     { return dropped_later.contains(name) && !columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name); };
@@ -5265,7 +5266,7 @@ static void addColumnIfAllAreDropped(
         }
 
         const auto name = alter_conversions.columnHasNewName(column.name) ? alter_conversions.getColumnNewName(column.name) : column.name;
-        if (columns.hasPhysical(name))
+        if (columns.hasPhysical(name) || name == RowExistsColumn::name)
             return;
         stores_column_of_table |= columns.has(name);
     }
@@ -5276,20 +5277,14 @@ static void addColumnIfAllAreDropped(
 
     auto candidates = columns.getAllPhysical();
     std::erase_if(candidates, [&](const auto & column) { return alter_conversions.isColumnDropped(column.name, share_nested_offsets); });
-    const bool all_columns_are_added_again = candidates.empty();
-    auto new_column = ExpressionActions::getSmallestColumn(all_columns_are_added_again ? columns.getAllPhysical() : candidates);
+    const auto new_column = ExpressionActions::getSmallestColumn(candidates.empty() ? columns.getAllPhysical() : candidates);
 
-    if (all_columns_are_added_again)
+    /// If the table has only columns added again after a drop, the part gets one of them. Its values in the source part are not read,
+    /// see `AlterConversions::isColumnDropped`.
+    std::erase_if(commands, [&](const auto & command)
     {
-        /// The new part stores a dropped column, so the drop is replaced by not applying the writes before it. The values stored in the
-        /// source part are not read, see `AlterConversions::isColumnDropped`.
-        const auto discarded = getCommandsDiscardedByLaterDrop(commands, /*columns=*/ {});
-        MutationCommands remaining_commands;
-        for (size_t i = 0; i < commands.size(); ++i)
-            if (!discarded[i] && !(commands[i].type == MutationCommand::DROP_COLUMN && commands[i].column_name == new_column.name))
-                remaining_commands.push_back(commands[i]);
-        commands = std::move(remaining_commands);
-    }
+        return command.type == MutationCommand::DROP_COLUMN && command.column_name == new_column.name;
+    });
 
     commands.push_back(MutationCommand
     {
@@ -5680,7 +5675,7 @@ bool MutateTask::prepare()
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
     context_for_reading->setSetting("make_distributed_plan", false);
 
-    const auto discarded_by_later_drop = getCommandsDiscardedByLaterDrop(*ctx->commands, ctx->metadata_snapshot->getColumns());
+    const auto discarded_by_later_drop = getCommandsDiscardedByLaterDrop(*ctx->commands, ctx->metadata_snapshot);
     for (size_t i = 0; i < ctx->commands->size(); ++i)
     {
         const auto & command = (*ctx->commands)[i];
