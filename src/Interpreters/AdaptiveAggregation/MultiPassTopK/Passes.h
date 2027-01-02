@@ -4,6 +4,7 @@
 #include <Interpreters/AggregateDescription.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Common/PaddedSpan.h>
 
 #include <algorithm>
 
@@ -46,10 +47,11 @@ std::unique_ptr<ReadFromMergeTree> cloneRead(const MultiPassTopKTemplate & templ
 /// over it find by name.
 QueryPlan makeInputPlan(const MultiPassTopKTemplate & templ, std::unique_ptr<ReadFromMergeTree> read);
 
-/// Keeps of the groups of `plan`, a pass that aggregates by the template, the `limit` of the best ranks: the mode reads
-/// at most these. Nothing else bounds the groups that a pass outputs, as the aggregation selects the best groups of its
-/// top only for some keys (see `Aggregator::Params::bucket_top_k`).
+/// Keeps the `limit` groups with the best ranks in a pass or in the ordinary aggregation that supplies
+/// candidates. This bounds the output even when the aggregation cannot select the best groups of each
+/// bucket (see `Aggregator::Params::bucket_top_k`).
 void keepBestGroups(QueryPlan & plan, const MultiPassTopKTemplate & templ, size_t limit);
+void keepBestGroups(QueryPipelineBuilder & pipeline, const MultiPassTopKTemplate & templ, size_t limit);
 
 /// Replaces the ranges of every part of `analysis` by `select(part)`, which may take the ranges of the part, drops the
 /// parts left without ranges, and updates the totals. The exact ranges, whose rows the primary key counts without
@@ -90,10 +92,10 @@ std::shared_ptr<ReadFromMergeTree::AnalysisResult> splitForAnalysis(const ReadFr
 void restrictRanges(ReadFromMergeTree::AnalysisResult & analysis, const ReadFromMergeTree::AnalysisResult & restriction);
 
 /// The values of the `UInt64` column `name` of `block`, such as a rank or the rows of the groups.
-const PaddedPODArray<UInt64> & countsOf(const Block & block, const String & name);
+PaddedSpan<const UInt64> countsOf(const Block & block, const String & name);
 
 /// The n-th best of `ranks`, or 0 when there are fewer.
-UInt64 nthBest(const PaddedPODArray<UInt64> & ranks, size_t n);
+UInt64 nthBest(PaddedSpan<const UInt64> ranks, size_t n);
 
 /// Keeps in `positions` at most `max_candidates` of them, those of the best `ranks`.
 template <typename Ranks>

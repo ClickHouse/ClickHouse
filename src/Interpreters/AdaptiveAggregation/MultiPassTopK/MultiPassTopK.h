@@ -1,11 +1,11 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK_fwd.h>
 #include <base/types.h>
 
 #include <memory>
 #include <optional>
-#include <vector>
 
 namespace DB
 {
@@ -29,7 +29,7 @@ const ActionsDAG * expressionOfInputStep(const IQueryPlanStep & step);
 MultiPassTopKInputPtr makeMultiPassTopKInput(
     const AggregatingStep & aggregating,
     const ReadFromMergeTree & read,
-    const std::vector<const IQueryPlanStep *> & input_steps,
+    const VectorWithMemoryTracking<const IQueryPlanStep *> & input_steps,
     size_t top,
     size_t rank_index);
 

@@ -1,5 +1,7 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 
+#include <Common/DequeWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/BoundingMode.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/CandidateMode.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Memo.h>
@@ -8,6 +10,7 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Passes.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Pilot.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Processors/IAccumulatingTransform.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -18,7 +21,6 @@
 #include <Common/logger_useful.h>
 
 #include <algorithm>
-#include <deque>
 
 namespace ProfileEvents
 {
@@ -34,23 +36,19 @@ namespace MultiPassTopKImpl
 namespace
 {
 
-/// Keeps the plan of a pass for as long as its pipeline: the processors point to its steps (see
-/// `IProcessor::getQueryPlanStep`), which `EXPLAIN ANALYZE` reads after the query has finished.
-struct PassPlanHolder final : ICustomResourceHolder
-{
-    explicit PassPlanHolder(QueryPlan plan_) : plan(std::move(plan_)) {}
-
-    QueryPlan plan;
-};
-
-/// The pipeline of a pass, with one output. `resources` takes the plan as well (see `PassPlanHolder`).
+/// The pipeline of a pass has one output. Its processors outlive the temporary plan.
 Pipe buildPass(const MultiPassTopKTemplate & templ, QueryPlan plan, QueryPlanResourceHolder & resources)
 {
     auto builder = plan.buildQueryPipeline(
         QueryPlanOptimizationSettings(templ.input->context), BuildQueryPipelineSettings(templ.input->context), /*do_optimize=*/false);
     auto pipe = QueryPipelineBuilder::getPipe(std::move(*builder), resources);
     pipe.resize(1);
-    resources.custom_resources.push_back(std::make_shared<PassPlanHolder>(std::move(plan)));
+
+    /// The initial processors get the aggregation step from `QueryPipelineProcessorsCollector`.
+    /// `ExecutingGraph` assigns its step to later additions without a step. Neither can keep
+    /// pointers into this plan, which would dangle when `EXPLAIN ANALYZE` reads them.
+    for (const auto & processor : pipe.getProcessors())
+        processor->setQueryPlanStep(nullptr);
     return pipe;
 }
 
@@ -67,6 +65,54 @@ Block concatenate(const Block & header, const Chunks & chunks)
     }
     return header.cloneWithColumns(std::move(columns));
 }
+
+/// Collects at most the requested top from the ordinary aggregation on remote storage.
+/// Subsequent runs can prove these keys in one read. If the proof fails, the fallback
+/// completes that run and the next runs return to the ordinary aggregation.
+class LearnTopKCandidatesTransform final : public IAccumulatingTransform
+{
+public:
+    LearnTopKCandidatesTransform(const SharedHeader & header, const MultiPassTopKTemplate & templ, TopKRunMemoPtr memo_)
+        : IAccumulatingTransform(header, header)
+        , top(templ.top)
+        , num_keys(templ.keys.size())
+        , rank_position(header->getPositionByName(rankColumnOf(templ)))
+        , memo(std::move(memo_))
+    {
+    }
+
+    String getName() const override { return "LearnTopKCandidatesTransform"; }
+
+private:
+    const size_t top;
+    const size_t num_keys;
+    const size_t rank_position;
+    TopKRunMemoPtr memo;
+    Chunks chunks;
+
+    void consume(Chunk chunk) override { chunks.emplace_back(std::move(chunk)); }
+
+    Chunk generate() override
+    {
+        if (chunks.empty())
+            return {};
+        auto result = concatenate(input.getHeader(), chunks);
+        chunks.clear();
+
+        /// A rank of one leaves no room even for a collision of two singleton keys.
+        const size_t rows = result.rows();
+        if (rows < top || result.getByPosition(rank_position).column->getUInt(top - 1) <= 1)
+            memo->keepOriginal();
+        else
+        {
+            Block keys;
+            for (size_t i = 0; i < num_keys; ++i)
+                keys.insert(result.getByPosition(i));
+            memo->keepCandidates(keys, /*learned=*/true);
+        }
+        return Chunk(result.getColumns(), rows);
+    }
+};
 
 /// Whether the controller of a multi-pass top-K aggregation runs the original aggregation. Set before the
 /// controller sends anything to the gates.
@@ -237,8 +283,6 @@ public:
         current->setNeeded();
         new_output = nullptr;
         update.to_add = std::move(new_processors);
-        for (const auto & processor : update.to_add)
-            processor->inheritQueryPlanStepFromParent(*this, getQueryPlanStepGroup());
     }
 
 private:
@@ -268,13 +312,13 @@ private:
     InputPort * current = nullptr;
     OutputPort * new_output = nullptr;
     Processors new_processors;
-    std::vector<QueryPlanResourceHolder> resources;
+    VectorWithMemoryTracking<QueryPlanResourceHolder> resources;
 
     /// The output of the running pass, collected for its end, which its mode bounds (see `TopKMode`).
     Chunks collected;
 
     /// The chunks to emit on the first output.
-    std::deque<Chunk> to_emit;
+    DequeWithMemoryTracking<Chunk> to_emit;
     bool emitting_started = false;
 
     void closeInputs()
@@ -396,20 +440,33 @@ void addMultiPassTopK(
 {
     const auto templ = std::make_shared<const MultiPassTopKTemplate>(aggregating, std::move(input), evenly_distributed);
 
-    /// A query for which an earlier run chose the original aggregation keeps its pipeline intact. Another memo chooses
-    /// the mode that the run starts with, and a run without one starts with the pilot.
-    auto start = memoForRun(*templ);
-    if (start && start->mode == TopKMemo::Mode::Original)
+    /// Reuse an earlier decision when possible. Otherwise learn the candidates from the ordinary
+    /// aggregation for uncached remote reads and run the pilot for other reads.
+    auto memo = std::make_shared<TopKRunMemo>(*templ);
+    const auto start = memo->startMode();
+    if (start == TopKMemo::Mode::Original)
     {
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationMultiPassTopKDeclines);
         return;
     }
-    auto memo = std::make_shared<TopKRunMemo>(*templ, start);
+    if (!start && templ->input->learn_from_original)
+    {
+        if (memo->cachesCandidates())
+        {
+            keepBestGroups(pipeline, *templ, templ->top);
+            pipeline.addSimpleTransform([&](const SharedHeader & header)
+            {
+                return std::make_shared<LearnTopKCandidatesTransform>(header, *templ, memo);
+            });
+        }
+        return;
+    }
+
     TopKModePtr mode;
     if (!start)
         mode = makePilot(templ, memo);
-    else if (start->mode == TopKMemo::Mode::Candidates)
-        mode = makeCandidateMode(templ, memo, start->candidate_keys);
+    else if (start == TopKMemo::Mode::Candidates)
+        mode = makeCandidateMode(templ, memo, memo->candidateKeys());
     else
         /// Without a sample, only the n-th best rank of the first restricted pass bounds the values that the hot pass
         /// takes.

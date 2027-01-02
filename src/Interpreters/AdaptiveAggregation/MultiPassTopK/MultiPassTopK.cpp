@@ -1,5 +1,6 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Access/Common/QuotaDefs.h>
 #include <Access/EnabledQuota.h>
 #include <Access/QuotaUsage.h>
@@ -7,6 +8,10 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopKImpl.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Pilot.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/FileCache/FileCache.h>
+#include <Interpreters/FileCache/FileCacheFactory.h>
+#include <IO/ReadSettings.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -36,6 +41,31 @@ constexpr size_t max_reads_of_input = 4;
 /// blocks they read, which the decoded bytes of the columns bound only roughly: every block counts the whole dictionary
 /// of a `LowCardinality` column, for example.
 constexpr size_t decoded_bytes_margin = 10;
+
+/// A pilot can download the gaps between sampled granules. A second pass can then fetch
+/// those same bytes again unless the filesystem cache can keep the selected columns.
+bool needsUncachedRemoteRead(const ReadFromMergeTree & read)
+{
+    std::optional<String> cache_name;
+    const auto analysis = read.getAnalyzedResult();
+    for (const auto & part : analysis->parts_with_ranges)
+    {
+        if (!part.data_part->isStoredOnRemoteDisk())
+            continue;
+        auto name = part.data_part->getDataPartStorage().getCacheName();
+        if (!name || (cache_name && cache_name != name))
+            return true;
+        cache_name = std::move(name);
+    }
+    if (!cache_name)
+        return false;
+
+    const auto & settings = read.getReaderSettings().read_settings;
+    if (!settings.enable_filesystem_cache || settings.filesystem_cache_settings.read_if_exists_otherwise_bypass)
+        return true;
+    const auto bytes = read.estimateBytesToRead(ReadBytesKind::Compressed);
+    return !bytes || *bytes > FileCacheFactory::instance().get(*cache_name)->getMaxCacheSize();
+}
 
 /// Whether a limit of the size of the read holds for the passes as well, which read up to `max_reads_of_input` times
 /// its `rows` and its `decoded_bytes`. A limit that breaks the read instead of throwing would cut a pass short.
@@ -106,7 +136,7 @@ const ActionsDAG * expressionOfInputStep(const IQueryPlanStep & step)
 MultiPassTopKInputPtr makeMultiPassTopKInput(
     const AggregatingStep & aggregating,
     const ReadFromMergeTree & read,
-    const std::vector<const IQueryPlanStep *> & input_steps,
+    const VectorWithMemoryTracking<const IQueryPlanStep *> & input_steps,
     size_t top,
     size_t rank_index)
 {
@@ -126,7 +156,9 @@ MultiPassTopKInputPtr makeMultiPassTopKInput(
     for (const auto * step : input_steps)
         input->input_steps.push_back(step->clone());
     input->context = read.getContext();
-    input->bounding_key = findBoundingKey(aggregating, *input);
+    input->learn_from_original = needsUncachedRemoteRead(read);
+    if (!input->learn_from_original)
+        input->bounding_key = findBoundingKey(aggregating, *input);
     return input;
 }
 

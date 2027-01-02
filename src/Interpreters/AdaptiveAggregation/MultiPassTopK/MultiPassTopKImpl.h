@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -8,7 +9,6 @@
 
 #include <memory>
 #include <optional>
-#include <vector>
 
 /// The types and constants that the files of the multi-pass top-K aggregation share (see `addMultiPassTopK`).
 
@@ -38,8 +38,11 @@ struct MultiPassTopKInput
     size_t top = 0;
     size_t rank_index = 0;
 
+    /// The selected remote data would not fit in the filesystem cache. Learn from the ordinary
+    /// aggregation instead of reading extra ranges for a pilot or a bounding pass.
+    bool learn_from_original = false;
     std::unique_ptr<ReadFromMergeTree> read;
-    std::vector<QueryPlanStepPtr> input_steps;
+    VectorWithMemoryTracking<QueryPlanStepPtr> input_steps;
     /// Set for a query of several keys that one of them bounds (see `TopKBoundingKey`).
     std::optional<TopKBoundingKey> bounding_key;
     /// The context of the query, which the passes read and plan with.

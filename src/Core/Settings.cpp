@@ -5917,7 +5917,9 @@ To find these keys, the strategy first aggregates a sample of the table. It then
 
 The sample does not always show the top, for example when the rows of each key value are stored together, as in a table sorted by one of the keys. When the query groups by several keys and one of them is an integer column of the table, the strategy then bounds the groups by that column instead. A group never has more rows than its value of that column. So the strategy first makes a quick pass that reads that column over the whole table, to bound how many rows each of its values has. It then aggregates all the keys, but only for the rows of the values that may have enough rows to hold a group of the top.
 
-Reading the table again costs less than aggregating many distinct keys, so the strategy pays off for queries with many keys. It applies only to reads of at least 1024 granules, and when the sample shows that it would not pay off, the query runs the ordinary aggregation.
+For remote data that the filesystem cache cannot keep, the first run uses the ordinary aggregation. If candidate caching is enabled, it remembers the top keys. A later run can prove them in one read. If that proof fails, the query reads the remaining groups and subsequent runs use the ordinary aggregation again.
+
+Reading the table again can cost less than aggregating many distinct keys, so the strategy pays off for queries with many keys. It applies only to reads of at least 1024 granules, and when the sample shows that it would not pay off, the query runs the ordinary aggregation.
 
 The strategy may read the table up to four times, so it applies only when the limits of the query allow that. For example, [max_rows_to_read](#max_rows_to_read) must be at least four times the rows that the query reads. A limit with the `break` overflow mode keeps the ordinary aggregation, because it would cut a pass short.
 

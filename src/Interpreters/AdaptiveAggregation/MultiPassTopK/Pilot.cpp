@@ -1,10 +1,12 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Pilot.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/BoundingMode.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/CandidateMode.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Passes.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Processors/ISimpleTransform.h>
@@ -14,11 +16,11 @@
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <numeric>
 
 namespace ProfileEvents
 {
@@ -104,8 +106,8 @@ protected:
     {
         const size_t num_rows = chunk.getNumRows();
         sample_size->rows += num_rows;
-        const auto & parts = assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[part_position]).getData();
-        const auto & offsets = assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[offset_position]).getData();
+        const auto parts = assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[part_position]).getData();
+        const auto offsets = assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[offset_position]).getData();
         auto granules = ColumnUInt32::create(num_rows);
         auto & data = granules->getData();
         for (size_t i = 0; i < num_rows; ++i)
@@ -122,7 +124,7 @@ private:
 SharedHeader appendPilotGranuleHashColumn(const Block & header)
 {
     Block result = header;
-    result.insert({ColumnUInt32::create(), std::make_shared<DataTypeUInt32>(), pilot_granule_hash_column});
+    result.insert({ColumnUInt32::create(), make_intrusive<DataTypeUInt32>(), pilot_granule_hash_column});
     return std::make_shared<const Block>(std::move(result));
 }
 
@@ -164,7 +166,7 @@ std::unique_ptr<AggregatingStep> makePilotAggregation(const MultiPassTopKTemplat
         aggregates.back().column_name = pilot_rank_column;
     }
     aggregates.push_back(makeAggregate(
-        "uniqUpTo", {std::make_shared<DataTypeUInt32>()}, {pilot_granule_hash_column}, pilot_spread_column,
+        "uniqUpTo", {make_intrusive<DataTypeUInt32>()}, {pilot_granule_hash_column}, pilot_spread_column,
         {Field(UInt64{max_spread_granules})}));
     auto settings = templ.settings;
     settings.enable_adaptive_aggregator = false;
@@ -188,6 +190,13 @@ ContextPtr fineTasksContext(const ContextPtr & context)
              "merge_tree_min_read_task_size"})
         result->setSetting(setting, Field(UInt64{1}));
     result->setSetting("merge_tree_min_bytes_per_read_stream", Field(UInt64{0}));
+
+    /// A remote task prefetches its first range. Give each sampled granule its own task so the
+    /// pool can prefetch the ranges concurrently. Its memory budget and any explicit limit on the
+    /// number of prefetches still apply.
+    result->setSetting("merge_tree_min_bytes_per_task_for_remote_reading", Field(UInt64{0}));
+    if (!context->getSettingsRef().isChanged("filesystem_prefetches_limit"))
+        result->setSetting("filesystem_prefetches_limit", Field(UInt64{0}));
     return result;
 }
 
@@ -242,12 +251,12 @@ public:
         if (num_keys < top)
             return {.decline = "the sample shows no clear top"};
 
-        const auto & rows = countsOf(sample, pilot_rows_column);
-        const auto & ranks = rankIsRows(*templ) ? rows : countsOf(sample, pilot_rank_column);
-        const auto & spreads = countsOf(sample, pilot_spread_column);
+        const auto rows = countsOf(sample, pilot_rows_column);
+        const auto ranks = rankIsRows(*templ) ? rows : countsOf(sample, pilot_rank_column);
+        const auto spreads = countsOf(sample, pilot_spread_column);
 
-        std::vector<size_t> best(num_keys);
-        std::iota(best.begin(), best.end(), 0);
+        VectorWithMemoryTracking<size_t> best(num_keys);
+        DB::iota(best.data(), best.size(), size_t{});
         std::nth_element(best.begin(), best.begin() + (top - 1), best.end(), [&](size_t lhs, size_t rhs) { return ranks[lhs] > ranks[rhs]; });
         const UInt64 nth_rank = ranks[best[top - 1]];
 
@@ -315,7 +324,8 @@ private:
 
 bool pilotCanIdentifyGranules(const ReadFromMergeTree & read)
 {
-    const auto & columns = read.getStorageMetadata()->getColumns();
+    const auto metadata = read.getStorageMetadata();
+    const auto & columns = metadata->getColumns();
     return std::ranges::none_of(granule_virtual_columns, [&](const char * name)
         { return columns.has(name) || std::ranges::contains(read.getAllColumnNames(), name); });
 }

@@ -1,18 +1,23 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Passes.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/BoundActions.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 
 #include <algorithm>
-#include <unordered_map>
 
 namespace DB::MultiPassTopKImpl
 {
@@ -56,34 +61,39 @@ const ITransformingStep::Traits best_groups_traits{
     .data_stream_traits = {.returns_single_stream = true, .preserves_number_of_streams = false, .preserves_sorting = false},
     .transform_traits = {.preserves_number_of_rows = false}};
 
-/// Keeps of its input the `limit` groups of the best ranks, the values of `rank_column`, in one stream (see
-/// `keepBestGroups`).
+/// One stream sorts all the groups of the pass. It keeps at most `limit` rows of every block, a few
+/// thousand at most. Sorting each stream separately would add two processors per stream, which costs
+/// more than the sorting itself.
+void sortBestGroups(QueryPipelineBuilder & pipeline, const String & rank_column, size_t limit, const SortingStep::Settings & settings)
+{
+    PositionalSortDescription best_first;
+    best_first.emplace_back(SortColumnOrder{.direction = -1}, pipeline.getHeader().getPositionByName(rank_column));
+    pipeline.resize(1);
+    SortingStep::fullSortStreams(pipeline, settings, best_first, limit);
+}
+
 class TopKBestGroupsStep final : public ITransformingStep
 {
 public:
-    TopKBestGroupsStep(const SharedHeader & input_header, const String & rank_column, size_t limit_, SortingStep::Settings sort_settings_)
+    TopKBestGroupsStep(const SharedHeader & input_header, const MultiPassTopKTemplate & templ, size_t limit_)
         : ITransformingStep(input_header, input_header, best_groups_traits)
+        , rank_column(rankColumnOf(templ))
         , limit(limit_)
-        , sort_settings(std::move(sort_settings_))
+        , sort_settings(templ.input->context->getSettingsRef())
     {
-        best_first.emplace_back(rank_column, /*direction_=*/-1);
     }
 
     String getName() const override { return "TopKBestGroups"; }
 
-    /// One stream sorts all the groups of the pass. It keeps at most `limit` rows of every block, a few thousand at
-    /// most, which costs little. A sort of every stream would add two processors for every stream to the running
-    /// pipeline, which costs more than the sorting itself.
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
-        pipeline.resize(1);
-        SortingStep::fullSortStreams(pipeline, sort_settings, best_first, limit);
+        sortBestGroups(pipeline, rank_column, limit, sort_settings);
     }
 
 private:
     void updateOutputHeader() override { output_header = input_headers.front(); }
 
-    SortDescription best_first;
+    const String rank_column;
     const size_t limit;
     const SortingStep::Settings sort_settings;
 };
@@ -153,22 +163,42 @@ std::unique_ptr<ReadFromMergeTree> cloneRead(const MultiPassTopKTemplate & templ
 QueryPlan makeInputPlan(const MultiPassTopKTemplate & templ, std::unique_ptr<ReadFromMergeTree> read)
 {
     QueryPlan plan;
+    const bool use_condition_cache = read->isQueryConditionCacheAllowed();
     plan.addStep(std::move(read));
-    /// A `PREWHERE` that a pass extends outputs the columns of the read in another order, and the pilot reads columns
-    /// for itself. The expressions and the filters of the input find their columns by name and pass the others through.
+
+    /// Extending `PREWHERE` can reorder columns, and the pilot adds virtual columns. Bind each
+    /// expression to the positions in this pass. The extra columns pass through unchanged.
     for (const auto & step : templ.input->input_steps)
     {
+        const auto & header = plan.getCurrentHeader();
         auto clone = step->clone();
-        clone->updateInputHeader(plan.getCurrentHeader());
+        if (auto * filter = typeid_cast<FilterStep *>(clone.get()))
+        {
+            auto actions = BoundActions::bindByNames(filter->takeExpression().dag, *header);
+            filter->replaceExpression(header, std::move(actions), filter->getFilterOutput());
+
+            /// A filter that sees only the rows of a restricted read cannot rule out a whole granule.
+            if (!use_condition_cache)
+                filter->resetConditionForQueryConditionCache();
+        }
+        else
+        {
+            auto & expression = assert_cast<ExpressionStep &>(*clone);
+            expression.replaceExpression(header, BoundActions::bindByNames(expression.takeExpression().dag, *header));
+        }
         plan.addStep(std::move(clone));
     }
     return plan;
 }
 
+void keepBestGroups(QueryPipelineBuilder & pipeline, const MultiPassTopKTemplate & templ, size_t limit)
+{
+    sortBestGroups(pipeline, rankColumnOf(templ), limit, SortingStep::Settings(templ.input->context->getSettingsRef()));
+}
+
 void keepBestGroups(QueryPlan & plan, const MultiPassTopKTemplate & templ, size_t limit)
 {
-    plan.addStep(std::make_unique<TopKBestGroupsStep>(
-        plan.getCurrentHeader(), rankColumnOf(templ), limit, SortingStep::Settings(templ.input->context->getSettingsRef())));
+    plan.addStep(std::make_unique<TopKBestGroupsStep>(plan.getCurrentHeader(), templ, limit));
 }
 
 void keepEveryNthGranule(ReadFromMergeTree::AnalysisResult & analysis, size_t period)
@@ -222,7 +252,7 @@ std::shared_ptr<ReadFromMergeTree::AnalysisResult> splitForAnalysis(const ReadFr
 
 void restrictRanges(ReadFromMergeTree::AnalysisResult & analysis, const ReadFromMergeTree::AnalysisResult & restriction)
 {
-    std::unordered_map<const IMergeTreeDataPart *, MarkRanges> restricted;
+    UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, MarkRanges> restricted;
     for (const auto & part : restriction.parts_with_ranges)
     {
         auto & ranges = restricted[part.data_part.get()];
@@ -235,16 +265,16 @@ void restrictRanges(ReadFromMergeTree::AnalysisResult & analysis, const ReadFrom
     });
 }
 
-const PaddedPODArray<UInt64> & countsOf(const Block & block, const String & name)
+PaddedSpan<const UInt64> countsOf(const Block & block, const String & name)
 {
     return assert_cast<const ColumnUInt64 &>(*block.getByName(name).column).getData();
 }
 
-UInt64 nthBest(const PaddedPODArray<UInt64> & ranks, size_t n)
+UInt64 nthBest(PaddedSpan<const UInt64> ranks, size_t n)
 {
     if (ranks.size() < n)
         return 0;
-    std::vector<UInt64> best(ranks.begin(), ranks.end());
+    VectorWithMemoryTracking<UInt64> best(ranks.begin(), ranks.end());
     std::nth_element(best.begin(), best.begin() + (n - 1), best.end(), std::greater<>());
     return best[n - 1];
 }
