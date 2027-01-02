@@ -112,6 +112,19 @@ public:
       */
     virtual std::optional<String> getParallelReplicasReadID() const { return std::nullopt; }
 
+    struct QualifiedArguments
+    {
+        /// How many leading arguments of the call `arguments` replace.
+        size_t num_arguments = 0;
+        Strings arguments = {};
+        /// Not empty if the call names its arguments: the value of the argument `database = '...'`.
+        String named_database = {};
+    };
+
+    /// The leading arguments that name what this call reads, with its database written out: `loop(t)` is
+    /// `loop('db', 't')`, `dictionary('d')` is `dictionary('db.d')`. Called after `parseArguments`.
+    virtual std::optional<QualifiedArguments> getQualifiedArguments(const ContextPtr & /*context*/) const { return {}; }
+
     /// Returns actual table structure probably requested from remote server, may fail
     virtual ColumnsDescription getActualTableStructure(ContextPtr /*context*/, bool is_insert_query) const = 0;
 
@@ -251,6 +264,10 @@ protected:
     /// a positional argument is an ordinary comparison and is still analyzed.
     static void appendNamedArgumentIndexes(
         const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
+
+    /// The qualified arguments of a call `f([database, ]table, ...)` without a database, for a function that also accepts
+    /// `database` and `table` by name. The table is named by `num_table_arguments` leading arguments.
+    static QualifiedArguments qualifyTableArguments(const StorageID & table_id, size_t num_table_arguments, bool has_database_argument);
 
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.

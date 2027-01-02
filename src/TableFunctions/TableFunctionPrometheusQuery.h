@@ -29,6 +29,7 @@ public:
 
 private:
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    std::optional<QualifiedArguments> getQualifiedArguments(const ContextPtr &) const override { return qualified_arguments; }
 
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -46,6 +47,7 @@ private:
     }
 
     StoragePrometheusQuery::Configuration config;
+    std::optional<QualifiedArguments> qualified_arguments;
 };
 
 }

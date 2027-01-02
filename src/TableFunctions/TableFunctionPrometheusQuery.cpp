@@ -166,7 +166,11 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
         time_series_storage_id.database_name = getStringConstArgument(database_arg, context, "database");
     }
 
+    const bool reads_current_database = time_series_storage_id.database_name.empty();
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
+    qualified_arguments.reset();
+    if (reads_current_database)
+        qualified_arguments = qualifyTableArguments(time_series_storage_id, positional_args.empty() ? 0 : positional_args.size() - 1, database_arg != nullptr);
     /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
     /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
     context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
