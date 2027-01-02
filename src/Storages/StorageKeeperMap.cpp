@@ -1287,7 +1287,7 @@ BackupEntryPtr readKeeperMapData(const String & data_zookeeper_path, const Tempo
         }
     };
 
-    auto max_multiread_size = with_retries.getKeeperSettings().batch_size_for_multiread;
+    auto max_multiread_size = std::max<UInt64>(1, with_retries.getKeeperSettings().batch_size_for_multiread);
 
     auto keys_it = data_children.begin();
     while (keys_it != data_children.end())
@@ -1310,10 +1310,12 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
 
     /// This task will be executed after all tables have registered their root zk path and the coordination is ready to
     /// assign each path to a single table only.
-    auto post_collecting_task = [coordination, &backup_entries_collector, my_data_path_in_backup = data_path_in_backup, this]
+    /// The backup owns only the view if this is the inner table of a materialized view, so the task has to own the table.
+    auto post_collecting_task = [coordination, &backup_entries_collector, my_data_path_in_backup = data_path_in_backup,
+                                 self = std::static_pointer_cast<StorageKeeperMap>(shared_from_this())]
     {
         auto local_component_guard = Coordination::setCurrentComponent("StorageKeeperMap::post_collecting_task");
-        auto path_with_data = coordination->getKeeperMapDataPath(zk_root_path);
+        auto path_with_data = coordination->getKeeperMapDataPath(self->zk_root_path);
         if (path_with_data != my_data_path_in_backup)
         {
             std::string source_path = joinBackupPath(my_data_path_in_backup, backup_data_filename);
@@ -1328,14 +1330,14 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
         auto tmp_data = std::make_shared<TemporaryDataOnDiskScope>(backup_entries_collector.getContext()->getTempDataOnDisk(), tmp_data_settings);
 
         WithRetries with_retries(
-            getLogger(fmt::format("StorageKeeperMapBackup ({})", getStorageID().getNameForLogs())),
-            [this] { return getClient(); },
+            getLogger(fmt::format("StorageKeeperMapBackup ({})", self->getStorageID().getNameForLogs())),
+            [self] { return self->getClient(); },
             BackupKeeperSettings(backup_entries_collector.getContext()),
             backup_entries_collector.getContext()->getProcessListElement());
 
         /// Keeper has no snapshots, so the rows are read now, while the backup still holds the lock on the table.
         backup_entries_collector.addBackupEntry(
-            joinBackupPath(path_with_data, backup_data_filename), readKeeperMapData(zk_data_path, tmp_data, with_retries));
+            joinBackupPath(path_with_data, backup_data_filename), readKeeperMapData(self->zk_data_path, tmp_data, with_retries));
     };
 
     backup_entries_collector.addPostTask(post_collecting_task);
