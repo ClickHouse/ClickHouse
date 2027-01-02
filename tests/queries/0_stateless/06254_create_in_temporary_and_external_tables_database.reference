@@ -1,0 +1,19 @@
+put te: 500 291
+put readonly: 500 291
+put default: 500 291
+post te: 500 291
+post readonly: 500 291
+get te: 500 291
+current database: 500 291
+native view: (DATABASE_ACCESS_DENIED)
+0
+0
+0
+0
+0
+0
+0
+0
+-- PUT into a temporary table of the session
+200 -
+7
