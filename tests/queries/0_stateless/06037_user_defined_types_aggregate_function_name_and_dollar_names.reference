@@ -1,0 +1,8 @@
+AggregateFunction(sum, UInt64)
+3
+AggregateFunction(quantiles(0.5), UInt64)
+[1]
+SimpleAggregateFunction(max, UInt64)
+AggregateFunction(1, sum, UInt64)
+Array(UInt8)
+UdtDollarInside	Array(T$1)	`T$1`	CREATE TYPE UdtDollarInside(`T$1`) AS Array(T$1)

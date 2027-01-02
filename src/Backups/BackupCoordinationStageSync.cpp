@@ -75,15 +75,27 @@ namespace
         /// Since this version the initiating host understands a part backed up as its `blobs.list`.
         /// Only the initiator publishes the manifest, and the version it writes says whether a reader
         /// must know that form, so a host an older initiator dispatched keeps to the logical files.
+        /// Only builds with `CLICKHOUSE_CLOUD` use this version (see `kCurrentVersion`).
         kVersionWithBlobsListContainer = 5,
 
+        /// Since this version the initiating host of a RESTORE ON CLUSTER requires the rights restoring user-defined
+        /// types needs (`CREATE TYPE`, and `DROP TYPE` to replace existing ones, see
+        /// `RestorerFromBackup::getRequiredAccess`) of the initiating user before dispatching the query. An older
+        /// initiator does not know the `system.user_defined_types` table and requires nothing for it, so a host
+        /// receiving a query dispatched by it must not restore the types.
+        /// This version does not include `kVersionWithBlobsListContainer`: builds without `CLICKHOUSE_CLOUD` use it.
+        kVersionWithUserDefinedTypesRestoreRights = 6,
+
+        /// Both `kVersionWithBlobsListContainer` and `kVersionWithUserDefinedTypesRestoreRights`.
+        kVersionWithUserDefinedTypesRestoreRightsAndBlobsListContainer = 7,
+
         /// Not the newest that exists: the container form, and the manifest version marking it, are
-        /// compiled only under `CLICKHOUSE_CLOUD`. A public initiator advertising 5 would have its hosts
-        /// reduce parts to containers and then publish a manifest that does not say so.
+        /// compiled only under `CLICKHOUSE_CLOUD`. A public initiator advertising a version with the container
+        /// would have its hosts reduce parts to containers and then publish a manifest that does not say so.
 #if CLICKHOUSE_CLOUD
-        kCurrentVersion = kVersionWithBlobsListContainer,
+        kCurrentVersion = kVersionWithUserDefinedTypesRestoreRightsAndBlobsListContainer,
 #else
-        kCurrentVersion = kVersionWithSQLDefinedHandlersRestoreRights,
+        kCurrentVersion = kVersionWithUserDefinedTypesRestoreRights,
 #endif
     };
 }
@@ -1223,13 +1235,21 @@ bool BackupCoordinationStageSync::doesInitiatorTakeNamedCollectionsAccessDecisio
 
 bool BackupCoordinationStageSync::doesInitiatorSupportBlobsListContainer() const
 {
-    return getInitiatorVersion() >= kVersionWithBlobsListContainer;
+    /// `kVersionWithUserDefinedTypesRestoreRights` is the only version above `kVersionWithBlobsListContainer` without the container.
+    int version = getInitiatorVersion();
+    return (version >= kVersionWithBlobsListContainer) && (version != kVersionWithUserDefinedTypesRestoreRights);
 }
 
 
 bool BackupCoordinationStageSync::doesInitiatorCheckSQLDefinedHandlersRestoreRights() const
 {
     return getInitiatorVersion() >= kVersionWithSQLDefinedHandlersRestoreRights;
+}
+
+
+bool BackupCoordinationStageSync::doesInitiatorCheckUserDefinedTypesRestoreRights() const
+{
+    return getInitiatorVersion() >= kVersionWithUserDefinedTypesRestoreRights;
 }
 
 

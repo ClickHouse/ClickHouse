@@ -1,0 +1,7 @@
+AggregateFunction(sum, UInt64)
+3
+AggregateFunction(sum, UInt64)
+AggregateFunction(1, sum, UInt64)
+3
+AggregateFunction(argMax, String, UInt64)
+AggregateFunction(1, sum, UInt64)
