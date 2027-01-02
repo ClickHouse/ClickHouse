@@ -699,10 +699,8 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
           CurrentMetrics::AggregatorThreadsScheduled,
           params.settings.max_threads))
 {
-    /// The execute path measures memory usage via a dedicated Thread-level tracker created under the
-    /// current query tracker.
-    // The merge path can't use this because it recieves pre-allocated state that can not be covered by
-    // the memory tracker, so it falls back to the delta in query memory.
+    /// The execute path tracks the memory of its own tables, including the keys it seeds by merging.
+    /// A merge-only step receives preallocated states, so it measures the change in query memory.
     memory_usage_before_aggregation = getCurrentQueryMemoryUsage();
     if (!params.only_merge)
         memory_tracker = tryCreateMemoryTrackerUnderCurrentQuery();
@@ -7397,6 +7395,14 @@ bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_over
     /// `result` will destroy the states of aggregate functions in the destructor
     result.aggregator = this;
 
+    /// Charge a fresh seed to the same tracker as the rows added in `executeOnBlock`. Otherwise
+    /// read buffers can trigger conversion of a small table to two levels. A rebuild replaces
+    /// states already charged to the table's tracker, so it must not charge them again.
+    std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
+    MemoryTracker * aggregator_tracker = nullptr;
+    if (result.kept_keys_rebuild_in_progress && !result.memory_tracker)
+        aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
+
     /// How to perform the aggregation?
     if (result.empty())
     {
@@ -7436,8 +7442,9 @@ bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_over
     size_t result_size = result.sizeWithoutOverflowRow();
     Int64 current_memory_usage = getCurrentQueryMemoryUsage();
 
-    /// Here all the results in the sum are taken into account, from different threads.
-    auto result_size_bytes = current_memory_usage - memory_usage_before_aggregation;
+    const Int64 result_size_bytes = aggregator_tracker && params.settings.use_aggregation_memory_tracker
+        ? aggregator_tracker->get()
+        : current_memory_usage - memory_usage_before_aggregation;
 
     bool worth_convert_to_two_level
         = params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));
