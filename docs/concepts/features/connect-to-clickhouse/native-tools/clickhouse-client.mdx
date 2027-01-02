@@ -146,6 +146,10 @@ Connected to ClickHouse server version 25.x.x.x
 hostname :)
 ```
 
+Use `--prompt '{display_name} {database}'` to include the database in the prompt. You can also use `{database}` in `prompt` or `prompt_by_server_display_name` in the client configuration.
+It shows the database selected with `--database`, in the client configuration, or by `USE`. A nonempty `SET database` overrides that choice until you reset it or run `USE` again.
+If the server or a settings profile chooses the database for you, `{database}` expands to an empty string.
+
 In interactive mode, the default output format is `PrettyCompact`.
 You can change the format in the `FORMAT` clause of the query or by specifying the `--format` command-line option.
 To use the Vertical format, you can use `--vertical` or specify `\G` at the end of the query.

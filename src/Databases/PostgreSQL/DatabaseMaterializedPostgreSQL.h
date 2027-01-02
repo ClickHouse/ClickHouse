@@ -41,6 +41,8 @@ public:
         ASTPtr table_overrides_);
 
     String getEngineName() const override { return "MaterializedPostgreSQL"; }
+    /// Tables are created only by the replication thread, so refreshable materialized views are not supported.
+    bool supportsAtomicTableReplacement() const override { return false; }
 
     String getMetadataPath() const override { return metadata_path; }
 
