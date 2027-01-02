@@ -11,6 +11,13 @@ SELECT * FROM format(ProtobufSingle, $$a_old Int32, a_x Int32, k Enum8('omitted'
 SELECT * FROM format(ProtobufSingle, $$a_old Int32, a_x Int32, k Enum8('omitted' = 0, 'a' = 2, 'c' = 3)$$, x'1807');
 SELECT * FROM format(ProtobufSingle, $$a_old Int32, a_x Int32, k Enum8('omitted' = 0, 'a' = 2, 'c' = 3), c Int32$$, x'1807');
 
+-- A trailing unmatched column must not register a second presence serializer for `a`.
+SELECT * FROM format(ProtobufSingle, $$a_x Int32, a_old Int32, k Enum8('omitted' = 0, 'a' = 2, 'c' = 3)$$, x'12020805');
+SELECT * FROM format(ProtobufSingle, $$a_x Int32, a_old Int32, k Enum8('omitted' = 0, 'a' = 2, 'c' = 3)$$, x'1807');
+
+-- Two columns that actually read the same field still conflict.
+SELECT * FROM format(ProtobufSingle, $$a Tuple(x Int32), a_x Int32, k Enum8('omitted' = 0, 'a' = 2, 'c' = 3)$$, x'12020805'); -- { serverError MULTIPLE_COLUMNS_SERIALIZED_TO_SAME_PROTOBUF_FIELD }
+
 -- No column reads a field of `X`.
 SELECT * FROM format(ProtobufSingle, $$a_old Int32, k Enum8('omitted' = 0, 'a' = 2, 'c' = 3)$$, x'12020805');
 SELECT * FROM format(ProtobufSingle, $$a_old Int32, k Enum8('omitted' = 0, 'a' = 2, 'c' = 3)$$, x'1807');
