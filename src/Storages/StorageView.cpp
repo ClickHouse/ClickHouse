@@ -78,6 +78,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsBool extremes;
     extern const SettingsBool final;
@@ -411,6 +413,10 @@ ContextMutablePtr getViewContext(
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
+    /// Only the caller's filter: a `DEFINER` or `NONE` body has dropped it and keeps the value of its own settings.
+    if (storage_snapshot->metadata->sql_security_type != SQLSecurityType::DEFINER
+        && storage_snapshot->metadata->sql_security_type != SQLSecurityType::NONE)
+        view_settings[Setting::additional_result_filter] = "";
     if (apply_final)
         view_settings[Setting::final] = true;
     view_context->setSettings(view_settings);
@@ -419,6 +425,9 @@ ContextMutablePtr getViewContext(
     view_context->setIsViewInnerQuery(true);
     /// The query of a table function such as `view` is a part of the query that calls it, not a stored definition.
     view_context->setAllowCompoundTableIdentifierQualification(view->isQueryTableFunctionArgument());
+    /// A stored body is read as written; a `view(...)` argument follows the setting (inherited through the context).
+    if (!view->isQueryTableFunctionArgument() && view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     return view_context;
 }
 
@@ -801,12 +810,20 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
+    /// A stored view body reads its names as written; only the query of a table function such as `view` is query text.
+    ContextPtr build_context = context;
+    if (!query_is_table_function_argument && context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+
     QueryTreeNodePtr inner_query_tree;
     try
     {
-        inner_query_tree = buildQueryTree(inner_query_ast->clone(), context);
-        QueryTreePassManager pass_manager(context);
-        /// A stored view body reads table names as written; the query of a table function such as `view` does not.
+        inner_query_tree = buildQueryTree(inner_query_ast->clone(), build_context);
+        QueryTreePassManager pass_manager(build_context);
         addQueryTreePasses(
             pass_manager,
             /*only_analyze=*/ false,
@@ -1314,7 +1331,7 @@ void registerStorageView(StorageFactory & factory)
         return std::make_shared<StorageView>(args.table_id, args.query, args.columns, args.comment);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = R"DOCS_MD(
 Used for implementing views (for more information, see the `CREATE VIEW query`). It does not store data, but only stores the specified `SELECT` query. When reading from a table, it runs this query (and deletes all unnecessary columns from the query).
@@ -1342,6 +1359,8 @@ ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const Storage
     view_context->setIsViewInnerQuery(true);
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     return view_context;
 }
 

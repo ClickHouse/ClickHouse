@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
 #include <array>
 #include <optional>
 #include <string_view>
@@ -47,5 +43,3 @@ std::optional<int> getWorkFactor(std::string_view hash);
 std::optional<bool> checkPassword(std::string_view password, std::string_view hash);
 
 }
-
-#endif

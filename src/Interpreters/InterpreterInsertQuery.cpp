@@ -62,6 +62,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -130,6 +131,7 @@ namespace Setting
     extern const SettingsBool wait_for_async_insert;
     extern const SettingsSeconds wait_for_async_insert_timeout;
     extern const SettingsUInt64 readonly;
+    extern const SettingsUInt64 input_format_max_block_wait_ms;
 }
 
 namespace MergeTreeSetting
@@ -229,8 +231,13 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
         table_function_ptr->setPartitionBy(query.partition_by);
 
-        return table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
+        auto storage = table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
                                            /* cached_columns */ {}, /* use_global_context */ false, /* is_insert_query */true);
+        /// The `structure` argument may declare codecs.
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(current_context, false);
+        StorageFactory::instance().checkColumnCodecsAreApplied(
+            table_function_ptr->getEngineNameForAccessCheck(), metadata_snapshot->getColumns());
+        return storage;
     }
 
     if (query.table_id)
@@ -677,9 +684,19 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
         context = tmp_context;
     }
 
+    /// `input()` reads the data sent by the client, see `flushes_by_time` in `buildInsertPipeline`.
+    size_t insert_threads = max_insert_threads;
+    if (context->getSettingsRef()[Setting::input_format_max_block_wait_ms] != 0)
+    {
+        ASTPtr input_function;
+        query.tryFindInputFunction(input_function);
+        if (input_function)
+            insert_threads = 1;
+    }
+
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
-        async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
+        async_insert, /*skip_destination_table*/ no_destination, insert_threads,
         context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
     if (query.returning)
@@ -1306,8 +1323,14 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     const bool sequential_quorum_insert = !settings[Setting::insert_quorum_parallel]
         && (settings[Setting::insert_quorum].is_auto || settings[Setting::insert_quorum].valueOr(0) >= 2);
 
+    /// With several write streams the source is asked for more data before the received block is written.
+    /// Waiting for that data can occupy the only thread of the query, so a timed flush needs a single stream.
+    const bool flushes_by_time = settings[Setting::input_format_max_block_wait_ms] != 0;
+
     const size_t insert_threads
-        = (async_insert || dedup_single_stream || serial_hidden_views || sequential_quorum_insert) ? 1 : max_insert_threads;
+        = (async_insert || dedup_single_stream || serial_hidden_views || sequential_quorum_insert || flushes_by_time)
+        ? 1
+        : max_insert_threads;
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table,
         query_ptr,
@@ -1320,7 +1343,9 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();
 
-    if (!no_destination)
+    if (no_destination)
+        streaming_insert_dependencies = insert_dependencies;
+    else
     {
         /// The omitted fields are filled where the data is parsed, also in the client, which does not know `share_nested_offsets`.
         auto insertion_columns = std::make_shared<ColumnsDescription>(metadata_snapshot->getColumns());
@@ -1705,7 +1730,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
         auto pools = shard.pool->getShuffledPools(settings);
         chassert(pools.size() == 1);
 
-        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
+        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index};
+        ++replica_index;
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             pools.at(0).pool,
             query_str,
@@ -1730,6 +1756,12 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     }
 
     return pipeline;
+}
+
+
+bool InterpreterInsertQuery::trySkipVirtualColumn(const String & virtual_column) const
+{
+    return streaming_insert_dependencies && streaming_insert_dependencies->trySkipVirtualColumn(virtual_column);
 }
 
 

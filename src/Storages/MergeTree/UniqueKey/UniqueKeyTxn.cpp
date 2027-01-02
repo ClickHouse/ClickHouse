@@ -12,6 +12,7 @@
 
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
@@ -28,6 +29,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char unique_key_insert_pause_before_partition_guard[];
+}
+
 namespace ErrorCodes
 {
     extern const int ABORTED;
@@ -39,14 +45,13 @@ namespace ErrorCodes
 class PartitionWriteGuard
 {
 public:
-    explicit PartitionWriteGuard(std::mutex & mutex)
-        : guard(mutex), measure(ProfileEvents::UniqueKeyMutexHoldMicroseconds)
+    explicit PartitionWriteGuard(std::unique_lock<std::mutex> lock)
+        : guard(std::move(lock)), measure(ProfileEvents::UniqueKeyMutexHoldMicroseconds)
     {
     }
 
 private:
-    /// Declared before `measure`, so its stopwatch starts once the lock is in hand -- this times the
-    /// hold, not the wait. Reordering these two silently changes what the counter means.
+    /// Taken over already locked, so `measure` times the hold, not the wait.
     std::unique_lock<std::mutex> guard;
     ProfileEventTimeIncrement<Time::Microseconds> measure;
 };
@@ -86,7 +91,7 @@ UniqueKeyTxnManager::UniqueKeyTxnManager(const MergeTreeData & data_, DeleteBitm
     chassert(delete_bitmap_store, "UniqueKeyTxnManager requires a non-null delete bitmap store");
 }
 
-std::mutex & UniqueKeyTxnManager::partitionLock(const String & partition_id)
+PartitionLock & UniqueKeyTxnManager::partitionLock(const String & partition_id)
 {
     std::lock_guard registry_lock(partition_locks_mutex);
     return partition_locks[partition_id];
@@ -110,7 +115,7 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context,
     return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation);
 }
 
-CSN UniqueKeyTxnManager::commitTransaction(
+void UniqueKeyTxnManager::commitTransaction(
     MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit)
 {
     const MergeTreeTransactionPtr txn = transaction.getTransaction();
@@ -118,14 +123,15 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
     std::optional<IUniqueKeyCommit::StagedWrite> staged;
     std::optional<MergeTreePartInfo> registered_holder;
-    CSN csn = INVALID_CSN;
+    CSN csn = Tx::UnknownCSN;
 
     const std::string_view kind = commit.writeKind();
     const String partition_id = commit.partitionId();
 
     /// Declared outside the `try`, so the catch rolls back while the guard, if taken, is still held: the next writer
-    /// probes the partition only after.
+    /// stages only after.
     std::optional<PartitionWriteGuard> write_guard;
+    scope_guard finalizer;
 
     try
     {
@@ -133,7 +139,15 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
             kind, partition_id, txn->tid);
-        write_guard.emplace(partitionLock(partition_id));
+        PartitionLock & partition_lock = partitionLock(partition_id);
+        if (commit.optimizeRepeatedPrepare())
+            write_guard.emplace(partition_lock.lock([&]
+            {
+                commit.prepare();
+                FailPointInjection::pauseFailPoint(FailPoints::unique_key_insert_pause_before_partition_guard);
+            }));
+        else
+            write_guard.emplace(partition_lock.lock());
 
         /// Before staging, it needs to see the latest state.
         /// TODO(unique-key): wait for the part's writer again once commit waits can be interrupted.
@@ -148,7 +162,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
             /// The rows this write lost to, or the block it repeats, may be committed but not visible yet.
             waitForCommittedPartsVisible(partition_id, write_guard);
-            return INVALID_CSN;
+            return;
         }
 
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): staged bitmaps for {} target(s), carried {}",
@@ -161,6 +175,9 @@ CSN UniqueKeyTxnManager::commitTransaction(
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): published part {}, not yet visible",
             kind, partition_id, holder.name);
 
+        if (staged->kills_own_rows)
+            staged->targets.push_back(holder.info);
+
         /// Before the commit point, so the moment this part becomes visible its staged bitmaps
         /// are already discoverable from their targets.
         deleteBitmapStore().registerStagedBitmaps(holder.info, staged->targets);
@@ -168,10 +185,9 @@ CSN UniqueKeyTxnManager::commitTransaction(
         registered_holder = holder.info;
 
         /// Commit point
-        csn = TransactionManager::instance().commitTransaction(txn, /*throw_on_unknown_status=*/false);
+        csn = TransactionManager::instance().commitTransaction(txn, /*throw_on_unknown_status=*/false, &finalizer);
 
-        /// Still inside the guard: a writer that probed this partition now would find this part live beside the
-        /// row it replaced, with the kill that hides that row not yet visible.
+        /// Still inside the guard: without it the next writer is refused, as this part has no csn yet.
         if (csn == Tx::CommittingCSN)
         {
             LOG_DEBUG(log, "UNIQUE KEY {} (partition {}): lost the commit reply, waiting for tid {} to resolve",
@@ -198,13 +214,13 @@ CSN UniqueKeyTxnManager::commitTransaction(
         throw;
     }
 
+    /// The guard goes first: the next writer needs this csn in memory only, and `finalizer` stores it.
     write_guard.reset();
+    finalizer.reset();
 
     /// Read-your-own-writes: `latest_snapshot` only advances on the updating thread, so a
     /// SELECT issued right after this would otherwise bind a snapshot below `csn`.
     TransactionManager::instance().waitForCSNLoaded(csn);
-
-    return csn;
 }
 
 void UniqueKeyTxnManager::throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const

@@ -14,16 +14,15 @@
 # server does not let a client in, and the password hash of the user from `CLICKHOUSE_USER` is encrypted in the
 # configuration, so it has to be read as the server reads it, decrypted.
 # Which authentication accepts an empty password is the answer of the server's own code, checked in detail by the
-# stateless tests of `clickhouse extract-from-config --user-accepts-empty-password`; here, that the entrypoints use it.
+# stateless tests of `clickhouse extract-from-config --user-accepts-empty-password`; here, that the entrypoint uses it.
 # The last cases are servers whose users could differ from the ones that `CLICKHOUSE_PASSWORD` protects. The server
 # arguments select another configuration file with another users file, or the configuration has a second users file,
-# both with the `default` user of the image, without a password and open to any address: `entrypoint.sh` cannot check
-# the users there and keeps the server on the loopback interface; `clickhouse docker-init` applies the password to the
-# users file that the server loads, or refuses to start with several of them. And a property of a user in the server
-# arguments (`-- --users.default.password=`) with the users in the main configuration (`user_directories` is removed),
-# where the command line is combined with that very file: the server reads the users from the configuration files and
-# not from its command line, so the password stays in effect (`entrypoint.sh` does not start with the users in the
-# main configuration). Either way, a client with a non-local address must not get access without a password.
+# both with the `default` user of the image, without a password and open to any address: the entrypoint applies
+# the password to the users file that the server loads, and refuses to start with several of them. And a property of
+# a user in the server arguments (`-- --users.default.password=`) with the users in the main configuration
+# (`user_directories` is removed), where the command line is combined with that very file: the server reads the users
+# from the configuration files and not from its command line, so the password stays in effect. Either way, a client
+# with a non-local address must not get access without a password.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -204,29 +203,37 @@ running() {
   [ "$(docker inspect -f '{{.State.Running}}' "${cids[$1]}")" = true ]
 }
 
-# The password is in effect or not, depending on the entrypoint.
-localQueryWithAnyPassword() {
-  docker exec "${cids[$1]}" clickhouse-client --password listen_test_password --query 'SELECT 1' > /dev/null 2>&1 \
-    || docker exec "${cids[$1]}" clickhouse-client --password '' --query 'SELECT 1' > /dev/null 2>&1
+localQueryWithPassword() {
+  docker exec "${cids[$1]}" clickhouse-client --password listen_test_password --query 'SELECT 1' > /dev/null 2>&1
 }
 
-for name in alternate several main_config; do
-  # Until the server answers, or the container stops: the entrypoint may refuse the configuration.
+# The password is in effect for the users that the server loads.
+for name in alternate main_config; do
+  # Until the server answers, or the container stops.
   for _ in $(seq 1 "$((CLICKHOUSE_TEST_TRIES * CLICKHOUSE_TEST_SLEEP))"); do
-    if ! running "$name" || localQueryWithAnyPassword "$name"; then
+    if ! running "$name" || localQueryWithPassword "$name"; then
       break
     fi
     sleep 1
   done
-  if running "$name"; then
-    # The server is up: otherwise the check below would pass for a server that is not ready yet.
-    localQueryWithAnyPassword "$name" || fail "$name: the server does not answer a local client"
-    if networkClient "$name" --password '' --query 'SELECT 1' > /dev/null 2>&1; then
-      echo "$name: the server lets a client with a non-local address in without a password" >&2
-      exit 1
-    fi
+  running "$name" || fail "$name: the container stopped"
+  # The server is up: otherwise the checks below would pass for a server that is not ready yet.
+  localQueryWithPassword "$name" || fail "$name: the server does not let a local client in with the password"
+  if docker exec "${cids[$name]}" clickhouse-client --password '' --query 'SELECT 1' > /dev/null 2>&1; then
+    fail "$name: the server lets a local client in without the password"
+  fi
+  if networkClient "$name" --password '' --query 'SELECT 1' > /dev/null 2>&1; then
+    fail "$name: the server lets a client with a non-local address in without a password"
   fi
 done
+
+# With several users files the entrypoint refuses to start: the password would protect the users of one of them only.
+if ! exit_code="$(timeout 120 docker wait "${cids[several]}")"; then
+  fail "several: the container is still running instead of refusing several users files"
+fi
+[ "$exit_code" != 0 ] || fail "several: the container exited with code 0 instead of refusing several users files"
+docker logs "${cids[several]}" 2>&1 | grep -F 'several users configuration files' > /dev/null \
+  || fail "several: the container failed for another reason than the several users configuration files"
 
 # The same from another container, once for a server without a password and once for a protected one: the checks
 # above connect to the address that another container connects to. The standard error has the error of the client,

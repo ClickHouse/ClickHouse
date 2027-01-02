@@ -139,6 +139,7 @@ class WriteBuffer;
     M(CLASS_NAME, DeduplicateInsertSelectMode) \
     M(CLASS_NAME, DeduplicateInsertMode) \
     M(CLASS_NAME, FileLikeEngineDefaultPartitionStrategy) \
+    M(CLASS_NAME, FramingOutputFormat) \
     M(CLASS_NAME, UniqueKeyProbeImplementation) \
     M(CLASS_NAME, SkipUnavailableShardsMode) \
     M(CLASS_NAME, VortexCompression)
@@ -218,7 +219,7 @@ struct Settings
     static void insertPackedStringIntoMapColumn(std::string_view packed, IColumn & column);
 
     void write(WriteBuffer & out) const;
-    void read(ReadBuffer & in, bool skip_invalid_values = false);
+    size_t read(ReadBuffer & in, bool skip_invalid_values = false, Strings * unknown_names = nullptr);
     /// Equivalent to Settings().write(out) but faster.
     static void writeEmpty(WriteBuffer & out);
 
