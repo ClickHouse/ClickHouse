@@ -1,3 +1,4 @@
+#include <IO/CodecMemoryTracking.h>
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/LZMADeflatingWriteBuffer.h>
 #include <Common/Exception.h>
@@ -27,7 +28,7 @@ void LZMADeflatingWriteBuffer::initialize(int compression_level)
     filters.add(lzma2);
 
     LZMA::Status status = LZMA::Status::Ok;
-    encoder = LZMA::createStreamEncoder(filters, LZMA::CheckType::CRC64, status);
+    encoder = LZMA::createStreamEncoder(filters, LZMA::CheckType::CRC64, status, codecMemoryWithTracking());
     if (!encoder)
         throw Exception(
             ErrorCodes::LZMA_STREAM_ENCODER_FAILED,

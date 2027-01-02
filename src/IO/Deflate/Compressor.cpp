@@ -722,6 +722,9 @@ struct alignas(MATCHFINDER_ALIGNMENT) Compressor::State
         NearOptimal,
     };
 
+    /// The size of the block of memory that the state is in.
+    size_t allocated_size;
+
     int level;
     Parser parser;
     CompressionStrategy strategy;
@@ -2617,12 +2620,12 @@ void writeStoredBlocks(const UInt8 * in, size_t in_size, bool is_final, OutputBi
     } while (in_next != in_end);
 }
 
-void * defaultAllocate(void *, size_t size)
+void * defaultAllocate(void *, size_t size, bool zeroed)
 {
-    return malloc(size); /// NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
+    return zeroed ? calloc(size, 1) : malloc(size); /// NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
 }
 
-void defaultFree(void *, void * ptr)
+void defaultFree(void *, void * ptr, size_t)
 {
     free(ptr); /// NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc)
 }
@@ -2663,7 +2666,7 @@ constexpr LevelParameters level_parameters[Compressor::MAX_LEVEL + 1] =
 }
 
 
-Compressor::Compressor(int level, const MemoryFunctions & memory_functions)
+Compressor::Compressor(int level, const CodecMemory & memory_functions)
 {
     CompressorOptions options;
     options.level = level;
@@ -2771,7 +2774,7 @@ void Compressor::create(const CompressorOptions & options)
         sequences_size = 0;
 
     const size_t total_size = state_size + match_finder_size + sequences_size + MATCHFINDER_ALIGNMENT + sizeof(void *);
-    void * const block = memory.allocate(memory.opaque, total_size);
+    void * const block = memory.allocate(memory.opaque, total_size, /* zeroed= */ false);
     if (!block)
         return;
 
@@ -2781,6 +2784,7 @@ void Compressor::create(const CompressorOptions & options)
     state = reinterpret_cast<State *>(aligned);
     State & c = *state;
 
+    c.allocated_size = total_size;
     c.level = level;
     c.parser = parser;
     c.strategy = options.strategy;
@@ -2833,7 +2837,7 @@ Compressor::~Compressor()
     {
         void * block = nullptr;
         memcpy(&block, reinterpret_cast<char *>(state) - sizeof(void *), sizeof(void *));
-        memory.free(memory.opaque, block);
+        memory.free(memory.opaque, block, state->allocated_size);
     }
 }
 
@@ -2934,7 +2938,7 @@ size_t Compressor::compressChunk(const void * in, size_t in_size, void * out, si
     return os.next - out_bytes;
 }
 
-CompressorOptions Compressor::optionsForZlibLevel(int zlib_level)
+CompressorOptions Compressor::optionsForZlibLevel(int zlib_level, const CodecMemory & memory_functions)
 {
     struct Parameters
     {
@@ -2973,6 +2977,7 @@ CompressorOptions Compressor::optionsForZlibLevel(int zlib_level)
     options.max_search_depth = p.max_search_depth;
     options.nice_match_length = p.nice_match_length;
     options.max_insert_length = p.max_insert_length;
+    options.memory_functions = memory_functions;
     return options;
 }
 

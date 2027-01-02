@@ -29,6 +29,8 @@ void flushBuffer(const UInt8 * buffer, size_t & pos, size_t size, UInt8 *& out, 
 class StreamEncoder final : public Coder
 {
 public:
+    explicit StreamEncoder(const CodecMemory & memory) : raw(memory) {}
+
     Status init(const FilterChain & filters_, CheckType check_)
     {
         filters = filters_;
@@ -272,6 +274,8 @@ private:
 class AloneEncoder final : public Coder
 {
 public:
+    explicit AloneEncoder(const CodecMemory & memory) : raw(memory) {}
+
     Status init(const LZMAOptions & options)
     {
         if (!isLcLpPbValid(options.lc, options.lp, options.pb))
@@ -351,7 +355,7 @@ private:
 }
 
 
-CoderPtr createStreamEncoder(const FilterChain & filters, CheckType check, Status & status)
+CoderPtr createStreamEncoder(const FilterChain & filters, CheckType check, Status & status, const CodecMemory & memory)
 {
     /// In the container, only LZMA2 can be the last filter.
     if (!filters.isValid() || filters.filters[filters.size - 1].id != FilterID::LZMA2 || !Check::isSupported(static_cast<UInt8>(check)))
@@ -360,16 +364,16 @@ CoderPtr createStreamEncoder(const FilterChain & filters, CheckType check, Statu
         return nullptr;
     }
 
-    auto encoder = std::make_unique<StreamEncoder>();
+    auto encoder = std::make_unique<StreamEncoder>(memory);
     status = encoder->init(filters, check);
     if (status != Status::Ok)
         return nullptr;
     return encoder;
 }
 
-CoderPtr createAloneEncoder(const LZMAOptions & options, Status & status)
+CoderPtr createAloneEncoder(const LZMAOptions & options, Status & status, const CodecMemory & memory)
 {
-    auto encoder = std::make_unique<AloneEncoder>();
+    auto encoder = std::make_unique<AloneEncoder>(memory);
     status = encoder->init(options);
     if (status != Status::Ok)
         return nullptr;

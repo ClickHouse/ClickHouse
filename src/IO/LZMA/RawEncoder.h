@@ -18,6 +18,8 @@ namespace DB::LZMA
 class RawEncoder
 {
 public:
+    explicit RawEncoder(const CodecMemory & memory_ = {}) : memory(memory_) {}
+
     /// Returns `Ok`, or `OptionsError` if the chain is not supported.
     Status init(const FilterChain & chain);
 
@@ -45,6 +47,8 @@ private:
     void writeLZMA2Header();
     void writeLZMA2UncompressedHeader();
 
+    CodecMemory memory;
+
     MatchFinder mf;
     std::unique_ptr<LZMAEncoder> lzma;
     InPlaceFilterChain filters;
@@ -53,7 +57,7 @@ private:
     LZMAOptions options;
 
     /// For LZMA2: one chunk with its header. For LZMA1: the output that was not taken yet.
-    std::unique_ptr<UInt8[]> buf;
+    CodecArray<UInt8> buf;
     size_t buf_capacity = 0;
 
     /// The state of LZMA2.

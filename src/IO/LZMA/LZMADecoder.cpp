@@ -955,14 +955,14 @@ Status LZMADecoder::decode(Dictionary & dict, const UInt8 *& in_ref, const UInt8
 }
 
 
-DictionaryDecoder::DictionaryDecoder(UInt32 dict_size)
+DictionaryDecoder::DictionaryDecoder(UInt32 dict_size, const CodecMemory & memory)
 {
     /// The same rounding as in liblzma: it defines what distances are accepted.
     size_t size = std::max<size_t>(dict_size, DICT_SIZE_MIN);
     size = (size + 15) & ~static_cast<size_t>(15);
 
-    memory = std::make_unique_for_overwrite<UInt8[]>(DICT_GUARD_BEFORE + size + DICT_EXTRA + DICT_GUARD_AFTER);
-    dict.buf = memory.get() + DICT_GUARD_BEFORE;
+    buffer_holder = allocateCodecArray<UInt8>(memory, DICT_GUARD_BEFORE + size + DICT_EXTRA + DICT_GUARD_AFTER);
+    dict.buf = buffer_holder.get() + DICT_GUARD_BEFORE;
     dict.size = size + DICT_EXTRA;
     dict.max_distance = size;
     resetDictionary();
@@ -1022,8 +1022,8 @@ Status DictionaryDecoder::decode(const UInt8 *& in, const UInt8 * in_end, UInt8 
 }
 
 
-LZMA1Decoder::LZMA1Decoder(const LZMAOptions & options, bool has_ext_size)
-    : DictionaryDecoder(options.dict_size)
+LZMA1Decoder::LZMA1Decoder(const LZMAOptions & options, bool has_ext_size, const CodecMemory & memory)
+    : DictionaryDecoder(options.dict_size, memory)
     , lzma(std::make_unique_for_overwrite<LZMADecoder>())
 {
     lzma->reset(options.lc, options.lp, options.pb);
@@ -1039,8 +1039,8 @@ Status LZMA1Decoder::decodeToDictionary(const UInt8 *& in, const UInt8 * in_end)
 }
 
 
-LZMA2Decoder::LZMA2Decoder(const LZMAOptions & options)
-    : DictionaryDecoder(options.dict_size)
+LZMA2Decoder::LZMA2Decoder(const LZMAOptions & options, const CodecMemory & memory)
+    : DictionaryDecoder(options.dict_size, memory)
     , lzma(std::make_unique_for_overwrite<LZMADecoder>())
 {
 }

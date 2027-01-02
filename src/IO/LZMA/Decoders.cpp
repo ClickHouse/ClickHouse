@@ -90,10 +90,11 @@ void accumulate(const UInt8 *& in, const UInt8 * in_end, UInt8 * buffer, size_t 
 class StreamDecoder final : public Coder
 {
 public:
-    StreamDecoder(UInt64 memory_limit_, UInt32 flags)
+    StreamDecoder(UInt64 memory_limit_, UInt32 flags, const CodecMemory & memory)
         : memory_limit(std::max<UInt64>(memory_limit_, 1))
         , concatenated(flags & DECODER_CONCATENATED)
         , ignore_check(flags & DECODER_IGNORE_CHECK)
+        , raw(memory)
     {
     }
 
@@ -372,8 +373,9 @@ private:
 class AloneDecoder final : public Coder
 {
 public:
-    explicit AloneDecoder(UInt64 memory_limit_)
+    AloneDecoder(UInt64 memory_limit_, const CodecMemory & memory_)
         : memory_limit(std::max<UInt64>(memory_limit_, 1))
+        , memory(memory_)
     {
     }
 
@@ -411,13 +413,14 @@ private:
                 return Status::MemoryLimitError;
             }
 
-            decoder = std::make_unique<LZMA1Decoder>(options, true);
+            decoder = std::make_unique<LZMA1Decoder>(options, true, memory);
         }
 
         return decoder->decode(in, in_end, out, out_end);
     }
 
     const UInt64 memory_limit;
+    const CodecMemory memory;
     UInt64 memory_usage = 32768;
     UInt8 header[13]{};
     size_t pos = 0;
@@ -449,7 +452,7 @@ private:
 }
 
 
-CoderPtr createStreamDecoder(UInt64 memory_limit, UInt32 flags, Status & status)
+CoderPtr createStreamDecoder(UInt64 memory_limit, UInt32 flags, Status & status, const CodecMemory & memory)
 {
     if (flags & ~(DECODER_CONCATENATED | DECODER_IGNORE_CHECK))
     {
@@ -457,13 +460,13 @@ CoderPtr createStreamDecoder(UInt64 memory_limit, UInt32 flags, Status & status)
         return nullptr;
     }
     status = Status::Ok;
-    return std::make_unique<StreamDecoder>(memory_limit, flags);
+    return std::make_unique<StreamDecoder>(memory_limit, flags, memory);
 }
 
-CoderPtr createAloneDecoder(UInt64 memory_limit, Status & status)
+CoderPtr createAloneDecoder(UInt64 memory_limit, Status & status, const CodecMemory & memory)
 {
     status = Status::Ok;
-    return std::make_unique<AloneDecoder>(memory_limit);
+    return std::make_unique<AloneDecoder>(memory_limit, memory);
 }
 
 CoderPtr createRawDecoder(const FilterChain & filters, Status & status)

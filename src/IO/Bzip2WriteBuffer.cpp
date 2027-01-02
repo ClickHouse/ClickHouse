@@ -1,4 +1,5 @@
 #include <IO/Bzip2WriteBuffer.h>
+#include <IO/CodecMemoryTracking.h>
 #include <IO/CompressionLibraryErrors.h>
 #include <Common/Exception.h>
 
@@ -16,7 +17,7 @@ void Bzip2WriteBuffer::initialize(int compression_level)
     if (compression_level < Bzip2::MIN_LEVEL || compression_level > Bzip2::MAX_LEVEL)
         throw Exception(ErrorCodes::BZIP2_STREAM_ENCODER_FAILED, "Compression level {} is out of range for bzip2", compression_level);
 
-    encoder = std::make_unique<Bzip2::Encoder>(compression_level);
+    encoder = std::make_unique<Bzip2::Encoder>(compression_level, codecMemoryWithTracking());
 }
 
 Bzip2WriteBuffer::~Bzip2WriteBuffer() = default;

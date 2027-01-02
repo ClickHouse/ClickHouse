@@ -4,6 +4,7 @@
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/Bzip2ReadBuffer.h>
 #include <IO/Bzip2WriteBuffer.h>
+#include <IO/CodecMemoryTracking.h>
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/Deflate/Compressor.h>
 #include <IO/Deflate/Decompressor.h>
@@ -189,7 +190,7 @@ class RawDeflateWriteBuffer : public WriteBufferWithOwnMemoryDecorator
 public:
     RawDeflateWriteBuffer(std::unique_ptr<WriteBuffer> out_, int level)
         : WriteBufferWithOwnMemoryDecorator(std::move(out_), DBMS_DEFAULT_BUFFER_SIZE)
-        , compressor(Deflate::Compressor::optionsForZlibLevel(level))
+        , compressor(Deflate::Compressor::optionsForZlibLevel(level, codecMemoryWithTracking()))
     {
         if (!compressor.isValid())
             throw Exception(ErrorCodes::CANNOT_PACK_ARCHIVE, "Cannot allocate memory for the deflate compressor with the level {}", level);
@@ -252,7 +253,7 @@ public:
         unalignedStoreLittleEndian<UInt64>(alone_header + LZMA_PROPERTIES_SIZE, uncompressed_size.value_or(LZMA::UNKNOWN_SIZE));
 
         LZMA::Status status = LZMA::Status::Ok;
-        decoder = LZMA::createAloneDecoder(LZMA_DECODER_MEMORY_LIMIT, status);
+        decoder = LZMA::createAloneDecoder(LZMA_DECODER_MEMORY_LIMIT, status, codecMemoryWithTracking());
         if (!decoder)
             throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "Cannot initialize the decoder of LZMA: {}",
                 lzmaErrorToString(status, /* is_encoder= */ false));
@@ -349,7 +350,7 @@ public:
         if (is_lzma)
         {
             /// The encoder always writes an end-of-stream marker.
-            encoder = LZMA::createAloneEncoder(options, status);
+            encoder = LZMA::createAloneEncoder(options, status, codecMemoryWithTracking());
         }
         else
         {
@@ -358,7 +359,7 @@ public:
             lzma2.lzma = options;
             LZMA::FilterChain filters;
             filters.add(lzma2);
-            encoder = LZMA::createStreamEncoder(filters, LZMA::CheckType::CRC64, status);
+            encoder = LZMA::createStreamEncoder(filters, LZMA::CheckType::CRC64, status, codecMemoryWithTracking());
         }
 
         if (!encoder)

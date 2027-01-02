@@ -1,6 +1,7 @@
 #include <IO/ZlibDeflatingWriteBuffer.h>
 
 #include <Common/Exception.h>
+#include <IO/CodecMemoryTracking.h>
 #include <IO/Deflate/Checksums.h>
 #include <base/unaligned.h>
 
@@ -37,7 +38,7 @@ void ZlibDeflatingWriteBuffer::init(CompressionMethod compression_method, int co
         throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Compression level {} is out of range for {}",
             compression_level, toContentEncodingName(method));
 
-    compressor = Deflate::Compressor(compression_level);
+    compressor = Deflate::Compressor(compression_level, codecMemoryWithTracking());
     if (!compressor.isValid())
         throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot allocate memory for the compressor with the level {}", compression_level);
 

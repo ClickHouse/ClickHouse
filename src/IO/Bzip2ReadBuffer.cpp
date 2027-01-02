@@ -1,4 +1,5 @@
 #include <IO/Bzip2ReadBuffer.h>
+#include <IO/CodecMemoryTracking.h>
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/WithFileName.h>
 #include <Common/Exception.h>
@@ -14,6 +15,7 @@ namespace ErrorCodes
 
 Bzip2ReadBuffer::Bzip2ReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment)
     : CompressedReadBufferWrapper(std::move(in_), buf_size, existing_memory, alignment)
+    , decoder(codecMemoryWithTracking())
 {
 }
 

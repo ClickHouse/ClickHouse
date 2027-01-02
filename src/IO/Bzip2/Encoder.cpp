@@ -149,8 +149,8 @@ struct Encoder::Impl
     UInt32 pending_bits_count = 0;
 
     /// The block; then the workspace: the suffix array, then the last column, the symbols and the compressed block.
-    std::unique_ptr<UInt8[]> block;
-    std::unique_ptr<Int32[]> workspace;
+    CodecArray<UInt8> block;
+    CodecArray<Int32> workspace;
     size_t workspace_size = 0;
     UInt16 * symbols = nullptr;
 
@@ -165,16 +165,16 @@ struct Encoder::Impl
     UInt64 packed_lengths[MAX_ALPHABET_SIZE] = {};
     UInt8 selectors[MAX_SELECTORS] = {};
 
-    explicit Impl(int level_)
+    Impl(int level_, const CodecMemory & memory)
         : level(static_cast<UInt32>(std::clamp(level_, MIN_LEVEL, MAX_LEVEL)))
     {
         const size_t unit = static_cast<size_t>(level) * BLOCK_SIZE_UNIT;
         max_block_size = static_cast<UInt32>(unit) - BLOCK_SIZE_MARGIN;
 
         /// The memory is not initialized: most of it is not touched if the data is small.
-        block = std::make_unique_for_overwrite<UInt8[]>(unit + 64);
+        block = allocateCodecArray<UInt8>(memory, unit + 64);
         workspace_size = blockSortWorkspaceSize(unit);
-        workspace = std::make_unique_for_overwrite<Int32[]>(workspace_size);
+        workspace = allocateCodecArray<Int32>(memory, workspace_size);
 
         /// The workspace is six times larger than a block. The sorting leaves the last column after the suffix array,
         /// that is, after four sizes of the block. Then the symbols are written over the suffix array: they take
@@ -746,8 +746,8 @@ struct Encoder::Impl
 };
 
 
-Encoder::Encoder(int level)
-    : impl(std::make_unique<Impl>(level))
+Encoder::Encoder(int level, const CodecMemory & memory)
+    : impl(std::make_unique<Impl>(level, memory))
 {
 }
 

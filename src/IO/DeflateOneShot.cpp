@@ -1,6 +1,7 @@
 #include <IO/DeflateOneShot.h>
 
 #include <Common/Exception.h>
+#include <IO/CodecMemoryTracking.h>
 #include <IO/Deflate/Deflate.h>
 
 
@@ -70,7 +71,7 @@ size_t compress(CompressionMethod method, int level, const char * src, size_t sr
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Compression level must be in range [{}, {}], got {}",
             Deflate::Compressor::MIN_LEVEL, Deflate::Compressor::MAX_LEVEL, level);
 
-    Deflate::Compressor compressor(level);
+    Deflate::Compressor compressor(level, codecMemoryWithTracking());
     if (!compressor.isValid())
         throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot allocate memory for the compressor with the level {}", level);
 

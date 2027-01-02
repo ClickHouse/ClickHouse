@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <new>
 
 
 namespace DB::LZMA
@@ -381,7 +380,7 @@ UInt64 MatchFinder::memoryUsage(const Options & options)
     return (static_cast<UInt64>(sizes.hash_count) + sizes.sons_count) * sizeof(UInt32) + sizes.size + MATCH_FINDER_PADDING;
 }
 
-bool MatchFinder::init(const Options & options)
+bool MatchFinder::init(const Options & options, const CodecMemory & memory)
 {
     Sizes sizes;
     if (!calculateSizes(options, sizes))
@@ -399,7 +398,7 @@ bool MatchFinder::init(const Options & options)
     if (!buffer_holder || size != sizes.size)
     {
         buffer_holder.reset();
-        buffer_holder = std::make_unique_for_overwrite<UInt8[]>(static_cast<size_t>(sizes.size) + MATCH_FINDER_PADDING);
+        buffer_holder = allocateCodecArray<UInt8>(memory, static_cast<size_t>(sizes.size) + MATCH_FINDER_PADDING);
     }
     size = sizes.size;
     buffer = buffer_holder.get();
@@ -409,11 +408,12 @@ bool MatchFinder::init(const Options & options)
     {
         hash.reset();
         son.reset();
+        /// If an allocation throws, the next call must not take the tables as valid.
+        hash_count = 0;
+        sons_count = 0;
         /// The hash table is zeroed, the other table does not have to be: its elements are written before they are read.
-        hash.reset(static_cast<UInt32 *>(calloc(sizes.hash_count, sizeof(UInt32)))); /// NOLINT(cppcoreguidelines-no-malloc)
-        if (!hash)
-            throw std::bad_alloc();
-        son = std::make_unique_for_overwrite<UInt32[]>(sizes.sons_count);
+        hash = allocateCodecArray<UInt32>(memory, sizes.hash_count, /* zeroed= */ true);
+        son = allocateCodecArray<UInt32>(memory, sizes.sons_count);
     }
     else
     {

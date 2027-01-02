@@ -106,7 +106,7 @@ public:
     static UInt64 memoryUsage(UInt32 dict_size);
 
 protected:
-    explicit DictionaryDecoder(UInt32 dict_size);
+    DictionaryDecoder(UInt32 dict_size, const CodecMemory & memory);
 
     virtual Status decodeToDictionary(const UInt8 *& in, const UInt8 * in_end) = 0;
 
@@ -115,13 +115,13 @@ protected:
 private:
     void resetDictionary();
 
-    std::unique_ptr<UInt8[]> memory;
+    CodecArray<UInt8> buffer_holder;
 };
 
 class LZMA1Decoder final : public DictionaryDecoder
 {
 public:
-    explicit LZMA1Decoder(const LZMAOptions & options, bool has_ext_size);
+    LZMA1Decoder(const LZMAOptions & options, bool has_ext_size, const CodecMemory & memory);
 
 private:
     Status decodeToDictionary(const UInt8 *& in, const UInt8 * in_end) override;
@@ -132,7 +132,7 @@ private:
 class LZMA2Decoder final : public DictionaryDecoder
 {
 public:
-    explicit LZMA2Decoder(const LZMAOptions & options);
+    LZMA2Decoder(const LZMAOptions & options, const CodecMemory & memory);
 
 private:
     Status decodeToDictionary(const UInt8 *& in, const UInt8 * in_end) override;

@@ -103,13 +103,13 @@ Status RawEncoder::init(const FilterChain & chain)
             mf_options.before_size = LZMA2_CHUNK_MAX - mf_options.dict_size;
     }
 
-    if (!mf.init(mf_options))
+    if (!mf.init(mf_options, memory))
         return Status::OptionsError;
 
     const size_t capacity = is_lzma2 ? LZMA2_HEADER_MAX + LZMA2_CHUNK_MAX : LZMA1_BUFFER_SIZE;
     if (buf_capacity != capacity)
     {
-        buf = std::make_unique_for_overwrite<UInt8[]>(capacity);
+        buf = allocateCodecArray<UInt8>(memory, capacity);
         buf_capacity = capacity;
     }
 
@@ -236,7 +236,7 @@ Status RawEncoder::encodeLZMA1(UInt8 *& out, UInt8 * out_end)
 
             /// The range coder holds back more bytes than the buffer can take: a very long run of carries.
             const size_t new_capacity = buf_capacity * 2 + lzma->pendingBytes();
-            buf = std::make_unique_for_overwrite<UInt8[]>(new_capacity);
+            buf = allocateCodecArray<UInt8>(memory, new_capacity);
             buf_capacity = new_capacity;
         }
     }

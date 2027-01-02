@@ -56,12 +56,12 @@ Allocator makeAllocator(z_streamp strm)
     return res;
 }
 
-void * allocateForCompressor(void * opaque, size_t size)
+void * allocateForCompressor(void * opaque, size_t size, bool)
 {
     return static_cast<const Allocator *>(opaque)->allocate(size);
 }
 
-void freeForCompressor(void * opaque, void * ptr)
+void freeForCompressor(void * opaque, void * ptr, size_t)
 {
     static_cast<const Allocator *>(opaque)->deallocate(ptr);
 }
