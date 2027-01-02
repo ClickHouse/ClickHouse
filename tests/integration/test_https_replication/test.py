@@ -18,7 +18,7 @@ def _fill_nodes(nodes, shard):
         node.query(
             """
                 CREATE DATABASE test;
-    
+
                 CREATE TABLE test_table(date Date, id UInt32, dummy UInt32)
                 ENGINE = ReplicatedMergeTree('/clickhouse/tables/test{shard}/replicated', '{replica}') PARTITION BY toYYYYMM(date) ORDER BY id;
             """.format(
@@ -155,7 +155,7 @@ node5 = cluster.add_instance(
 )
 node6 = cluster.add_instance(
     "node6",
-    main_configs=["configs/remote_servers.xml", "configs/no_ssl_conf.xml"],
+    main_configs=["configs/remote_servers.xml", "configs/ssl_client_conf.xml"],
     with_zookeeper=True,
 )
 
@@ -177,9 +177,79 @@ def test_mixed_protocol(mixed_protocol_cluster):
     node5.query("insert into test_table values ('2017-06-16', 111, 0)")
 
     assert_eq_with_retry(node5, "SELECT id FROM test_table order by id", "111")
-    assert_eq_with_retry(node6, "SELECT id FROM test_table order by id", "")
+    assert_eq_with_retry(node6, "SELECT id FROM test_table order by id", "111")
 
     node6.query("insert into test_table values ('2017-06-17', 222, 1)")
 
-    assert_eq_with_retry(node5, "SELECT id FROM test_table order by id", "111")
-    assert_eq_with_retry(node6, "SELECT id FROM test_table order by id", "222")
+    assert_eq_with_retry(node5, "SELECT id FROM test_table order by id", "111\n222")
+    assert_eq_with_retry(node6, "SELECT id FROM test_table order by id", "111\n222")
+
+
+def test_mixed_protocol_replace_partition(mixed_protocol_cluster):
+    for node in [node5, node6]:
+        node.query("""
+            CREATE DATABASE test_replace;
+
+            CREATE TABLE test_replace.test_table (id UInt32)
+            ENGINE = ReplicatedMergeTree('/clickhouse/tables/test_replace/{shard}/replicated', '{replica}')
+            ORDER BY id;
+            """.format(shard=1, replica=node.name)
+        )
+
+    node5.query("""
+        CREATE TABLE test_replace.src_node5 (id UInt32)
+        ENGINE = MergeTree ORDER BY id
+        AS SELECT number FROM numbers(3)
+    """)
+    node6.query("""
+        CREATE TABLE test_replace.src_node6 (id UInt32)
+        ENGINE = MergeTree ORDER BY id
+        AS SELECT number+10 FROM numbers(3)
+    """)
+
+    node5.query("ALTER TABLE test_replace.test_table REPLACE PARTITION tuple() FROM test_replace.src_node5")
+    assert_eq_with_retry(node5, "SELECT id FROM test_replace.test_table order by id", "0\n1\n2")
+    assert_eq_with_retry(node6, "SELECT id FROM test_replace.test_table order by id", "0\n1\n2")
+
+    node6.query("ALTER TABLE test_replace.test_table REPLACE PARTITION tuple() FROM test_replace.src_node6")
+    assert_eq_with_retry(node5, "SELECT id FROM test_replace.test_table order by id", "10\n11\n12")
+    assert_eq_with_retry(node6, "SELECT id FROM test_replace.test_table order by id", "10\n11\n12")
+
+
+def test_mixed_protocol_move_to_shard(mixed_protocol_cluster):
+    for node in [node5, node6]:
+        node.query("""
+            CREATE DATABASE test_move;
+
+            CREATE TABLE test_move.test_table(id UInt32)
+            ENGINE = ReplicatedMergeTree('/clickhouse/tables/test_replace/{shard}/replicated', '{replica}')
+            ORDER BY id
+            SETTINGS assign_part_uuids = 1,
+                     part_moves_between_shards_enable = 1,
+                     part_moves_between_shards_delay_seconds = 0;
+        """.format(shard=node.name, replica=node.name))
+
+    node5.query("INSERT INTO test_move.test_table SELECT number FROM numbers(3)")
+
+    for src, dst in [(node5, node6), (node6, node5)]:
+        part = src.query("""
+            SELECT name FROM system.parts WHERE active AND database = 'test_move' AND table = 'test_table'
+        """).strip()
+
+        dst_path = f"/clickhouse/tables/test_replace/{dst.name}/replicated"
+        src.query(f"ALTER TABLE test_move.test_table MOVE PART '{part}' TO SHARD '{dst_path}'")
+
+        assert_eq_with_retry(
+            src,
+            f"""
+                SELECT state FROM system.part_moves_between_shards
+                WHERE database = 'test_move'
+                  AND table = 'test_table'
+                  AND part_name = '{part}'
+                  AND to_shard = '{dst_path}'
+            """,
+            "DONE",
+        )
+
+        assert_eq_with_retry(src, "SELECT id FROM test_move.test_table order by id", "")
+        assert_eq_with_retry(dst, "SELECT id FROM test_move.test_table order by id", "0\n1\n2")

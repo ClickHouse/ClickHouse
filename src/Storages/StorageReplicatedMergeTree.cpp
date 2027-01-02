@@ -3672,19 +3672,13 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
             auto timeouts = ConnectionTimeouts::getFetchPartHTTPTimeouts(getContext()->getServerSettings(), getContext()->getSettingsRef());
 
             auto credentials = getContext()->getInterserverCredentials();
-            String interserver_scheme = getContext()->getInterserverScheme();
-
-            if (interserver_scheme != address.scheme)
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                                "Interserver schemas are different '{}' != '{}', can't fetch part from {}",
-                                interserver_scheme, address.scheme, address.host);
 
             try
             {
                 auto [fetched_part, temporary_part_lock] = fetcher.fetchSelectedPart(
                     metadata_snapshot, getContext(), part_desc->found_new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
                     address.host, address.replication_port, timeouts, credentials->getUser(), credentials->getPassword(),
-                    interserver_scheme, replicated_fetches_throttler, false, TMP_PREFIX_REPLACE_PARTITION_FROM + "fetch_");
+                    address.scheme, replicated_fetches_throttler, false, TMP_PREFIX_REPLACE_PARTITION_FROM + "fetch_");
                 part_desc->res_part = fetched_part;
                 part_desc->temporary_part_lock = std::move(temporary_part_lock);
             }
@@ -3809,22 +3803,17 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(const LogEntry & entr
         ReplicatedMergeTreeAddress address(getZooKeeper()->get(source_replica_path + "/host"));
         auto timeouts = getHTTPTimeouts(getContext());
         auto credentials = getContext()->getInterserverCredentials();
-        String interserver_scheme = getContext()->getInterserverScheme();
         scope_guard part_temp_directory_lock;
 
-        auto get_part = [&, address, timeouts, credentials, interserver_scheme]()
+        auto get_part = [&, address, timeouts, credentials]()
         {
-            if (interserver_scheme != address.scheme)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Interserver schemes are different: '{}' != '{}', can't fetch part from {}",
-                                interserver_scheme, address.scheme, address.host);
-
             try
             {
                 /// Zero-copy locks are kept under the table shared id, and the source shard's table may have another one.
                 auto [fetched_part, lock] = fetcher.fetchSelectedPart(
                     metadata_snapshot, getContext(), entry.new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
                     address.host, address.replication_port,
-                    timeouts, credentials->getUser(), credentials->getPassword(), interserver_scheme,
+                    timeouts, credentials->getUser(), credentials->getPassword(), address.scheme,
                     replicated_fetches_throttler, /*to_detached=*/ true, /*tmp_prefix_=*/ "", /*tagger_ptr=*/ nullptr,
                     /*try_zero_copy=*/ false);
                 part_temp_directory_lock = std::move(lock);
@@ -5995,7 +5984,6 @@ bool StorageReplicatedMergeTree::fetchPart(
 
     ReplicatedMergeTreeAddress address;
     ConnectionTimeouts timeouts;
-    String interserver_scheme;
     InterserverCredentialsPtr credentials;
     std::optional<CurrentlySubmergingEmergingTagger> tagger_ptr;
     std::function<MutableDataPartPtr()> get_part;
@@ -6033,14 +6021,9 @@ bool StorageReplicatedMergeTree::fetchPart(
         timeouts = ConnectionTimeouts::getFetchPartHTTPTimeouts(getContext()->getServerSettings(), getContext()->getSettingsRef());
 
         credentials = getContext()->getInterserverCredentials();
-        interserver_scheme = getContext()->getInterserverScheme();
 
-        get_part = [&, address, timeouts, credentials, interserver_scheme]()
+        get_part = [&, address, timeouts, credentials]()
         {
-            if (interserver_scheme != address.scheme)
-                throw Exception(ErrorCodes::INTERSERVER_SCHEME_DOESNT_MATCH, "Interserver schemes are different: "
-                    "'{}' != '{}', can't fetch part from {}", interserver_scheme, address.scheme, address.host);
-
             auto [fetched_part, lock] =  fetcher.fetchSelectedPart(
                 metadata_snapshot,
                 getContext(),
@@ -6052,7 +6035,7 @@ bool StorageReplicatedMergeTree::fetchPart(
                 timeouts,
                 credentials->getUser(),
                 credentials->getPassword(),
-                interserver_scheme,
+                address.scheme,
                 replicated_fetches_throttler,
                 to_detached,
                 "",
@@ -6227,20 +6210,15 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::fetchExistsPart(
     ReplicatedMergeTreeAddress address(zookeeper->get(zkutil::joinZooKeeperPath(source_replica_path, "host")));
     auto timeouts = getHTTPTimeouts(getContext());
     auto credentials = getContext()->getInterserverCredentials();
-    String interserver_scheme = getContext()->getInterserverScheme();
     scope_guard part_temp_directory_lock;
 
-    get_part = [&, address, timeouts, interserver_scheme, credentials]()
+    get_part = [&, address, timeouts, credentials]()
     {
-        if (interserver_scheme != address.scheme)
-            throw Exception(ErrorCodes::INTERSERVER_SCHEME_DOESNT_MATCH, "Interserver schemes are different: "
-                "'{}' != '{}', can't fetch part from {}", interserver_scheme, address.scheme, address.host);
-
         auto [fetched_part, lock] = fetcher.fetchSelectedPart(
             metadata_snapshot, getContext(), part_name, zookeeper_info.zookeeper_name, source_replica_path,
             address.host, address.replication_port,
             timeouts, credentials->getUser(), credentials->getPassword(),
-            interserver_scheme, replicated_fetches_throttler, false, "", nullptr, true,
+            address.scheme, replicated_fetches_throttler, false, "", nullptr, true,
             replaced_disk);
         part_temp_directory_lock = std::move(lock);
         return fetched_part;
