@@ -3913,7 +3913,7 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
         AggregatedDataVariants &, AdaptiveMergeTable<decltype(AggregatedDataVariants::NAME)::element_type> &, \
         const AdaptiveAggregationSession &, \
         bool, Int32, size_t, bool, const RuntimeDataflowStatisticsCacheUpdaterPtr &) const;
-APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
 
 template <typename Method>
