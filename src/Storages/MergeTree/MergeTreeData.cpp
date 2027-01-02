@@ -19444,7 +19444,8 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
     const String & new_part_name,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeTransactionPtr & txn,
-    std::optional<PatchPartIndex> patch_part_index) const
+    std::optional<PatchPartIndex> patch_part_index,
+    bool force_sync) const
 {
     auto settings = getSettings();
 
@@ -19521,7 +19522,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
 
     new_data_part_storage->createDirectories();
 
-    if ((*getSettings())[MergeTreeSetting::fsync_part_directory])
+    if (force_sync || (*getSettings())[MergeTreeSetting::fsync_part_directory])
         sync_guard = new_data_part_storage->getDirectorySyncGuard();
 
     /// Zero size picks the minimal compression method. Empty TTL infos so no `RECOMPRESS` codec is selected for an empty part.
@@ -19551,7 +19552,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
         /// Zero rows, so no marks to share; checking here would also block DROP PARTITION and TRUNCATE on a colliding table.
         /*stream_base_manifest=*/ nullptr);
 
-    bool sync_on_insert = (*settings)[MergeTreeSetting::fsync_after_insert];
+    bool sync_on_insert = force_sync || (*settings)[MergeTreeSetting::fsync_after_insert];
 
     out.write(block);
     /// Here is no projections as no data inside
@@ -19559,6 +19560,12 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
     out.finalizePart(new_data_part, IMergedBlockOutputStream::GatheredData{}, sync_on_insert);
 
     new_data_part_storage->precommitTransaction();
+
+    /// The destructor of the guard only logs a failed sync. A forced sync must not be acknowledged if it failed.
+    /// It follows the precommit, which creates the `data.packed` file of a part in packed storage.
+    if (force_sync && sync_guard)
+        sync_guard->sync();
+
     return std::make_pair(std::move(new_data_part), std::move(tmp_dir_holder));
 }
 
