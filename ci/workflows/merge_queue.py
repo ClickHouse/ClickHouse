@@ -2,7 +2,7 @@ from praktika import Workflow
 
 from ci.defs.defs import (
     DOCKERS,
-    GH_AUTH_TRUSTED_LAMBDA_NAME,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     SECRETS,
     ArtifactConfigs,
     ArtifactNames,
@@ -97,9 +97,10 @@ workflow = Workflow.Config(
     # The same hook in the final `Finish Workflow` job: a safety-net sweep over every job
     # that failed the merge group, in case a per-job run did not act.
     post_hooks=[REMOVE_MERGE_QUEUE_CULPRIT_HOOK],
-    # check_sync_pr_mergeable.py needs a token with a broader permission scope -
-    # mint it from the dedicated lambda.
-    gh_auth_lambda_name=GH_AUTH_TRUSTED_LAMBDA_NAME,
+    # check_sync_pr_mergeable.py needs a token with a broader permission scope
+    # (org-wide reach to read the sync PR in clickhouse-private) - mint it from
+    # the extended-scope write lambda.
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 WORKFLOWS = [
