@@ -151,10 +151,10 @@ void writeDirectoryMetadata(
 
 DirectoryRemoteInfo getDirectoryInfoOrThrow(const FsSnapshot & fs_tree, const NormalizedPath & directory)
 {
-    auto info = fs_tree.getDirectoryRemoteInfo(pathToGenericString(directory));
+    const auto info = fs_tree.getDirectoryRemoteInfo(pathToGenericString(directory));
     if (!info)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Directory '{}' does not exist or is virtual", pathToGenericString(directory));
-    return std::move(*info);
+    return *info;
 }
 
 /// The blob is removed only when its last link is gone. The link count is tracked only for blobs that are referenced,
@@ -510,7 +510,7 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::execute()
     else if (normalizePath(pathToGenericString(path)).empty())
         return;
 
-    info = fs_tree->getDirectoryRemoteInfo(pathToGenericString(path)).value();
+    info = getDirectoryInfoOrThrow(*fs_tree, normalizePath(pathToGenericString(path)));
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation"), "Removing directory '{}'", path);
 

@@ -107,8 +107,9 @@ EXCLUDE=(
     05444_int96_lower_boundary.parquet
     # Hand-crafted `DELTA_BINARY_PACKED` file for the 05479 filter-in-decoder test.
     05479_delta_binary_packed_filter_int8.parquet
-    # Two-level LIST fixture, tested by 05872.
+    # Two-level LIST fixtures, tested by 05872.
     05872_parquet_two_level_list_single_field.parquet
+    05872_parquet_two_level_list_annotated.parquet
     # Hand-crafted file with min/max statistics but no `null_count`, tested by 06155.
     06155_statistics_without_null_count.parquet
     # Hand-crafted malformed Decimal files for the 06352 test, loading them here would print an exception.

@@ -6,6 +6,8 @@
 #include <DataTypes/IDataType.h>
 #include <Common/Exception.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -19,6 +21,13 @@ ColumnsMask getAggregatesMask(const Block & header, const AggregateDescriptions 
     ColumnsMask mask(header.columns());
     for (const auto & aggregate : aggregates)
         mask[header.getPositionByName(aggregate.column_name)] = true;
+    return mask;
+}
+
+ColumnsMask getAggregatesMask(size_t keys_size, size_t aggregates_size)
+{
+    ColumnsMask mask(keys_size + aggregates_size, true);
+    std::fill_n(mask.begin(), keys_size, false);
     return mask;
 }
 
