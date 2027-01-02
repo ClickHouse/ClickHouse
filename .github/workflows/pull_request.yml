@@ -280,7 +280,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Set sync status' --workflow "PR" --ci --timestamp
 
   docs_check_mintlify:
-    runs-on: [self-hosted, pr-arm-medium]
+    runs-on: [self-hosted, pr-arm-small]
     needs:
       - config_workflow
       - dockers_build_amd
@@ -11761,7 +11761,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build profile diff' --workflow "PR" --ci --timestamp
 
   docs_examples:
-    runs-on: [self-hosted, pr-arm-medium]
+    runs-on: [self-hosted, pr-arm-small]
     needs:
       - build_amd_asan_ubsan
       - build_amd_debug

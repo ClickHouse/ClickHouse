@@ -2476,7 +2476,7 @@ class JobConfigs:
     )
     docs_job_mintlify = Job.Config(
         name=JobNames.DOCS_MINTLIFY,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/docs_job_mintlify.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2625,7 +2625,7 @@ class JobConfigs:
     )
     sqltest_master_job = Job.Config(
         name=JobNames.SQL_TEST,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/sqltest_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2654,7 +2654,7 @@ class JobConfigs:
     )
     docs_examples_job = Job.Config(
         name=JobNames.DOCS_EXAMPLES,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/docs_examples_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2694,11 +2694,11 @@ class JobConfigs:
     # inside the runtime of the fast test it runs alongside.
     docs_examples_mq_job = docs_examples_job.set_requires(
         ArtifactNames.CH_AMD_RELEASE, reset=True
-    ).set_runs_on(RunnerLabels.AMD_MEDIUM)
+    ).set_runs_on(RunnerLabels.AMD_SMALL)
     sqlstorm_test_job = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.SQL_STORM_TEST,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/sqlstorm_test.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
