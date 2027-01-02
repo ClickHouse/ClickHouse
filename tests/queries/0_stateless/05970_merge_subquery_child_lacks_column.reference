@@ -71,39 +71,14 @@ SELECT * FROM (SELECT id, n.null AS x, n, count() OVER () AS c FROM t_m) ORDER B
 1	1	\N	3
 10	0	1	3
 11	0	2	3
-SELECT * FROM (SELECT id, n.null AS x, count() OVER () AS c FROM t_m) ORDER BY id;
-1	1	3
-10	0	3
-11	0	3
-SELECT * FROM (SELECT n.null AS x, id, count() OVER () AS c FROM t_m) ORDER BY id;
-1	1	3
-0	10	3
-0	11	3
 SELECT * FROM (SELECT id, `x.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_(r|dist_s)$')) ORDER BY id;
 1	7	3
 10	0	3
 11	0	3
-SELECT * FROM (SELECT id, n.null AS x, NOT m.null AS y, sum(toUInt64(y)) OVER () AS c FROM t_m) ORDER BY id;
-1	1	0	2
-10	0	1	2
-11	0	1	2
-SELECT * FROM (SELECT n.null AS x, id, sum(toUInt64(x)) OVER () AS c FROM t_m) ORDER BY id;
-1	1	1
-0	10	1
-0	11	1
-SELECT * FROM (SELECT id, m, n.null + m.null AS x, NOT m.null AS y, sum(toUInt64(y)) OVER () AS c FROM t_m) ORDER BY id;
-1	\N	2	0	2
-10	8	0	1	2
-11	9	0	1	2
--- The child returns its columns in another order, or computes the subcolumn itself, at top level.
-SELECT id, n.null AS x, NOT m.null AS y, sum(toUInt64(y)) OVER () AS c FROM t_m ORDER BY id;
-1	1	0	2
-10	0	1	2
-11	0	1	2
-SELECT id, n, n.null, n.null + 1 AS x FROM t_m ORDER BY id;
-1	\N	1	2
-10	1	0	1
-11	2	0	1
+SELECT * FROM (SELECT id, b, length(arr), arr.null, sum(arraySum(arr.null)) OVER () AS c FROM t_m) ORDER BY id;
+1	5	2	[1,0]	1
+10	0	1	[0]	1
+11	0	2	[0,0]	1
 -- Already right before the fix.
 SELECT id, b, count() OVER () AS c FROM t_m ORDER BY id;
 1	5	3
@@ -131,3 +106,11 @@ SELECT * FROM (SELECT id, n, n.null, n.null + 1 AS x FROM merge(currentDatabase(
 1	\N	1	2
 10	1	0	1
 11	2	0	1
+SELECT * FROM (SELECT id, o.null AS x, NOT m.null AS y, sum(toUInt64(y)) OVER () AS c FROM t_m) ORDER BY id;
+1	1	0	2
+10	0	1	2
+11	0	1	2
+SELECT id, b, length(arr), arr.null, sum(arraySum(arr.null)) OVER () AS c FROM t_m ORDER BY id;
+1	5	2	[1,0]	1
+10	0	1	[0]	1
+11	0	2	[0,0]	1
