@@ -926,6 +926,22 @@ private:
             }
         }
 
+        auto restore_result = [&](const ActionsDAG::Node * node)
+        {
+            /// A preprocessor can turn a non-null value into NULL. Such a value contributes
+            /// no tokens to the index, so its predicate must be false on unindexed parts too.
+            if (canContainNull(*node->result_type) && !canContainNull(*function_node.result_type))
+            {
+                auto zero_type = make_intrusive<DataTypeUInt8>();
+                const auto & zero = actions_dag.addColumn(zero_type->createColumnConst(0, 0), zero_type, "0");
+                node = &actions_dag.addFunction(FunctionFactory::instance().get("ifNull", context), {node, &zero}, "");
+            }
+            if (!node->result_type->equals(*function_node.result_type))
+                node = &actions_dag.addCast(*node, function_node.result_type, "", context);
+
+            return &actions_dag.addAlias(*node, function_node.result_name);
+        };
+
         if (match_phrase_per_element)
         {
             const ActionsDAG::Node * phrase_node = mergeTransform(
@@ -937,10 +953,7 @@ private:
                     preprocessor_source_ast),
                 new_children[0]);
 
-            if (!phrase_node->result_type->equals(*function_node.result_type))
-                phrase_node = &actions_dag.addCast(*phrase_node, function_node.result_type, "", context);
-
-            return &actions_dag.addAlias(*phrase_node, function_node.result_name);
+            return restore_result(phrase_node);
         }
 
         /// Recreate an argument with needles.
@@ -960,10 +973,7 @@ private:
         FunctionOverloadResolverPtr new_function_base = FunctionFactory::instance().get(new_function_name, context);
         const ActionsDAG::Node * new_function_node = &actions_dag.addFunction(new_function_base, new_children, "");
 
-        if (!new_function_node->result_type->equals(*function_node.result_type))
-            new_function_node = &actions_dag.addCast(*new_function_node, function_node.result_type, "", context);
-
-        return &actions_dag.addAlias(*new_function_node, function_node.result_name);
+        return restore_result(new_function_node);
     }
 
     /// Optimizes text-search functions by replacing them with virtual columns.
