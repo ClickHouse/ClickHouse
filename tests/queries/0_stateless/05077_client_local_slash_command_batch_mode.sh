@@ -23,3 +23,6 @@ $CLICKHOUSE_LOCAL -q '/clear foo' 2>&1 | grep -o 'The `/clear` command does not 
 
 echo '-- the diagnostics do not affect the SQL of a script'
 $CLICKHOUSE_LOCAL -q 'SELECT 1 /* a comment */'
+
+echo '-- /watch is interactive-only'
+$CLICKHOUSE_LOCAL -q '/watch 1 SELECT 1' 2>&1 | grep -o 'The `/watch` command is available in interactive mode only'
