@@ -150,3 +150,17 @@ def test_extract_all_with_output_path(tmp_path):
         assert list(tmp_path.iterdir()) == [target]
         for name in backup.get_files():
             assert (target / name.lstrip("/")).read_bytes() == backup.read_file(name)
+
+
+def test_escaped_database_and_table_names(tmp_path):
+    # ClickHouse escapes each non-word byte as two hexadecimal digits.
+    metadata = "metadata/db%09name/table%0A1.sql"
+    (tmp_path / ".backup").write_text(
+        f"<config><version>1</version><contents><file><name>{metadata}</name>"
+        "<size>0</size></file></contents></config>"
+    )
+    with open_backup(str(tmp_path)) as backup:
+        assert backup.get_databases() == ["db\tname"]
+        assert backup.get_tables() == [("db\tname", "table\n1")]
+        table = ("db\tname", "table\n1")
+        assert backup.get_create_query_path(table=table) == "/" + metadata

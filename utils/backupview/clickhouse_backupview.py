@@ -776,7 +776,7 @@ class Backup:
                 res += c
             else:
                 for b in c.encode("utf-8"):
-                    res += f"%{b:X}"
+                    res += f"%{b:02X}"
         return res
 
     def __unescape_for_filename(text):
