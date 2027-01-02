@@ -60,6 +60,7 @@ extern const SettingsBool parallel_replicas_allow_merge_tables;
 extern const SettingsUInt64 max_rows_to_transfer;
 extern const SettingsUInt64 max_bytes_to_transfer;
 extern const SettingsBool parallel_replicas_for_non_replicated_merge_tree;
+extern const SettingsBool transform_null_in;
 }
 
 namespace QueryPlanOptimizations
@@ -246,9 +247,10 @@ static String formatSetForLogging(const FutureSetFromSubquery & future_set, cons
     return ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name;
 }
 
-/// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. A set that is already built with
-/// its values is shipped as them, see `setCanBeShippedAsValues`. Any other set is shipped as its subquery plan, and every
-/// replica rebuilds the set from it, so it is unshippable in three cases:
+/// True if the DAG references an `IN`/`NOT IN` set which cannot be shipped. Replicas rebuild both
+/// `TupleValues` and `SubqueryPlan` sets with the read's `transform_null_in`, which must match the
+/// setting of the query owning the `IN`. A subquery set that cannot be shipped as values (see
+/// `setCanBeShippedAsValues`) also needs a plan that every replica can run. This fails in three cases:
 /// - the plan is missing: an in-place build consumed it (the subquery source is non-clonable, or the set was built for
 ///   `PREWHERE`, a row policy or a filter by virtual columns) and the set is not shipped as its values, e.g. it is bigger
 ///   than `max_rows_to_transfer`, which throws `Cannot serialize FutureSetFromSubquery with no query plan`;
@@ -262,8 +264,11 @@ static String formatSetForLogging(const FutureSetFromSubquery & future_set, cons
 ///   result), so it reaches the replicas as a live function and each evaluates it itself.
 /// `visited` holds the sets already checked: a set can be referenced from several places, and the sets nested in
 /// a set's plan are checked recursively.
-static bool dagReferencesUnshippableSubquerySet(
-    const ActionsDAG & dag, const SizeLimits & transfer_limits, UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
+static bool dagReferencesUnshippableSet(
+    const ActionsDAG & dag,
+    const SizeLimits & transfer_limits,
+    std::optional<bool> fragment_transform_null_in,
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
 {
     for (const auto & node : dag.getNodes())
     {
@@ -273,9 +278,21 @@ static bool dagReferencesUnshippableSubquerySet(
         if (!column_set)
             continue;
         const auto future_set = column_set->getData();
+        if (const auto * from_tuple = typeid_cast<const FutureSetFromTuple *>(future_set.get()))
+        {
+            if (fragment_transform_null_in && from_tuple->get()->transformNullIn() != *fragment_transform_null_in)
+                return true;
+            continue;
+        }
+
         auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(future_set.get());
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
+
+        /// `FutureSetFromSubquery::get` only returns a filled set, but its NULL handling is fixed at construction.
+        const auto & set = from_subquery->getSetAndKey()->set;
+        if (fragment_transform_null_in && set && set->transformNullIn() != *fragment_transform_null_in)
+            return true;
 
         if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
         {
@@ -328,7 +345,10 @@ static bool dagReferencesUnshippableSubquerySet(
         /// The sets the plan of this set uses are shipped with it, so they have to pass the same checks.
         if (checkQueryPlanActionDAGs(
                 subquery_plan->getRootNode(),
-                [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, transfer_limits, visited); }))
+                [&](const ActionsDAG & nested_dag)
+                {
+                    return dagReferencesUnshippableSet(nested_dag, transfer_limits, fragment_transform_null_in, visited);
+                }))
             return true;
 
         /// The fragment is serialized when its read starts, and by then the plan was consumed to build the set here.
@@ -422,14 +442,19 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
     return false;
 }
 
-/// True if any step in the fragment references a subquery set which cannot be shipped: the fragment is not shipped then,
+/// True if any step in the fragment references a set which cannot be shipped: the fragment is not shipped then,
 /// and the read is not distributed. Marks the sets that the fragment ships as their values, and keeps a copy of the plans
 /// of those it ships as their plans.
-static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
+/// Only the final check in `ConvertToDistributedVisitor` knows the fragment's read context.
+static bool fragmentHasUnshippableSet(
+    const QueryPlan::Node * node, const SizeLimits & transfer_limits, std::optional<bool> fragment_transform_null_in = std::nullopt)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
     return checkQueryPlanActionDAGs(
-        node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, transfer_limits, visited); });
+        node, [&](const ActionsDAG & dag)
+        {
+            return dagReferencesUnshippableSet(dag, transfer_limits, fragment_transform_null_in, visited);
+        });
 }
 
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
@@ -515,7 +540,7 @@ public:
 
         /// A set that cannot be shipped would make the whole fragment local, see `ConvertToDistributedVisitor`, so the join
         /// stays local and the coordinated read is distributed.
-        if (fragmentHasUnshippableSubquerySet(broadcast_child, optimization_settings.network_transfer_limits))
+        if (fragmentHasUnshippableSet(broadcast_child, optimization_settings.network_transfer_limits))
             return;
 
         auto & join_node = nodes.emplace_back();
@@ -599,7 +624,7 @@ public:
         /// replica builds its own from the plans that the fragment carries, see `QueryPlan::serializeSets`. A fragment with a set
         /// that cannot be shipped stays local, see `ConvertToDistributedVisitor`, so the split is not lifted then.
         if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step)
-            && !fragmentHasUnshippableSubquerySet(current_node->children.front(), optimization_settings.network_transfer_limits))
+            && !fragmentHasUnshippableSet(current_node->children.front(), optimization_settings.network_transfer_limits))
         {
             std::swap(current_node->step, parent_node->step);
             parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
@@ -843,7 +868,8 @@ public:
         const auto & settings = context->getSettingsRef();
         const SizeLimits transfer_limits(
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
-        if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
+        const bool transform_null_in = settings[Setting::transform_null_in];
+        if (fragmentHasUnshippableSet(plan_fragment->getRootNode(), transfer_limits, transform_null_in))
             return;
 
         /// The local replica executes the original subtree, which holds the steps that build the sets of the subqueries in it.
