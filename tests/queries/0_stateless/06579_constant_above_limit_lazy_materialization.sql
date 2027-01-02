@@ -43,16 +43,20 @@ SELECT * FROM (
     SELECT a.id, a.s, t.k, toString(t.k) FROM remote('127.0.0.{2,3}', currentDatabase(), l) AS a LEFT JOIN (SELECT id, 5 AS k FROM r) AS t ON a.id = t.id
     ORDER BY t.k LIMIT 10) ORDER BY ALL;
 
+-- With `serialize_query_plan = 1` the plan of a shard is shown before the shard optimizes it.
 SELECT '-- the columns are read lazily on both shards';
 SELECT countIf(explain LIKE '%LazilyRead%') FROM (
-    EXPLAIN distributed = 1 SELECT 'UTC' AS tz, toDateTime(id, 'UTC') FROM remote('127.0.0.{2,3}', currentDatabase(), l) ORDER BY tz LIMIT 10);
+    EXPLAIN distributed = 1 SELECT 'UTC' AS tz, toDateTime(id, 'UTC') FROM remote('127.0.0.{2,3}', currentDatabase(), l) ORDER BY tz LIMIT 10)
+SETTINGS serialize_query_plan = 0;
 SELECT countIf(explain LIKE '%LazilyRead%') FROM (
     EXPLAIN distributed = 1 SELECT 'UTC' AS tz, toDateTime(a.id, 'UTC'), a.s FROM remote('127.0.0.{2,3}', currentDatabase(), l) AS a JOIN r AS b ON a.id = b.id
-    ORDER BY tz LIMIT 10);
+    ORDER BY tz LIMIT 10)
+SETTINGS serialize_query_plan = 0;
 
 SELECT countIf(explain LIKE '%LazilyRead%') FROM (
     EXPLAIN distributed = 1 SELECT a.id, a.s, t.k, toString(t.k) FROM remote('127.0.0.{2,3}', currentDatabase(), l) AS a LEFT JOIN (SELECT id, 5 AS k FROM r) AS t ON a.id = t.id
-    ORDER BY t.k LIMIT 10);
+    ORDER BY t.k LIMIT 10)
+SETTINGS serialize_query_plan = 0;
 
 -- One condition moves to PREWHERE and returns the constant. The condition that stays below the sort reads the constant too.
 SELECT '-- a filter that PREWHERE has cut';
@@ -62,7 +66,8 @@ SELECT * FROM (
     ORDER BY id * 2 LIMIT 10) ORDER BY ALL;
 SELECT countIf(explain LIKE '%LazilyRead%') FROM (
     EXPLAIN distributed = 1 SELECT 3 AS k, toFixedString(s, 3), arr FROM remote('127.0.0.{2,3}', currentDatabase(), w) WHERE id + 3 > 0 AND length(s) < 3
-    ORDER BY id * 2 LIMIT 10);
+    ORDER BY id * 2 LIMIT 10)
+SETTINGS serialize_query_plan = 0;
 
 SELECT '-- above ARRAY JOIN in a distributed plan';
 SELECT * FROM (SELECT 3 AS k, toFixedString(concat(p, materialize('x')), 3) FROM (SELECT arrayJoin(['a', 'b']) AS p)) ORDER BY ALL
