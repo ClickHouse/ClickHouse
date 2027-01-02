@@ -87,7 +87,7 @@ bool isSameOrNestedColumn(const String & lhs, const String & rhs)
     return lhs == rhs || is_nested_in(lhs, rhs) || is_nested_in(rhs, lhs);
 }
 
-void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescription & columns)
+void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescription & columns, const ContextPtr & context)
 {
     std::unordered_map<String, std::optional<String>> side_of_map;
     for (const auto & column : info.requested_columns)
@@ -113,10 +113,7 @@ void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescript
         {
             if (!column_default.expression)
                 continue;
-            RequiredSourceColumnsVisitor::Data columns_context;
-            auto expression = column_default.expression->clone();
-            RequiredSourceColumnsVisitor(columns_context).visit(expression);
-            for (const auto & input : columns_context.requiredColumns())
+            for (const auto & input : getColumnsRequiredByDefaultExpression(column_default.expression, context))
                 read_by_default |= isSameOrNestedColumn(name, input);
         }
         if (read_by_default)
@@ -295,13 +292,12 @@ ReadFromFormatInfo prepareReadingFromFormat(
             to_visit.pop_back();
             if (!column_default)
                 continue;
-            RequiredSourceColumnsVisitor::Data columns_context;
-            auto expression = column_default->expression->clone();
-            RequiredSourceColumnsVisitor(columns_context).visit(expression);
-            for (const auto & input : columns_context.requiredColumns())
-                if (auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, input))
-                    if (needed.insert(column->getNameInStorage()).second)
-                        to_visit.push_back(column->getNameInStorage());
+            const auto & columns = storage_snapshot->metadata->getColumns();
+            for (const auto & required : getColumnsRequiredByDefaultExpression(column_default->expression, context))
+                for (const auto & input : getNestedMembersIfNestedName(columns, required))
+                    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input))
+                        if (needed.insert(column->getNameInStorage()).second)
+                            to_visit.push_back(column->getNameInStorage());
         }
         for (const auto & column : columns_in_data_file)
             if (!needed.contains(column.name) && info.columns_description.hasDefault(column.name))
@@ -326,10 +322,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     {
         if (!column_default.expression)
             continue;
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = column_default.expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
-        for (const auto & input : columns_context.requiredColumns())
+        for (const auto & input : getColumnsRequiredByDefaultExpression(column_default.expression, context))
         {
             auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
             if (!column)
@@ -357,7 +350,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     info.serialization_hints = getSerializationHintsForFileLikeStorage(storage_snapshot->metadata, context);
 
     if (supports_subset_of_columns && supports_tuple_elements)
-        setMapColumnsReadByOneSide(info, storage_snapshot->metadata->getColumns());
+        setMapColumnsReadByOneSide(info, storage_snapshot->metadata->getColumns(), context);
 
     return info;
 }
@@ -1057,7 +1050,7 @@ void resizeOutputAfterReading(Pipe & pipe, size_t resize_to, bool keep_streams, 
     }
 }
 
-std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromFormatInfo & info, const NameSet & required_names)
+std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromFormatInfo & info, const NameSet & required_names, const ContextPtr & context)
 {
     /// Columns that the PREWHERE needs as inputs must stay in the main read because filtering
     /// happens there. The inputs of the row-level filter must be in `required_names`: it is not
@@ -1167,10 +1160,7 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     };
     auto default_expression_inputs = [&](const String & name)
     {
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = column_defaults.at(name).expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
-        return columns_context.requiredColumns();
+        return getColumnsRequiredByDefaultExpression(column_defaults.at(name).expression, context);
     };
     for (const auto & column : info.source_header)
         if (columns_to_keep.contains(column.name))
