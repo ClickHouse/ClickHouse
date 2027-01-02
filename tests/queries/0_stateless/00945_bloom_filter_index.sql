@@ -68,7 +68,7 @@ SELECT COUNT() FROM bloom_filter_types_test WHERE str = '1' SETTINGS max_rows_to
 SELECT COUNT() FROM bloom_filter_types_test WHERE fixed_string = toFixedString('1', 5) SETTINGS max_rows_to_read = 12;
 SELECT COUNT() FROM bloom_filter_types_test WHERE dt64 = toDateTime64('1970-01-01 02:00:01', 3, 'Asia/Istanbul') SETTINGS max_rows_to_read = 12;
 
-SELECT COUNT() FROM bloom_filter_types_test WHERE str IN ( SELECT str FROM bloom_filter_types_test);
+SELECT COUNT() FROM bloom_filter_types_test WHERE str IN ( SELECT str FROM bloom_filter_types_test) SETTINGS optimize_redundant_in_subquery = 0;
 
 DROP TABLE IF EXISTS bloom_filter_types_test;
 

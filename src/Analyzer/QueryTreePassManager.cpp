@@ -48,6 +48,7 @@
 #include <Analyzer/Passes/OptimizeGroupByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
+#include <Analyzer/Passes/OptimizeRedundantInSubqueryPass.h>
 #include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
 #include <Analyzer/Passes/OrderByTupleEliminationPass.h>
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
@@ -387,6 +388,9 @@ bool canSkipQueryTreeRewrites(const QueryNode & query, const Settings & settings
 void addQueryTreeRewritePasses(QueryTreePassManager & manager)
 {
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
+
+    /// After `AutoFinalOnQueryPass`, which sets `FINAL` of the table expressions, and before the passes that rewrite the filters.
+    manager.addPass(std::make_unique<OptimizeRedundantInSubqueryPass>());
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
     manager.addPass(std::make_unique<ConvertEmptyStringComparisonToFunctionPass>());
