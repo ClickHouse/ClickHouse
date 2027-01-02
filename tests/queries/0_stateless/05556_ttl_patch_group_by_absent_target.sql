@@ -20,12 +20,15 @@ ALTER TABLE t_ttl_patch_rollup CLEAR COLUMN v IN PARTITION tuple();
 -- added after the patch: the merge still carries a patch part and must recalculate the infos.
 UPDATE t_ttl_patch_rollup SET d = now() - INTERVAL 2 DAY WHERE 1;
 
+-- The automatic TTL materialization would roll the table up before the measured merge and
+-- consume the patch; skip it so the single OPTIMIZE below is the only rollup.
+SET materialize_ttl_after_modify = 0;
 ALTER TABLE t_ttl_patch_rollup MODIFY TTL d + INTERVAL 1 DAY GROUP BY k SET v = sum(x);
 
 OPTIMIZE TABLE t_ttl_patch_rollup FINAL;
 
 SELECT count(), sum(v) FROM t_ttl_patch_rollup;
-SELECT group_by_ttl_info.max > now() + INTERVAL 30 MINUTE
+SELECT max(group_by_ttl_info.max[1]) < now() - INTERVAL 12 HOUR
 FROM system.parts
 WHERE database = currentDatabase() AND table = 't_ttl_patch_rollup' AND active;
 
