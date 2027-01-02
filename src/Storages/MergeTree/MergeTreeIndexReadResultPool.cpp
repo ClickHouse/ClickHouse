@@ -221,7 +221,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     /// The same RPN template must be used for sizing the bitset, recording and merging the partial results.
     const KeyCondition * rpn_template_for_part = use_for_disjunctions && !result_before_runtime_filters
-        ? &key_condition_rpn_template->generateForPart(*part_info) : nullptr;
+        ? &key_condition_rpn_template->getForPart(*part_info) : nullptr;
 
     /// The marks of the input: those of a part, or of a task's ranges, a small piece of the part.
     size_t first_mark = 0;
@@ -269,7 +269,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
             index_and_condition.index,
-            index_and_condition.condition_template->generateForPart(*part_info),
+            index_and_condition.condition_template->getForPart(*part_info),
             tryGetIndexReadTask(index_read_tasks, index_and_condition.index->index.name),
             rpn_template_for_part,
             part_info,

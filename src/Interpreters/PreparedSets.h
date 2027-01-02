@@ -78,6 +78,7 @@ public:
     /// The same, but never runs the subquery that fills the set: returns null if it is not built yet.
     /// For consult-only callers, e.g. `ConditionSelectivityEstimator`, which wants a single selectivity number,
     /// and the `NOT IN` atoms of a minmax skip index, which can skip only a granule that holds one value.
+    /// Also used by index analyses that run on several threads at once: only the planning thread may build a shared set.
     /// A cost model that executes a subquery gives planning a side effect of unbounded cost, for a
     /// result the plan may end up not needing at all, so any further consult-only caller belongs here.
     SetPtr getOrderedSetIfAlreadyBuilt(const ContextPtr & context);
@@ -290,9 +291,6 @@ private:
     /// The set can never be built once that happened, so `build` rethrows this instead of returning a null
     /// plan, which its callers would silently take for "nothing left to build".
     std::exception_ptr in_place_build_failure;
-
-    /// Serializes `buildOrderedSetInplace`; see the rationale at its lock site.
-    std::mutex inplace_build_mutex;
 };
 
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
