@@ -1,0 +1,25 @@
+CSV
+c1	Nullable(String)					
+2020-01-01
+[]
+c1	Nullable(String)					
+x
+[]
+c1	Nullable(String)					
+2020-01-01
+[[]]
+TSV
+c1	Nullable(String)					
+2020-01-01
+[]
+Complete alternatives are kept
+c1	Variant(Array(Nullable(Int64)), Date)					
+2020-01-01
+[1]
+c1	Array(Array(Variant(Int64, String)))					
+[[1],['a']]
+[[1],[]]
+a	Variant(Array(Nullable(String)), Date)					
+2020-01-01
+[]
+Values
