@@ -6,6 +6,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -44,6 +45,7 @@ namespace Setting
     extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
+    extern const SettingsBool optimize_move_to_prewhere_if_final_non_intersecting;
     extern const SettingsBool optimize_prewhere_after_pushdown;
     extern const SettingsBool use_statistics;
     extern const SettingsBool vector_search_with_rescoring;
@@ -257,6 +259,68 @@ ActionsDAG splitAndFillPrewhereInfo(
     }
 
     return std::move(split_result.second);
+}
+
+/// Does the condition call a function on values of unlimited size, like `Array` or `Map`? Even a comparison of them is expensive,
+/// because it goes over the elements one by one. Strings are fine: they are compared with `memcmp`.
+static bool hasFunctionOfUnboundedValues(const ActionsDAG::Node * condition)
+{
+    return anyReachableNode({condition}, [](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::FUNCTION && !node->column
+            && std::ranges::any_of(node->children, [](const ActionsDAG::Node * argument)
+            {
+                if (argument->column)
+                    return false;
+                const auto type = removeLowCardinalityAndNullable(argument->result_type);
+                return !isString(type) && !type->haveMaximumSizeOfValue();
+            });
+    });
+}
+
+/// The conditions of the WHERE that a `FINAL` read applies as PREWHERE to the key ranges it reads without merging: a row of
+/// such a range has no other version, so filtering it before `FINAL` gives the same result. The WHERE keeps the conditions
+/// for the merged ranges and evaluates them again, so only cheap conditions are taken. They cannot throw either, so they
+/// may see the rows that other filters drop. Returns nullptr if there are no such conditions.
+static PrewhereInfoPtr buildNonIntersectingFinalFilter(
+    const ActionsDAG::Node & filter_node,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & moved_to_prewhere,
+    const Names & queried_columns,
+    const ColumnsDescription & table_columns)
+{
+    ActionsDAG::NodeRawConstPtrs conditions;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(&filter_node))
+    {
+        if (moved_to_prewhere.contains(atom) || !canBeMovedToTheFrontOfAndChain(atom) || hasFunctionOfUnboundedValues(atom))
+            continue;
+
+        /// A condition on all queried columns saves no reading.
+        const auto columns = ActionsDAG::cloneSubDAG({atom}, /*remove_aliases=*/ false).getRequiredColumnsNames();
+        if (columns.empty() || columns.size() >= queried_columns.size())
+            continue;
+
+        if (std::ranges::all_of(columns, [&](const auto & name) { return table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name); }))
+            conditions.push_back(atom);
+    }
+
+    ColumnsWithTypeAndName condition_inputs;
+    visitNodesPostOrder(conditions, [&](const ActionsDAG::Node * node)
+    {
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            condition_inputs.emplace_back(nullptr, node->result_type, node->result_name);
+    });
+
+    /// The filter returns all columns it reads, so it only drops rows.
+    auto conjunction = ActionsDAG::createActionsForConjunction(std::move(conditions), condition_inputs);
+    if (!conjunction)
+        return nullptr;
+
+    auto filter = std::make_shared<PrewhereInfo>();
+    filter->prewhere_column_name = conjunction->dag.getOutputs()[conjunction->filter_pos]->result_name;
+    filter->remove_prewhere_column = conjunction->remove_filter;
+    filter->need_filter = true;
+    filter->prewhere_actions = std::move(conjunction->dag);
+    return filter;
 }
 
 /// An expensive function like `aiFilter` is stateful only to count its calls, so it may run on the rows that passed PREWHERE.
@@ -627,6 +691,11 @@ bool optimizePrewhere(
         columns_read_before_filter,
         top_k_filter_column,
         existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+
+    /// These conditions stay in the filter, so a later call builds a new filter from the same or more conditions.
+    if (is_final && read_from_merge_tree_step && settings[Setting::optimize_move_to_prewhere_if_final_non_intersecting])
+        if (auto filter = buildNonIntersectingFinalFilter(filter_root_node, optimize_result.prewhere_nodes, queried_columns, table_columns))
+            read_from_merge_tree_step->setNonIntersectingFinalFilter(std::move(filter));
 
     if (optimize_result.prewhere_nodes.empty())
         return false;

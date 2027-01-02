@@ -928,6 +928,10 @@ public:
     bool canReadColumnsAhead(const Names & column_names, const RangesInDataParts & parts) const;
     bool canReadPrewhereColumnsAhead(const RangesInDataParts & parts) const;
 
+    /// Conditions of the `WHERE` above a `FINAL` read, which the read applies as PREWHERE to the key ranges it reads without
+    /// merging (see `optimize_move_to_prewhere_if_final_non_intersecting`).
+    void setNonIntersectingFinalFilter(PrewhereInfoPtr filter) { non_intersecting_final_filter = std::move(filter); }
+
     const FilterDAGInfoPtr & getDeferredRowLevelFilter() const { return deferred_row_level_filter; }
     const PrewhereInfoPtr & getDeferredPrewhereInfo() const { return deferred_prewhere_info; }
     size_t getDistributedReadBucketCount() const { return distributed_read_bucket_count; }
@@ -1038,6 +1042,8 @@ private:
     /// Row policy / prewhere deferred to after FINAL, if needed
     FilterDAGInfoPtr deferred_row_level_filter;
     PrewhereInfoPtr deferred_prewhere_info;
+    /// See `setNonIntersectingFinalFilter`
+    PrewhereInfoPtr non_intersecting_final_filter;
     bool skip_partition_pruning = false;
 
     LoggerPtr log;
@@ -1142,6 +1148,11 @@ private:
         const InputOrderInfoPtr & input_order_info);
 
     bool isRowPolicyDeferredAfterFinal() const;
+
+    bool canUseNonIntersectingFinalFilter() const;
+    /// PREWHERE for the key ranges of a `FINAL` read that are read without merging: the one of the other ranges and
+    /// `non_intersecting_final_filter`. Returns nullptr if the filter cannot be applied to `parts`.
+    PrewhereInfoPtr makeNonIntersectingFinalPrewhere(const Names & columns_to_read, const RangesInDataParts & parts) const;
 
     Pipe spreadMarkRangesAmongStreamsFinal(
         RangesInDataParts && parts,

@@ -1399,6 +1399,26 @@ Possible values:
 - [optimize_move_to_prewhere](#optimize_move_to_prewhere) setting
 )", 0, \
         {"26.10", false, true, "Enable the automatic PREWHERE optimization for queries with FINAL by default. Only conditions that depend on the sorting key alone and are deterministic within the query are moved, so results are not affected. `compatibility` below 26.10 restores the previous behavior."}) \
+    DECLARE(Bool, optimize_move_to_prewhere_if_final_non_intersecting, true, R"(
+In [SELECT](/reference/statements/select/index) queries with [FINAL](/reference/statements/select/from#final-modifier) modifier,
+apply cheap conditions of `WHERE` as [PREWHERE](/reference/statements/select/prewhere) to the key ranges that `FINAL` reads without merging,
+because no other part contains a row with the same sorting key.
+
+A row of such a range has no other version, so filtering it before `FINAL` gives the same result as filtering it after.
+This lets a `FINAL` query with a selective condition on columns outside the sorting key, like `status = 'failed'`, read the other columns
+only for the rows that pass it in these ranges. The ranges that need merging still apply only the conditions on the sorting key early.
+
+Only deterministic conditions that cannot throw an exception are applied, and not the ones with expensive functions, like `match` or `LIKE`,
+or with functions of values of unlimited size other than strings, like a comparison of arrays.
+
+Requires [optimize_move_to_prewhere](#optimize_move_to_prewhere) and [optimize_move_to_prewhere_if_final](#optimize_move_to_prewhere_if_final).
+
+Possible values:
+
+- 0 — Only the conditions on the sorting key are applied before `FINAL`.
+- 1 — Cheap conditions on other columns are also applied before `FINAL`, on the ranges that are read without merging.
+)", 0, \
+        {"27.1", false, true, "New setting to apply cheap conditions of `WHERE` as `PREWHERE` to the key ranges that `FINAL` reads without merging."}) \
     DECLARE(Bool, move_all_conditions_to_prewhere, true, R"(
 Move all viable conditions from WHERE to PREWHERE
 )", 0) \

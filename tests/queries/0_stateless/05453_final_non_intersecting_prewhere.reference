@@ -1,0 +1,17 @@
+The conditions that are applied
+Filter of non-intersecting FINAL ranges column: and(equals(modulo(v, 10_UInt8), 3_UInt8), flag)
+The same rows as without the setting
+1980	7708346346739783073
+1980	7708346346739783073
+661	3460639637992246401
+661	3460639637992246401
+1980	1980	19809940
+1980	1980	19809940
+Not applied before a row policy that is applied after FINAL
+0
+Not applied to a comparison of arrays, which is expensive, but to one of strings
+Filter of non-intersecting FINAL ranges column: notEquals(s, \'x\'_String)
+Not applied to a column whose default the reader computes before PREWHERE drops rows
+1	1
+Patch parts match rows by the sorting key, whose strings the scan must not replace
+9	9

@@ -32,6 +32,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Functions/indexHint.h>
+#include <Functions/logical.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -106,6 +107,7 @@
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <base/scope_guard.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/FailPoint.h>
@@ -3145,6 +3147,66 @@ std::optional<FilterDAGInfo> ReadFromMergeTree::getSamplingFilter() const
     return FilterDAGInfo{sampling.filter_expression->clone(), sampling.filter_function->getColumnName(), /*do_remove_column=*/false};
 }
 
+bool ReadFromMergeTree::canUseNonIntersectingFinalFilter() const
+{
+    /// The conditions must not see the rows that a row policy applied after `FINAL` hides. The other kinds of reads change
+    /// PREWHERE themselves, and a stateful function in PREWHERE depends on the rows it sees.
+    return non_intersecting_final_filter && !deferred_row_level_filter
+        && !is_parallel_reading_from_replicas && !top_k_filter_info && !vector_search_parameters && index_read_tasks.empty()
+        && !(query_info.prewhere_info && query_info.prewhere_info->prewhere_actions.hasStatefulFunctions());
+}
+
+PrewhereInfoPtr ReadFromMergeTree::makeNonIntersectingFinalPrewhere(const Names & columns_to_read, const RangesInDataParts & parts) const
+{
+    if (!canUseNonIntersectingFinalFilter())
+        return nullptr;
+
+    /// The reader may compute a column that a part does not store as it is read before PREWHERE drops any rows, and that may throw.
+    /// A later optimization may also have replaced a condition and removed its column from the read.
+    const auto filter_columns = non_intersecting_final_filter->prewhere_actions.getRequiredColumnsNames();
+    if (!canReadColumnsAhead(filter_columns, parts)
+        || !std::ranges::all_of(filter_columns, [&](const auto & column) { return std::ranges::contains(columns_to_read, column); }))
+        return nullptr;
+
+    auto filter = std::make_shared<PrewhereInfo>(non_intersecting_final_filter->clone());
+    if (!query_info.prewhere_info)
+        return filter;
+
+    auto result = std::make_shared<PrewhereInfo>(query_info.prewhere_info->clone());
+    auto & dag = result->prewhere_actions;
+    const auto * prewhere_node = &dag.findInOutputs(result->prewhere_column_name);
+    const auto * filter_node = &filter->prewhere_actions.findInOutputs(filter->prewhere_column_name);
+
+    /// The read must return the same columns as for the merged ranges. PREWHERE returns the filter column as a full column.
+    auto outputs = dag.getOutputs();
+    if (result->remove_prewhere_column)
+        std::erase(outputs, prewhere_node);
+    else
+        std::ranges::replace(outputs, prewhere_node, &dag.materializeNode(*prewhere_node));
+
+    ActionsDAG::NodeMapping substitutions;
+    for (const auto * input : filter->prewhere_actions.getInputs())
+    {
+        const auto it = std::ranges::find(dag.getInputs(), input->result_name, &ActionsDAG::Node::result_name);
+        if (it != dag.getInputs().end())
+            substitutions.emplace(input, *it);
+        else
+            outputs.push_back(input);
+    }
+    if (const auto it = substitutions.find(filter_node); it != substitutions.end())
+        filter_node = it->second;
+
+    dag.splice(std::move(filter->prewhere_actions), substitutions, std::move(outputs));
+
+    const auto & and_node = dag.addFunction(createInternalFunctionAndOverloadResolver(), {prewhere_node, filter_node}, {});
+    dag.getOutputs().push_back(&and_node);
+
+    result->prewhere_column_name = and_node.result_name;
+    result->remove_prewhere_column = true;
+    result->need_filter = true;
+    return result;
+}
+
 Pipe ReadFromMergeTree::readNonIntersectingWithEngineFilter(
     RangesInDataParts && parts,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -3154,7 +3216,28 @@ Pipe ReadFromMergeTree::readNonIntersectingWithEngineFilter(
     return readNonIntersectingFinalWithEngineFilter(
         data.merging_params, origin_column_names, context,
         [&](const Names & columns)
-        { return spreadMarkRangesAmongStreams(std::move(parts), index_build_context, num_streams, columns); });
+        {
+            /// The read pools take PREWHERE and the reader settings when they are created.
+            auto saved_prewhere_info = query_info.prewhere_info;
+            auto saved_reader_settings = reader_settings;
+            SCOPE_EXIT({
+                query_info.prewhere_info = std::move(saved_prewhere_info);
+                reader_settings = std::move(saved_reader_settings);
+            });
+
+            if (auto prewhere_info = makeNonIntersectingFinalPrewhere(columns, parts))
+            {
+                query_info.prewhere_info = std::move(prewhere_info);
+                reader_settings.read_ahead_prewhere_columns = canReadPrewhereColumnsAhead(parts);
+                reader_settings.string_value_filters = MergeTreeSelectProcessor::getStringValueFilters(
+                    query_info.prewhere_info,
+                    query_info.row_level_filter,
+                    mutations_snapshot && mutations_snapshot->hasPatchParts(),
+                    context->getSettingsRef());
+            }
+
+            return spreadMarkRangesAmongStreams(std::move(parts), index_build_context, num_streams, columns);
+        });
 }
 
 Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
@@ -6040,6 +6123,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
         cloned_step->deferred_row_level_filter = std::move(deferred_row_level_filter_copy);
     }
     cloned_step->deferred_prewhere_info = deferred_prewhere_info;
+    cloned_step->non_intersecting_final_filter = non_intersecting_final_filter;
     /// Carry over the TopK marker: without it the clone would use the unsalted query condition cache key.
     /// It is copied rather than set with `setTopKColumn`, which would fold the part-set salt into `condition_hash` again.
     cloned_step->top_k_filter_info = top_k_filter_info;
@@ -7725,6 +7809,11 @@ void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
         }
     }
 
+    if (canUseNonIntersectingFinalFilter())
+        format_settings.out << prefix << "Filter of non-intersecting FINAL ranges column: "
+                            << QueryPlanFormat::formatColumnPretty(non_intersecting_final_filter->prewhere_column_name, format_settings.pretty_names)
+                            << '\n';
+
     if (virtual_row_conversion)
     {
         format_settings.out << prefix << "Virtual row conversions" << '\n';
@@ -7789,6 +7878,9 @@ void ReadFromMergeTree::describeActions(JSONBuilder::JSONMap & map) const
             deferred_map->add("Deferred prewhere filter column", deferred_prewhere_info->prewhere_column_name);
         map.add("Deferred filters (applied after FINAL)", std::move(deferred_map));
     }
+
+    if (canUseNonIntersectingFinalFilter())
+        map.add("Filter of non-intersecting FINAL ranges column", non_intersecting_final_filter->prewhere_column_name);
 
     if (virtual_row_conversion)
         map.add("Virtual row conversions", virtual_row_conversion->toTree());
