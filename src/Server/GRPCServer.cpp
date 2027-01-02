@@ -1257,7 +1257,7 @@ namespace
         });
 
         /// Set callbacks to execute function input().
-        query_context->setInputInitializer([this] (ContextPtr context, const ColumnsDescription &, const Block & header)
+        query_context->setInputInitializer([this] (ContextPtr context, const ColumnsDescription &, const Block & header, bool /*is_insertion_table*/)
         {
             if (context != query_context)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected context in Input initializer");

@@ -743,7 +743,7 @@ void TCPHandler::runImpl()
                 });
 
                 /// Send structure of columns to client for function input()
-                query_state->query_context->setInputInitializer([this, &query_state] (ContextPtr context, const ColumnsDescription & columns, const Block & header)
+                query_state->query_context->setInputInitializer([this, &query_state] (ContextPtr context, const ColumnsDescription & columns, const Block & header, bool is_insertion_table)
                 {
 
                     if (context != query_state->query_context)
@@ -754,17 +754,27 @@ void TCPHandler::runImpl()
                     checkIfQueryCanceled(*query_state);
 
                     query_state->need_receive_data_for_input = true;
-
-                    /// Send ColumnsDescription for input storage.
-                    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA
-                        && query_state->query_context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields])
-                    {
-                        sendTableColumns(*query_state, columns);
-                    }
-
-                    /// Send block to the client - input storage structure.
                     query_state->input_header = header;
-                    sendData(*query_state, query_state->input_header);
+
+                    /// For the data of the insertion table (INSERT ... RETURNING with the data sent separately),
+                    /// `send_header_and_column_defaults_for_insert = 0` disables sending its structure, the same way
+                    /// as in `startInsertQuery`. The structure of the `input` table function is always sent,
+                    /// because the client cannot know it otherwise.
+                    bool send_structure = !is_insertion_table
+                        || query_state->query_context->getSettingsRef()[Setting::send_header_and_column_defaults_for_insert];
+
+                    if (send_structure)
+                    {
+                        /// Send ColumnsDescription for input storage.
+                        if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA
+                            && query_state->query_context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields])
+                        {
+                            sendTableColumns(*query_state, columns);
+                        }
+
+                        /// Send block to the client - input storage structure.
+                        sendData(*query_state, query_state->input_header);
+                    }
                     sendTimezone(*query_state);
                     out->sync();
 

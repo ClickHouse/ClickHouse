@@ -26,8 +26,13 @@ $CLICKHOUSE_CLIENT --send_header_and_column_defaults_for_insert 0 --query "INSER
 
 # Raw native protocol: with the setting disabled the server must send neither
 # `TableColumns` nor the header block, and the INSERT must still succeed.
-python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python 1 100
-python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python 0 200
+python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python insert 1 100
+python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python insert 0 200
+
+# The same for `INSERT ... RETURNING` with the data sent separately: the structure of the
+# insertion table is sent by another code path, which must respect the setting as well.
+python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python returning 1 400
+python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python returning 0 500
 
 # The setting is forwarded to the remote server of a distributed INSERT, but the initiator
 # still needs the header block from it to know the structure of the blocks to send.

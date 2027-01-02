@@ -1370,7 +1370,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         auto query_context = context->getQueryContext();
         checkClientSupportsReturningWithDataSentSeparately(query_context);
 
-        query_context->initializeInput(*getContext()->getInsertionTableColumnsDescription(), *query_sample_block);
+        query_context->initializeInput(*getContext()->getInsertionTableColumnsDescription(), *query_sample_block, /*is_insertion_table=*/ true);
         pipeline.complete(StorageInput::createInputFromClient(query_context, query_sample_block));
     }
 

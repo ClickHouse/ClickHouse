@@ -5,6 +5,8 @@
 # With the setting disabled, the server must not send `TableColumns` and the header
 # block before receiving the INSERT data, and the client can pipeline the data
 # right after the query without waiting for the server.
+# The same applies to `INSERT ... RETURNING` with the data sent separately, where the
+# structure of the insertion table is sent by another code path (the input initializer).
 
 import os
 import socket
@@ -16,7 +18,8 @@ CLICKHOUSE_HOST = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
 CLICKHOUSE_PORT = int(os.environ.get("CLICKHOUSE_PORT_TCP", "900000"))
 CLICKHOUSE_DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
 CLIENT_NAME = "simple native protocol"
-CLIENT_TCP_PROTOCOL_VERSION = 54449
+# The first revision supporting `INSERT ... RETURNING` with the data sent separately.
+CLIENT_TCP_PROTOCOL_VERSION = 54495
 
 
 def writeVarUInt(x, ba):
@@ -84,6 +87,13 @@ def readStringBinary(s):
     return s.decode("utf-8")
 
 
+def readSettings(s):
+    # Settings serialized as strings with flags, terminated by an empty name.
+    while readStringBinary(s):
+        readVarUInt(s)  # flags
+        readStringBinary(s)  # value
+
+
 def sendHello(s):
     ba = bytearray()
     writeVarUInt(0, ba)  # Hello
@@ -104,9 +114,28 @@ def receiveHello(s):
     readVarUInt(s)  # major
     readVarUInt(s)  # minor
     readVarUInt(s)  # revision
+    readVarUInt(s)  # parallel replicas protocol version
     readStringBinary(s)  # timezone
     readStringBinary(s)  # display name
     readVarUInt(s)  # version patch
+    readStringBinary(s)  # proto_send_chunked
+    readStringBinary(s)  # proto_recv_chunked
+    for _ in range(readVarUInt(s)):  # password complexity rules
+        readStringBinary(s)  # pattern
+        readStringBinary(s)  # message
+    readStrict(s, 8)  # nonce
+    readSettings(s)  # settings from server
+    readVarUInt(s)  # query plan serialization version
+    readVarUInt(s)  # cluster function protocol version
+
+
+def sendAddendum(s):
+    ba = bytearray()
+    writeStringBinary("", ba)  # quota key
+    writeStringBinary("notchunked", ba)  # proto_send_chunked
+    writeStringBinary("notchunked", ba)  # proto_recv_chunked
+    writeVarUInt(0, ba)  # parallel replicas protocol version
+    s.sendall(ba)
 
 
 def serializeClientInfo(ba, query_id):
@@ -125,6 +154,15 @@ def serializeClientInfo(ba, query_id):
     writeVarUInt(0, ba)  # distributed_depth
     writeVarUInt(1, ba)  # client_version_patch
     ba.append(0)  # No telemetry
+    writeVarUInt(0, ba)  # collaborate_with_initiator
+    writeVarUInt(0, ba)  # count_participating_replicas
+    writeVarUInt(0, ba)  # number_of_current_replica
+    writeVarUInt(0, ba)  # script_query_number
+    writeVarUInt(0, ba)  # script_line_number
+    ba.append(0)  # No JWT
+    writeStringBinary("", ba)  # client_agent
+    ba.append(0)  # is_internal
+    ba.append(0)  # No current roles
 
 
 def sendQuery(s, query, settings):
@@ -145,10 +183,12 @@ def sendQuery(s, query, settings):
         writeStringBinary(value, ba)
     writeStringBinary("", ba)  # end of settings
 
+    writeStringBinary("", ba)  # No externally granted roles
     writeStringBinary("", ba)  # No interserver secret
     writeVarUInt(2, ba)  # Stage - Complete
     ba.append(0)  # No compression
     writeStringBinary(query, ba)  # query, finally
+    writeStringBinary("", ba)  # No query parameters
     s.sendall(ba)
 
 
@@ -179,6 +219,7 @@ def sendOneRowBlock(s, value):
     writeVarUInt(1, ba)  # rows
     writeStringBinary("x", ba)
     writeStringBinary("UInt64", ba)
+    ba.append(0)  # No custom serialization
     ba.extend(struct.pack("<Q", value))
     s.sendall(ba)
 
@@ -192,22 +233,30 @@ def readBlockInfo(s):
             readUInt8(s)  # is_overflows
         elif field_num == 2:
             readStrict(s, 4)  # bucket_num
+        elif field_num == 3:
+            readStrict(s, 4 * readVarUInt(s))  # out_of_order_buckets
         else:
             raise RuntimeError("Unknown block info field {}".format(field_num))
 
 
-def readHeaderBlock(s):
+def readBlock(s):
     readStringBinary(s)  # external table name
     readBlockInfo(s)
     num_columns = readVarUInt(s)
     num_rows = readVarUInt(s)
-    assert num_rows == 0, num_rows
     columns = []
+    values = []
     for _ in range(num_columns):
         name = readStringBinary(s)
         type_name = readStringBinary(s)
+        assert readUInt8(s) == 0  # No custom serialization
         columns.append("{} {}".format(name, type_name))
-    return columns
+        if num_rows:
+            assert type_name == "UInt64", type_name
+            values.extend(
+                struct.unpack("<{}Q".format(num_rows), readStrict(s, 8 * num_rows))
+            )
+    return columns, num_rows, values
 
 
 def readException(s):
@@ -220,21 +269,35 @@ def readException(s):
 
 
 def main():
-    send_header = sys.argv[1]
-    value = int(sys.argv[2])
+    mode = sys.argv[1]
+    send_header = sys.argv[2]
+    value = int(sys.argv[3])
+
+    if mode == "insert":
+        query = "INSERT INTO {}.test_04512 (x) VALUES".format(CLICKHOUSE_DATABASE)
+    elif mode == "returning":
+        query = "INSERT INTO {}.test_04512 (x) RETURNING (SELECT x AS returned) VALUES".format(
+            CLICKHOUSE_DATABASE
+        )
+    else:
+        raise RuntimeError("Unknown mode {}".format(mode))
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(30)
         s.connect((CLICKHOUSE_HOST, CLICKHOUSE_PORT))
         sendHello(s)
         receiveHello(s)
+        sendAddendum(s)
 
         sendQuery(
             s,
-            "INSERT INTO {}.test_04512 (x) VALUES".format(CLICKHOUSE_DATABASE),
+            query,
             {
                 "send_header_and_column_defaults_for_insert": send_header,
                 "input_format_defaults_for_omitted_fields": "1",
+                "async_insert": "0",
+                "send_profile_events": "0",
+                "send_logs_level": "none",
             },
         )
 
@@ -246,20 +309,43 @@ def main():
 
         got_table_columns = False
         got_header = False
+        returned = []
         while True:
             packet_type = readVarUInt(s)
             if packet_type == 1:  # Data
-                got_header = True
-                readHeaderBlock(s)
+                columns, num_rows, values = readBlock(s)
+                if not columns:
+                    # An empty block, e.g. the end of the result.
+                    assert num_rows == 0, num_rows
+                elif columns == ["x UInt64"]:
+                    # The structure of the insertion table.
+                    assert num_rows == 0, num_rows
+                    got_header = True
+                else:
+                    # The result of RETURNING.
+                    assert mode == "returning", columns
+                    assert columns == ["returned UInt64"], columns
+                    returned.extend(values)
             elif packet_type == 2:  # Exception
                 raise RuntimeError(readException(s))
             elif packet_type == 3:  # Progress
-                for _ in range(5):
+                for _ in range(7):
                     readVarUInt(s)
+            elif packet_type == 6:  # ProfileInfo
+                readVarUInt(s)  # rows
+                readVarUInt(s)  # blocks
+                readVarUInt(s)  # bytes
+                readUInt8(s)  # applied_limit
+                readVarUInt(s)  # rows_before_limit
+                readUInt8(s)  # calculated_rows_before_limit
+                readUInt8(s)  # applied_aggregation
+                readVarUInt(s)  # rows_before_aggregation
             elif packet_type == 11:  # TableColumns
                 got_table_columns = True
                 readStringBinary(s)  # external table name
                 readStringBinary(s)  # columns description
+            elif packet_type == 17:  # TimezoneUpdate
+                readStringBinary(s)
             elif packet_type == 5:  # End of stream
                 break
             else:
@@ -268,10 +354,12 @@ def main():
         expected = send_header == "1"
         assert got_table_columns == expected, got_table_columns
         assert got_header == expected, got_header
+        if mode == "returning":
+            assert returned == [value], returned
 
         print(
-            "setting={} table_columns={} header={}".format(
-                send_header, int(got_table_columns), int(got_header)
+            "mode={} setting={} table_columns={} header={} returned={}".format(
+                mode, send_header, int(got_table_columns), int(got_header), returned
             )
         )
 
