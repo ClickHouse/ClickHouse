@@ -1,0 +1,10 @@
+sorting key	2	c
+projection	['a','c','b']
+partition key	('a')	1	a
+partition key	('b')	2	b
+index	2	c
+index	2	c
+mutations	t_index	1
+mutations	t_index_drop	1
+mutations	t_partition_key	1
+mutations	t_sorting_key	1

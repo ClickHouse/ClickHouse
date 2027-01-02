@@ -613,6 +613,11 @@ public:
     void setReadAlongsideProjection() { reads_alongside_projection = true; }
     bool readsAlongsideProjection() const { return reads_alongside_projection; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
+    /// The mutations snapshot with the pending alter mutations, such as `MODIFY COLUMN`, for the projection optimizers: a part with a
+    /// pending change of the type of a column that its projection computes from is read from the parent part. It is the snapshot
+    /// of the read if the read has the alter mutations, otherwise it is taken once per read, so that every optimizer decides with
+    /// the same mutations.
+    [[nodiscard]] MergeTreeData::MutationsSnapshotPtr getMutationsSnapshotForProjections() const;
 
     const MergeTreeData & getMergeTreeData() const { return data; }
     const MergeTreeSettingsPtr & getDataSettings() const { return data_settings; }
@@ -1003,6 +1008,8 @@ private:
 
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
+    /// See `getMutationsSnapshotForProjections`.
+    mutable MergeTreeData::MutationsSnapshotPtr mutations_snapshot_for_projections;
     bool reads_projection_parts = false;
     String projection_name;
     bool reads_alongside_projection = false;

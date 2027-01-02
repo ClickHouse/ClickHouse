@@ -41,6 +41,7 @@ public:
         , log(getLogger("MergeProjectionPartsTask"))
         {
             LOG_DEBUG(log, "Selected {} projection_parts from {} to {}", parts_.size(), parts_.front()->name, parts_.back()->name);
+            metadata_for_merge = getMetadataForMerge(parts_);
             level_parts[current_level] = std::move(parts_);
         }
 
@@ -57,9 +58,11 @@ public:
 private:
     [[nodiscard]] UInt64 countPartsInAllLevels() const;
     void updatePartsRemaining(UInt64 in_flight = 0);
+    [[nodiscard]] StorageMetadataPtr getMetadataForMerge(const MergeTreeData::MutableDataPartsVector & parts) const;
 
     String name;
     const ProjectionDescription & projection;
+    StorageMetadataPtr metadata_for_merge;
     size_t & block_num;
 
     ContextPtr context;

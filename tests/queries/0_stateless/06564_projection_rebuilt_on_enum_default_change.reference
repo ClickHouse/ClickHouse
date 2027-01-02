@@ -1,0 +1,8 @@
+before	['a','a','a']
+projection	['b','b','b']
+table	['b','b','b']
+projection	[(0,3),(1,5)]
+table	[(0,3),(1,5)]
+mutations	t_stores	1
+table	['a','a','a']
+projection	['a','a','a']

@@ -7332,7 +7332,8 @@ namespace
 /// NOTE: The list is not complete.
 bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
 {
-    if (from->getName() == to->getName())
+    /// Equal types, as `DateTime` with another time zone, keep the stored values and their order.
+    if (from->equals(*to))
         return true;
 
     /// Enums are serialized in partition key as numbers - so conversion from Enum to number is Ok.
@@ -8843,7 +8844,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             }
         }
         else if (const auto mutation_stage = command.getMutationStageDecision(*storage_metadata_snapshot, local_context);
-                 mutation_stage.requires_mutation)
+                 mutation_stage.requires_mutation && !mutation_stage.keeps_stored_values)
         {
             /// This alter will override data on disk. Let's check that it doesn't
             /// modify immutable column.
@@ -8866,7 +8867,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
                     /// A missing new subcolumn means the ALTER removes it (e.g. drops a Tuple element);
                     /// a changed type must be safe for the key representation, same as a top-level key column.
-                    if (!new_subcolumn || !isSafeForKeyConversion(old_subcolumn->type.get(), new_subcolumn->type.get()))
+                    /// Equal types with other names, as `DateTime` with another time zone, are safe only for a key that is the
+                    /// subcolumn itself: an expression such as `toHour(x.dt)` gives other values. The subcolumns used in
+                    /// expressions are in `columns_alter_type_forbidden`.
+                    const bool changes_key_expression = new_subcolumn && columns_alter_type_forbidden.contains(subcolumn)
+                        && old_subcolumn->type->equals(*new_subcolumn->type)
+                        && old_subcolumn->type->getName() != new_subcolumn->type->getName();
+                    if (!new_subcolumn || changes_key_expression
+                        || !isSafeForKeyConversion(old_subcolumn->type.get(), new_subcolumn->type.get()))
                         throw Exception(
                             ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                             "ALTER of column {} is forbidden because its subcolumn {} is part of a key expression and the ALTER "
@@ -9060,12 +9068,31 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 if (!uses_changed)
                     uses_changed = ast_uses_changed_subcolumn(projection.where_clause_ast);
 
-                if (!uses_changed)
+                /// A column of the projection computed from the changed (sub)column, as `sum(length(toJSONString(j)))` when a type
+                /// hint of `j` changes, keeps the old values. A full mutation rebuilds the projection. A part that does not store
+                /// the column, or a `DEFAULT` column computed from it, is not covered here, see
+                /// https://github.com/ClickHouse/ClickHouse/issues/144470
+                const bool computes_from_changed = !uses_changed
+                    && names_use_changed_subcolumn(projection.required_columns)
+                    && MutationsInterpreter::projectionComputesFromColumn(
+                        projection, command.column_name, old_columns_desc, [](const String &) { return false; });
+
+                if (!uses_changed && !computes_from_changed)
                     continue;
 
                 /// Dropped in the same ALTER: nothing to corrupt.
                 if (!new_projections.has(projection.name))
                     continue;
+
+                if (computes_from_changed)
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "ALTER of column {} changes the on-disk type of a (sub)column that projection '{}' computes from; "
+                        "a metadata-only ALTER cannot rebuild the projection. Disable {} to run this change as a full mutation "
+                        "that rebuilds the projection, or drop the projection first",
+                        backQuoteIfNeed(command.column_name),
+                        projection.name,
+                        lazy_settings_description);
 
                 throw Exception(
                     ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
