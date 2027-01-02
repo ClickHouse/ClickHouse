@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/indexHint.h>
 
@@ -303,6 +304,16 @@ static size_t tryAddNewFilterStep(
     if (auto split_filter = splitFilter(parent_node, step_changes_the_number_of_rows, allowed_inputs, index_hints, child_idx))
         return addNewFilterStepOrThrow(parent_node, nodes, std::move(*split_filter), child_idx);
     return 0;
+}
+
+/// GROUP BY, DISTINCT and LIMIT BY match `-0.` with `0.`, but a predicate such as `1 / x < 0` tells them apart.
+static Names removeFloatingPointColumns(const Names & names, const Block & header)
+{
+    Names result;
+    for (const auto & name : names)
+        if (const auto * column = header.findByName(name); column && !hasTypeThatCanContainFloat(column->type))
+            result.push_back(name);
+    return result;
 }
 
 
@@ -1862,7 +1873,8 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (dependsOnItsBlock(filter->getExpression()))
             return 0;
 
-        if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, index_hints))
+        Names allowed_inputs = removeFloatingPointColumns(keys, *child->getOutputHeader());
+        if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, allowed_inputs, index_hints))
             return updated_steps;
     }
 
@@ -1886,7 +1898,8 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0 || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
-        if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, ActionsDAG::PushDownIndexHints::Implied))
+        Names allowed_inputs = removeFloatingPointColumns(keys, *child->getOutputHeader());
+        if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, allowed_inputs, ActionsDAG::PushDownIndexHints::Implied))
             return updated_steps;
     }
 
@@ -1991,11 +2004,16 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         }
     }
 
-    if (typeid_cast<DistinctStep *>(child.get()) && dependsOnItsBlock(filter->getExpression()))
-        return 0;
+    if (typeid_cast<DistinctStep *>(child.get()))
+    {
+        if (dependsOnItsBlock(filter->getExpression()))
+            return 0;
 
-    if (auto updated_steps = simplePushDownOverStep<DistinctStep>(parent_node, true, nodes, child))
-        return updated_steps;
+        const auto & header = *child->getOutputHeader();
+        Names allowed_inputs = removeFloatingPointColumns(header.getNames(), header);
+        if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, allowed_inputs))
+            return updated_steps;
+    }
 
     if (auto updated_steps = simplePushDownOverStep<BuildRuntimeFilterStep>(parent_node, true, nodes, child))
         return updated_steps;
