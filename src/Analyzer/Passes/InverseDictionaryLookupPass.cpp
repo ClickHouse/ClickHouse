@@ -289,7 +289,7 @@ bool canCompareKeysWithoutCasts(const DataTypePtr & key_expr_type, const NamesAn
         return canCompareWithoutCast(key_expr_type, key_cols.front().type);
 
     /// `keyExpressionMatchesDictionaryStructure` guarantees a tuple with one element per key column.
-    const auto * key_expr_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(key_expr_type).get());
+    const auto * key_expr_tuple_type = typeid_cast<const DataTypeTuple *>(&removeNullable(*key_expr_type));
     chassert(key_expr_tuple_type && key_expr_tuple_type->getElements().size() == key_cols.size());
 
     const DataTypes & key_expr_elements = key_expr_tuple_type->getElements();

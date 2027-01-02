@@ -203,7 +203,7 @@ void DropReplicaCommands::dropReplica(ASTSystemQuery & query)
                     local_replica_name = znode_info->replica_name;
                     local_zookeeper_name = znode_info->zookeeper_name;
                 }
-                else if (auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip).get())
+                else if (auto storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip))
                 {
                     local_zookeeper_path = storage_replicated->getZooKeeperPath();
                     local_replica_name = storage_replicated->getReplicaName();
@@ -256,7 +256,7 @@ void DropReplicaCommands::dropReplica(ASTSystemQuery & query)
 bool DropReplicaCommands::dropStorageReplica(const String & query_replica, const StoragePtr & storage)
 {
     /// Dropping a replica from Keeper is what the command asks for, so loading the table is warranted.
-    auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(storage, DeferredTable::Load).get();
+    auto storage_replicated = castStorage<StorageReplicatedMergeTree>(storage, DeferredTable::Load);
     if (!storage_replicated)
         return false;
 

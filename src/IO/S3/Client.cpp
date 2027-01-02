@@ -790,7 +790,8 @@ bool Client::isWriteAlreadyApplied(
     if (body_only_put)
     {
         /// The HTTP client has read the body to its end, which leaves the stream failed.
-        auto & body = *body_only_put->GetBody();
+        const auto body_ptr = body_only_put->GetBody();
+        auto & body = *body_ptr;
         body.clear();
         body.seekg(0);
         /// Not the SDK's MD5: it is unavailable under FIPS.

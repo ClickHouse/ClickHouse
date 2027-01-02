@@ -4041,7 +4041,8 @@ void QueryFuzzer::fuzzCodecDeclarations(ASTColumns & columns_list)
             else
                 fuzzCodecTarget(declaration->name);
         }
-        if (auto * codec_fn = declaration->getCodec()->as<ASTFunction>())
+        const auto codec = declaration->getCodec();
+        if (auto * codec_fn = codec->as<ASTFunction>())
             fuzzCodecFunction(*codec_fn);
     }
 }
@@ -4218,7 +4219,8 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
                 /// ASTProjectionSelectQuery stores ORDER BY as either a bare ASTOrderByElement
                 /// (single key) or an ASTFunction("tuple", arguments=ASTExpressionList)
                 /// (multiple keys) — never as a bare ASTExpressionList like ASTSelectQuery.
-                auto * as_func = select->orderBy()->as<ASTFunction>();
+                const auto order_by = select->orderBy();
+                auto * as_func = order_by->as<ASTFunction>();
                 if (as_func && as_func->name == "tuple" && as_func->arguments)
                 {
                     fuzzOrderByList(as_func->arguments.get(), 0);
@@ -6569,12 +6571,12 @@ void QueryFuzzer::fuzzKeyColumns(ASTWithElement & with_elem)
     }
 
     /// The keys must be columns of the CTE: its aliases, or else the columns of its first SELECT
-    const IAST * columns = with_elem.aliases.get();
+    ASTPtr columns = with_elem.aliases;
     const IAST * node = with_elem.subquery.get();
     while (!columns && node)
     {
         if (const auto * select = node->as<ASTSelectQuery>())
-            columns = select->select().get();
+            columns = select->select();
         node = node->children.empty() ? nullptr : node->children.front().get();
     }
     if (!columns)
@@ -6601,7 +6603,8 @@ void QueryFuzzer::addStreamTimeAttribute(ASTSelectQuery & select)
 {
     bool has_stream = false;
     bool has_window = false;
-    if (const auto * tables = select.tables() ? select.tables()->as<ASTTablesInSelectQuery>() : nullptr)
+    const auto tables_ast = select.tables();
+    if (const auto * tables = tables_ast ? tables_ast->as<ASTTablesInSelectQuery>() : nullptr)
     {
         for (const auto & child : tables->children)
         {
@@ -9276,7 +9279,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 if (fuzz_rand() % 200 == 0)
                     select->recursive_with = !select->recursive_with;
                 /// Remove a random CTE element if multiple exist
-                auto & with_children = select->with()->children;
+                const auto with = select->with();
+                auto & with_children = with->children;
                 if (with_children.size() > 1 && fuzz_rand() % 50 == 0)
                     with_children.erase(with_children.begin() + fuzz_rand() % with_children.size());
                 /// A CTE may reference an earlier one, so permuting them makes forward references
@@ -9378,13 +9382,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             if (select->groupBy().get() && !select->groupBy()->children.empty() && fuzz_rand() % 20 == 0)
             {
                 /// Permute GROUP BY list
-                auto * list = assert_cast<ASTExpressionList *>(select->groupBy().get());
+                const auto group_by = select->groupBy();
+                auto * list = assert_cast<ASTExpressionList *>(group_by.get());
 
                 std::shuffle(list->children.begin(), list->children.end(), fuzz_rand);
             }
-            if (select->groupBy().get())
+            if (const auto group_by = select->groupBy())
             {
-                auto * outer = assert_cast<ASTExpressionList *>(select->groupBy().get());
+                auto * outer = assert_cast<ASTExpressionList *>(group_by.get());
                 if (select->group_by_with_grouping_sets)
                 {
                     auto & sets = outer->children;
@@ -9682,7 +9687,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     ASTPtr key;
                     if (select->select() && !select->select()->children.empty())
                     {
-                        const auto & sel = select->select()->children;
+                        const auto select_list = select->select();
+                        const auto & sel = select_list->children;
                         key = sel[fuzz_rand() % sel.size()]->clone();
                     }
                     else
@@ -9705,9 +9711,9 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         fuzzColumnLikeExpressionList(select->limitBy().get());
 
         /// Fuzz WINDOW clause
-        if (select->window())
+        if (const auto window = select->window())
         {
-            auto & window_children = select->window()->children;
+            auto & window_children = window->children;
             if (!window_children.empty() && fuzz_rand() % 100 == 0)
             {
                 /// Drop the entire WINDOW clause
@@ -9774,7 +9780,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 select->setExpression(ASTSelectQuery::Expression::INTERPOLATE, {});
             else
             {
-                auto & interpolate_children = select->interpolate()->children;
+                const auto interpolate = select->interpolate();
+                auto & interpolate_children = interpolate->children;
                 if (interpolate_children.size() > 1 && fuzz_rand() % 50 == 0)
                     interpolate_children.erase(interpolate_children.begin() + fuzz_rand() % interpolate_children.size());
                 /// An interpolate expression may read another interpolated column, so permuting

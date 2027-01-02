@@ -734,7 +734,8 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::move(
     const CachePriorityGuard::WriteLock & lock,
     const CacheStateGuard::Lock & state_lock)
 {
-    const auto & entry = *it.getEntry();
+    const auto entry_ptr = it.getEntry();
+    const auto & entry = *entry_ptr;
     if (entry.size == 0)
     {
         throw Exception(

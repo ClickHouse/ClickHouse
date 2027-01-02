@@ -34,7 +34,8 @@ bool isLightweightDeleteAssignment(const ASTAssignment & assignment)
         return false;
     /// `DELETE FROM` rewrites to `_row_exists = 0`; only that exact literal is a delete. Any other
     /// expression (e.g. `_row_exists = 1` to resurrect rows) is a real update of the deletion mask.
-    const auto * literal = assignment.expression()->as<ASTLiteral>();
+    const auto expression = assignment.expression();
+    const auto * literal = expression->as<ASTLiteral>();
     return literal && literal->value == Field(static_cast<UInt64>(0));
 }
 

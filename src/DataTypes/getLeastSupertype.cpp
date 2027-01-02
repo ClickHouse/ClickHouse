@@ -1068,7 +1068,7 @@ bool usesLossyNumericSupertype(const DataTypes & types)
 
 String getNumericVariantSupertypeHint(const DataTypePtr & type)
 {
-    const auto * variant_type = typeid_cast<const DataTypeVariant *>(removeLowCardinalityAndNullable(type).get());
+    const auto * variant_type = typeid_cast<const DataTypeVariant *>(&removeNullable(removeLowCardinality(*type)));
     if (!variant_type)
         return {};
 

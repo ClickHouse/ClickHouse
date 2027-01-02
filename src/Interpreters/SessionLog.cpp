@@ -226,8 +226,8 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
         auto & settings_array_col = assert_cast<ColumnArray &>(*columns[i]);
         ++i;
         auto & settings_tuple_col = assert_cast<ColumnTuple &>(settings_array_col.getData());
-        auto & names_col = *settings_tuple_col.getColumnPtr(0)->assumeMutable();
-        auto & values_col = assert_cast<ColumnString &>(*settings_tuple_col.getColumnPtr(1)->assumeMutable());
+        auto & names_col = settings_tuple_col.getColumn(0);
+        auto & values_col = assert_cast<ColumnString &>(settings_tuple_col.getColumn(1));
 
         for (const auto & kv : settings)
         {

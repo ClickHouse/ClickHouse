@@ -870,8 +870,8 @@ PatternScanBudget getPatternScanBudget(
 /// Unique identifier of the text index of a data part in the text index caches.
 String makeIndexIdForCaches(const IMergeTreeDataPartInfoForReader & part_info, const IMergeTreeIndex & index)
 {
-    const auto & part_storage = *part_info.getDataPartStorage();
-    return fmt::format("{}:{}:{}", part_storage.getDiskName(), part_storage.getFullPath(), index.getFileName());
+    const auto part_storage = part_info.getDataPartStorage();
+    return fmt::format("{}:{}:{}", part_storage->getDiskName(), part_storage->getFullPath(), index.getFileName());
 }
 
 std::shared_ptr<TextIndexHeader> loadHeader(
@@ -1460,7 +1460,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
         return readPostingsBlock(stream, state, token_info, 0, postings_serialization, index_id_for_caches);
 
     const auto & condition_text = assert_cast<const MergeTreeIndexConditionText &>(*state.condition);
-    const auto postings_cache = condition_text.postingsCache();
+    const auto & postings_cache = condition_text.postingsCache();
     const UInt64 segment_offset = token_info.offsets[0];
     const auto bitmap_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
 

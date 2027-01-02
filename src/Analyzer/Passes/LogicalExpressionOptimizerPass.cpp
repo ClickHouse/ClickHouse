@@ -77,15 +77,15 @@ static std::optional<UInt64> tryGetBooleanConstant(const QueryTreeNodePtr & node
 }
 
 /// Only a column is a key: a JOIN computes a key expression for every row, without the short-circuit `f` may apply to it.
-static const IQueryTreeNode * getTableOfKeyColumn(const IQueryTreeNode & node)
+static QueryTreeNodePtr getTableOfKeyColumn(const IQueryTreeNode & node)
 {
     const auto * column = node.as<ColumnNode>();
     if (!column)
         return nullptr;
-    const auto source = column->getColumnSourceOrNull();
+    auto source = column->getColumnSourceOrNull();
     if (!source || !isTableExpressionNodeType(source->getNodeType()))
         return nullptr;
-    return source.get();
+    return source;
 }
 
 /// `x = y`, or an `and`/`or` of such, over columns of two tables, on one type where a JOIN key matches exactly the pairs `equals` matches.
@@ -101,8 +101,8 @@ static bool isJoinKeyCondition(const FunctionNode & function)
         });
     if (function_name != "equals" || arguments.size() != 2)
         return false;
-    const auto * lhs_table = getTableOfKeyColumn(*arguments[0]);
-    const auto * rhs_table = getTableOfKeyColumn(*arguments[1]);
+    const auto lhs_table = getTableOfKeyColumn(*arguments[0]);
+    const auto rhs_table = getTableOfKeyColumn(*arguments[1]);
     const auto & lhs_type = arguments[0]->getResultType();
     const auto & rhs_type = arguments[1]->getResultType();
     return lhs_table && rhs_table && lhs_table != rhs_table

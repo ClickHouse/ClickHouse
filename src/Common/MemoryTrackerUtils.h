@@ -7,13 +7,13 @@
 #include <Common/MemoryTracker.h>
 
 /// What the current query can still allocate under the strictest hard limit of the query, user or server, counting the
-/// releasable page cache as free. None without a limit, or outside a query.
+/// releasable page cache and columns cache as free. None without a limit, or outside a query.
 std::optional<UInt64> getAvailableMemoryForSpilling();
 
 /// The query memory threshold at which an operator spills to disk, from its absolute setting `max_bytes` and
 /// its ratio setting `max_bytes_ratio`, where 0 disables either. The ratio applies to the memory available
 /// under the strictest query (`max_memory_usage`), user or server limit, where the userspace page cache above
-/// its minimum size counts as available because the server tracker evicts it on demand, and has no effect
+/// its minimum size and the releasable part of the columns cache count as available, and has no effect
 /// without such a limit. When both apply, the smaller threshold is used. An enabled ratio gives at least one
 /// byte, because 0 disables spilling. `ratio_setting_name` names the ratio setting in the error for a ratio
 /// outside [0, 1) and in the log.
@@ -37,7 +37,7 @@ MemoryTracker * getCurrentUserMemoryTracker();
 /// Create a memory tracker under the current query memory tracker.
 std::unique_ptr<MemoryTracker> tryCreateMemoryTrackerUnderCurrentQuery(VariableContext level = VariableContext::Thread);
 
-/// The server memory limit minus tracked memory, or `nullopt` if no server memory limit is set.
+/// The server memory limit minus tracked memory other than the releasable caches, or `nullopt` if no server memory limit is set.
 std::optional<Int64> getServerFreeMemory();
 
 /// Limit number of threads based on free memory (see `getServerFreeMemory`).

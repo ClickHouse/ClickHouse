@@ -339,7 +339,8 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
                     }
                     else
                     {
-                        auto * set_query = select_query->settings()->as<ASTSetQuery>();
+                        const auto settings_ast = select_query->settings();
+                        auto * set_query = settings_ast->as<ASTSetQuery>();
 
                         old_settings = set_query->clone();
                         set_query->changes.setSetting("log_comment", "measure_performance");

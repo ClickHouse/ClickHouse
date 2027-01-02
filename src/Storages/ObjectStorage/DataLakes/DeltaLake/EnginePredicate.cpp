@@ -229,7 +229,7 @@ bool EnginePredicate::canReferenceColumn(const std::string & name) const
         {
             /// `null` is the null map of a `Nullable` column, not a field of the struct.
             const bool is_nullable = type->isNullable();
-            const auto * tuple = typeid_cast<const DB::DataTypeTuple *>(DB::removeNullable(type).get());
+            const auto * tuple = typeid_cast<const DB::DataTypeTuple *>(&DB::removeNullable(*type));
             if (!tuple || !tuple->hasExplicitNames())
                 return false;
 

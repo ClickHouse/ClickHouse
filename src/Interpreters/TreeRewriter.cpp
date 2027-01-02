@@ -343,7 +343,8 @@ void translateQualifiedNames(ASTPtr & query, const ASTSelectQuery & select_query
 /// Keep number of columns for 'GLOBAL IN (SELECT 1 AS a, a)'
 void renameDuplicatedColumns(const ASTSelectQuery * select_query)
 {
-    ASTs & elements = select_query->select()->children;
+    const auto select_list = select_query->select();
+    ASTs & elements = select_list->children;
 
     std::set<String> all_column_names;
     std::set<String> assigned_column_names;
@@ -380,7 +381,8 @@ void renameDuplicatedColumns(const ASTSelectQuery * select_query)
 /// Also remove all INTERPOLATE columns which are not in SELECT anymore.
 void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const Names & required_result_columns, bool remove_dups)
 {
-    ASTs & elements = select_query->select()->children;
+    const auto select_list = select_query->select();
+    ASTs & elements = select_list->children;
 
     std::map<String, size_t> required_columns_with_duplicate_count;
 
@@ -406,9 +408,9 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
 
     NameSet required_by_interpolate;
 
-    if (select_query->interpolate())
+    if (const auto interpolate_list = select_query->interpolate())
     {
-        auto & children = select_query->interpolate()->children;
+        auto & children = interpolate_list->children;
         if (!children.empty())
         {
             NameToNameSetMap expressions;
@@ -490,9 +492,9 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
         }
     }
 
-    if (select_query->interpolate())
+    if (const auto interpolate_list = select_query->interpolate())
     {
-        auto & children = select_query->interpolate()->children;
+        auto & children = interpolate_list->children;
         if (!children.empty())
         {
             for (auto it = children.begin(); it != children.end();)

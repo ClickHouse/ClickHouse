@@ -2927,7 +2927,7 @@ bool hasArrayCombinator(const IAggregateFunction & function)
 {
     const auto * that = &function;
     while (const auto * func = typeid_cast<const AggregateFunctionState *>(that))
-        that = func->getNestedFunction().get();
+        that = func->getNestedFunctionPtr();
     return typeid_cast<const AggregateFunctionArray *>(that) != nullptr;
 }
 
@@ -3069,15 +3069,15 @@ void Aggregator::buildAggregateFunctionInstruction(
     const auto * that = aggregate_functions[i];
     /// Unnest consecutive trailing -State combinators
     while (const auto * func = typeid_cast<const AggregateFunctionState *>(that))
-        that = func->getNestedFunction().get();
+        that = func->getNestedFunctionPtr();
     aggregate_functions_instructions[i].that = that;
 
     if (const auto * func = typeid_cast<const AggregateFunctionArray *>(that))
     {
         /// Unnest consecutive -State combinators before -Array
-        that = func->getNestedFunction().get();
+        that = func->getNestedFunctionPtr();
         while (const auto * nested_func = typeid_cast<const AggregateFunctionState *>(that))
-            that = nested_func->getNestedFunction().get();
+            that = nested_func->getNestedFunctionPtr();
         auto [nested_columns, offsets] = checkAndGetNestedArrayOffset(aggregate_columns[i].data(), that->getArgumentTypes().size());
         nested_columns_holder.push_back(std::move(nested_columns));
         aggregate_functions_instructions[i].batch_arguments = nested_columns_holder.back().data();
