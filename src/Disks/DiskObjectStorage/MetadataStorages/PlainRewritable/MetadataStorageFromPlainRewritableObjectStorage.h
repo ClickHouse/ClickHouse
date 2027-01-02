@@ -7,14 +7,18 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/PathLocks.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/UncommittedState.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -75,6 +79,26 @@ namespace DB
   * Additionally, `/__meta/snapshot.bin` may contain a compact copy of the whole state (see `PlainRewritableSnapshotFile.h`),
   * which is written by the disk that owns the data and allows read-only disks to load the state in a single request instead
   * of listing the metadata directory and reading every `prefix.path`.
+  *
+  * Several servers may write to the same storage if they coordinate the writes among themselves (a `MergeTree` table with
+  * `leader_election` does). What a server keeps only in its memory is not coordinated by that, so such a table declares its
+  * directory with `registerPathSharedWithOtherServers`, and then:
+  *
+  * - The number of links to a blob that several files share is not coordinated between these servers: each of them counts
+  *   the links from its own listing of the storage, which may be older than a link that another server has made. So a
+  *   storage that makes hard links (see `supportsHardLinks`) is not for such a table.
+  *
+  * - What an operation under that directory leaves when it is not finished (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`)
+  *   is rolled back or deleted only by the server that writes under the directory, when it loads the storage in full
+  *   (`dropCache`, which a table does when it takes over the writes). The marker of such an operation tells the directory
+  *   (see `PlainRewritableLayout::makeTombstoneOwner`). A server that starts cannot tell an operation of a server that
+  *   died from one that the writer is in the middle of: it would delete the backup that the writer needs to reverse the
+  *   operation, or copy the previous content of a file over the new one. So every other load only skips what is under
+  *   the name of the marker, as a load that runs next to the operation in the same process does. What a writer that
+  *   died has left stays until the next server takes over, which is when it has to be resolved anyway.
+  *
+  * - The snapshot file is not coordinated between these servers: each of them would publish its own state over the
+  *   state of the others. So a storage that writes it (see `writesMetadataSnapshot`) is not for such a table.
   */
 
 struct PlainRewritableSnapshotSettings
@@ -104,7 +128,10 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     };
 
     /// Must be called under `load_mutex`.
-    void load(LoadMode mode);
+    /// With `resolve_unfinished_operations_of_this_writer`, the unfinished operations under the paths that this server
+    /// writes are rolled back or reclaimed (see `getOwnersOfThisWriter`): the caller holds all the path locks,
+    /// so none of them is an operation of this server in flight.
+    void load(LoadMode mode, bool resolve_unfinished_operations_of_this_writer = false);
 
     struct SnapshotFileContents
     {
@@ -125,6 +152,8 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     struct TombstoneMarkerObject
     {
         std::string removed_name;
+        /// See `PlainRewritableLayout::makeTombstoneOwner`. Empty if the operation is not under a path shared with other servers.
+        std::string owner;
         std::string marker_path;
         std::string content;
     };
@@ -146,9 +175,30 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
 
     /// Lists the object storage and publishes the result in `fs`. If `base` is provided, directories whose `prefix.path`
     /// has the same ETag as in `base` are taken from it without reading `prefix.path` and listing their files.
+    /// A path shared with other servers that this server writes, as the owner of the markers of the operations under
+    /// it (see `PlainRewritableLayout::makeTombstoneOwner`).
+    struct OwnerOfThisWriter
+    {
+        /// Null if the path was declared without a writer: then this server is taken as the writer at any time.
+        SharedPathWriterPtr writer;
+        /// The epoch in which the writer said that this server writes under the path.
+        UInt64 epoch = 0;
+
+        /// The server may stop being the writer while a load runs (the listing of a large disk is long), and another
+        /// server resolves the same operations then. So the writer is asked again right before every change.
+        [[nodiscard]] bool isStillWriter() const { return !writer || writer->isWriterInEpoch(epoch); }
+    };
+    using OwnersOfThisWriter = UnorderedMapWithMemoryTracking<std::string, OwnerOfThisWriter>;
+
     /// Returns whether the disk has nothing but the empty root. The initial load of a writable disk also rolls back or
-    /// reclaims the unfinished operations (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`). Must be called under `load_mutex`.
-    bool loadRemoteLayout(const PlainRewritableRemoteLayout * base, bool is_initial_load, const LoggerPtr & log);
+    /// reclaims the unfinished operations (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`), except the ones under a path
+    /// shared with other servers: of those, any load of a writable disk resolves the ones whose owner is in
+    /// `owners_of_this_writer`, and no other. Must be called under `load_mutex`.
+    bool loadRemoteLayout(
+        const PlainRewritableRemoteLayout * base,
+        bool is_initial_load,
+        const OwnersOfThisWriter & owners_of_this_writer,
+        const LoggerPtr & log);
     PlainRewritableRemoteLayout getCurrentLayout() const;
     static PlainRewritableRemoteLayout getLayoutOf(const FsSnapshot & tree);
 
@@ -178,6 +228,18 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     void writeSnapshotIfDirty(UInt64 required_generation = 0);
     void snapshotWriteTask();
 
+    /// The innermost of the paths declared with `registerPathSharedWithOtherServers` that contains `path`, if any.
+    std::optional<std::string> getPathSharedWithOtherServers(const NormalizedPath & path) const;
+    /// The owner of the marker of an operation on `path` (see `PlainRewritableLayout::makeTombstoneOwner`): tells the
+    /// path shared with other servers that contains `path`, and is empty if there is none.
+    std::string getTombstoneOwner(const NormalizedPath & path) const;
+    /// The owners of the markers under the paths that this server writes now: the declared paths whose writer says so
+    /// (see `ISharedPathWriter`), and the ones declared without a writer.
+    OwnersOfThisWriter getOwnersOfThisWriter() const;
+    /// Adds to `fence` the writers of the paths declared with `registerPathSharedWithOtherServers` that contain the
+    /// given normalized paths, each of them once.
+    void addWritersOfSharedPaths(const std::vector<std::string> & paths, UndoFence & fence) const;
+
 public:
     MetadataStorageFromPlainRewritableObjectStorage(
         ObjectStoragePtr object_storage_,
@@ -200,6 +262,8 @@ public:
     bool hasMissingBlobsQueue() const override { return false; }
     bool supportsHardLinks() const override { return hard_links_enabled; }
     bool writesMetadataSnapshot() const override { return isSnapshotWriter(); }
+    void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override;
+    std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const override;
 
     MetadataTransactionPtr createTransaction() override;
 
@@ -220,6 +284,9 @@ public:
 
     StoredObjects getStorageObjects(const std::string & path) const override;
     std::optional<StoredObjects> getStorageObjectsIfExist(const std::string & path) const override;
+
+    /// The key prefix of the directory in the object storage (see the comment on the class).
+    [[nodiscard]] std::optional<std::string> getDirectoryIdentity(const std::string & path) const override;
 
     Poco::Timestamp getLastModified(const std::string & path) const override;
     std::optional<Poco::Timestamp> getLastModifiedIfExists(const std::string & path) const override;
@@ -265,6 +332,24 @@ private:
     std::string superseded_snapshot_etag;
     AtomicStopwatch previous_refresh;
 
+    /// See `getListedStateTime`. The default value means that the current state was not built by listing the object storage:
+    /// there was no load yet, or the state was read from the snapshot file.
+    std::atomic<std::chrono::steady_clock::time_point> listed_state_time{std::chrono::steady_clock::time_point{}};
+
+    /// See `registerPathSharedWithOtherServers`. The paths are normalized, and are never removed.
+    struct SharedPath
+    {
+        std::string path;
+        /// Can be null.
+        SharedPathWriterPtr writer;
+    };
+    mutable std::mutex shared_paths_mutex;
+    VectorWithMemoryTracking<SharedPath> shared_paths;
+    /// The innermost of the declared paths that contains the given normalized path, if any. Under `shared_paths_mutex`.
+    [[nodiscard]] const SharedPath * findInnermostSharedPath(const std::string & normalized_path) const;
+    /// Whether there are such paths, to not take the mutex when there are none.
+    std::atomic<bool> shared_with_other_servers = false;
+
     /// The version of `fs` after the latest change that has to be written to the snapshot.
     std::atomic<UInt64> snapshot_dirty_generation = 0;
     /// Serializes the snapshot writes.
@@ -306,6 +391,9 @@ protected:
     /// Normalized paths of the files and directories the operations modify; locked for the duration of the commit.
     std::vector<std::string> affected_paths;
 
+    /// Decides whether a commit that failed may still reverse what it changed (see `ISharedPathWriter`).
+    UndoFence undo_fence;
+
     void addAffectedPath(const std::string & path);
     /// The same for a file, and also for its directory if the operation may rewrite the `prefix.path` of the directory.
     void addAffectedFilePath(const std::string & path);
@@ -327,6 +415,7 @@ public:
     void unlinkFile(const std::string & path, bool if_exists, bool should_remove_objects) override;
     void removeDirectory(const std::string & path) override;
     void removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & should_remove_objects) override;
+    void expectDirectoryIdentity(const std::string & path, const std::string & identity) override;
 
     void createHardLink(const std::string & path_from, const std::string & path_to) override;
     void moveFile(const std::string & path_from, const std::string & path_to) override;
@@ -334,6 +423,7 @@ public:
 
     ObjectStorageKey generateObjectKeyForPath(const std::string & path) override;
     StoredObjects getSubmittedForRemovalBlobs() override;
+    [[nodiscard]] bool hasAbandonedRollback() const override { return undo_fence.hasRefused(); }
 };
 
 }
