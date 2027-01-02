@@ -1,0 +1,10 @@
+<test>
+    <!-- Every run after the first must keep the top-K heap that lets the read stop early: the number of groups that the first run
+         saw is not the number of groups in the table. -->
+    <create_query>CREATE TABLE group_by_limit_reruns (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY k</create_query>
+    <fill_query>INSERT INTO group_by_limit_reruns SELECT intDiv(number, 100000), number % 1000 FROM numbers_mt(100000000)</fill_query>
+
+    <query>SELECT k, count(), sum(v) FROM group_by_limit_reruns GROUP BY k LIMIT 10 SETTINGS max_threads = 1</query>
+
+    <drop_query>DROP TABLE IF EXISTS group_by_limit_reruns</drop_query>
+</test>

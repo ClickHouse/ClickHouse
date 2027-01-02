@@ -210,15 +210,30 @@ void initDataVariantsWithSizeHint(
 void updateStatistics(
     const DB::ManyAggregatedDataVariants * data_variants,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,
-    const DB::StatsCollectingParams & params)
+    const DB::Aggregator::Params & aggregator_params)
 {
-    if (!params.isCollectionAndUseEnabled() || (!data_variants && !verdict))
+    const auto & params = aggregator_params.settings.stats_collecting_params;
+    if (!params.isCollectionAndUseEnabled())
         return;
 
+    size_t sum_of_sizes = 0;
     if (data_variants)
+    {
         for (const auto & variants : *data_variants)
+        {
             if (variants->topKHeapEverRejected())
                 return;
+            sum_of_sizes += variants->size();
+        }
+
+        /// The read below a linked top-K heap drops groups beyond the best `k`: only a smaller count is complete.
+        const auto & top_k = aggregator_params.top_k;
+        if (top_k && top_k->threshold_tracker && sum_of_sizes >= top_k->k)
+            data_variants = nullptr;
+    }
+
+    if (!data_variants && !verdict)
+        return;
 
     /// A run carries the stored sizes and verdicts over and replaces only what it measured itself, of the verdicts
     /// only that of its own kind of run. So the runs that start thawed because of a verdict do not erase it:
@@ -235,7 +250,7 @@ void updateStatistics(
             sizes[i] = (*data_variants)[i]->size();
         const auto median_size = sizes.begin() + sizes.size() / 2; // not precisely though...
         ::nth_element(sizes.begin(), median_size, sizes.end());
-        entry.sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
+        entry.sum_of_sizes = sum_of_sizes;
         entry.median_size = *median_size;
         entry.sum_of_sizes_with_empty_string = 0;
         for (const auto & variants : *data_variants)
@@ -6946,7 +6961,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
     updateStatistics(
         has_sizes ? &data_variants : nullptr,
         adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
-        params.settings.stats_collecting_params);
+        params);
 
     if (adaptive_session)
     {
