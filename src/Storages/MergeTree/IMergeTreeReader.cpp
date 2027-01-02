@@ -176,7 +176,7 @@ IMergeTreeReader::IMergeTreeReader(
             columns_read_in_place_of_dropped.insert(column_to_read.name);
 
         /// A missing column, or a sizes subcolumn read as the shared sizes of its `Nested` (`getStorageAndSubcolumnNameInPart`).
-        if (share_nested_offsets_setting)
+        if ((*storage_settings)[MergeTreeSetting::share_nested_offsets])
         {
             auto nested_name = Nested::extractTableName(column.getNameInStorage());
             if ((column_and_serialization_in_part.storage_column_missing
