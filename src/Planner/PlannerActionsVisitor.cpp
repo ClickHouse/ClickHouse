@@ -173,7 +173,12 @@ public:
         if (column_identifier)
             return *column_identifier;
 
-        return node->as<ColumnNode &>().getColumnName();
+        const auto & column_node = node->as<ColumnNode &>();
+        auto column_source = column_node.getColumnSourceOrNull();
+        if (column_source && column_source->getNodeType() == QueryTreeNodeType::INTERPOLATE)
+            return calculateInterpolateColumnActionNodeName(column_node.getColumnName());
+
+        return column_node.getColumnName();
     }
 
     /// The name of a column in the body of the lambdas entered.
@@ -1881,6 +1886,11 @@ String calculateConstantActionNodeName(const ConstantNode & constant_node, Int64
 String calculateConstantActionNodeName(const Field & constant_literal)
 {
     return ActionNodeNameHelper::calculateConstantActionNodeName(constant_literal);
+}
+
+String calculateInterpolateColumnActionNodeName(const String & target_name)
+{
+    return "__INTERPOLATE." + target_name;
 }
 
 String calculateWindowNodeActionName(const QueryTreeNodePtr & window_node, const PlannerContext & planner_context, bool use_column_identifier_as_action_node_name)
