@@ -27,6 +27,7 @@ namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int CANNOT_FSYNC;
+    extern const int INCORRECT_FILE_NAME;
 }
 
 namespace FailPoints
@@ -89,6 +90,8 @@ size_t getLogNumber(const std::string & path_str)
     std::string filename = pathToGenericString(path.stem());
     Strings filename_parts;
     boost::split(filename_parts, filename, boost::is_any_of("_"));
+    if (filename_parts.size() != 3)
+        throw Exception(ErrorCodes::INCORRECT_FILE_NAME, "Unexpected file {} in the deduplication log directory", path_str);
 
     return parse<size_t>(filename_parts[2]);
 }
