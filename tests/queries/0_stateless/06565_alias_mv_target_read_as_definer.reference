@@ -1,0 +1,13 @@
+mv_definer
+42
+1
+43
+explain ok
+mv_none
+42
+1
+43
+explain ok
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED

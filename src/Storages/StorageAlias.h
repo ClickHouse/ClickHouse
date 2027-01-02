@@ -67,6 +67,12 @@ public:
     /// Returns no target only if there is none.
     StoragePtr tryGetTargetTableOrThrowIfDenied(const ContextPtr & query_context = nullptr) const;
 
+    /// An alias of the same target whose target is looked up once, now, with `lookup_context`, and is not looked up again:
+    /// for a table that uses the alias on behalf of another identity than the caller of its methods (the target of a
+    /// materialized view with `SQL SECURITY DEFINER` or `NONE`). Returns nullptr if there is no target, or if the context
+    /// is not allowed to resolve it and `throw_if_denied` is not set.
+    StoragePtr bindTarget(const ContextPtr & lookup_context, bool throw_if_denied) const;
+
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.
     /// An empty `column_name` represents table-level access.

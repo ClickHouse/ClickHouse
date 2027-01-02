@@ -220,6 +220,29 @@ StoragePtr StorageAlias::tryGetTargetTable(const ContextPtr & query_context) con
     }
 }
 
+StoragePtr StorageAlias::bindTarget(const ContextPtr & lookup_context, bool throw_if_denied) const
+{
+    /// See `getTargetTable`.
+    checkStackSize();
+
+    /// Also when the target is bound already: that one was resolved for the caller of the lookup that created this alias.
+    StoragePtr target;
+    try
+    {
+        target = lookupTarget(lookup_context, /*throw_if_not_found=*/ false);
+    }
+    catch (const Exception & e)
+    {
+        /// See `tryGetTargetTable`.
+        if (throw_if_denied || e.code() != ErrorCodes::ACCESS_DENIED)
+            throw;
+    }
+
+    if (!target)
+        return nullptr;
+    return std::make_shared<StorageAlias>(getStorageID(), getContext(), target_database, target_table, std::move(target));
+}
+
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
 {
     if (!query_context)
