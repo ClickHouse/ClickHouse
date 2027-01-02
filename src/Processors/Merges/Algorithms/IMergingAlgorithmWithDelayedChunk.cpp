@@ -1,5 +1,6 @@
 #include <Processors/Merges/Algorithms/IMergingAlgorithmWithDelayedChunk.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
+#include <Common/CurrentThread.h>
 
 
 namespace DB
@@ -55,6 +56,11 @@ void IMergingAlgorithmWithDelayedChunk::updateCursor(Input & input, size_t sourc
     inputs_origin_merge_tree_part_level[source_num] = getPartLevelFromChunk(current_input.chunk);
 
     queue.push(cursors[source_num]);
+}
+
+void IMergingAlgorithmWithDelayedChunk::checkCancellation()
+{
+    CurrentThread::checkIfNotCancelled();
 }
 
 }
