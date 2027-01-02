@@ -878,6 +878,11 @@ static bool isFloatComparison(const String & name, const ActionsDAG::NodeRawCons
     return false;
 }
 
+namespace
+{
+bool isRedundantIfNullOrCoalesce(const ActionsDAG::Node & node);
+}
+
 /// `value_is_truth_tested` tells whether the consumer of this node only truth-tests its value
 /// (`boolean_context`), so neither the value itself nor its type is observed. It gates the
 /// `Nullable`-widening case below, which is the only one that changes the node's result type.
@@ -1814,6 +1819,16 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
 
                 /// `need_inversion` was already pushed into the child; avoid adding an extra `not()` wrapper
                 /// Without this, we could add an extra `not()` here (double inversion), e.g. `NOT CAST(x = 0, 'UInt8')` -> `not(notEquals(x, 0))`.
+                handled_inversion = true;
+            }
+            else if (boolean_context && isRedundantIfNullOrCoalesce(node)
+                && context->getSettingsRef()[Setting::allow_key_condition_coalesce_rewrite])
+            {
+                /// `ifNull(x, y)` is `x` with the same type when `x` cannot be `NULL`, whatever `y` is. The fallback may be
+                /// not foldable (the filter of the parallel replicas with a custom key uses `throwIf` there), and it would
+                /// hide the condition `x` from the index analysis. `extractAtomFromTree` removes such functions only below a
+                /// leaf, not the leaf itself, and in a value position the wrapper is kept, so a key that contains it still matches.
+                res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, inputs_mapping, context, need_inversion, boolean_context);
                 handled_inversion = true;
             }
             else if (need_inversion && (name == "and" || name == "or"))

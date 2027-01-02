@@ -311,8 +311,9 @@ ASTPtr getCustomKeyFilterForParallelReplica(
         if (!reject_null_key_at_runtime)
             return equals_function;
 
-        /// `ifNull` returns the filter as is when it cannot be `NULL`, and `throwIf` is folded to a constant then.
-        /// The modulo is not used by the index analysis, so wrapping it costs nothing.
+        /// `ifNull` returns the filter as is when it cannot be `NULL`, and the index analysis sees through it then
+        /// (see `cloneDAGWithInversionPushDown` in `KeyCondition`), so a partition or a sorting key over the modulo
+        /// can still be used.
         auto null_key_error = make_intrusive<ASTLiteral>(fmt::format(
             "Invalid custom key `{}`: it is NULL on this shard, so the row would not be read by any replica",
             custom_key_ast->formatForErrorMessage()));

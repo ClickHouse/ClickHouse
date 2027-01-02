@@ -24,9 +24,9 @@ SELECT count() FROM t_ifnull_keycond WHERE team_id = 1 AND ifNull(equals(k, 0), 
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ifnull_keycond WHERE team_id = 1 AND coalesce(equals(k, 0), 0) SETTINGS enable_parallel_replicas = 0) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules%';
 SELECT count() FROM t_ifnull_keycond WHERE team_id = 1 AND coalesce(equals(k, 0), 0) SETTINGS force_primary_key = 1;
 
--- A truthy fallback is not equivalent to `X`, so `ifNull(X, 1)` must not be rewritten: no `k` range,
+-- A truthy fallback is not equivalent to a nullable `X`, so `ifNull(X, 1)` must not be rewritten: no `k` range,
 -- only the `team_id` range remains.
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ifnull_keycond WHERE team_id = 1 AND ifNull(equals(k, 0), 1) SETTINGS enable_parallel_replicas = 0) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ifnull_keycond WHERE team_id = 1 AND ifNull(equals(toNullable(k), 0), 1) SETTINGS enable_parallel_replicas = 0) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules%';
 
 -- No inner-function whitelist: any indexable predicate works under the wrapper.
 -- `transform_null_in` turns GLOBAL IN into `globalNullIn`, which `KeyCondition` indexes as a set.
@@ -83,7 +83,7 @@ DROP TABLE t_ifnull_value_ctx;
 
 -- Skip indexes build their own RPN from the canonicalized predicate, so they must prune through the
 -- wrapper exactly like the bare comparison. `force_data_skipping_indices` asserts the index is used;
--- a truthy fallback `ifNull(X, 1)` is not rewritten and must not be used.
+-- a truthy fallback `ifNull(X, 1)` over a nullable `X` is not rewritten and must not be used.
 SET enable_full_text_index = 1;
 
 DROP TABLE IF EXISTS t_ifnull_bf;
@@ -95,7 +95,7 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_bf WHE
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM t_ifnull_bf WHERE ifNull(equals(x, '100'), 0)) WHERE explain LIKE '%Granules%';
 SELECT count() FROM t_ifnull_bf WHERE ifNull(equals(x, '100'), 0) SETTINGS force_data_skipping_indices = 'idx';
 SELECT count() FROM t_ifnull_bf WHERE coalesce(equals(x, '100'), 0) SETTINGS force_data_skipping_indices = 'idx';
-SELECT count() FROM t_ifnull_bf WHERE ifNull(equals(x, '100'), 1) SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM t_ifnull_bf WHERE ifNull(equals(toNullable(x), '100'), 1) SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
 
 DROP TABLE t_ifnull_bf;
 
