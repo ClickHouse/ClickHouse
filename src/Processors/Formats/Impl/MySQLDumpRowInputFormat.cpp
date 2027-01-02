@@ -641,7 +641,7 @@ size_t MySQLDumpRowInputFormat::countRows(size_t max_block_size)
     size_t num_rows = 0;
     while (!in->eof() && num_rows < max_block_size)
     {
-        ValuesBlockInputFormat::skipToNextRow(in, 1, 0);
+        ValuesBlockInputFormat::skipToNextRow(*in);
         skipEndOfInsertQueryIfNeeded(*in, table_name);
         ++num_rows;
     }

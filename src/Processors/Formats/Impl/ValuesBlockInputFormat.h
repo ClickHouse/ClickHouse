@@ -44,7 +44,7 @@ public:
 
     size_t getApproxBytesReadForChunk() const override { return approx_bytes_read_for_chunk; }
 
-    static bool skipToNextRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance);
+    static bool skipToNextRow(ReadBuffer & buf);
 
 private:
     ValuesBlockInputFormat(std::unique_ptr<PeekableReadBuffer> buf_, SharedHeader header_, const RowInputFormatParams & params_,

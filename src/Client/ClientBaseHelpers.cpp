@@ -740,7 +740,7 @@ const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const 
             if (data_in.eof() || *data_in.position() == ';')
                 break;
         }
-        while (ValuesBlockInputFormat::skipToNextRow(&data_in, 1, 0));
+        while (ValuesBlockInputFormat::skipToNextRow(data_in));
         return insert_ast.data + data_in.count();
     }
 

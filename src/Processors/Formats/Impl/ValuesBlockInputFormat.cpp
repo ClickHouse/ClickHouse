@@ -13,6 +13,10 @@
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
 #include <base/find_symbols.h>
+#include <base/simd_intrinsics.h>
+#include <Common/ByteSetLookup.h>
+#include <Common/StringUtils.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -32,6 +36,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <IO/ReadBufferFromString.h>
 
+#include <bit>
+
 namespace DB
 {
 namespace Setting
@@ -50,6 +56,17 @@ namespace ErrorCodes
     extern const int DECIMAL_OVERFLOW;
     extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
+}
+
+
+/// Skip the comma after a row, with whitespace and comments before it. The comma usually comes right after the row.
+static void skipCommaAfterRow(ReadBuffer & buf)
+{
+    if (checkChar(',', buf))
+        return;
+
+    skipWhitespaceAndSQLComments(buf);
+    checkChar(',', buf);
 }
 
 
@@ -80,47 +97,182 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         null_as_default_for_column[i] = format_settings.null_as_default && !canContainNull(*types[i]);
 }
 
-/// Can be used in fileSegmentationEngine for parallel parsing of Values
-bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance)
-{
-    skipWhitespaceIfAny(*buf);
-    if (buf->eof() || *buf->position() == ';')
-        return false;
-    bool quoted = false;
+/// The characters that can start or end something in a row: a string, a name, a comment or a bracket.
+static constexpr auto row_symbols = ByteSetLookup::fromPredicate([](char c) { return std::string_view("\"#$'()-/\\`\xE2").contains(c); });
 
-    size_t chunk_begin_buf_count = buf->count();
-    while (!buf->eof() && (balance || buf->count() - chunk_begin_buf_count < min_chunk_bytes))
+/// A minus counts only when another one follows, or can follow in the next buffer: most minuses belong to numbers.
+static bool isRowSymbol(const char * pos, const char * end)
+{
+    return row_symbols.contains(*pos) && (*pos != '-' || end - pos == 1 || pos[1] == '-');
+}
+
+static NO_INLINE char * findFarRowSymbol(char * pos, char * end)
+{
+    /// The ASCII row symbols except '-' differ in the lower half of the byte: one table lookup gives the only one that a byte can be.
+    static constexpr UInt8x16 symbol_by_lower_half = {'`', 0, '"', '#', '$', 0, 0, '\'', '(', ')', 0, 0, '\\', 0, 0, '/'};
+    static constexpr size_t block_size = sizeof(UInt8x16);
+
+    while (end - pos > static_cast<ptrdiff_t>(block_size))
     {
-        buf->position() = find_first_symbols<'\\', '\'', ')', '('>(buf->position(), buf->buffer().end());
-        if (buf->position() == buf->buffer().end())
+        UInt8x16 block;
+        UInt8x16 next;
+        UInt8x16 is_ascii_symbol;
+        UInt8x16 is_unicode_quote;
+        UInt8x16 is_double_minus;
+        SIMD::load(block, pos);
+        SIMD::load(next, pos + 1);
+        SIMD::equal(block, SIMD::shuffleBytes(symbol_by_lower_half, block & 0x8F), is_ascii_symbol);
+        SIMD::equal(block, UInt8x16{} + static_cast<uint8_t>('\xE2'), is_unicode_quote);
+        /// Also true for a few other pairs, such as `m=`.
+        SIMD::equal(UInt8x16(block & next), UInt8x16{} + static_cast<uint8_t>('-'), is_double_minus);
+
+        const UInt8x16 is_candidate = is_ascii_symbol | is_unicode_quote | is_double_minus;
+#if CH_SIMD_ARM
+        /// Fewer instructions than `SIMD::bitMask16`.
+        static constexpr size_t bits_per_byte = 4;
+        const UInt64 mask = getNibbleMask(is_candidate);
+#else
+        static constexpr size_t bits_per_byte = 1;
+        const UInt64 mask = SIMD::bitMask16(is_candidate);
+#endif
+        if (likely(!mask))
+        {
+            pos += block_size;
             continue;
-        if (*buf->position() == '\\')
-        {
-            ++buf->position();
-            if (!buf->eof())
-                ++buf->position();
         }
-        else if (*buf->position() == '\'')
-        {
-            quoted ^= true;
-            ++buf->position();
-        }
-        else if (*buf->position() == ')')
-        {
-            ++buf->position();
-            if (!quoted)
-                --balance;
-        }
-        else if (*buf->position() == '(')
-        {
-            ++buf->position();
-            if (!quoted)
-                ++balance;
-        }
+
+        pos += static_cast<size_t>(std::countr_zero(mask)) / bits_per_byte;
+        if (isRowSymbol(pos, end))
+            return pos;
+        ++pos;
     }
 
-    if (!buf->eof() && *buf->position() == ',')
-        ++buf->position();
+    while (pos != end && !isRowSymbol(pos, end))
+        ++pos;
+    return pos;
+}
+
+static char * findRowSymbol(char * pos, char * end)
+{
+    if (end - pos > 4)
+    {
+        for (size_t i = 0; i < 4; ++i, ++pos)
+        {
+            if (isRowSymbol(pos, end))
+                return pos;
+        }
+    }
+    return findFarRowSymbol(pos, end);
+}
+
+/// A doubled quote is skipped as two adjacent strings.
+/// A template, because the search must not stop at the other quotes: there are many of them in JSON strings.
+template <char quote>
+static void skipQuoted(ReadBuffer & buf)
+{
+    ++buf.position();
+    while (!buf.eof())
+    {
+        buf.position() = find_first_symbols<quote, '\\'>(buf.position(), buf.buffer().end());
+        if (!buf.hasPendingData())
+            continue;
+
+        const bool is_end = *buf.position() == quote;
+        ++buf.position();
+        if (is_end)
+            return;
+        if (!buf.eof())
+            ++buf.position();
+    }
+}
+
+/// Skip `$tag$ ... $tag$`.
+static void skipHeredoc(ReadBuffer & buf)
+{
+    StringWithMemoryTracking tag;
+    do
+    {
+        tag += *buf.position();
+        ++buf.position();
+    } while (!buf.eof() && isWordCharASCII(*buf.position()));
+
+    if (!checkChar('$', buf))
+        return;
+    tag += '$';
+    findAndSkipNextDelimiter(buf, tag);
+}
+
+/// Stops right after the closing bracket of the row.
+static bool skipToEndOfRow(ReadBuffer & buf, int balance)
+{
+    skipWhitespaceIfAny(buf);
+    if (buf.eof() || *buf.position() == ';')
+        return false;
+
+    /// Whether the previous buffer ended inside a name.
+    bool in_name = false;
+    while (!buf.eof())
+    {
+        buf.position() = findRowSymbol(buf.position(), buf.buffer().end());
+        if (!buf.hasPendingData())
+        {
+            in_name = isWordCharASCII(buf.position()[-1]);
+            continue;
+        }
+
+        const char c = *buf.position();
+        if (c == '(')
+        {
+            ++buf.position();
+            ++balance;
+        }
+        else if (c == ')')
+        {
+            ++buf.position();
+            --balance;
+            /// Only a closing bracket ends a row: a comment before the row is not a row.
+            if (balance <= 0)
+                break;
+        }
+        else if (c == '\\')
+        {
+            ++buf.position();
+            if (!buf.eof())
+                ++buf.position();
+        }
+        else if (c == '\'')
+            skipQuoted<'\''>(buf);
+        else if (c == '"')
+            skipQuoted<'"'>(buf);
+        else if (c == '`')
+            skipQuoted<'`'>(buf);
+        else if (c == '$' && (buf.position() == buf.buffer().begin() ? in_name : isWordCharASCII(buf.position()[-1])))
+        {
+            /// It is a part of the name, and so are the next ones.
+            while (!buf.eof() && (isWordCharASCII(*buf.position()) || *buf.position() == '$'))
+                ++buf.position();
+        }
+        else if (c == '$')
+            skipHeredoc(buf);
+        else if (skipStringIfExists(buf, "\xE2\x80\x98"))
+            findAndSkipNextDelimiter(buf, "\xE2\x80\x99");
+        else if (skipStringIfExists(buf, "\xE2\x80\x9C"))
+            findAndSkipNextDelimiter(buf, "\xE2\x80\x9D");
+        else if (!skipSQLCommentIfExists(buf))
+            ++buf.position();
+
+        in_name = false;
+    }
+
+    return true;
+}
+
+bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer & buf)
+{
+    if (!skipToEndOfRow(buf, 0))
+        return false;
+
+    skipCommaAfterRow(buf);
     return true;
 }
 
@@ -148,7 +300,7 @@ Chunk ValuesBlockInputFormat::read()
             if (buf->eof() || *buf->position() == ';')
                 break;
             if (need_only_count)
-                skipToNextRow(buf.get(), 1, 0);
+                skipToNextRow(*buf);
             else
                 readRow(columns, rows_in_block);
         }
@@ -220,7 +372,8 @@ void ValuesBlockInputFormat::readUntilTheEndOfRowAndReTokenize(size_t current_co
             return;
     }
 
-    skipToNextRow(buf.get(), 0, 1);
+    /// The buffer keeps everything after the checkpoint in memory, so do not read the comments after the row here.
+    skipToEndOfRow(*buf, 1);
     buf->makeContinuousMemoryFromCheckpointToPos();
     auto * row_end = buf->position();
     buf->rollbackToCheckpoint();
@@ -270,9 +423,7 @@ void ValuesBlockInputFormat::readRow(MutableColumns & columns, size_t row_num)
         /// If read is true, value still may be missing. Bit mask for these values will be copied from ConstantExpressionTemplate later.
     }
 
-    skipWhitespaceIfAny(*buf);
-    if (!buf->eof() && *buf->position() == ',')
-        ++buf->position();
+    skipCommaAfterRow(*buf);
 
     ++total_rows;
 }
@@ -1395,9 +1546,7 @@ std::optional<DataTypes> ValuesSchemaReader::readRowAndGetDataTypes()
 
     assertChar(')', buf);
 
-    skipWhitespaceIfAny(buf);
-    if (!buf.eof() && *buf.position() == ',')
-        ++buf.position();
+    skipCommaAfterRow(buf);
 
     if (!buf.eof() && *buf.position() == ';')
     {

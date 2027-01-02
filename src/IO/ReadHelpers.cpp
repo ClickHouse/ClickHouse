@@ -14,6 +14,7 @@
 #include <IO/readDecimalText.h>
 #include <IO/Operators.h>
 #include <Common/DateLUTImpl.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <bit>
@@ -2259,26 +2260,31 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
 }
 
 
-void skipBOMIfExists(ReadBuffer & buf)
+bool skipStringIfExists(ReadBuffer & buf, std::string_view str)
 {
-    static constexpr std::string_view bom = "\xEF\xBB\xBF";
-
-    if (buf.eof())
-        return;
-
-    if (buf.available() >= bom.size())
+    if (buf.available() >= str.size())
     {
-        if (std::string_view(buf.position(), bom.size()) == bom)
-            buf.position() += bom.size();
-        return;
+        if (std::string_view(buf.position(), str.size()) != str)
+            return false;
+        buf.position() += str.size();
+        return true;
     }
 
     if (auto * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf))
     {
         PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
-        if (!checkString(bom.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
-            peekable_buf->rollbackToCheckpoint();
+        if (checkString(str.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
+            return true;
+        peekable_buf->rollbackToCheckpoint();
     }
+    return false;
+}
+
+
+void skipBOMIfExists(ReadBuffer & buf)
+{
+    if (!buf.eof())
+        skipStringIfExists(buf, "\xEF\xBB\xBF");
 }
 
 
@@ -2301,44 +2307,44 @@ void skipToNextLineOrEOF(ReadBuffer & buf)
 }
 
 
+/// Not inlined, because `skipWhitespaceAndSQLComments` is called for every row, usually without a comment.
+NO_INLINE bool skipSQLCommentIfExists(ReadBuffer & buf)
+{
+    if (skipStringIfExists(buf, "--") || skipStringIfExists(buf, "//") || skipStringIfExists(buf, "# ") || skipStringIfExists(buf, "#!"))
+    {
+        skipToNextLineOrEOF(buf);
+        return true;
+    }
+
+    if (!skipStringIfExists(buf, "/*"))
+        return false;
+
+    /// Block comments can be nested, the same as in `Lexer`.
+    size_t nesting_level = 1;
+    while (nesting_level && !buf.eof())
+    {
+        buf.position() = find_first_symbols<'*', '/'>(buf.position(), buf.buffer().end());
+        if (!buf.hasPendingData())
+            continue;
+
+        const char first = *buf.position();
+        ++buf.position();
+        if (first == '*' && checkChar('/', buf))
+            --nesting_level;
+        else if (first == '/' && checkChar('*', buf))
+            ++nesting_level;
+    }
+    if (nesting_level)
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
+    return true;
+}
+
+
 void skipWhitespaceAndSQLComments(ReadBuffer & buf)
 {
-    while (true)
-    {
+    do
         skipWhitespaceIfAny(buf);
-        if (buf.eof())
-            break;
-        if (buf.buffer().end() - buf.position() < 2)
-            break;
-        if (buf.position()[0] == '-' && buf.position()[1] == '-')
-        {
-            buf.position() += 2;
-            skipToNextLineOrEOF(buf);
-        }
-        else if (buf.position()[0] == '/' && buf.position()[1] == '*')
-        {
-            buf.position() += 2;
-            while (!buf.eof())
-            {
-                char * star = find_first_symbols<'*'>(buf.position(), buf.buffer().end());
-                buf.position() = star;
-                if (star == buf.buffer().end())
-                    continue;
-                ++buf.position();
-                if (buf.eof())
-                    throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
-                if (*buf.position() == '/')
-                {
-                    ++buf.position();
-                    break;
-                }
-            }
-            if (buf.eof())
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
-        }
-        else
-            break;
-    }
+    while (!buf.eof() && (*buf.position() == '-' || *buf.position() == '/' || *buf.position() == '#') && skipSQLCommentIfExists(buf));
 }
 
 
@@ -2424,28 +2430,18 @@ bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
     return loaded_more;
 }
 
-/// Searches for delimiter in input stream and sets buffer position after delimiter (if found) or EOF (if not)
-static void findAndSkipNextDelimiter(PeekableReadBuffer & buf, const String & delimiter)
+void findAndSkipNextDelimiter(ReadBuffer & buf, std::string_view delimiter)
 {
     if (delimiter.empty())
         return;
 
     while (!buf.eof())
     {
-        void * pos = memchr(buf.position(), delimiter[0], buf.available());
-        if (!pos)
-        {
-            buf.position() += buf.available();
+        buf.position() = std::find(buf.position(), buf.buffer().end(), delimiter.front());
+        if (!buf.hasPendingData())
             continue;
-        }
-
-        buf.position() = static_cast<ReadBuffer::Position>(pos);
-
-        PeekableReadBufferCheckpoint checkpoint{buf};
-        if (checkString(delimiter, buf))
+        if (skipStringIfExists(buf, delimiter))
             return;
-
-        buf.rollbackToCheckpoint();
         ++buf.position();
     }
 }
