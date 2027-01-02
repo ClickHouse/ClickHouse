@@ -612,6 +612,11 @@ def main():
     use_pgo = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(pgo_profile)
     use_bolt = release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE) and os.path.isfile(bolt_profile) and os.path.getsize(bolt_profile) > 0
 
+    # `cmake/limit_jobs.cmake` allows only 25 compile jobs on the 32-core runners with 64 GB of memory. The release
+    # builds fit there with a job per core, the sanitizer and debug builds do not.
+    if not info.is_local_run and release_type in (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE):
+        cmake_cmd += f" -DPARALLEL_COMPILE_JOBS={Utils.cpu_count()}"
+
     thinlto_cache = uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private)
     thinlto_cache_download = thinlto_cache_unpack = None
     if thinlto_cache:
