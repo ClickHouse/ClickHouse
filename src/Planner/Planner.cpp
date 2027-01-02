@@ -82,6 +82,7 @@
 
 #include <Analyzer/Utils.h>
 #include <Analyzer/ColumnNode.h>
+#include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InterpolateNode.h>
@@ -307,6 +308,90 @@ void addReadFromQueryResultCacheStep(
         std::shared_ptr<SourceFromChunks>(std::move(source_totals)),
         std::shared_ptr<SourceFromChunks>(std::move(source_extremes)));
     query_plan.addStep(std::move(read_from_query_result_cache_step));
+}
+
+/** On a hit of the Planner-level (subquery) query result cache, no plan is built for the subquery,
+  * so the `Context::addQueryAccessInfo` calls which plan building normally performs (see `PlannerJoinTree.cpp`)
+  * never happen and the subquery's databases, tables and columns would be missing from `system.query_log`.
+  * This visitor reconstructs that information from the analyzed query tree: it contains every resolved
+  * table and table function, and the columns read from them, including those of nested subqueries.
+  * Partitions and projections are not reconstructed: they only become known when the plan actually
+  * reads from the tables, which does not happen on a cache hit.
+  */
+class CollectAccessInfoFromQueryTreeVisitor : public ConstInDepthQueryTreeVisitor<CollectAccessInfoFromQueryTreeVisitor>
+{
+public:
+    explicit CollectAccessInfoFromQueryTreeVisitor(ContextMutablePtr query_context_)
+        : query_context(std::move(query_context_))
+    {
+    }
+
+    void visitImpl(const QueryTreeNodePtr & node)
+    {
+        if (const auto * table_node = node->as<TableNode>())
+        {
+            query_context->addQueryAccessInfo(table_node->getStorageID(), /* column_names */ {});
+        }
+        else if (const auto * table_function_node = node->as<TableFunctionNode>())
+        {
+            if (table_function_node->isResolved())
+                query_context->addQueryAccessInfo(table_function_node->getStorageID(), /* column_names */ {});
+
+            /// Arguments the analyzer deliberately left unresolved (such as the query `view` takes) are skipped
+            /// in `needChildVisit`, because they contain unresolved nodes without storage. Visit the rest here.
+            const auto & unresolved_argument_indexes = table_function_node->getUnresolvedArgumentIndexes();
+            if (!unresolved_argument_indexes.empty())
+            {
+                const auto & arguments = table_function_node->getArguments().getNodes();
+                for (size_t i = 0; i < arguments.size(); ++i)
+                {
+                    if (arguments[i] && std::find(unresolved_argument_indexes.begin(), unresolved_argument_indexes.end(), i) == unresolved_argument_indexes.end())
+                        visit(arguments[i]);
+                }
+            }
+        }
+        else if (const auto * column_node = node->as<ColumnNode>())
+        {
+            auto column_source = column_node->getColumnSourceOrNull();
+            if (!column_source)
+                return;
+
+            if (const auto * source_table_node = column_source->as<TableNode>())
+                query_context->addQueryAccessInfo(source_table_node->getStorageID(), {column_node->getColumnName()});
+            else if (const auto * source_table_function_node = column_source->as<TableFunctionNode>();
+                     source_table_function_node && source_table_function_node->isResolved())
+                query_context->addQueryAccessInfo(source_table_function_node->getStorageID(), {column_node->getColumnName()});
+        }
+    }
+
+    bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
+    {
+        if (const auto * table_function_node = parent->as<TableFunctionNode>())
+        {
+            /// The resolved arguments of such a table function are visited in `visitImpl`.
+            if (!table_function_node->getUnresolvedArgumentIndexes().empty()
+                && child.get() == table_function_node->getArgumentsNode().get())
+                return false;
+        }
+
+        return true;
+    }
+
+private:
+    ContextMutablePtr query_context;
+};
+
+/// The plan for a subquery is not built on a cache hit, so the access info that plan building
+/// would record for `system.query_log` must be reconstructed from the analyzed query tree.
+/// The guard mirrors the one plan building uses when it records the access info (see `PlannerJoinTree.cpp`).
+void addQueryAccessInfoForCachedSubquery(
+    const QueryTreeNodePtr & query_tree, const ContextPtr & query_context, const SelectQueryOptions & select_query_options)
+{
+    if (!query_context->hasQueryContext() || select_query_options.only_analyze || select_query_options.is_internal)
+        return;
+
+    CollectAccessInfoFromQueryTreeVisitor collect_access_info_visitor(query_context->getQueryContext());
+    collect_access_info_visitor.visit(query_tree);
 }
 
 /// `input()` is a one-shot stream from the client: the data arrives on the connection that carries
@@ -904,7 +989,10 @@ void Planner::buildPlanForUnionNode()
             && tryAddReadFromQueryResultCacheStep(
                 query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
                 select_query_options, insert_token))
+        {
+            addQueryAccessInfoForCachedSubquery(query_tree, query_context, select_query_options);
             return;
+        }
     }
 
     /// Each arm is checked only against its own context, so compare the arms with the union here.
@@ -1127,7 +1215,10 @@ void Planner::buildPlanForQueryNode()
         && tryAddReadFromQueryResultCacheStep(
             query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
             select_query_options, insert_token))
+    {
+        addQueryAccessInfoForCachedSubquery(query_tree, query_context, select_query_options);
         return;
+    }
 
     StorageLimitsList current_storage_limits = storage_limits;
     select_query_info.local_storage_limits = buildStorageLimits(*query_context, select_query_options);
