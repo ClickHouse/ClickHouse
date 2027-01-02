@@ -18,10 +18,10 @@ public:
     NE = 15, GT = 16, LT = 17, GE = 18, LE = 19, RE = 20, NRE = 21, TRIM_LOWER = 22, 
     TRIM_UPPER = 23, BY = 24, WITHOUT = 25, ON = 26, IGNORING = 27, GROUP_LEFT = 28, 
     GROUP_RIGHT = 29, GROUP_LEFT_PAREN = 30, GROUP_RIGHT_PAREN = 31, OFFSET = 32, 
-    BOOL = 33, START = 34, END = 35, AGGREGATION_OPERATOR = 36, FUNCTION = 37, 
-    LEFT_BRACE = 38, RIGHT_BRACE = 39, LEFT_PAREN = 40, RIGHT_PAREN = 41, 
-    LEFT_BRACKET = 42, RIGHT_BRACKET = 43, COMMA = 44, AT = 45, SUBQUERY_RANGE = 46, 
-    SELECTOR_RANGE = 47, METRIC_NAME = 48, LABEL_NAME = 49, WS = 50, SL_COMMENT = 51
+    BOOL = 33, AGGREGATION_OPERATOR = 34, FUNCTION = 35, LEFT_BRACE = 36, 
+    RIGHT_BRACE = 37, LEFT_PAREN = 38, RIGHT_PAREN = 39, LEFT_BRACKET = 40, 
+    RIGHT_BRACKET = 41, COMMA = 42, AT = 43, SUBQUERY_RANGE = 44, SELECTOR_RANGE = 45, 
+    METRIC_NAME = 46, WS = 47, SL_COMMENT = 48
   };
 
   enum {
@@ -339,10 +339,9 @@ public:
     antlr4::tree::TerminalNode *NUMBER();
     antlr4::tree::TerminalNode *ADD();
     antlr4::tree::TerminalNode *SUB();
-    antlr4::tree::TerminalNode *START();
+    antlr4::tree::TerminalNode *FUNCTION();
     antlr4::tree::TerminalNode *LEFT_PAREN();
     antlr4::tree::TerminalNode *RIGHT_PAREN();
-    antlr4::tree::TerminalNode *END();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -500,8 +499,6 @@ public:
     ParameterContext* parameter(size_t i);
     std::vector<antlr4::tree::TerminalNode *> COMMA();
     antlr4::tree::TerminalNode* COMMA(size_t i);
-    antlr4::tree::TerminalNode *START();
-    antlr4::tree::TerminalNode *END();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -697,7 +694,6 @@ public:
     virtual size_t getRuleIndex() const override;
     KeywordContext *keyword();
     antlr4::tree::TerminalNode *METRIC_NAME();
-    antlr4::tree::TerminalNode *LABEL_NAME();
     antlr4::tree::TerminalNode *STRING();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -753,8 +749,6 @@ public:
     antlr4::tree::TerminalNode *BY();
     antlr4::tree::TerminalNode *WITHOUT();
     antlr4::tree::TerminalNode *OFFSET();
-    antlr4::tree::TerminalNode *START();
-    antlr4::tree::TerminalNode *END();
     antlr4::tree::TerminalNode *AGGREGATION_OPERATOR();
     antlr4::tree::TerminalNode *FUNCTION();
 
@@ -783,8 +777,6 @@ public:
     antlr4::tree::TerminalNode *GROUP_RIGHT();
     antlr4::tree::TerminalNode *OFFSET();
     antlr4::tree::TerminalNode *BOOL();
-    antlr4::tree::TerminalNode *START();
-    antlr4::tree::TerminalNode *END();
     antlr4::tree::TerminalNode *AGGREGATION_OPERATOR();
     antlr4::tree::TerminalNode *FUNCTION();
 
