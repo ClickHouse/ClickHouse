@@ -1130,6 +1130,12 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
         return nullptr;
 
     const auto target_type = filter.getFilterColumnTargetType();
+
+    /// A key of a type with a dynamic structure (e.g. a `Dynamic` common type of the join keys) cannot be an argument
+    /// of `in`, and the indexes cannot use it either.
+    if (target_type->hasDynamicStructure())
+        return nullptr;
+
     const auto & key_node = dag.addInput(column_name, column_type);
     const auto & key_casted = column_type->equals(*target_type)
         ? key_node
