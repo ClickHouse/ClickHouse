@@ -212,6 +212,12 @@ TEST(GlueSchemaColumns, NestedTypesParseableByGlueFallback)
     EXPECT_EQ(parsed->getName(), "Tuple(a Map(String, Nullable(Decimal(9, 2))), b Array(Nullable(Int64)))");
 }
 
+TEST(GlueSchemaColumns, NestedStructFieldNames)
+{
+    auto parsed = getType("struct<x:struct<y:struct<z:int>>>", /*nullable=*/true);
+    EXPECT_EQ(parsed->getName(), "Tuple(x Tuple(y Tuple(z Nullable(Int32))))");
+}
+
 /// Glue returns type string as is, so its nesting depth is not bounded by ClickHouse.
 TEST(GlueSchemaColumns, DeeplyNestedTypeThrows)
 {
