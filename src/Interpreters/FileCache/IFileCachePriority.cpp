@@ -51,6 +51,14 @@ void IFileCachePriority::registerMaintenanceJobs(FileCacheMaintenanceTask & task
                 next_due_time = now;
         });
 
+    maintenance_holder->priority_increases_job = task.addJob(
+        "apply priority increases",
+        [this](FileCacheMaintenanceTask::TimePoint now, FileCacheMaintenanceTask::TimePoint & next_due_time)
+        {
+            next_due_time = now + maintenance_holder->settings.batch_priority_increase_max_delay.load(std::memory_order_relaxed);
+            applyAllPendingPriorityIncreases();
+        });
+
     setMaintenance(*maintenance_holder);
 }
 
@@ -60,6 +68,8 @@ void IFileCachePriority::reloadSettings(const FileCacheSettings & settings)
     maintenance_holder->settings.set(settings);
     /// A threshold lowered below the current number of invalidated entries is not reached by a later invalidation.
     maintenance_holder->invalidated_entries_cleanup_job.wake();
+    /// The job waits for a time computed from the old maximum delay.
+    maintenance_holder->priority_increases_job.wake();
 }
 
 IFileCachePriority::Entry::Entry(
