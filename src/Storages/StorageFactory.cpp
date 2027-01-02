@@ -606,8 +606,28 @@ void StorageFactory::registerStorage(
 }
 
 
+namespace
+{
+
+template <typename Func>
+void forEachIgnoredClause(const StorageFactory::IgnoredClauses & ignored, ASTStorage & storage, Func && func)
+{
+    if (ignored.partition_by && storage.partition_by)
+        func("PARTITION BY", storage.partition_by);
+    if (ignored.primary_key && storage.primary_key)
+        func("PRIMARY KEY", storage.primary_key);
+    if (ignored.order_by && storage.order_by)
+        func("ORDER BY", storage.order_by);
+    if (ignored.sample_by && storage.sample_by)
+        func("SAMPLE BY", storage.sample_by);
+}
+
+}
+
+
 void StorageFactory::checkEngineFeatures(
-    const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const
+    const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context,
+    bool is_system_log_table) const
 {
     const auto & name = query.storage->engine->name;
     auto it = storages.find(name);
@@ -648,6 +668,15 @@ void StorageFactory::checkEngineFeatures(
         check_feature(
             "PARTITION_BY, PRIMARY_KEY, ORDER_BY or SAMPLE_BY clauses",
             [](StorageFeatures features) { return features.supports_sort_order; });
+
+    forEachIgnoredClause(it->second.features.ignored_clauses, *query.storage, [&](std::string_view clause, IAST *)
+    {
+        /// Older servers accepted these clauses, so a stored definition can have them. A refreshable view re-creates its target
+        /// from the stored definition, and a system log creates its table from the server configuration.
+        if (mode == LoadingStrictnessLevel::CREATE && !is_system_log_table && !isReplayedTableDefinition(mode, query, local_context)
+            && !local_context->getParentTable())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine {} ignores the {} clause, so a new table cannot have it", name, clause);
+    });
 
     if (storage_def->unique_key)
         check_feature(
@@ -692,6 +721,17 @@ void StorageFactory::checkEngineFeatures(
                     name, backQuote(column.name));
         }
     }
+}
+
+
+void StorageFactory::removeIgnoredClauses(ASTStorage & storage) const
+{
+    if (!storage.engine)
+        return;
+
+    auto it = storages.find(storage.engine->name);
+    if (it != storages.end())
+        forEachIgnoredClause(it->second.features.ignored_clauses, storage, [&](std::string_view, IAST *& clause) { storage.reset(clause); });
 }
 
 
@@ -760,7 +800,8 @@ StoragePtr StorageFactory::get(
     const ColumnsDescription & columns,
     const ConstraintsDescription & constraints,
     LoadingStrictnessLevel mode,
-    bool is_restore_from_backup) const
+    bool is_restore_from_backup,
+    bool is_system_log_table) const
 {
     String name;
     String comment;
@@ -826,7 +867,7 @@ StoragePtr StorageFactory::get(
                     "Direct creation of tables with ENGINE MaterializedView "
                     "is not supported, use CREATE MATERIALIZED VIEW statement");
             }
-            checkEngineFeatures(query, columns, mode, local_context);
+            checkEngineFeatures(query, columns, mode, local_context, is_system_log_table);
 
             if (!isReplayedTableDefinition(mode, query, local_context))
             {

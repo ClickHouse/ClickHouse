@@ -2693,6 +2693,9 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 
         if (storage_def)
         {
+            /// The source table can have clauses that are refused in a new definition.
+            StorageFactory::instance().removeIgnoredClauses(*storage_def);
+
             /// check what the server stores: settings in this query replace the source settings, and
             /// Null can replace an external engine
             auto inherited = boost::static_pointer_cast<ASTStorage>(storage_def->clone());
@@ -4003,7 +4006,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 properties.columns,
                 properties.constraints,
                 mode,
-                is_restore_from_backup);
+                is_restore_from_backup,
+                is_system_log_table);
 
             /// If schema was inferred while storage creation, add columns description to create query.
             auto & create_query = query_ptr->as<ASTCreateQuery &>();

@@ -208,6 +208,7 @@ static void registerStorageAzure(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::AZURE,
         .named_collection_argument = true,
@@ -878,6 +879,7 @@ ClickHouse sends the `AssumeRole` request to the STS endpoint of the region, `st
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::S3,
         .named_collection_argument = true,
@@ -924,6 +926,7 @@ static void registerStorageHDFS(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,
         .named_collection_argument = true,
@@ -1204,6 +1207,7 @@ static void registerStorageSFTP(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::SFTP,
         .named_collection_argument = true,

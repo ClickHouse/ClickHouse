@@ -68,7 +68,6 @@ def test_cluster_alive_after_restart(cluster):
         f"""
         CREATE TABLE test_table (a UInt64, b String)
         ENGINE = AzureBlobStorage('DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite1:{azurite_port}/devstoreaccount1;', 'cont', 'test_table.csv', 'CSV')
-        ORDER BY tuple()
         """
     )
 

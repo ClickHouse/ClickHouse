@@ -1,0 +1,52 @@
+-- Refused
+Engine S3 ignores the ORDER BY clause
+Engine S3 ignores the PRIMARY KEY clause
+Engine S3 ignores the SAMPLE BY clause
+Engine GCS ignores the ORDER BY clause
+Engine GCS ignores the PRIMARY KEY clause
+Engine GCS ignores the SAMPLE BY clause
+Engine COSN ignores the ORDER BY clause
+Engine COSN ignores the PRIMARY KEY clause
+Engine COSN ignores the SAMPLE BY clause
+Engine OSS ignores the ORDER BY clause
+Engine OSS ignores the PRIMARY KEY clause
+Engine OSS ignores the SAMPLE BY clause
+Engine AzureBlobStorage ignores the ORDER BY clause
+Engine AzureBlobStorage ignores the PRIMARY KEY clause
+Engine AzureBlobStorage ignores the SAMPLE BY clause
+Engine HDFS ignores the ORDER BY clause
+Engine HDFS ignores the PRIMARY KEY clause
+Engine HDFS ignores the SAMPLE BY clause
+Engine SFTP ignores the ORDER BY clause
+Engine SFTP ignores the PRIMARY KEY clause
+Engine SFTP ignores the SAMPLE BY clause
+Engine Redis ignores the ORDER BY clause
+Engine Redis ignores the PARTITION BY clause
+Engine Redis ignores the SAMPLE BY clause
+Engine EmbeddedRocksDB ignores the ORDER BY clause
+Engine EmbeddedRocksDB ignores the PARTITION BY clause
+Engine EmbeddedRocksDB ignores the SAMPLE BY clause
+Engine KeeperMap ignores the ORDER BY clause
+Engine KeeperMap ignores the PARTITION BY clause
+Engine KeeperMap ignores the SAMPLE BY clause
+-- Refused: an empty key, a key from the list of columns, the inner table of a new view
+Engine S3 ignores the ORDER BY clause
+Engine S3 ignores the PRIMARY KEY clause
+Engine EmbeddedRocksDB ignores the ORDER BY clause
+Engine EmbeddedRocksDB ignores the ORDER BY clause
+-- Accepted
+t_partition_by	PARTITION BY id
+t_primary_key	PRIMARY KEY tuple(id)
+-- Old tables
+1	a
+old_redis	PARTITION BY v PRIMARY KEY id ORDER BY id SAMPLE BY id
+old_s3	PRIMARY KEY id ORDER BY (id, v) SAMPLE BY id
+old_s3_restored	PRIMARY KEY id ORDER BY (id, v) SAMPLE BY id
+-- A copy of an old table does not get the ignored clauses
+copy_redis	PRIMARY KEY id
+copy_s3	
+copy_s3_partition_by	PARTITION BY id
+Engine S3 ignores the ORDER BY clause
+-- System log
+text_log	S3	ORDER BY event_time
+text_log	S3	ORDER BY event_time

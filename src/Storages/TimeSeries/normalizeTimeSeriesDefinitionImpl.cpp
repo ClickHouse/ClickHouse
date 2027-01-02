@@ -3081,6 +3081,7 @@ namespace
                     /// generated for.
                     removeGeneratedInnerEngine(*new_inner_engine, kind, old_settings);
                     removeInnerEngineDisabledByNewSettings(*new_inner_engine, kind, old_settings, new_settings);
+                    StorageFactory::instance().removeIgnoredClauses(*new_inner_engine);
                     if (check_copied_definition)
                         check_copied_definition(*new_inner_engine);
                     create_query.setTargetInnerEngine(kind, new_inner_engine);
