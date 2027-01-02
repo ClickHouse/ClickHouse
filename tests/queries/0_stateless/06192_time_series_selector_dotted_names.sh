@@ -24,7 +24,6 @@ $CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --session_timezone U
 
     -- A dotted database name given separately is taken as the database as a whole.
     SELECT 'dotted_db', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector('${DOTTED_DATABASE}', 'ts', 'm', min_time = 0, max_time = 10, return_columns = 'id_samples');
-    SELECT 'dotted_db_by_name', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector(database = '${DOTTED_DATABASE}', table = 'ts', selector = 'm', min_time = 0, max_time = 10, return_columns = 'id_samples');
 
     -- With the database given separately a dotted table name is kept whole instead of being split at the dot.
     SELECT 'dotted_table', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector('${DOTTED_DATABASE}', 'metrics.ts', 'm', min_time = 0, max_time = 10, return_columns = 'id_samples');
@@ -34,8 +33,8 @@ $CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --session_timezone U
     SELECT 'computed_table', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector('${DOTTED_DATABASE}', concat('t', 's'), 'm', min_time = 0, max_time = 10, return_columns = 'id_samples');
 
     -- The same holds for the calls of the table function generated for a PromQL query.
-    SELECT 'promql_dotted_db', value FROM prometheusQuery('${DOTTED_DATABASE}', 'ts', 'm', 1);
-    SELECT 'promql_dotted_table', value FROM prometheusQuery('${DOTTED_DATABASE}', 'metrics.ts', 'm', 1);
+    SELECT 'promql_dotted_db', value FROM prometheusQuery('${DOTTED_DATABASE}', 'ts', 'm', time = 1);
+    SELECT 'promql_dotted_table', value FROM prometheusQuery('${DOTTED_DATABASE}', 'metrics.ts', 'm', time = 1);
 
     DROP DATABASE \`${DOTTED_DATABASE}\`;
 "

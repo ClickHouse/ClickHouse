@@ -538,7 +538,8 @@ void TransactionManager::tryFinalizeUnknownStateTransactions()
                            : txn_log.lookupCSNInMap(txn->tid.getHash()));
             if (csn != Tx::UnknownCSN)
             {
-                finalizeCommittedTransaction(txn.get(), csn, state_guard);
+                state_guard.release();
+                finalizeCommittedTransaction(txn.get(), csn);
             }
             else
             {
@@ -631,7 +632,7 @@ MergeTreeTransactionPtr TransactionManager::beginTransaction()
     return txn;
 }
 
-CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status)
+CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status, scope_guard * finalizer)
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::commitTransaction");
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TransactionCommitMicroseconds);
@@ -648,7 +649,8 @@ CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, b
         chassert(requests.empty());
         /// Don't need to allocate CSN in ZK for readonly transactions, it's safe to use snapshot/start_csn as "commit" timestamp
         LOG_TEST(log, "Closing readonly transaction {}", txn->tid);
-        return finalizeCommittedTransaction(txn.get(), allocated_csn, state_guard);
+        state_guard.release();
+        return finalizeCommittedTransaction(txn.get(), allocated_csn);
     }
 
     LOG_TEST(log, "Committing transaction {}", txn->dumpDescription());
@@ -776,7 +778,22 @@ CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, b
     ProfileEvents::increment(ProfileEvents::TransactionCommitAllocateCSNMicroseconds, allocate_csn_watch.elapsedMicroseconds());
     ProfileEvents::increment(ProfileEvents::TransactionCommitsWithCSN);
 
-    return finalizeCommittedTransaction(txn.get(), allocated_csn, state_guard);
+    state_guard.release();
+
+    if (finalizer && allocated_csn)
+    {
+        NOEXCEPT_SCOPE_STRICT({
+            txn->setCreationCSNInMemory(allocated_csn);
+            *finalizer = [this, txn, allocated_csn]
+            {
+                auto finalizer_component_guard = Coordination::setCurrentComponent("TransactionManager::commitTransaction");
+                finalizeCommittedTransaction(txn.get(), allocated_csn, /*memory_is_ahead=*/true);
+            };
+        });
+        return allocated_csn;
+    }
+
+    return finalizeCommittedTransaction(txn.get(), allocated_csn);
 }
 
 CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, TransactionsWaitCSNMode mode)
@@ -817,7 +834,7 @@ void TransactionManager::waitForCSN(CSN csn, TransactionsWaitCSNMode mode, UInt6
             "(see `wait_changes_become_visible_timeout_ms`)", csn, timeout_ms);
 }
 
-CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, scope_guard & state_guard) noexcept
+CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, bool memory_is_ahead) noexcept
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TransactionCommitAfterCSNMicroseconds);
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
@@ -839,8 +856,7 @@ CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn,
     }
 
     /// Write allocated CSN so we can later clean up the log in ZK.
-    txn->afterCommit(allocated_csn);
-    state_guard = {};
+    txn->afterCommit(allocated_csn, memory_is_ahead);
 
     {
         /// Finally we can remove transaction from the list and release the snapshot
@@ -1169,6 +1185,20 @@ CSN TransactionManager::getCSN(const TransactionID & tid, bool memory_only)
     if (tid.isNonTransactional())
         return Tx::NonTransactionalCSN;
     return instance().getCSNImpl(tid, memory_only);
+}
+
+CSN TransactionManager::getCSNWithSnapshot(const TransactionID & tid, CSN snapshot_version)
+{
+    if (tid.isNonTransactional())
+        return Tx::NonTransactionalCSN;
+
+    auto & manager = instance();
+    /// Read before the map lookup in `getCSNImpl`. Read after it, `runUpdatingThread` could add `tid` to `tid_to_csn` and
+    /// advance `latest_snapshot` in between, and a commit at or below `snapshot_version` would be answered as unknown.
+    const CSN latest_snapshot = manager.txn_log.getLatestSnapshot();
+    /// `tid_to_csn` has every commit at or below `latest_snapshot` that is still in the log, so on a miss `tid` has no CSN
+    /// at or below `snapshot_version`. A commit the cleanup removed from the log is unknown to the Keeper read as well.
+    return manager.getCSNImpl(tid, /*memory_only=*/ snapshot_version <= latest_snapshot);
 }
 
 CSN TransactionManager::getCSNImpl(const TransactionID & tid, bool memory_only)

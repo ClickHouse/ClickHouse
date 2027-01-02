@@ -1,6 +1,7 @@
 from praktika import Job, Workflow
 
 from ci.defs.defs import BASE_BRANCH, GH_AUTH_WRITE_LAMBDA_NAME, SECRETS, RunnerLabels
+from ci.defs.job_configs import CI_BUDDY_ALERT_HOOK
 
 # Nightly sync of the ClickHouse Cloud API reference docs from the live OpenAPI
 # spec (https://api.clickhouse.cloud/v1). The job regenerates the per-endpoint
@@ -22,6 +23,7 @@ workflow = Workflow.Config(
             # Opens/refreshes the bot PR, so it needs the write-capable minter
             # rather than the minimal-scope default.
             gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
+            post_hooks=[CI_BUDDY_ALERT_HOOK],
         ),
     ],
     secrets=SECRETS,

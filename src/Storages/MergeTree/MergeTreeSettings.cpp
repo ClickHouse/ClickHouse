@@ -362,6 +362,10 @@ When enabled (default), Array columns with dotted names that share a common pref
 are treated as part of a Nested structure: they share a single offsets file on disk (e.g. n.size0),
 and their array sizes are validated to be equal during INSERT. As n.size0 names the shared array sizes,
 no Array column can be named n.size0 then.
+
+Since version 27.1, a projection is rejected if two of its array or map expressions would share such a file,
+e.g. splitByChar('.', host) and splitByChar('.', ver): both have the same text before the first dot.
+
 When disabled, each Array column gets its own independent offset file, dotted names carry no special
 semantics, and a scalar column may coexist with dotted Array columns sharing the same prefix
 (e.g. n UInt32 alongside n.a Array(String)). This setting is immutable after table creation.
@@ -435,7 +439,15 @@ Possible values:
 - basic — Use the standard serialization for `Nullable(T)`.
 
 - allow_sparse — Permit `Nullable(T)` to use sparse encoding.
+
+- compact_null_map — The same as `allow_sparse`, and the null map is written in the compact form:
+  a granule without NULLs (or with only NULLs) takes a few bytes in the null map stream instead of a byte per row,
+  and it is read without creating the null map in memory. The parts written with this version cannot be read by
+  older versions of ClickHouse.
+
+This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
 )", 0, \
+        {"27.1", "basic", "basic", "New value `compact_null_map`"}, \
         {"25.12", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeObjectSerializationVersion, object_serialization_version, "v3", R"(
 Serialization version for JSON data type. Required for compatibility.
@@ -3275,6 +3287,12 @@ Compression codec selecting order for a column:
 The codec combinator `FirstApplicable` selects a codec for the data type of every column (and every stream of it),
 e.g. `FirstApplicable(PCO, ZSTD(3))` compresses numbers with `PCO` and other data with `ZSTD(3)`. At least one of its
 alternatives must be applicable to any data type, and lossy codecs are not allowed among them.
+
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is
+rejected here unless it is inside `FirstApplicable`, because the other columns could not be compressed with it.
+`Delta` and `Gorilla` are accepted: without a data type they compress values of one byte.
+Enabling `allow_suspicious_codecs` skips this check.
+
 Default value: an empty string (not defined).
 )", 0, \
         {"25.4", "", "", "New setting"}) \
@@ -3468,6 +3486,8 @@ struct MergeTreeSettingsImpl : public BaseSettings<MergeTreeSettingsTraits>
     /// NOTE: will rewrite the AST to add immutable settings.
     void loadFromQuery(ASTStorage & storage_def, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database, bool stored_definition);
 
+    void addImmutableSettingsIfAbsent(SettingsChanges & changes) const;
+
     /// Check that the values are sane taking also query-level settings into account.
     void sanityCheck(size_t background_pool_tasks, bool background_pool_auto_lowered) const;
 
@@ -3515,8 +3535,11 @@ void MergeTreeSettingsImpl::loadFromQuery(
         storage_def.set(storage_def.settings, settings_ast);
     }
 
-    SettingsChanges & changes = storage_def.settings->changes;
+    addImmutableSettingsIfAbsent(storage_def.settings->changes);
+}
 
+void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & changes) const
+{
 #define ADD_IF_ABSENT(NAME)                                                                                   \
     if (std::find_if(changes.begin(), changes.end(),                                                          \
                   [](const SettingChange & c) { return c.name == #NAME; })                                    \
@@ -4014,6 +4037,11 @@ void MergeTreeSettings::loadFromQuery(
     ASTStorage & storage_def, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database, bool stored_definition)
 {
     impl->loadFromQuery(storage_def, context, is_loading_from_existing_metadata, for_system_database, stored_definition);
+}
+
+void MergeTreeSettings::addImmutableSettingsIfAbsent(SettingsChanges & changes) const
+{
+    impl->addImmutableSettingsIfAbsent(changes);
 }
 
 void MergeTreeSettings::loadFromConfig(const String & config_elem, const Poco::Util::AbstractConfiguration & config)

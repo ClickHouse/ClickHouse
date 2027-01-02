@@ -49,6 +49,7 @@ public:
     /// its right one the build side.
     [[nodiscard]] JoinKind getKind() const { return kind; }
     [[nodiscard]] JoinStrictness getStrictness() const { return strictness; }
+    [[nodiscard]] const ActionsDAG & getCondition() const { return predicate.actions->getActionsDAG(); }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;
 
