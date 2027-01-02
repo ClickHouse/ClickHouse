@@ -1,0 +1,9 @@
+extract-from-config
+value_from_keeper
+exit code: 0
+zookeeper-dump-tree
+PREFIX_dump	0	1
+exit code: 0
+zookeeper-remove-by-list
+exit code: 0
+0

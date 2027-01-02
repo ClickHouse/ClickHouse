@@ -22,6 +22,7 @@
 #include <Access/UsersConfigParser.h>
 #include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 #include <Common/Config/ConfigProcessor.h>
+#include <Common/EventNotifier.h>
 #include <Common/Exception.h>
 #include <Common/parseGlobs.h>
 #include <Common/re2.h>
@@ -247,6 +248,8 @@ int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
             throw po::required_option("--key");
 
         setupLogging(log_level);
+        if (process_zk_includes)
+            DB::EventNotifier::init();
         for (const auto & value : extractFromConfig(
                  config_path, key, process_zk_includes, ignore_errors, get_users, list_subkeys,
                  check_user ? std::make_optional(user_to_check) : std::nullopt))
