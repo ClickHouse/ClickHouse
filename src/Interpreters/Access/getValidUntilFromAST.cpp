@@ -239,7 +239,12 @@ namespace DB
         {
             /// Best-effort parsing honours an explicit time zone in the string, e.g. the `UTC` suffix
             /// produced by the `ON CLUSTER` rewrite (see `formatValidUntilInUTC`).
-            const auto & time_zone = DateLUT::instance("");
+            /// A `VALID UNTIL` value of a query is resolved in the session time zone. Without a query context
+            /// (a deadline from `users.xml`, or a stored access entity) it must be resolved in the server time
+            /// zone, explicitly: `DateLUT::instance("")` reads `session_timezone` of whatever query runs on the
+            /// current thread, so e.g. `SYSTEM RELOAD USERS` from a session with a different `session_timezone`
+            /// would silently shift every deadline of `users.xml`.
+            const auto & time_zone = context ? DateLUT::instance("") : DateLUT::serverTimezoneInstance();
             const auto & utc_time_zone = DateLUT::instance("UTC");
 
             /// `parseDateTimeBestEffort` cannot represent an explicit year of `0000`: internally, a year
