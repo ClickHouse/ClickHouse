@@ -823,6 +823,7 @@ BackupMutablePtr BackupsWorker::openBackupForWriting(
     backup_create_params.compression_level = backup_settings.compression_level;
     backup_create_params.password = backup_settings.password;
     backup_create_params.s3_storage_class = backup_settings.s3_storage_class;
+    backup_create_params.s3_backup_lock_file_use_conditional_write = backup_settings.s3_backup_lock_file_use_conditional_write;
     backup_create_params.is_internal_backup = backup_settings.internal;
     backup_create_params.is_lightweight_snapshot = backup_settings.experimental_lightweight_snapshot;
     backup_create_params.backup_use_packed_format = backup_settings.backup_use_packed_format;

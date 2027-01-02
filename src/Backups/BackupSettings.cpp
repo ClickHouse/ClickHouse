@@ -36,6 +36,7 @@ namespace ErrorCodes
     M(String, compression_method) \
     M(String, password) \
     M(String, s3_storage_class) \
+    M(Bool, s3_backup_lock_file_use_conditional_write) \
     M(Bool, structure_only) \
     M(Bool, backup_create_database_for_tables) \
     M(Bool, async) \

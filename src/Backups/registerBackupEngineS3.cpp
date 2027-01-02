@@ -406,6 +406,7 @@ void registerBackupEngineS3(BackupFactory & factory)
                 named_collection_auth,
                 params.allow_s3_native_copy,
                 params.s3_storage_class,
+                params.s3_backup_lock_file_use_conditional_write,
                 params.read_settings,
                 params.write_settings,
                 params.context,

@@ -34,6 +34,9 @@ struct BackupSettings
     /// S3 storage class.
     String s3_storage_class;
 
+    /// only disable this for an endpoint without conditional writes and a single writer per destination.
+    bool s3_backup_lock_file_use_conditional_write = true;
+
     /// If this is set to true then only create queries will be written to backup,
     /// without the data of tables.
     bool structure_only = false;
