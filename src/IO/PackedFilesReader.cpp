@@ -170,13 +170,11 @@ StoredObjects PackedFilesReader::getKnownObjects(const IDisk & disk, const Strin
     if (!remember_location.load(std::memory_order_acquire) || !disk.areBlobPathsRandom())
         return {};
 
-    if (auto known = location.get(); known && known->disk_name == disk.getName() && known->path == path)
-        return known->objects;
-
-    auto objects = disk.getStorageObjects(path);
-    if (!objects.empty())
-        location.set(std::make_unique<const Location>(disk.getName(), path, objects));
-    return objects;
+    /// Held during the lookup: the streams of a part are opened in parallel, and they must not do one lookup each.
+    std::lock_guard lock(location_mutex);
+    if (!location || location->disk_name != disk.getName() || location->path != path)
+        location.emplace(disk.getName(), path, disk.getStorageObjects(path));
+    return location->objects;
 }
 
 std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(

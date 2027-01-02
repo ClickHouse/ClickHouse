@@ -4,11 +4,13 @@
 #include <IO/PackedFilesIO.h>
 #include <IO/ReadSettings.h>
 #include <Core/Names.h>
+#include <base/defines.h>
 #include <base/types.h>
 #include <IO/ReadBuffer.h>
-#include <Common/MultiVersion.h>
 
 #include <atomic>
+#include <mutex>
+#include <optional>
 
 namespace DB
 {
@@ -44,7 +46,7 @@ public:
 
     /// Returns read buffer to read requested file as a part of the archive file. The archive's
     /// current location (disk + path) is supplied by the caller, so a relocated part reads from
-    /// the right place without the reader caching a path.
+    /// the right place.
     [[nodiscard]] std::unique_ptr<ReadBufferFromFileBase> readFile(
         const DiskPtr & disk,
         const String & data_file_name,
@@ -82,7 +84,8 @@ private:
     const PackedFilesIO::Index index;
 
     mutable std::atomic<bool> remember_location = false;
-    mutable MultiVersion<Location> location;
+    mutable std::mutex location_mutex;
+    mutable std::optional<Location> location TSA_GUARDED_BY(location_mutex);
 };
 
 }

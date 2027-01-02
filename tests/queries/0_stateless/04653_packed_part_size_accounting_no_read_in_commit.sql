@@ -1,7 +1,8 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-distributed-cache
 -- no-fasttest: needs an object-storage disk (minio). Fast test passes --fast-test to
 -- tests/config/install.sh, which clears EXPORT_S3_STORAGE_POLICIES, so the s3 policies are not
 -- installed there at all.
+-- no-distributed-cache: reads through the distributed cache do not make the S3 requests that the test counts.
 
 -- `MergeTreeData::Transaction::commit` updates the table's per-column and per-secondary-index size
 -- aggregates inside a `NOEXCEPT_SCOPE` whose catch-all terminates the server. For a part whose sizes
