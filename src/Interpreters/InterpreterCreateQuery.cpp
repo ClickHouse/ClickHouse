@@ -1711,7 +1711,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
             /// CREATE TABLE AS should copy PRIMARY KEY, ORDER BY, and similar clauses.
             /// Note: only supports the source table engine is using the new syntax.
-            if (const auto * merge_tree_data = castStorage<MergeTreeData>(as_storage, DeferredTable::Load).get())
+            if (const auto merge_tree_data = castStorage<const MergeTreeData>(as_storage, DeferredTable::Load))
             {
                 if (merge_tree_data->format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 {
@@ -1767,7 +1767,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             }
             std::vector<CompressionCodecPtr> source_default_codecs{nullptr};
             bool source_may_be_sparse = false;
-            if (const auto * merge_tree_data = source_storage ? castStorage<MergeTreeData>(source_storage, DeferredTable::Load).get() : nullptr)
+            if (const auto merge_tree_data = source_storage ? castStorage<const MergeTreeData>(source_storage, DeferredTable::Load) : nullptr)
             {
                 const auto source_metadata = merge_tree_data->getInMemoryMetadataPtr(getContext(), false);
                 source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
@@ -4028,7 +4028,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// `res` is the storage this query just built, and for a table function it is a proxy that
     /// resolving would run during CREATE.
-    auto * replicated_storage = castStorage<StorageReplicatedMergeTree>(res, DeferredTable::Skip).get();
+    auto replicated_storage = castStorage<StorageReplicatedMergeTree>(res, DeferredTable::Skip);
     if (replicated_storage)
     {
         const auto probability = getContext()->getSettingsRef()[Setting::create_replicated_merge_tree_fault_injection_probability];

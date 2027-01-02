@@ -27,7 +27,8 @@ public:
         if (column_node->getColumnName() == "__grouping_set")
             return;
 
-        const auto * source_table = column_node->getColumnSource()->as<TableNode>();
+        const auto column_source = column_node->getColumnSource();
+        const auto * source_table = column_source->as<TableNode>();
         if (!source_table || source_table->getStorageID() != storage_id)
             return;
 

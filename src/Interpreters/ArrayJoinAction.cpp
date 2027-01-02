@@ -64,8 +64,10 @@ static ColumnPtr getArrayJoinColumn(const ColumnPtr & column)
 
 const ColumnArray * getArrayJoinColumnRawPtr(const ColumnPtr & column)
 {
-    if (const auto & col_arr = getArrayJoinColumn(column))
-        return typeid_cast<const ColumnArray *>(col_arr.get());
+    if (const auto * array = typeid_cast<const ColumnArray *>(column.get()))
+        return array;
+    if (const auto * map = typeid_cast<const ColumnMap *>(column.get()))
+        return &map->getNestedColumn();
     return nullptr;
 }
 

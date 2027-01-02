@@ -67,7 +67,7 @@ struct ResourceTestBase
         SchedulerNodePtr node = std::make_shared<TClass>(event_queue, std::forward<Args>(args)...);
         node->basename = child_name;
         parent->attachChild(node);
-        return static_cast<TClass *>(node.get());
+        return static_cast<TClass *>(parent->getChild(child_name));
     }
 };
 

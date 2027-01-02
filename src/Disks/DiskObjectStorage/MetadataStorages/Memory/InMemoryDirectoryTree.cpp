@@ -15,9 +15,9 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-InMemoryDirectoryTree::NodePtr InMemoryDirectoryTree::resolve(const NormalizedPath & path) const
+InMemoryDirectoryTree::Node * InMemoryDirectoryTree::resolve(const NormalizedPath & path) const
 {
-    NodePtr node = root;
+    Node * node = root.get();
     for (const auto & component : path)
     {
         if (node->isFile())
@@ -25,7 +25,7 @@ InMemoryDirectoryTree::NodePtr InMemoryDirectoryTree::resolve(const NormalizedPa
         auto it = node->children.find(pathToGenericString(component));
         if (it == node->children.end())
             return nullptr;
-        node = it->second;
+        node = it->second.get();
     }
     return node;
 }
@@ -35,23 +35,23 @@ std::pair<InMemoryDirectoryTree::Node *, std::string> InMemoryDirectoryTree::res
     if (path.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The root directory has no parent");
 
-    auto parent = resolve(path.parent_path());
+    auto * parent = resolve(path.parent_path());
     if (!parent || parent->isFile())
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST,
             "Cannot resolve `{}`: `{}` is not an existing directory", pathToGenericString(path), pathToGenericString(path.parent_path()));
 
-    return {parent.get(), pathToGenericString(path.filename())};
+    return {parent, pathToGenericString(path.filename())};
 }
 
 bool InMemoryDirectoryTree::existsFile(const NormalizedPath & path) const
 {
-    auto node = resolve(path);
+    auto * node = resolve(path);
     return node && node->isFile();
 }
 
 bool InMemoryDirectoryTree::existsDirectory(const NormalizedPath & path) const
 {
-    auto node = resolve(path);
+    auto * node = resolve(path);
     return node && !node->isFile();
 }
 
@@ -62,19 +62,19 @@ bool InMemoryDirectoryTree::existsFileOrDirectory(const NormalizedPath & path) c
 
 DiskObjectStorageMetadata * InMemoryDirectoryTree::getMetadata(const NormalizedPath & path)
 {
-    auto node = resolve(path);
+    auto * node = resolve(path);
     return node && node->isFile() ? &*node->metadata : nullptr;
 }
 
 const DiskObjectStorageMetadata * InMemoryDirectoryTree::getMetadata(const NormalizedPath & path) const
 {
-    auto node = resolve(path);
+    auto * node = resolve(path);
     return node && node->isFile() ? &*node->metadata : nullptr;
 }
 
 std::vector<std::string> InMemoryDirectoryTree::listDirectory(const NormalizedPath & path) const
 {
-    auto node = resolve(path);
+    auto * node = resolve(path);
     if (!node || node->isFile())
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory `{}` doesn't exist", pathToGenericString(path));
 
@@ -163,7 +163,7 @@ void InMemoryDirectoryTree::removeDirectory(const NormalizedPath & path)
 
 void InMemoryDirectoryTree::removeSubtree(const NormalizedPath & path, const std::function<void(const std::string &, DiskObjectStorageMetadata &)> & visitor)
 {
-    auto node = resolve(path);
+    auto * node = resolve(path);
     if (!node)
         return;
 
@@ -215,13 +215,13 @@ std::optional<DiskObjectStorageMetadata> InMemoryDirectoryTree::moveFile(const N
 
 void InMemoryDirectoryTree::moveDirectory(const NormalizedPath & from, const NormalizedPath & to)
 {
-    auto from_node = resolve(from);
+    auto * from_node = resolve(from);
     if (!from_node || from_node->isFile())
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory `{}` doesn't exist", pathToGenericString(from));
 
     /// A destination inside the moved directory would create a cycle.
     {
-        NodePtr node = root;
+        const Node * node = root.get();
         for (const auto & component : to)
         {
             if (node == from_node)
@@ -231,7 +231,7 @@ void InMemoryDirectoryTree::moveDirectory(const NormalizedPath & from, const Nor
             auto it = node->children.find(pathToGenericString(component));
             if (it == node->children.end())
                 break;
-            node = it->second;
+            node = it->second.get();
         }
     }
 
@@ -247,7 +247,7 @@ void InMemoryDirectoryTree::moveDirectory(const NormalizedPath & from, const Nor
 
 void InMemoryDirectoryTree::forEachMetadataUnder(const NormalizedPath & path, const std::function<void(const std::string &, DiskObjectStorageMetadata &)> & visitor) const
 {
-    auto node = resolve(path);
+    auto * node = resolve(path);
     if (!node || node->isFile())
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory `{}` doesn't exist", pathToGenericString(path));
 

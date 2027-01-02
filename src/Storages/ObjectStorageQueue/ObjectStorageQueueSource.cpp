@@ -1373,7 +1373,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 break;
             }
 
-            const auto * object_info = dynamic_cast<const ObjectStorageQueueObjectInfo *>(reader.getObjectInfo().get());
+            const auto object_info = std::dynamic_pointer_cast<const ObjectStorageQueueObjectInfo>(reader.getObjectInfo());
             file_metadata = object_info->file_metadata;
 
             if (!reserve_before_claim && !reserve_file())
@@ -2101,7 +2101,8 @@ void ObjectStorageQueueSource::appendLogElement(
         return;
 
     const auto & file_path = file_metadata_->getPath();
-    const auto & file_status = *file_metadata_->getFileStatus();
+    const auto file_status_ptr = file_metadata_->getFileStatus();
+    const auto & file_status = *file_status_ptr;
 
     system_queue_log->add([&](ObjectStorageQueueLogElement & element)
     {

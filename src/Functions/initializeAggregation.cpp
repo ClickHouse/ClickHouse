@@ -121,7 +121,7 @@ public:
             const auto * that = &agg_func;
             /// Unnest consecutive trailing -State combinators
             while (const auto * func = typeid_cast<const AggregateFunctionState *>(that))
-                that = func->getNestedFunction().get();
+                that = func->getNestedFunctionPtr();
             that->addBatch(0, input_rows_count, places.data(), 0, aggregate_arguments, states_arena);
         }
 

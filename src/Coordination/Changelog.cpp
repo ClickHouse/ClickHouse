@@ -316,7 +316,8 @@ public:
 #ifndef OS_LINUX
         LOG_INFO(log, "Prefill of the next changelog file is disabled: it is supported on Linux only");
 #else
-        const auto * local_disk = dynamic_cast<const DiskLocal *>(getLatestLogDisk().get());
+        const auto latest_log_disk = getLatestLogDisk();
+        const auto * local_disk = dynamic_cast<const DiskLocal *>(latest_log_disk.get());
         if (!local_disk)
         {
             LOG_INFO(log, "Prefill of the next changelog file is disabled: the latest log disk is not a local disk");

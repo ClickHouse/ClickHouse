@@ -633,7 +633,7 @@ std::optional<MapIndexInfo> tryResolveMapInfoFromNode(
             /// cannot be represented in it, see `tryResolveMapIndexInfo`.
             DataTypePtr map_key_type;
             if (const auto * dag_node = first_argument.getDAGNode())
-                if (const auto * map_type = typeid_cast<const DataTypeMap *>(removeNullable(dag_node->result_type).get()))
+                if (const auto * map_type = typeid_cast<const DataTypeMap *>(&removeNullable(*dag_node->result_type)))
                     map_key_type = map_type->getKeyType();
 
             return tryResolveMapIndexInfo(
@@ -1341,7 +1341,7 @@ static ColumnPtr createColumnFromConstantArray(
     /// file passes the same hint.
     DataTypePtr element_type;
     if (value_type)
-        if (const auto * value_array_type = typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(value_type).get()))
+        if (const auto * value_array_type = typeid_cast<const DataTypeArray *>(&removeNullable(removeLowCardinality(*value_type))))
             element_type = value_array_type->getNestedType();
 
     const bool coerce = coerce_like_search_function && element_type && searchFunctionCoercesConstant(element_type, actual_type);
@@ -1579,7 +1579,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
             if (function_name != "hasAny" && function_name != "hasAll")
             {
                 const auto * value_array_type = value_type
-                    ? typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(value_type).get())
+                    ? typeid_cast<const DataTypeArray *>(&removeNullable(removeLowCardinality(*value_type)))
                     : nullptr;
                 if (!value_array_type)
                     return false;
@@ -1899,7 +1899,7 @@ static void assertIndexColumnsType(const Block & header)
 
     for (const auto & type : columns_data_types)
     {
-        const IDataType * actual_type = BloomFilter::getPrimitiveType(type).get();
+        const auto actual_type = BloomFilter::getPrimitiveType(type);
         WhichDataType which(actual_type);
 
         if (!which.isUInt() && !which.isInt() && !which.isString() && !which.isFixedString() && !which.isFloat() &&

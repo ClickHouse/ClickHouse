@@ -59,10 +59,10 @@ namespace ErrorCodes
 namespace
 {
 
-MergeTreeData & getMergeTreeWithManualSelector(const StoragePtr & table, const StorageID & table_id, const char * action)
+std::shared_ptr<MergeTreeData> getMergeTreeWithManualSelector(const StoragePtr & table, const StorageID & table_id, const char * action)
 {
     auto resolved = resolveStorageProxyLoading(table);
-    auto * merge_tree = castStorage<MergeTreeData>(resolved, DeferredTable::Load).get();
+    auto merge_tree = castStorage<MergeTreeData>(resolved, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Command {} is supported only for MergeTree-family tables, but got: {}",
@@ -74,7 +74,7 @@ MergeTreeData & getMergeTreeWithManualSelector(const StoragePtr & table, const S
             "Command {} requires merge_selector_algorithm = 'manual' on table {}",
             action, table_id.getNameForLogs());
 
-    return *merge_tree;
+    return merge_tree;
 }
 
 /// Commands that work with tables, disks and logs.
@@ -116,7 +116,7 @@ void StorageCommands::restartDisk(const String & disk_name)
         /// skip_not_loaded: act only on already-loaded tables, do not block on async loading.
         for (auto it = elem.second->getTablesIterator(getContext(), {}, /*skip_not_loaded=*/ true); it->isValid(); it->next())
         {
-            auto * merge_tree = castStorage<MergeTreeData>(it->table(), DeferredTable::Skip).get();
+            auto merge_tree = castStorage<MergeTreeData>(it->table(), DeferredTable::Skip);
             if (!merge_tree)
                 continue;
 
@@ -151,7 +151,7 @@ void StorageCommands::scheduleMerge(ASTSystemQuery & query)
 {
     getContext()->checkAccess(AccessType::SYSTEM_MERGES, table_id);
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
-    auto & merge_tree = getMergeTreeWithManualSelector(table, table_id, "SCHEDULE MERGE");
+    const auto merge_tree = getMergeTreeWithManualSelector(table, table_id, "SCHEDULE MERGE");
 
     if (!query.scheduled_merge_parts || query.scheduled_merge_parts->children.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "SCHEDULE MERGE requires at least one part name");
@@ -162,14 +162,14 @@ void StorageCommands::scheduleMerge(ASTSystemQuery & query)
         parts_to_merge.emplace_back(child->as<ASTLiteral &>().value.safeGet<String>());
 
     ManualMergeSelector::push(table_id, parts_to_merge);
-    merge_tree.triggerBackgroundOperations();
+    merge_tree->triggerBackgroundOperations();
 }
 
 void StorageCommands::syncMerges()
 {
     getContext()->checkAccess(AccessType::SYSTEM_MERGES, table_id);
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
-    auto & merge_tree = getMergeTreeWithManualSelector(table, table_id, "SYNC MERGES");
+    const auto merge_tree = getMergeTreeWithManualSelector(table, table_id, "SYNC MERGES");
 
     getContext()->onQueryExecutionStarted();
     DynamicDelay poll_delay;
@@ -198,10 +198,10 @@ void StorageCommands::syncMerges()
         else if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
             throw DB::Exception(DB::ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
 
-        merge_tree.triggerBackgroundOperations();
+        merge_tree->triggerBackgroundOperations();
 
         ActiveDataPartSet active_set;
-        for (const auto & part : merge_tree.getDataPartsVectorForInternalUsage())
+        for (const auto & part : merge_tree->getDataPartsVectorForInternalUsage())
             if (part->version->isVisibleByLatestSnapshot())
                 active_set.add(part->info, part->name);
 
@@ -232,7 +232,7 @@ void StorageCommands::loadOrUnloadPrimaryKeysImpl(bool load)
         getContext()->checkAccess(load ? AccessType::SYSTEM_LOAD_PRIMARY_KEY : AccessType::SYSTEM_UNLOAD_PRIMARY_KEY, table_id.database_name, table_id.table_name);
         StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
-        if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+        if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
         {
             LOG_TRACE(log, "{} primary keys for table {}", load ? "Loading" : "Unloading", table_id.getFullTableName());
             getContext()->onQueryExecutionStarted();
@@ -254,7 +254,7 @@ void StorageCommands::loadOrUnloadPrimaryKeysImpl(bool load)
         {
             for (auto it = database.second->getTablesIterator(getContext()); it->isValid(); it->next())
             {
-                if (auto * merge_tree = castStorage<MergeTreeData>(it->table(), DeferredTable::Skip).get())
+                if (auto merge_tree = castStorage<MergeTreeData>(it->table(), DeferredTable::Skip))
                 {
                     load ? merge_tree->loadPrimaryKeys() : merge_tree->unloadPrimaryKeys();
                 }

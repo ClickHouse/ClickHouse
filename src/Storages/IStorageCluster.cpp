@@ -150,7 +150,8 @@ void ReadFromCluster::applyFilters(ActionDAGNodes added_filter_nodes)
         && select && select->select())
     {
         const auto & header_columns = getOutputHeader()->getColumnsWithTypeAndName();
-        const auto & select_expressions = select->select()->children;
+        const auto select_list = select->select();
+        const auto & select_expressions = select_list->children;
         UnorderedMapWithMemoryTracking<String, ColumnWithTypeAndName> replica_columns;
         for (size_t i = 0; i < select_expressions.size() && select_expressions.size() == header_columns.size(); ++i)
         {

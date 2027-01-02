@@ -3908,7 +3908,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             auto insert_column_names_end = insert_column_names.end();  /// end iterator of the range covered by possible asterisk
             auto virtual_column_names = table_function_ptr->getVirtualsToCheckBeforeUsingStructureHint();
             bool asterisk = false;
-            const auto & expression_list = select_query_hint->select()->as<ASTExpressionList>()->children;
+            const auto select_list = select_query_hint->select();
+            const auto & expression_list = select_list->as<ASTExpressionList>()->children;
             auto expression = expression_list.begin();
 
             /// We want to go through SELECT expression list and correspond each expression to column in insert table
@@ -11073,7 +11074,7 @@ ReadSettings Context::getReadSettings() const
     lock.unlock();
 
     res.page_cache_settings.cache = getPageCache();
-    res.local_fs_settings.mmap_cache = getMMappedFileCache().get();
+    res.local_fs_settings.mmap_cache = getMMappedFileCache();
     res.remote_throttler = getRemoteReadThrottler(remote_bandwidth);
     res.local_throttler = getLocalReadThrottler(local_bandwidth);
 
@@ -11321,7 +11322,7 @@ PreparedSetsCachePtr Context::getPreparedSetsCache() const
     return prepared_sets_cache;
 }
 
-ReverseLookupCache & Context::getReverseLookupCache() const
+ReverseLookupCachePtr Context::getReverseLookupCache() const
 {
     auto query_context = getQueryContext();
 
@@ -11338,7 +11339,7 @@ ReverseLookupCache & Context::getReverseLookupCache() const
             ReverseLookupCache::NO_MAX_COUNT,
             ReverseLookupCache::DEFAULT_SIZE_RATIO);
     }
-    return *query_context->reverse_lookup_cache;
+    return query_context->reverse_lookup_cache;
 }
 
 FormatEncodingRunnerPtr Context::getFormatEncodingRunner() const
@@ -11434,7 +11435,8 @@ StorageSnapshotPtr Context::getPinnedStorageSnapshot(const UUID & table_uuid) co
         return it->second;
     if (!hasQueryContext())
         return nullptr;
-    const auto & query_pins = getQueryContext()->pinned_storage_snapshots;
+    const auto query_context_ptr = getQueryContext();
+    const auto & query_pins = query_context_ptr->pinned_storage_snapshots;
     auto it = query_pins.find(table_uuid);
     return it != query_pins.end() ? it->second : nullptr;
 }

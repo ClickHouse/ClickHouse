@@ -274,7 +274,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     commands.validate(table, context);
 
     bool share_nested = true;
-    if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+    if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
         share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
     StorageInMemoryMetadata metadata_copy = *metadata;
@@ -686,7 +686,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 #endif
 
             bool share_nested = true;
-            if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+            if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
                 share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
