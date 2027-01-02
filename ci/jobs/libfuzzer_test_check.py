@@ -841,6 +841,44 @@ def server_crash_report(out_txt: str):
     return "\n".join(report)
 
 
+# The first line of a report in `logical_errors.txt`: the escaped format string, and a note if no stack follows.
+LOGICAL_ERROR_REPORT = re.compile(r'^LOGICAL_ERROR, the fuzzer continues: "(.*)"(.*)$')
+# More than `FINGERPRINT_FRAMES`: the first frames can be a check that many functions share.
+LOGICAL_ERROR_FRAMES = 5
+
+
+def describe_logical_errors(target: str, reports_path: Path) -> list:
+    """(summary, fingerprint) of each different LOGICAL_ERROR that `runner.py` collected, like `describe_failure`."""
+    reports = []  # [(format_string, note, frames), ...]
+    with open(reports_path, "r", encoding="utf-8") as file:
+        for line in file:
+            line = line.rstrip("\n")
+            match = LOGICAL_ERROR_REPORT.match(line)
+            if match:
+                reports.append((match.group(1), match.group(2), []))
+                continue
+            frame = parse_frame(line)
+            if frame and is_clickhouse_frame(*frame):
+                frames = reports[-1][2]
+                if not frames or frames[-1][0] != frame[0]:
+                    frames.append(frame)
+
+    errors = []
+    for format_string, note, frames in reports:
+        summary = f"LOGICAL_ERROR: {format_string}"
+        fingerprint = f"{target}: LOGICAL_ERROR"
+        if frames:
+            functions = [function for function, _ in frames]
+            fingerprint += f" in {' < '.join(functions[:FINGERPRINT_FRAMES])}"
+            if frames[0][1]:
+                functions[0] += f" ({frames[0][1]})"
+            summary += f" at {' < '.join(functions[:LOGICAL_ERROR_FRAMES])}"
+        else:
+            summary += note or " in an unknown function"
+        errors.append((summary, fingerprint))
+    return list(dict.fromkeys(errors))
+
+
 def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
     """Start the report of every failed fuzzing target with a line per failure, and end it with its fingerprints."""
     by_name = {result.name: result for result in test_results}
@@ -852,6 +890,10 @@ def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
         summaries = []
         fingerprints = []
         info = result.info
+        logical_errors_path = fuzzer_result_dir / "logical_errors.txt"
+        logical_errors = (
+            describe_logical_errors(target, logical_errors_path) if logical_errors_path.exists() else []
+        )
         if result.status == Result.Status.ERROR:
             fingerprints.append(f"{target}: exited without a finding")
         else:
@@ -876,10 +918,19 @@ def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
                     summaries.append(summary)
                 if fingerprint not in fingerprints:
                     fingerprints.append(fingerprint)
-            if not fingerprints:
-                if FINGERPRINT_PREFIX in result.info:
-                    continue
+            # A target that ran to the end has no report: a UBSan report or a LOGICAL_ERROR failed it.
+            if (
+                not fingerprints
+                and FINGERPRINT_PREFIX not in info
+                and (not logical_errors or NO_STACK_TRACES_MSG in info)
+            ):
                 fingerprints.append(f"{target}: failed without a stack trace")
+        for summary, fingerprint in logical_errors:
+            summaries.append(summary)
+            if fingerprint not in fingerprints:
+                fingerprints.append(fingerprint)
+        if not fingerprints:
+            continue
         result.info = "\n".join(summaries + ([info] if info else []))
         result.set_info("\n".join(FINGERPRINT_PREFIX + f for f in fingerprints))
 
@@ -947,6 +998,16 @@ def process_results(result_path: Path):
                     oks -= 1
                     fails += 1
 
+            file_path_logical_errors_mini = fuzzer_result_dir / "logical_errors_mini.txt"
+            if file_path_logical_errors_mini.exists():
+                raw_logs += [summary for summary, _ in describe_logical_errors(fuzzer, file_path_logical_errors_mini)]
+                raw_logs.append(f"The stacks and inputs of the LOGICAL_ERRORs are in {file_path_logical_errors_mini.name}")
+                log_files.append(str(file_path_logical_errors_mini))
+                if result.status == Result.Status.OK:
+                    result.set_status(Result.Status.FAIL)
+                    oks -= 1
+                    fails += 1
+
             # Collect all crash, timeout and trace files
             for file in list(fuzzer_result_dir.glob("mini-crash-*")):
                 log_files.append(str(file))
@@ -1009,6 +1070,16 @@ def process_results(result_path: Path):
                 raw_logs.append(f"{FINGERPRINT_PREFIX}{fuzzer}: UBSan report in {path}")
             log_files.append(str(file_path_ubsan))
             if own_code and result.status == Result.Status.OK:
+                result.set_status(Result.Status.FAIL)
+                oks -= 1
+                fails += 1
+
+        # The target continued after these errors, but each of them is a finding. `add_failure_fingerprints` lists them.
+        file_path_logical_errors = fuzzer_result_dir / "logical_errors.txt"
+        if file_path_logical_errors.exists():
+            raw_logs.append(f"The stacks and inputs of the LOGICAL_ERRORs are in {file_path_logical_errors.name}")
+            log_files.append(str(file_path_logical_errors))
+            if result.status == Result.Status.OK:
                 result.set_status(Result.Status.FAIL)
                 oks -= 1
                 fails += 1
