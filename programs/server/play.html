@@ -4698,7 +4698,7 @@ class QueryResultElement extends HTMLElement
                     background-color: var(--element-background-color);
                 }
 
-                /* The pretty-printed value of a JSON column, built by prettyPrintJSON when its cell is
+                /* The pretty-printed value of a JSON or Map column, built by prettyPrintJSON when its cell is
                    selected. The overlay above inverts everything in it, which would flip the hues of
                    the highlighting too, so this block inverts itself back and takes its colors from
                    the --json-* variables, which the two themes define for an inverted background.
@@ -5072,10 +5072,8 @@ class QueryResultElement extends HTMLElement
         /// so the value alone cannot say which it is - but that glyph in a non-nullable column always
         /// is data. See `_cellIsNull`.
         this._column_is_nullable = {};
-        /// Whether a column holds a `JSON` value. Its cells render the compact one-line form like any
-        /// other object value, but a selected one is pretty-printed and highlighted instead (see
-        /// `_expandJSON`), since that is the form a nested document can actually be read in.
-        this._column_is_json = {};
+        /// Only the selected cell of a `JSON` or `Map` column is pretty-printed (see `_expandValue`).
+        this._column_pretty_type = Object.create(null);
         /// The column names the current header carries more than once. Such columns cannot be told
         /// apart by the name-keyed `order` / `filter` settings, so they get no sort or filter
         /// controls (see `duplicateColumnNames`).
@@ -5289,13 +5287,13 @@ class QueryResultElement extends HTMLElement
             this._current_selected_cell.classList.remove('td-selected');
             this._current_selected_cell.parentElement.classList.remove('tr-selected');
             this._removeCellFilterControls(this._current_selected_cell);
-            this._collapseJSON(this._current_selected_cell);
+            this._collapseValue(this._current_selected_cell);
         }
         this._current_selected_cell = td;
         td.classList.add('td-selected');
         td.parentElement.classList.add('tr-selected');
         /// Before the chips are positioned below: the pretty-printed form is what sets the height.
-        this._expandJSON(td);
+        this._expandValue(td);
         /// The filter funnel belongs to the selected cell only, so it is built here and taken away
         /// again above (and in `clearSelection`) when the selection moves on.
         this._appendCellFilterButton(td);
@@ -5315,32 +5313,32 @@ class QueryResultElement extends HTMLElement
             this._current_selected_cell.parentElement.classList.remove('tr-selected');
             this._current_selected_cell.removeAttribute('tabindex');
             this._removeCellFilterControls(this._current_selected_cell);
-            this._collapseJSON(this._current_selected_cell);
+            this._collapseValue(this._current_selected_cell);
             this._current_selected_cell.style.removeProperty('--cell-controls-top');
         }
         this._current_selected_cell = null;
         this._scheduleCategoricalEmphasis();
     }
 
-    /// Show the value of a selected `JSON` cell pretty-printed and highlighted (see `prettyPrintJSON`)
+    /// Show the value of a selected `JSON` or `Map` cell pretty-printed and highlighted (see `prettyPrintJSON`)
     /// in place of the compact single line the row was rendered with. Built here, for the one cell
     /// being selected, rather than for every cell up front: the pretty form is many times the DOM of
     /// the compact one, and a result can hold thousands of cells of which at most one is expanded.
     /// The compact text stays the cell's value for copying and filtering (`_filterText`).
-    _expandJSON(td)
+    _expandValue(td)
     {
-        if (td._jsonText === undefined) { return; }
+        if (!td._prettyType) { return; }
         const pretty = document.createElement('div');
         pretty.className = 'json-pretty';
-        pretty.appendChild(prettyPrintJSON(td._jsonText));
+        pretty.appendChild(prettyPrintJSON(td._filterText, td._prettyType === 'Map'));
         td.querySelector('.cell-content').replaceChildren(pretty);
     }
 
-    /// Undo `_expandJSON` when the selection leaves the cell: back to the compact one-line form the
+    /// Undo `_expandValue` when the selection leaves the cell: back to the compact one-line form the
     /// rest of the column shows.
-    _collapseJSON(td)
+    _collapseValue(td)
     {
-        if (td._jsonText === undefined) { return; }
+        if (!td._prettyType) { return; }
         td.querySelector('.cell-content').replaceChildren(document.createTextNode(td._filterText));
     }
 
@@ -5398,7 +5396,7 @@ class QueryResultElement extends HTMLElement
         }
         else
         {
-            text = value;
+            text = String(value);
             if (typeof(value) == 'string' && value.match(/^https?:\/\/\S+$/))
             {
                 is_link = true;
@@ -5411,11 +5409,10 @@ class QueryResultElement extends HTMLElement
         /// the `white-space` handling of a multi-line value both distort.
         td._filterText = text;
 
-        /// A cell of a `JSON` column also keeps its compact text for `_expandJSON` to pretty-print when
-        /// the cell is selected. On the page's default format (`JSONCompactStrings…`) the value arrives
-        /// as the JSON text itself; on the `JSON` format, as the parsed object, stringified above - the
-        /// text is the form both share. A NULL is not JSON and is left alone.
-        if (this._column_is_json[name] && !this._cellIsNull(td, name, text)) { td._jsonText = text; }
+        /// The default `JSONCompactStrings…` format sends a `Map` in ClickHouse text syntax.
+        /// With `JSON` the value arrives as an object, stringified above. Leave NULLs alone.
+        const pretty_type = this._column_pretty_type[name];
+        if (pretty_type && !this._cellIsNull(td, name, text)) { td._prettyType = pretty_type; }
 
         let node = document.createTextNode(text);
         if (is_link)
@@ -5544,11 +5541,9 @@ class QueryResultElement extends HTMLElement
             this._column_is_string[elem.name] = !!unwrapped_type.match(/^(String|FixedString)/);
             this._column_is_enum[elem.name] = !!unwrapped_type.match(/^Enum/);
             this._column_is_bool[elem.name] = !!unwrapped_type.match(/^Bool/);
-            /// Never for a name the header carries more than once: the cells are keyed by name too
-            /// (`appendRow`, `_renderCell`), so a `JSON` namesake would tag a non-`JSON` column's cells,
-            /// whose text is then no JSON for `_expandJSON` to pretty-print. Withheld like sort and filter
-            /// (`duplicateColumnNames`): fail closed, and the compact form stays.
-            this._column_is_json[elem.name] = !this._duplicate_columns.has(elem.name) && !!unwrapped_type.match(/^JSON\b/);
+            /// Cells are keyed by name, so a duplicate could apply the wrong parser to a cell.
+            this._column_pretty_type[elem.name] = !this._duplicate_columns.has(elem.name)
+                && unwrapped_type.match(/^(?:JSON|Map)\b/)?.[0];
             this._column_is_nullable[elem.name] = !!elem.type.match(/^(?:LowCardinality\()?Nullable\(/);
             this._appendPinToggle(th, elem.name);
             this._appendColorizeToggle(th, elem.name);
@@ -6890,7 +6885,8 @@ class QueryResultElement extends HTMLElement
                 /// detected from the original value (marked in `_renderCell`), not the rendered
                 /// glyph, so a real string value equal to the NULL glyph still gets a color.
                 if (cell.dataset.isNull !== undefined) { continue; }
-                const text = (cell.querySelector('.cell-content') || cell).innerText;
+                /// Expanding a `Map` or `JSON` cell changes its layout, not its category.
+                const text = cell._filterText;
                 if (text === '') { continue; }
                 const hue = this._hashHue(text);
                 cell.style.background = `oklch(var(--viz-cell-lightness) var(--viz-cell-chroma) ${hue})`;
@@ -7116,7 +7112,7 @@ class QueryResultElement extends HTMLElement
                 /// selecting one emphasizes nothing. NULL is detected from the original value marked
                 /// in `_renderCell`, not the rendered glyph, so a real string value equal to the NULL
                 /// glyph is still a category.
-                const text = (cell.querySelector('.cell-content') || cell).innerText;
+                const text = cell._filterText;
                 if (cell.dataset.isNull === undefined && text !== '')
                 {
                     col_idx = idx;
@@ -7151,8 +7147,7 @@ class QueryResultElement extends HTMLElement
             /// A real NULL peer must not match a real string equal to the NULL glyph, so exclude
             /// NULL cells from grouping just like `_applyColumnColor` does. Empty cells never match
             /// here because `active_text` is guaranteed non-empty above.
-            const target = c.querySelector('.cell-content') || c;
-            this._setCellEmphasis(c, c !== cell && c.dataset.isNull === undefined && target.innerText === active_text);
+            this._setCellEmphasis(c, c !== cell && c.dataset.isNull === undefined && c._filterText === active_text);
         }
         this._emphasized_col_idx = col_idx;
         this._emphasized_value = active_text;
@@ -19708,13 +19703,14 @@ function escapeHTML(s) {
 /// that copies every scalar lexeme verbatim instead of going through `JSON.parse`, which would turn a
 /// number into an IEEE-754 double (`9007199254740993` shown as `9007199254740992`, `1e309` as the
 /// non-JSON `Infinity`), re-escape strings, drop a repeated key and move integer-like keys first.
-/// Text that is not JSON throws a `SyntaxError`, like `JSON.parse` does.
-function prettyPrintJSON(json)
+/// By default, text that is not JSON throws a `SyntaxError`, like `JSON.parse` does. For `Map`
+/// columns also accept ClickHouse's single-quoted strings, non-string keys, tuples and special scalars.
+function prettyPrintJSON(json, isMap = false)
 {
-    const fragment = document.createDocumentFragment();
+    let fragment;
     /// Plain text is accumulated and flushed as one node before each highlighted span, so the
     /// punctuation and indentation between two spans make a single text node rather than several.
-    let pending = '';
+    let pending;
     const flush = () =>
     {
         if (pending) { fragment.appendChild(document.createTextNode(pending)); pending = ''; }
@@ -19729,69 +19725,91 @@ function prettyPrintJSON(json)
         fragment.appendChild(span);
     };
 
-    let pos = 0;
-    const fail = () => { throw new SyntaxError(`Invalid JSON at position ${pos}`); };
+    let pos;
     const skipSpace = () =>
     {
         while (pos < json.length && ' \t\n\r'.includes(json[pos])) { ++pos; }
     };
-    const expect = (c) =>
+    const consume = (c) =>
     {
         skipSpace();
-        if (json[pos] !== c) { fail(); }
+        if (json[pos] !== c) { return false; }
         ++pos;
+        return true;
     };
-    /// The grammar of the JSON scalars (RFC 8259), matched sticky at the current position.
-    const STRING = /"(?:[^"\\\u0000-\u001F]|\\(?:["\\\/bfnrt]|u[0-9A-Fa-f]{4}))*"/y;
-    const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
-    const LITERAL = /true|false|null/y;
-    const lexeme = (re) =>
-    {
-        skipSpace();
-        re.lastIndex = pos;
-        const match = re.exec(json);
-        if (!match) { fail(); }
-        pos = re.lastIndex;
-        return match[0];
-    };
+    /// `output_format_always_write_decimal_point_in_float_and_decimal` can produce `1.`
+    /// in ClickHouse text. JSON still requires a digit after the decimal point.
+    const number = isMap
+        ? /-?(?:inf|nan|(?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?)/y
+        : /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+    const scalars = [
+        [/"(?:[^"\\\u0000-\u001F]|\\(?:["\\\/bfnrt]|u[0-9A-Fa-f]{4}))*"/y, 'json-string'],
+        [number, 'json-number'],
+        [isMap ? /true|false|null|NULL/y : /true|false|null/y, 'json-literal'],
+    ];
 
-    const render = (indent) =>
+    const render = (indent, key = false) =>
     {
         skipSpace();
         const c = json[pos];
-        if (c === '{' || c === '[')
+        if (key && !isMap && c !== '"') { return false; }
+        if (c === '{' || c === '[' || (isMap && c === '('))
         {
-            const close = c === '{' ? '}' : ']';
+            const close = c === '{' ? '}' : c === '[' ? ']' : ')';
             ++pos;
             skipSpace();
-            if (json[pos] === close) { ++pos; text(c + close); return; }
+            if (json[pos] === close) { ++pos; text(c + close); return true; }
             const inner = indent + '  ';
             text(c + '\n' + inner);
             for (;;)
             {
                 if (c === '{')
                 {
-                    token('json-key', lexeme(STRING));
-                    expect(':');
+                    if (!render(inner, true) || !consume(':')) { return false; }
                     text(': ');
                 }
-                render(inner);
-                skipSpace();
-                if (json[pos] !== ',') { break; }
-                ++pos;
+                if (!render(inner)) { return false; }
+                if (!consume(',')) { break; }
                 text(',\n' + inner);
             }
-            expect(close);
+            if (!consume(close)) { return false; }
             text('\n' + indent + close);
+            return true;
         }
-        else if (c === '"') { token('json-string', lexeme(STRING)); }
-        else if (c === '-' || (c >= '0' && c <= '9')) { token('json-number', lexeme(NUMBER)); }
-        else { token('json-literal', lexeme(LITERAL)); }
+        else
+        {
+            for (const [re, cls] of scalars)
+            {
+                re.lastIndex = pos;
+                const match = re.exec(json);
+                if (!match) { continue; }
+                pos = re.lastIndex;
+                token(key ? 'json-key' : cls, match[0]);
+                return true;
+            }
+            return false;
+        }
     };
 
-    render('');
-    skipSpace();
-    if (pos !== json.length) { fail(); }
+    const renderValue = (quotedString) =>
+    {
+        fragment = document.createDocumentFragment();
+        pending = '';
+        pos = 0;
+        if (quotedString) { scalars.push([quotedString, 'json-string']); }
+        const parsed = render('');
+        if (quotedString) { scalars.pop(); }
+        skipSpace();
+        return parsed && pos === json.length;
+    };
+
+    /// `output_format_values_escape_quote_with_quote` doubles apostrophes and leaves
+    /// backslashes literal. The cell carries no flag for it, and an empty string looks
+    /// like a doubled quote. Require one quoting convention to parse the whole value.
+    const valid = isMap
+        ? renderValue(/'(?:[^'\\]|\\.)*'/sy) || renderValue(/'(?:[^']|'')*'/y)
+        : renderValue();
+    if (!valid) { throw new SyntaxError(`Invalid ${isMap ? 'Map' : 'JSON'} at position ${pos}`); }
     flush();
     return fragment;
 }

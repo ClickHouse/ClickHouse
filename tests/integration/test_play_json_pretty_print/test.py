@@ -1,9 +1,8 @@
-"""Executable regression test for the pretty-printing of a selected `JSON` cell in `/play`.
+"""Executable regression test for pretty-printing selected `JSON` and `Map` cells in `/play`.
 
-Selecting a cell of a `JSON` column shows its value pretty-printed and highlighted instead of the
-compact single line of the row. The contract pinned here: only the layout changes, never the value -
-numbers beyond the precision or the range of a double, string escapes, repeated keys and the key
-order come out exactly as the server sent them - and text that is not JSON throws.
+Only the layout changes. Numbers beyond the precision or range of a double, string escapes,
+repeated keys and key order come out exactly as the server sent them. ClickHouse text syntax
+is accepted for `Map` columns while `JSON` parsing stays strict.
 
 The stateless suite has no JavaScript runtime, so the contracts are driven by a Node.js
 harness (`json_harness.js`) executed inside the `clickhouse/mysql-js-client` container

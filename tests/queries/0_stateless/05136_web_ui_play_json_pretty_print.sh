@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# In the Web UI, a selected cell of a `JSON` column shows its value pretty-printed (two-space
+# In the Web UI, a selected cell of a `JSON` or `Map` column shows its value pretty-printed (two-space
 # indentation) and highlighted, instead of the compact single line the row is rendered with.
 # The rendering and its styling are written in different places of the page and nothing fails
 # when they drift apart: a token class the script emits but the stylesheet does not style is
@@ -16,15 +16,16 @@ PLAY_PAGE=$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE
 
 UNINDENTED_PAGE=$(echo "$PLAY_PAGE" | sed -e 's/^[[:space:]]*//')
 
-# The pretty-printer exists, and a `JSON` column is what it is applied to - unless the header carries
-# its name more than once: the cells are keyed by name, so a `JSON` namesake would send the text of a
-# non-`JSON` cell through `JSON.parse`. Such a column is not tagged at all, like sort and filter are
-# withheld from it.
-echo "$UNINDENTED_PAGE" | grep -c -x -F 'function prettyPrintJSON(json)'
-echo "$UNINDENTED_PAGE" | grep -c -x -F "this._column_is_json[elem.name] = !this._duplicate_columns.has(elem.name) && !!unwrapped_type.match(/^JSON\\b/);"
+# The pretty-printer is applied to `JSON` and `Map` columns with unique names. A duplicate
+# could send a namesake's value through the wrong parser because cells are keyed by name.
+PRETTY_PRINTER=$(echo "$PLAY_PAGE" | sed -n '/^function prettyPrintJSON(/,/^}/p')
+echo "$PRETTY_PRINTER" | grep -c '^function prettyPrintJSON('
+echo "$UNINDENTED_PAGE" \
+    | grep -A 1 -x -F 'this._column_pretty_type[elem.name] = !this._duplicate_columns.has(elem.name)' \
+    | grep -c -x -F '&& unwrapped_type.match(/^(?:JSON|Map)\b/)?.[0];'
 
 # Every token class the pretty-printer emits is styled inside the pretty-printed block.
-for cls in $(echo "$UNINDENTED_PAGE" | sed -n -e "s/^.*token('\(json-[a-z]*\)',.*$/\1/p" | sort -u)
+for cls in $(echo "$PRETTY_PRINTER" | grep -o -E "'json-[a-z]+'" | tr -d "'" | sort -u)
 do
     if echo "$UNINDENTED_PAGE" | grep -q -F ".json-pretty .${cls} {"
     then
@@ -44,5 +45,5 @@ done
 
 # Expanding on selection has its counterpart on both ways the selection leaves a cell (moving to
 # another cell and clearing it), so a cell never stays pretty-printed once deselected.
-echo "$UNINDENTED_PAGE" | grep -c -x -F 'this._expandJSON(td);'
-echo "$UNINDENTED_PAGE" | grep -c -x -F 'this._collapseJSON(this._current_selected_cell);'
+echo "$UNINDENTED_PAGE" | grep -c -x -F 'this._expandValue(td);'
+echo "$UNINDENTED_PAGE" | grep -c -x -F 'this._collapseValue(this._current_selected_cell);'
