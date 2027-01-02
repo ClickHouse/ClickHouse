@@ -34,6 +34,10 @@
 1
 2
 3
+--- an endless stream into a table
+1
+2
+3
 --- the output of a read that ends blocks by time is not parallelized
 1
 0

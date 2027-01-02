@@ -185,11 +185,12 @@ SETTINGS
     input_format_max_block_wait_ms = 1000,
     min_insert_block_size_rows = 0,
     min_insert_block_size_bytes = 0,
-    max_insert_threads = 1;
+    max_insert_threads = 1,
+    async_insert = 0;
 ```
 
 - [`input_format_max_block_wait_ms`](/reference/settings/formats/input-format#input_format_max_block_wait_ms) is the time to wait. It requires [`input_format_connection_handling`](/reference/settings/formats/input-format#input_format_connection_handling), which also keeps the rows when the connection is lost. The stream is not continued after that.
-- `INSERT SELECT` joins small blocks. Set `min_insert_block_size_rows` and `min_insert_block_size_bytes` to `0` to write every block at once.
+- `INSERT SELECT` joins small blocks. Set `min_insert_block_size_rows` and `min_insert_block_size_bytes` to `0` to write every block at once. Also set [`async_insert`](/reference/settings/session-settings/async-insert#async_insert) to `0`, because an asynchronous insert keeps the first block until the second one arrives.
 - On a busy server, a query can get a single thread. Steps that split the rows between threads then hold a block back until more data arrives. `INSERT` does not split them if [`max_insert_threads`](/reference/settings/session-settings/max-insert#max_insert_threads) is `1`.
 - A compressed stream is not returned by time.
 - A read through other servers, with [`urlCluster`](/reference/functions/table-functions/urlCluster) or parallel replicas, can hold a block back until more data arrives. Set [`parallel_replicas_for_cluster_engines`](/reference/settings/session-settings/parallel-replicas#parallel_replicas_for_cluster_engines) to `0` to read `url` on one server.

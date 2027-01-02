@@ -145,6 +145,20 @@ do
             parallel_replicas_for_cluster_engines = 0" || echo "FAIL: $?"
 done
 
+echo "--- an endless stream into a table"
+$CLIENT --query "CREATE TABLE stream (x UInt8) ENGINE = MergeTree ORDER BY x"
+QUERY_ID="${CLICKHOUSE_DATABASE}_insert"
+$CLIENT --query_id "$QUERY_ID" --query "
+    INSERT INTO stream SELECT x FROM url('$URL/endless/sse', JSONEachRow, 'x UInt8')
+    SETTINGS input_format_max_block_wait_ms = 100, input_format_connection_handling = 1, $SSE, $NO_LIMITS, $WAIT,
+        min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_insert_threads = 1, async_insert = 0,
+        parallel_replicas_for_cluster_engines = 0" >/dev/null 2>&1 &
+QUERY_PID=$!
+for _ in {1..300}; do [[ $($CLIENT --query "SELECT count() FROM stream") == 3 ]] && break; sleep 0.1; done
+$CLIENT --query "SELECT x FROM stream ORDER BY x"
+$CLIENT --query "KILL QUERY WHERE query_id = '$QUERY_ID' SYNC FORMAT Null"
+wait $QUERY_PID
+
 echo "--- the output of a read that ends blocks by time is not parallelized"
 for wait_ms in 0 100
 do
