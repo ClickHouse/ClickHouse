@@ -23,6 +23,10 @@ IntersectOrExcept a UInt8 executed 0
 IntersectOrExcept other name INCORRECT_DATA
 IntersectOrExcept other type INCORRECT_DATA
 IntersectOrExcept two columns INCORRECT_DATA
+Limit a UInt8 secondary executed 0
+Limit other name secondary INCORRECT_DATA
+Union other name secondary INCORRECT_DATA
+IntersectOrExcept other name secondary INCORRECT_DATA
 Join well-formed executed 0
 Join well-formed version 2 executed 0
 Join missing DAG input INCORRECT_DATA

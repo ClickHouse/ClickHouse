@@ -19,14 +19,21 @@ namespace
 {
 
 template <typename Data, bool isMin>
-class AggregateFunctionMinMax final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionMinMax<Data, isMin>>
+class AggregateFunctionMinMax final
+    : public IAggregateFunctionDataHelperWithLookupTable8<
+        Data,
+        AggregateFunctionMinMax<Data, isMin>,
+        SingleValueDataHelper<Data, AggregateFunctionMinMax<Data, isMin>>>
 {
 private:
+    using Base = IAggregateFunctionDataHelperWithLookupTable8<
+        Data, AggregateFunctionMinMax, SingleValueDataHelper<Data, AggregateFunctionMinMax>>;
+
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionMinMax(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionMinMax<Data, isMin>>(argument_types_, {}, argument_types_[0])
+        : Base(argument_types_, {}, argument_types_[0])
         , serialization(this->result_type->getDefaultSerialization())
     {
         if (!this->result_type->isComparable())

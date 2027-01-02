@@ -75,6 +75,9 @@ class Context;
 struct JobAndPool;
 class MergeTreeTransaction;
 class UniqueKeyTxnManager;
+class PartitionLock;
+class BlockAllocation;
+struct DeduplicationHash;
 struct ZeroCopyLock;
 struct ZooKeeperRetriesInfo;
 
@@ -1320,6 +1323,20 @@ public:
     /// Forget the bitmap-store bookkeeping of parts that have left the part set.
     void dropUniqueKeyBitmaps(const DataPartsVector & parts);
     void dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock);
+
+    /// The engine's part of a UNIQUE KEY write.
+    virtual std::unique_ptr<PartitionLock> createUniqueKeyPartitionLock(const String & partition_id);
+    /// Allocates the block of `part`, or finds that insert deduplication already has it.
+    virtual std::unique_ptr<BlockAllocation> allocateUniqueKeyBlock(
+        IMergeTreeDataPart & part, const std::vector<DeduplicationHash> & deduplication_hashes, const MergeTreeTransactionPtr & txn);
+    /// Makes `part` Active under `txn`, not yet visible to other transactions.
+    virtual void publishUniqueKeyPart(
+        MutableDataPartPtr & part,
+        const std::vector<DeduplicationHash> & deduplication_hashes,
+        const MergeTreeTransactionPtr & txn,
+        const ContextPtr & context);
+
+    void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
     /// Moves to outdated state patch parts that do not need to be applied to regular parts.
     virtual size_t clearUnusedPatchParts();

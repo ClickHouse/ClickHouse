@@ -154,6 +154,12 @@ for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):   # n
     for label, second in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)]), ("other type", [("a", U16)]),
                           ("two columns", [("a", U8), ("b", U8)])):
         run(f"{step} {label}", step, payload, [("a", U8)], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", second)])
+# A plan of a secondary query, which other servers send and any client can declare, is refused with the same code.
+for label, columns in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)])):
+    run(f"Limit {label} secondary", "Limit", b"\x00\x01\x00", columns, [("ReadNothing", b"", [("a", U8)])], query_kind=2)
+for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):
+    run(f"{step} other name secondary", step, payload, [("a", U8)],
+        [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])], query_kind=2)
 
 def inp(name, type_):
     return b"\x00" + sb(name) + type_ + vu(0) + b"\x00"   # an `INPUT` node: no children, no column
