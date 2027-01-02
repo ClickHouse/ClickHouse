@@ -1,0 +1,11 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <allow_deprecated_database_ordinary>1</allow_deprecated_database_ordinary>
+            <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+            <allow_insert_into_iceberg>1</allow_insert_into_iceberg>
+            <allow_kafka_offsets_storage_in_keeper>1</allow_kafka_offsets_storage_in_keeper>
+            <enable_materialized_postgresql_table>1</enable_materialized_postgresql_table>
+        </default>
+    </profiles>
+</clickhouse>

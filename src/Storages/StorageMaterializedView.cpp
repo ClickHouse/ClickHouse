@@ -551,6 +551,7 @@ StorageMaterializedView::StorageMaterializedView(
         /// generates only for a new table. They are not in the backup, so they must be generated again.
         create_interpreter.setIsRestoreFromBackup(is_restore_from_backup && !manual_create_query->is_time_series_table);
         create_interpreter.execute();
+        created_inner_table_id = StorageID(db_name, inner_name, manual_create_query->uuid);
 
         if (fixed_uuid)
             target_table_id = DatabaseCatalog::instance().getTable({db_name, inner_name}, getContext())->getStorageID();
@@ -792,6 +793,18 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
         InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
                                                sync, /* ignore_sync_setting */ true, /*need_ddl_guard*/ false);
     }
+}
+
+void StorageMaterializedView::rollbackCreate(ContextPtr local_context)
+{
+    /// The table is dropped only if it still has its name. The DDL guard keeps it so between the check and the drop.
+    if (created_inner_table_id.hasUUID())
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, created_inner_table_id,
+                                               /* sync */ false, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
+
+    /// `drop` would look for an inner table by name.
+    has_inner_table = false;
+    drop();
 }
 
 std::optional<StorageID> StorageMaterializedView::getRefreshScratchTableID() const
@@ -1483,6 +1496,11 @@ StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+}
+
+StoragePtr StorageMaterializedView::tryGetCreatedInnerTable() const
+{
+    return created_inner_table_id.hasUUID() ? DatabaseCatalog::instance().tryGetByUUID(created_inner_table_id.uuid).second : nullptr;
 }
 
 Strings StorageMaterializedView::getDataPaths() const

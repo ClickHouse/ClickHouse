@@ -670,6 +670,20 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
     }
 }
 
+void StorageTimeSeries::rollbackCreate(ContextPtr local_context)
+{
+    const auto table_id = getStorageID();
+    for (const auto & target : targets)
+    {
+        if (!target.is_inner_table || !target.table_id.hasUUID())
+            continue;
+        const StorageID inner_table_id(
+            table_id.database_name, getTimeSeriesInnerTableName(target.kind, table_id, getVersion()), target.table_id.uuid);
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
+                                               /* sync= */ false, /* ignore_sync_setting= */ true, /* need_ddl_guard= */ true);
+    }
+}
+
 void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) const
 {
     if (!hasInnerTables())

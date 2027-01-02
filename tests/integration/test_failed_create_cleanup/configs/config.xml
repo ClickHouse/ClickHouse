@@ -1,0 +1,11 @@
+<clickhouse>
+    <custom_local_disks_base_directory>/var/lib/clickhouse/custom_disks/</custom_local_disks_base_directory>
+    <storage_configuration>
+        <disks>
+            <other>
+                <type>local</type>
+                <path>/var/lib/clickhouse/custom_disks/other/</path>
+            </other>
+        </disks>
+    </storage_configuration>
+</clickhouse>

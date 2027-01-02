@@ -117,6 +117,7 @@ public:
 
     void drop() override;
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
+    void rollbackCreate(ContextPtr local_context) override;
 
     /// Forward the size guard onto every inner target table that `dropInnerTableIfAny`
     /// will actually drop.

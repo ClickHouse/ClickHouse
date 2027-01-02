@@ -78,6 +78,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 
 #include <Interpreters/Context.h>
@@ -201,6 +202,8 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool enable_block_number_column;
     extern const MergeTreeSettingsBool enable_block_offset_column;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
+    extern const MergeTreeSettingsBool table_disk;
+    extern const MergeTreeSettingsBool table_readonly;
 }
 
 namespace ServerSetting
@@ -3663,8 +3666,7 @@ void checkForUnsupportedColumns(
         type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
-            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data,
-            /// which dropping the refused storage can delete.
+            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data.
             if (!create.isView() && !storage.isDataLake() && storage.getName() != "Alias")
                 validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
@@ -3684,7 +3686,100 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
+/// `drop` of such a table, or of its inner tables, can delete data or a Keeper replica that existed before the CREATE.
+bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
+{
+    if (storage.isDataLake() || storage.isStreamingStorage())
+        return true;
+
+    /// NOLINT(storage-cast): this query has just built the table and its inner tables, never a proxy.
+    if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage))
+    {
+        const auto settings = merge_tree->getSettings();
+        /// A CREATE is refused over the parts of another table, but not over its detached ones.
+        return (*settings)[MergeTreeSetting::table_disk] || (*settings)[MergeTreeSetting::table_readonly]
+            || !merge_tree->getDetachedParts().empty();
+    }
+
+    const auto is_protected = [&](const StoragePtr & inner_table)
+    {
+        /// With `create_if_not_exists` the CREATE of an inner table succeeds without creating it when the name is taken.
+        return inner_table && (context->getSettingsRef()[Setting::create_if_not_exists] || canUseExistingData(*inner_table, context));
+    };
+
+    if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage))
+        return is_protected(view->tryGetCreatedInnerTable());
+
+    if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
+        return std::ranges::any_of(StorageTimeSeries::getTargetKinds(), [&](auto kind)
+        {
+            return time_series->isInnerTable(kind) && is_protected(time_series->tryGetTargetTable(kind, context));
+        });
+
+    /// `doCreateTable` refuses an existing directory only on the default disk.
+    return storage.storesDataOnDisk() && std::ranges::any_of(storage.getDataPaths(), [](const String & data_path)
+    {
+        const auto path = pathFromString(data_path);
+        return fs::exists(path) && !holdsNoTableData(path);
+    });
+}
+
+void rollbackFailedCreate(
+    IStorage & storage,
+    const ASTCreateQuery & create,
+    LoadingStrictnessLevel mode,
+    const ContextPtr & context,
+    const fs::path & table_directory,
+    const DatabasePtr & database = nullptr)
+{
+    /// Only a new table owns its data: an attached or restored one and a table from a table function
+    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
+    if (mode != LoadingStrictnessLevel::CREATE || create.as_table_function)
+        return;
+
+    /// After a commit, even a failed one, the metadata of the `Replicated` database can contain the table.
+    if (auto txn = context->getZooKeeperMetadataTransaction(); txn && txn->isExecuted())
+        return;
+
+    try
+    {
+        /// An `Ordinary` database attaches the table before the rename that can fail.
+        if (database && database->isTableExist(create.getTable(), context))
+            return;
+
+        if (canUseExistingData(storage, context))
+        {
+            /// The override of a view would also look up its target table.
+            const auto metadata_handle = storage.IStorage::getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+            metadata_handle->removeDefinerDependency(storage.getStorageID());
+            return;
+        }
+
+        auto drop_context = Context::createCopy(context);
+        drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+        drop_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
+        /// The drop of an inner table waits for its DDL guard under the guard of this table. A RENAME takes guards in the
+        /// order of names and can hold the first while it waits for the second, so the wait must have a limit.
+        if (context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds() == 0)
+            drop_context->setSetting("lock_acquire_timeout", Field(UInt64{10}));
+        storage.rollbackCreate(drop_context);
+        /// `drop` leaves the directory to the database, which does not have the table yet.
+        if (holdsNoTableData(table_directory))
+            fs::remove_all(table_directory);
+    }
+    catch (...)
+    {
+        tryLogCurrentException("rollbackFailedCreate");
+    }
+}
+
+void validateStorage(
+    IStorage & storage,
+    const ASTCreateQuery & create,
+    LoadingStrictnessLevel mode,
+    ContextPtr context,
+    bool is_temporary,
+    const fs::path & table_directory)
 try
 {
     validateVirtualColumns(storage, create, mode, context);
@@ -3692,19 +3787,7 @@ try
 }
 catch (...)
 {
-    /// Only a new table owns its data: an attached or restored one and a table from a table function
-    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
-    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function)
-    {
-        try
-        {
-            storage.drop();
-        }
-        catch (...)
-        {
-            tryLogCurrentException("validateStorage");
-        }
-    }
+    rollbackFailedCreate(storage, create, mode, context, table_directory);
     throw;
 }
 
@@ -3734,7 +3817,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 properties.constraints,
                 mode,
                 is_restore_from_backup);
-            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*table_directory=*/{});
             return res;
         };
         auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
@@ -3849,6 +3932,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 "Directory for {} data {} already exists", Poco::toLower(storage_name), String(data_path));
         }
     }
+
+    const auto table_directory = data_path.empty() ? fs::path{} : full_data_path;
 
     bool from_path = create.has_attach_from_path;
     String actual_data_path = data_path;
@@ -4005,21 +4090,26 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 mode,
                 is_restore_from_backup);
 
-            /// If schema was inferred while storage creation, add columns description to create query.
-            auto & create_query = query_ptr->as<ASTCreateQuery &>();
-            addColumnsDescriptionToCreateQueryIfNecessary(create_query, res);
-            /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
-            if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
-                res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
+            try
+            {
+                /// If schema was inferred while storage creation, add columns description to create query.
+                auto & create_query = query_ptr->as<ASTCreateQuery &>();
+                addColumnsDescriptionToCreateQueryIfNecessary(create_query, res);
+                /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
+                if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
+                    res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
+            }
+            catch (...)
+            {
+                rollbackFailedCreate(*res, create, mode, getContext(), table_directory, database);
+                throw;
+            }
         }
     }
 
-    validateStorage(*res, create, mode, getContext(), create.isTemporary());
+    validateStorage(*res, create, mode, getContext(), create.isTemporary(), table_directory);
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
-
-    if (only_replicated_engine_allowed && res->hasUnreplicatedTableDataOnDisk())
-        throwUnreplicatedTableDataNotAllowed();
 
     if (from_path && !res->storesDataOnDisk())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -4049,12 +4139,23 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         attach_from_lock
             = res->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-    /// A table created with the UUID of a dropped table gets its data path and part names,
-    /// so the caches keyed by them must not serve the dropped table's data.
-    if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
-        getContext()->clearCaches();
+    try
+    {
+        if (only_replicated_engine_allowed && res->hasUnreplicatedTableDataOnDisk())
+            throwUnreplicatedTableDataNotAllowed();
 
-    database->createTable(getContext(), create.getTable(), res, query_ptr);
+        /// A table created with the UUID of a dropped table gets its data path and part names,
+        /// so the caches keyed by them must not serve the dropped table's data.
+        if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
+            getContext()->clearCaches();
+
+        database->createTable(getContext(), create.getTable(), res, query_ptr);
+    }
+    catch (...)
+    {
+        rollbackFailedCreate(*res, create, mode, getContext(), table_directory, database);
+        throw;
+    }
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations
     /// when data directory moved, but table has not been created due to some error.
@@ -4574,7 +4675,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
             properties.constraints,
             mode,
             is_restore_from_backup);
-        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*table_directory=*/{});
         return res;
     };
 

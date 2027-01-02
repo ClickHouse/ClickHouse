@@ -41,7 +41,8 @@ public:
     void shutdown();
 
     /// Clean up replication: remove publication and replication slots.
-    void shutdownFinal();
+    /// A failed CREATE removes only the publication that it made: another table can replicate through any other one.
+    void shutdownFinal(bool is_failed_create = false);
 
     /// Add storage pointer to let handler know which tables it needs to keep in sync.
     void addStorage(const std::string & table_name, StorageMaterializedPostgreSQL * storage);
@@ -74,6 +75,8 @@ private:
 
     bool isPublicationExist(pqxx::nontransaction & tx);
 
+    String getPublicationOid(pqxx::nontransaction & tx);
+
     void createPublicationIfNeeded(pqxx::nontransaction & tx);
 
     std::set<String> fetchTablesFromPublication(pqxx::work & tx);
@@ -81,6 +84,8 @@ private:
     void logPublishedButNotMaterialized(const std::set<String> & published_but_not_materialized) const;
 
     void dropPublication(pqxx::nontransaction & ntx);
+
+    void dropCreatedPublication(postgres::Connection & connection);
 
     void addTableToPublication(pqxx::nontransaction & ntx, const String & table_name);
 
@@ -159,6 +164,7 @@ private:
     String replication_slot;
     String tmp_replication_slot;
     String publication_name;
+    String created_publication_oid;
     /// The legacy, schema-unaware replication slot and publication names this configuration would have
     /// used before the generated names became schema-aware. Equal to the current names when the engine
     /// targets the default PostgreSQL schema, or (for the slot) when the slot name does not depend on

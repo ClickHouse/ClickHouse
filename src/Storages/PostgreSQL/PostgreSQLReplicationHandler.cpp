@@ -699,7 +699,9 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
     replication_handler_initialized = true;
 
     consumer_task->activateAndSchedule();
-    cleanup_task->activateAndSchedule();
+    /// Only `addTableToReplication` of the database engine creates a temporary slot.
+    if (is_materialized_postgresql_database)
+        cleanup_task->activateAndSchedule();
 
     /// Do not rely anymore on saved storage pointers.
     materialized_storages.clear();
@@ -882,10 +884,14 @@ void PostgreSQLReplicationHandler::consumerFunc()
 
 bool PostgreSQLReplicationHandler::isPublicationExist(pqxx::nontransaction & tx)
 {
-    std::string query_str = fmt::format("SELECT exists (SELECT 1 FROM pg_publication WHERE pubname = {})", quoteStringPostgreSQL(publication_name));
-    pqxx::result result{tx.exec(query_str)};
-    chassert(!result.empty());
-    return result[0][0].as<std::string>() == "t";
+    return !getPublicationOid(tx).empty();
+}
+
+
+String PostgreSQLReplicationHandler::getPublicationOid(pqxx::nontransaction & tx)
+{
+    pqxx::result result{tx.exec(fmt::format("SELECT oid FROM pg_publication WHERE pubname = {}", quoteStringPostgreSQL(publication_name)))};
+    return result.empty() ? "" : result[0][0].as<std::string>();
 }
 
 
@@ -936,7 +942,13 @@ void PostgreSQLReplicationHandler::createPublicationIfNeeded(pqxx::nontransactio
         std::string query_str = fmt::format("CREATE PUBLICATION {} FOR TABLE ONLY {}", doubleQuoteStringPostgreSQL(publication_name), tables_list);
         try
         {
+            /// After the commit another session can replace the publication.
+            tx.exec("BEGIN");
             tx.exec(query_str);
+            const auto oid = getPublicationOid(tx);
+            tx.exec("COMMIT");
+            if (!publication_exists)
+                created_publication_oid = oid;
             LOG_DEBUG(log, "Created publication {} with tables list: {}", doubleQuoteString(publication_name), tables_list);
         }
         catch (Exception & e)
@@ -1048,6 +1060,34 @@ void PostgreSQLReplicationHandler::dropPublication(pqxx::nontransaction & tx)
     std::string query_str = fmt::format("DROP PUBLICATION IF EXISTS {}", doubleQuoteStringPostgreSQL(publication_name));
     tx.exec(query_str);
     LOG_DEBUG(log, "Dropped publication: {}", doubleQuoteString(publication_name));
+}
+
+
+void PostgreSQLReplicationHandler::dropCreatedPublication(postgres::Connection & connection)
+{
+    if (created_publication_oid.empty())
+        return;
+
+    try
+    {
+        pqxx::work tx(connection.getRef());
+        /// The rename locks the publication: no other session can replace it before the end of the transaction.
+        const auto locked_name = fmt::format("ch_failed_create_{}", created_publication_oid);
+        tx.exec(fmt::format("ALTER PUBLICATION {} RENAME TO {}",
+            doubleQuoteStringPostgreSQL(publication_name), doubleQuoteStringPostgreSQL(locked_name)));
+
+        if (tx.exec(fmt::format("SELECT 1 FROM pg_publication WHERE pubname = {} AND oid = {}",
+                quoteStringPostgreSQL(locked_name), created_publication_oid)).empty())
+            return; /// The destructor of `tx` rolls the rename back.
+
+        tx.exec(fmt::format("DROP PUBLICATION {}", doubleQuoteStringPostgreSQL(locked_name)));
+        tx.commit();
+        LOG_DEBUG(log, "Dropped publication: {}", doubleQuoteString(publication_name));
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Failed to drop the publication of a failed CREATE");
+    }
 }
 
 
@@ -1222,7 +1262,7 @@ Strings PostgreSQLReplicationHandler::getTableAllowedColumns(const std::string &
 }
 
 
-void PostgreSQLReplicationHandler::shutdownFinal()
+void PostgreSQLReplicationHandler::shutdownFinal(bool is_failed_create)
 {
     try
     {
@@ -1232,14 +1272,20 @@ void PostgreSQLReplicationHandler::shutdownFinal()
         /// can exhaust PostgreSQL's max_replication_slots and break subsequent
         /// MaterializedPostgreSQL databases.
         postgres::Connection connection(connection_info);
-        connection.execWithRetry([&](pqxx::nontransaction & tx){ dropPublication(tx); });
+        if (!is_failed_create)
+            connection.execWithRetry([&](pqxx::nontransaction & tx){ dropPublication(tx); });
+        else
+            dropCreatedPublication(connection);
         String last_committed_lsn;
 
-        connection.execWithRetry([&](pqxx::nontransaction & tx)
+        if (is_materialized_postgresql_database)
         {
-            if (isReplicationSlotExist(tx, last_committed_lsn, /* temporary */true))
-                dropReplicationSlot(tx, /* temporary */true);
-        });
+            connection.execWithRetry([&](pqxx::nontransaction & tx)
+            {
+                if (isReplicationSlotExist(tx, last_committed_lsn, /* temporary */true))
+                    dropReplicationSlot(tx, /* temporary */true);
+            });
+        }
 
         if (user_managed_slot)
             return;

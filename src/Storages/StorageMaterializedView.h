@@ -67,6 +67,7 @@ public:
 
     void drop() override;
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
+    void rollbackCreate(ContextPtr local_context) override;
 
     /// Forward the size guard onto the inner target table that `dropInnerTableIfAny`
     /// will actually drop, so `CREATE OR REPLACE MATERIALIZED VIEW` cannot delete an
@@ -126,6 +127,9 @@ public:
     std::optional<bool> refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const;
     StorageID getTargetTableId() const;
 
+    /// Finds the table by UUID, also after a rename. Null if the constructor made none or the database has no UUIDs.
+    StoragePtr tryGetCreatedInnerTable() const;
+
     /// Throws if `table_id` is the source of an incremental refreshable view: the view's cursor would be applied to another table.
     /// With `is_drop_database`, views from the same database are ignored, because they are dropped first.
     static void checkTableIsNotIncrementalRefreshSource(const StorageID & table_id, const ContextPtr & local_context, bool is_drop_database);
@@ -181,6 +185,8 @@ private:
     mutable std::mutex target_table_id_mutex;
     /// Will be initialized in constructor
     StorageID target_table_id = StorageID::createEmpty();
+    /// The inner table that the constructor created. It has a UUID also if `target_table_id` has none.
+    StorageID created_inner_table_id = StorageID::createEmpty();
 
     OwnedRefreshTask refresher;
     bool refresh_coordinated = false;
