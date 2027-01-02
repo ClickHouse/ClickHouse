@@ -48,8 +48,15 @@ class AvroSerializer
 {
 public:
     AvroSerializer(const ColumnsWithTypeAndName & columns, std::unique_ptr<AvroSerializerTraits>, const FormatSettings & settings_, ColumnMapperPtr column_mapper_ = nullptr);
+    /// Only for `createSchemaForType`. Ignores `output_format_avro_string_column_pattern`: `String` is always `bytes`.
+    explicit AvroSerializer(const FormatSettings & settings_);
+    ~AvroSerializer();
+
     [[nodiscard]] const avro::ValidSchema & getSchema() const { return valid_schema; }
     void serializeRow(const Columns & columns, size_t row_num, avro::Encoder & encoder);
+
+    /// Throws if Avro output does not support the type.
+    avro::NodePtr createSchemaForType(const DataTypePtr & type);
 
     using SerializeFn = std::function<void(const IColumn & column, size_t row_num, avro::Encoder & encoder)>;
     struct SchemaWithSerializeFn

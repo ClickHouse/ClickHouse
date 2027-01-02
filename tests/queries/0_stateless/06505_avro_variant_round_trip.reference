@@ -1,0 +1,76 @@
+-- Types that Avro output supports, as an alternative
+Row 1:
+──────
+c1:  200
+c2:  -100
+c3:  60000
+c4:  4000000000
+c5:  18446744073709551615
+c6:  -5
+c7:  6
+c8:  2020-01-02
+c9:  2020-01-02 03:04:05
+c10: 2020-01-02 03:04:05.678
+c11: 2020-01-02 03:04:05.678901234
+c12: 1.2.3.4
+c13: ::1
+c14: b
+c15: lc
+c16: [4000000000,NULL]
+c17: (4000000000,'x')
+c18: (4000000000,'2020-01-02')
+c19: {1:18446744073709551615}
+c20: (1,2)
+c21: true
+c22: 00000000-0000-0000-0000-000000000001
+c23: 1.25
+Row 1:
+──────
+variantType(c1):  UInt8
+variantType(c2):  Int8
+variantType(c3):  UInt16
+variantType(c4):  UInt32
+variantType(c5):  UInt64
+variantType(c6):  Int128
+variantType(c7):  UInt256
+variantType(c8):  Date
+variantType(c9):  DateTime('UTC')
+variantType(c10): DateTime64(3, 'UTC')
+variantType(c11): DateTime64(9, 'UTC')
+variantType(c12): IPv4
+variantType(c13): IPv6
+variantType(c14): Enum8('a' = 1, 'b' = 5)
+variantType(c15): LowCardinality(String)
+variantType(c16): Array(Nullable(UInt32))
+variantType(c17): Tuple(UInt32, String)
+variantType(c18): Tuple(a UInt32, b Date)
+variantType(c19): Map(UInt32, UInt64)
+variantType(c20): Point
+variantType(c21): Bool
+variantType(c22): UUID
+variantType(c23): Decimal(9, 2)
+-- One alternative
+1	-1	00000000-0000-0000-0000-000000000001	1.25	[1,4000000000]
+2	\N	\N	\N	\N
+1	-1	00000000-0000-0000-0000-000000000001	1.25	[1,4000000000]
+2	\N	\N	\N	\N
+-- Nested
+1	4000000000	[4000000000,'a',NULL]	{'k1':4000000000,'k2':'b'}	(4000000000)	[4000000000,'c',NULL]
+2	str	[]	{}	('d')	-1
+3	\N	[NULL]	{'k3':NULL}	(NULL)	\N
+UInt32	['UInt32','String','None']	UInt32	Array(Variant(String, UInt32))
+String	[]	String	Int32
+None	['None']	None	None
+-- Nullable(Tuple) inside an alternative, read with enable_nullable_tuple_type = 0
+((42))	Variant(String, Tuple(\n    inner Tuple(\n        y Int64)))	Tuple(inner Tuple(y Int64))
+(((42)))	Variant(String, Tuple(\n    x Variant(Tuple(\n        a Tuple(\n            y Int64)))))	Tuple(x Variant(Tuple(a Tuple(y Int64))))
+1	(NULL)	Tuple(inner Nullable(Tuple(y Int64)))
+2	((43))	Tuple(inner Tuple(y Int64))
+-- The alternative is found by type, not by position
+5000000000	UInt64
+4000000000	UInt32
+-- Map keys at the limits of a smaller integer type
+{0:'a',255:'b'}	Map(UInt8, String)
+-- The regular expression for writing `String` is not used for reading, so it can be invalid
+str	String
+-- Errors
