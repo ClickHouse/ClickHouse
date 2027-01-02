@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ci.defs.defs import ArtifactConfigs, ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
+from ci.jobs.scripts.job_hooks.build_master_head_hook import METRICS_AGENT_BUILDS
 from ci.jobs.scripts import qemu_smoke
 from ci.jobs.scripts import relocation_headroom
 from ci.praktika.info import Info
@@ -831,6 +832,9 @@ def main():
         else:
             targets = "clickhouse-bundle"
 
+        if build_type in METRICS_AGENT_BUILDS:
+            targets += " clickhouse-metrics-agent-stripped"
+
         if reference_build:
             # Warm sccache by compiling every object-file target ninja knows
             # about; ninja pulls in the generated headers each object depends
@@ -1427,6 +1431,16 @@ def main():
                     info="host architecture does not match the target - cannot execute the wrapper",
                 )
             )
+
+        if res and build_type in METRICS_AGENT_BUILDS and target_is_arm == Utils.is_arm():
+            agent = shlex.quote(f"{build_dir_normalized}/programs/clickhouse-metrics-agent-stripped")
+            results.append(
+                Result.from_commands_run(
+                    name="clickhouse-metrics-agent smoke test",
+                    command=f"{agent} --once > /dev/null",
+                )
+            )
+            res = results[-1].is_ok()
 
     if res and not info.is_local_run and build_type in UNUSED_BUILD_OUTPUTS:
         results.append(

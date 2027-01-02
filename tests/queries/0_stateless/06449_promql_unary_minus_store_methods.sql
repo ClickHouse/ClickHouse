@@ -22,26 +22,26 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('m', map('host', 'h2'), [(toDateTime64(100, 3), -4.0), (toDateTime64(110, 3), 6.0)]);
 
 SELECT '-- empty argument: clamp() with min > max is empty and the minus keeps it empty';
-SELECT count() FROM prometheusQuery(ts, 'clamp(m, 1, -1)', 110);
-SELECT count() FROM prometheusQuery(ts, '-clamp(m, 1, -1)', 110);
+SELECT count() FROM prometheusQuery(ts, 'clamp(m, 1, -1)', time = 110);
+SELECT count() FROM prometheusQuery(ts, '-clamp(m, 1, -1)', time = 110);
 
 SELECT '-- single scalar: scalar() in an instant query, the one value is negated';
-SELECT value FROM prometheusQuery(ts, 'scalar(m{host="h1"})', 110);
-SELECT value FROM prometheusQuery(ts, '-scalar(m{host="h1"})', 110);
+SELECT value FROM prometheusQuery(ts, 'scalar(m{host="h1"})', time = 110);
+SELECT value FROM prometheusQuery(ts, '-scalar(m{host="h1"})', time = 110);
 
 SELECT '-- scalar grid: scalar() in a range query, every time step is negated';
 SELECT arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples)
-FROM prometheusQueryRange(ts, 'scalar(m{host="h1"})', 100, 110, 10);
+FROM prometheusQuery(ts, 'scalar(m{host="h1"})', start_time = 100, end_time = 110, step = 10);
 SELECT arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples)
-FROM prometheusQueryRange(ts, '-scalar(m{host="h1"})', 100, 110, 10);
+FROM prometheusQuery(ts, '-scalar(m{host="h1"})', start_time = 100, end_time = 110, step = 10);
 
 SELECT '-- vector grid: both series stay, their values are negated and __name__ is dropped';
-SELECT tags, value FROM prometheusQuery(ts, 'm', 110) ORDER BY ALL;
-SELECT tags, value FROM prometheusQuery(ts, '-m', 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery(ts, 'm', time = 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery(ts, '-m', time = 110) ORDER BY ALL;
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples)
-FROM prometheusQueryRange(ts, '-m', 100, 110, 10) ORDER BY ALL;
+FROM prometheusQuery(ts, '-m', start_time = 100, end_time = 110, step = 10) ORDER BY ALL;
 
 SELECT '-- unary plus returns its argument unchanged, __name__ included';
-SELECT tags, value FROM prometheusQuery(ts, '+m', 110) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery(ts, '+m', time = 110) ORDER BY ALL;
 
 DROP TABLE ts;

@@ -4,7 +4,9 @@
 #include <Core/Types.h>
 #include <Parsers/IAST_fwd.h>
 #include <Poco/Dynamic/Var.h>
+#include <Poco/JSON/Object.h>
 
+#include <chrono>
 #include <optional>
 #include <string_view>
 
@@ -29,6 +31,10 @@ String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
 std::pair<std::string, std::string> parseTableName(const std::string & name);
 
 std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name);
+
+/// When vended credentials expire: the field `name`, in milliseconds since the epoch. `std::nullopt` if `object` does not have it.
+/// The credentials can be used without it, so an invalid value is logged and ignored.
+std::optional<std::chrono::system_clock::time_point> tryGetExpirationTime(const Poco::JSON::Object & object, const String & name);
 
 /// Rewrites the S3 table arguments `url, user, password[, session_token]` of a database with `DB::addS3CredentialArguments`,
 /// which writes the form that reads them as credentials,

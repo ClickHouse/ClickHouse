@@ -22,30 +22,30 @@ INSERT INTO rx (metric_name, tags, samples) VALUES
     ('xb_total', {'job':'api'}, [(1000, 10.)]);
 
 SELECT '-- literal alternatives match whole values';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api|web"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(api|web)"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(?:api|web)"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(api|web)|foo"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api|web"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(api|web)"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(?:api|web)"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(api|web)|foo"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api"}', time = 1000) ORDER BY value);
 
 SELECT '-- negative matcher returns the complement';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api|web"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"(api|web)|foo"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"(api|web)|foo"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api"}', time = 1000) ORDER BY value);
 
 SELECT '-- the number of alternatives is not limited';
 SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx,
-    concat('a_total{job=~"', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(300)), '|'), '|api|web"}'), 1000) ORDER BY value);
+    concat('a_total{job=~"', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(300)), '|'), '|api|web"}'), time = 1000) ORDER BY value);
 SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx,
-    concat('a_total{job!~"', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(300)), '|'), '|api|web"}'), 1000) ORDER BY value);
+    concat('a_total{job!~"', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(300)), '|'), '|api|web"}'), time = 1000) ORDER BY value);
 
 SELECT '-- an empty alternative also matches a missing label';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api|"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api|"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api|"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api|"}', time = 1000) ORDER BY value);
 
 SELECT '-- a regex that is not a literal list keeps working';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api.*"}', 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(my|)web"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api.*"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(my|)web"}', time = 1000) ORDER BY value);
 
 SELECT '-- metric name alternatives equal the union of two equality selectors and use the primary key';
 SELECT arraySort(groupArray((id, samples))) = (SELECT arraySort(groupArray((id, samples))) FROM (
