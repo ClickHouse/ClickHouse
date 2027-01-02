@@ -10,6 +10,8 @@ namespace DB
 AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerBins(AdaptiveTopKBins && bins)
 {
     ProducerBins producer{.bins = std::move(bins)};
+    if (producer.bins.holdsRowCounts())
+        producer.bins.finishRowCounts();
     const auto maxima = [&](const auto * values, size_t bins_per_bucket)
     {
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)

@@ -112,10 +112,7 @@ void Aggregator::accountStagedBatch(
         /// A count record always has a multiplicity. A batch of a row selection that counts rows
         /// has them when a record stands for several rows. A record that replaces an earlier one
         /// includes the rows that left the bins with it (see `AdaptiveMissCombiner`).
-        const bool has_multiplicities = misses.hasMultiplicities();
-        const auto & multiplicities = misses.getMultiplicities();
-        for (size_t i = 0; i < total; ++i)
-            adaptive.top_k_bins.add(hashes[i], has_multiplicities ? multiplicities[i] : 1);
+        adaptive.top_k_bins.addBatch(hashes, misses.hasMultiplicities() ? misses.getMultiplicities().data() : nullptr, total);
     }
     else if (adaptive.top_k_bins.isAllocated())
     {
