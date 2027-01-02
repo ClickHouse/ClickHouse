@@ -21,13 +21,7 @@ mkdir -p "${work_dir}"
 page_cache_max_size: 134217728
 "
 
-read -r PORT_A PORT_B < <(python3 -c "
-import socket
-a = socket.socket(); a.bind(('127.0.0.1', 0))
-b = socket.socket(); b.bind(('127.0.0.1', 0))
-print(a.getsockname()[1], b.getsockname()[1])
-a.close(); b.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 # Both hosts serve `/d/f.csv` with the same strong `ETag` and size: host A serves `1`, host B serves `2`.
 # After a request to `/fail` of host A, it answers every request with HTTP 503.
@@ -93,20 +87,22 @@ def make_handler(content, state):
             self.respond(True)
     return Handler
 
-server_a = HTTPServer(('127.0.0.1', int(sys.argv[1])), make_handler(b'1\n', {'failed': False}))
-server_b = HTTPServer(('127.0.0.1', int(sys.argv[2])), make_handler(b'2\n', {'failed': False}))
+server_a = HTTPServer(('127.0.0.1', 0), make_handler(b'1\n', {'failed': False}))
+server_b = HTTPServer(('127.0.0.1', 0), make_handler(b'2\n', {'failed': False}))
+with open(sys.argv[1], 'w') as f:
+    f.write('%d %d\n' % (server_a.server_address[1], server_b.server_address[1]))
 threading.Thread(target=server_b.serve_forever, daemon=True).start()
 server_a.serve_forever()
-" "${PORT_A}" "${PORT_B}" &
+" "${PORT_FILE}" &
 HTTP_PID=$!
-trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
 
-for port in "${PORT_A}" "${PORT_B}"; do
-    for _ in $(seq 1 50); do
-        curl -s "http://127.0.0.1:${port}/d/" -o /dev/null 2>/dev/null && break
-        sleep 0.1
-    done
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
+    sleep 0.1
 done
+read -r PORT_A PORT_B < "$PORT_FILE"
+[ -n "$PORT_B" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 url="http://127.0.0.1:{${PORT_A}|${PORT_B}}/d/*.csv"
 settings="use_page_cache_for_object_storage = 1, http_max_tries = 1"

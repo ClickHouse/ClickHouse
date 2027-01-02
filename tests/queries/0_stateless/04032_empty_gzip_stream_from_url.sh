@@ -11,13 +11,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 # Start a simple HTTP server that always returns 404.
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 python3 -c "
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -30,16 +24,20 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-HTTPServer(('127.0.0.1', $HTTP_PORT), Handler).serve_forever()
+server = HTTPServer(('127.0.0.1', 0), Handler)
+with open('$PORT_FILE', 'w') as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
 " &
 HTTP_PID=$!
-trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
 
-# Wait for the server to start.
-for _ in $(seq 1 50); do
-    curl -s "http://127.0.0.1:$HTTP_PORT/" -o /dev/null 2>/dev/null && break
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+HTTP_PORT=$(cat "$PORT_FILE")
+[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 # All URLs return 404. With the default http_skip_not_found_url_for_globs = 1,
 # the query should return 0 rows without error, not "inflate failed".

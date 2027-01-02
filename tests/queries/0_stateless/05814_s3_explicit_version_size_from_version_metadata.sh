@@ -13,13 +13,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 python3 -c "
 import sys
@@ -89,15 +83,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.respond(True)
 
-HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
-" "${HTTP_PORT}" &
+server = HTTPServer(('127.0.0.1', 0), Handler)
+with open(sys.argv[1], 'w') as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
+" "${PORT_FILE}" &
 HTTP_PID=$!
-trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
 
-for _ in $(seq 1 50); do
-    curl -s "http://127.0.0.1:$HTTP_PORT/test/data.csv" -o /dev/null 2>/dev/null && break
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+HTTP_PORT=$(cat "$PORT_FILE")
+[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 url="http://127.0.0.1:${HTTP_PORT}/test/data.csv"
 wildcard_url="http://127.0.0.1:${HTTP_PORT}/test/data*.csv"

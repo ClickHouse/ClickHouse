@@ -15,13 +15,7 @@ ${CLICKHOUSE_LOCAL} --query "
     SETTINGS max_block_size = 4, output_format_arrow_compression_method = 'none'
     FORMAT ArrowStream" > "$data_file"
 
-HTTP_PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 # `BaseHTTPRequestHandler` without `do_HEAD` answers HEAD with 501.
 python3 -c "
@@ -38,15 +32,20 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-ThreadingHTTPServer(('127.0.0.1', $HTTP_PORT), Handler).serve_forever()
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+with open('$PORT_FILE', 'w') as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
 " &
 HTTP_PID=$!
-trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$data_file"' EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$data_file" "$PORT_FILE"' EXIT
 
-for _ in $(seq 1 50); do
-    curl -s "http://127.0.0.1:$HTTP_PORT/" -o /dev/null 2>/dev/null && break
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+HTTP_PORT=$(cat "$PORT_FILE")
+[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 url="url('http://127.0.0.1:$HTTP_PORT/data', ArrowStream, 'x UInt64, y UInt64')"
 ${CLICKHOUSE_LOCAL} --query "SELECT count() FROM $url SETTINGS http_make_head_request = 1"

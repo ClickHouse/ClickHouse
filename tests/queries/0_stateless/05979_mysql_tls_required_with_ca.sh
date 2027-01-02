@@ -18,7 +18,7 @@ import socket
 import struct
 import sys
 
-PORT = int(sys.argv[1])
+PORT_FILE = sys.argv[1]
 LOG = sys.argv[2]
 
 # `CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_CONNECT_WITH_DB | CLIENT_PROTOCOL_41
@@ -46,8 +46,10 @@ def handshake_packet():
 
 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-listener.bind(("127.0.0.1", PORT))
+listener.bind(("127.0.0.1", 0))
 listener.listen(16)
+with open(PORT_FILE, "w") as f:
+    f.write(str(listener.getsockname()[1]))
 while True:
     conn, _ = listener.accept()
     try:
@@ -66,27 +68,18 @@ while True:
         conn.close()
 PYEOF
 
-PORT=$(python3 -c "
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-")
+PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
-python3 "$STUB" "$PORT" "$LOG" &
+python3 "$STUB" "$PORT_FILE" "$LOG" &
 STUB_PID=$!
-trap 'kill ${STUB_PID} 2>/dev/null; wait ${STUB_PID} 2>/dev/null; rm -f "${STUB}" "${LOG}"' EXIT
+trap 'kill ${STUB_PID} 2>/dev/null; wait ${STUB_PID} 2>/dev/null; rm -f "${STUB}" "${LOG}" "${PORT_FILE}"' EXIT
 
-for _ in $(seq 1 100); do
-    if python3 -c "
-import socket, sys
-sys.exit(0 if socket.socket().connect_ex(('127.0.0.1', ${PORT})) == 0 else 1)
-" 2>/dev/null; then
-        break
-    fi
+for _ in {1..300}; do
+    [ -s "$PORT_FILE" ] && break
     sleep 0.1
 done
+PORT=$(cat "$PORT_FILE")
+[ -n "$PORT" ] || { echo 'the MySQL server did not start'; exit 1; }
 
 # The content of the CA is not read: the connection fails before TLS would start.
 echo "--- with a CA ---"
