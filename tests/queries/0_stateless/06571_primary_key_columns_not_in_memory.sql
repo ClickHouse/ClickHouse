@@ -16,21 +16,21 @@ SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 
 -- The first row of a part has the least values and the last row has the greatest ones, so a wrong bound is not before such a row in the order of the read.
-INSERT INTO t_in_order SELECT number % 10 AS p, p * 100000 + number,
-    multiIf(number < 10, -9223372036854775808, number >= 99990, 9223372036854775807, -number),
-    multiIf(number < 10, 0, number >= 99990, 255, 7),
-    multiIf(number < 10, 0, number >= 99990, 65535, 7),
-    multiIf(number < 10, 0, number >= 99990, 4294967295, 7),
+INSERT INTO t_in_order SELECT number % 5 AS p, p * 100000 + number,
+    multiIf(number < 10, -9223372036854775808, number >= 9990, 9223372036854775807, -number),
+    multiIf(number < 10, 0, number >= 9990, 255, 7),
+    multiIf(number < 10, 0, number >= 9990, 65535, 7),
+    multiIf(number < 10, 0, number >= 9990, 4294967295, 7),
     if(number < 10, 'x', 'y'),
     toUUID(if(number < 10, '00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff')),
     toIPv4(if(number < 10, '0.0.0.0', '255.255.255.255')),
     toIPv6(if(number < 10, '::', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')),
     unhex(if(number < 10, '0000', 'FFFF')), unhex(if(number < 10, '0000', 'FFFF')),
-    multiIf(number < 10, toDate32('1900-01-01'), number >= 99990, toDate32('2299-12-31'), toDate32('2000-01-01')),
-    multiIf(number < 10, toDateTime64('1900-01-01 00:00:00', 3, 'UTC'), number >= 99990, toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC'), toDateTime64(7, 3, 'UTC')),
-    multiIf(number < 10, toDecimal64('-9999999999999999.99', 2), number >= 99990, toDecimal64('9999999999999999.99', 2), toDecimal64(7, 2)),
+    multiIf(number < 10, toDate32('1900-01-01'), number >= 9990, toDate32('2299-12-31'), toDate32('2000-01-01')),
+    multiIf(number < 10, toDateTime64('1900-01-01 00:00:00', 3, 'UTC'), number >= 9990, toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC'), toDateTime64(7, 3, 'UTC')),
+    multiIf(number < 10, toDecimal64('-9999999999999999.99', 2), number >= 9990, toDecimal64('9999999999999999.99', 2), toDecimal64(7, 2)),
     ''
-FROM numbers(100000);
+FROM numbers(10000);
 
 -- Columns that are not in memory are read as default values.
 SELECT 'only the first column is in memory', max(a) != 0, max(dt) = 0 FROM mergeTreeIndex(currentDatabase(), t_in_order);
@@ -90,27 +90,28 @@ SELECT a, hex(f), count() FROM (SELECT a, f FROM t_same_start_bytes ORDER BY a D
 DROP TABLE t_same_start_bytes;
 
 -- `FINAL` splits the rows with one `a` by `b`, although the small part does not have `b` in memory.
-SET max_threads = 4, max_final_threads = 4, max_threads_min_free_memory_per_thread = 0, make_distributed_plan = 0,
+-- A granule that is read again counts as 8192 rows, and at most a quarter of the rows can be read again, so 3 layers need at least 131072 rows.
+SET max_threads = 3, max_final_threads = 3, max_threads_min_free_memory_per_thread = 0, make_distributed_plan = 0,
     split_intersecting_parts_ranges_into_layers_final = 1, split_parts_ranges_into_intersecting_and_non_intersecting_final = 1;
 
 DROP TABLE IF EXISTS t_final;
 CREATE TABLE t_final (a UInt64, b UInt64, v UInt64) ENGINE = ReplacingMergeTree(v) ORDER BY (a, b)
-SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
+SETTINGS index_granularity = 500, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 SYSTEM STOP MERGES t_final;
-INSERT INTO t_final SELECT intDiv(number, 250000), number % 250000, 1 FROM numbers(750000) SETTINGS max_insert_threads = 1, max_block_size = 750000, min_insert_block_size_rows = 750000, min_insert_block_size_bytes = 0;
+INSERT INTO t_final SELECT multiIf(number < 5000, 0, number < 155000, 2, 3), number, 1 FROM numbers(160000) SETTINGS max_insert_threads = 1, max_block_size = 160000, min_insert_block_size_rows = 160000, min_insert_block_size_bytes = 0;
 -- The rows with one `a` are in two granules.
-INSERT INTO t_final SELECT intDiv(number + 50, 100), number % 100 * 2500, 2 FROM numbers(3000);
+INSERT INTO t_final SELECT intDiv(number + 250, 500), number % 500 * 320, 2 FROM numbers(6000);
 
 SELECT 'FINAL';
-SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final FINAL WHERE a = 1) WHERE explain LIKE '%ReplacingSorted%';
-SELECT count(), sum(v) FROM t_final FINAL WHERE a = 1;
-SELECT count(), sum(v) FROM t_final FINAL WHERE a = 1 SETTINGS max_final_threads = 1;
+SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final FINAL WHERE a = 2) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count(), sum(v) FROM t_final FINAL WHERE a = 2;
+SELECT count(), sum(v) FROM t_final FINAL WHERE a = 2 SETTINGS max_final_threads = 1;
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final FINAL;
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final FINAL SETTINGS max_final_threads = 1;
 
 -- The parts without `b` have many of the rows, so `FINAL` splits only by `a`.
-INSERT INTO t_final SELECT intDiv(number, 100), number % 100 * 2500, 3 FROM numbers(500000);
+INSERT INTO t_final SELECT intDiv(number, 500), number % 500 * 320, 3 FROM numbers(80000);
 
 SELECT 'FINAL, a large part without the column';
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final FINAL;
@@ -121,11 +122,11 @@ DROP TABLE t_final;
 -- The same in the reverse order of the key, and the small part is read by several ranges of marks.
 DROP TABLE IF EXISTS t_final_reverse;
 CREATE TABLE t_final_reverse (a UInt64, b UInt64, v UInt64) ENGINE = ReplacingMergeTree(v) ORDER BY (a DESC, b DESC)
-SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0, allow_experimental_reverse_key = 1,
+SETTINGS index_granularity = 500, index_granularity_bytes = '10Mi', use_primary_key_cache = 0, allow_experimental_reverse_key = 1,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 SYSTEM STOP MERGES t_final_reverse;
-INSERT INTO t_final_reverse SELECT intDiv(number, 250000), number % 250000, 1 FROM numbers(750000) SETTINGS max_insert_threads = 1, max_block_size = 750000, min_insert_block_size_rows = 750000, min_insert_block_size_bytes = 0;
-INSERT INTO t_final_reverse SELECT intDiv(number + 50, 100), number % 100 * 2500, 2 FROM numbers(3000);
+INSERT INTO t_final_reverse SELECT multiIf(number < 75000, 0, number < 80000, 1, 2), number, 1 FROM numbers(155000) SETTINGS max_insert_threads = 1, max_block_size = 155000, min_insert_block_size_rows = 155000, min_insert_block_size_bytes = 0;
+INSERT INTO t_final_reverse SELECT intDiv(number + 250, 500), number % 500 * 320, 2 FROM numbers(6000);
 
 SELECT 'FINAL, reverse key';
 SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_reverse FINAL WHERE a IN (0, 2)) WHERE explain LIKE '%ReplacingSorted%';
@@ -140,7 +141,7 @@ CREATE TABLE t_final_many_parts (p UInt8, a UInt64, b UInt64, v UInt64) ENGINE =
 SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 INSERT INTO t_final_many_parts SELECT 0, 5, number, 1 FROM numbers(10000);
-INSERT INTO t_final_many_parts SELECT number % 10 + 1 AS p, intDiv(number, 1000), number % 1000 * 7, 2 FROM numbers(30000);
+INSERT INTO t_final_many_parts SELECT number % 5 + 1 AS p, intDiv(number, 500), number % 500 * 14, 2 FROM numbers(10000);
 
 SELECT 'FINAL, many small parts';
 SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_many_parts FINAL WHERE a = 5) WHERE explain LIKE '%ReplacingSorted%';
@@ -152,12 +153,11 @@ DROP TABLE t_final_many_parts;
 -- The rows of the small part are much wider, so it is not worth reading them in every layer.
 DROP TABLE IF EXISTS t_final_wide;
 CREATE TABLE t_final_wide (a UInt64, b UInt64, v UInt64, s String) ENGINE = ReplacingMergeTree(v) ORDER BY (a, b)
-SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
+SETTINGS index_granularity = 500, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 SYSTEM STOP MERGES t_final_wide;
-INSERT INTO t_final_wide SELECT 1, number, 1, '' FROM numbers(250000) SETTINGS max_insert_threads = 1, max_block_size = 250000, min_insert_block_size_rows = 250000, min_insert_block_size_bytes = 0;
-INSERT INTO t_final_wide SELECT intDiv(number + 50, 100), number % 100 * 2500, 2, randomPrintableASCII(5000) FROM numbers(2000)
-SETTINGS max_insert_threads = 1, max_block_size = 2000, min_insert_block_size_rows = 2000, min_insert_block_size_bytes = 0;
+INSERT INTO t_final_wide SELECT 1, number, 1, '' FROM numbers(150000) SETTINGS max_insert_threads = 1, max_block_size = 150000, min_insert_block_size_rows = 150000, min_insert_block_size_bytes = 0;
+INSERT INTO t_final_wide SELECT intDiv(number + 250, 500), number % 500 * 300, 2, randomPrintableASCII(1000) FROM numbers(5000);
 
 SELECT 'FINAL, wide rows in the small part';
 SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_wide FINAL WHERE a = 1) WHERE explain LIKE '%ReplacingSorted%';
