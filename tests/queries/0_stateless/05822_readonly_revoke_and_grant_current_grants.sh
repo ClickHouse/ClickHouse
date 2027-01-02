@@ -42,7 +42,9 @@ run 1 "REVOKE ALL ON *.* FROM $B"
 get "REVOKE SELECT ON *.* FROM $B"
 grants
 
-# B holds nothing in `system`, so this revoke changes nothing.
+# B holds nothing in `system`, so this revoke changes nothing. It is accepted only if A is allowed to know that B exists.
+run 1 "REVOKE SELECT ON system.numbers FROM $B"
+$CLICKHOUSE_CLIENT -q "GRANT SHOW USERS ON *.* TO $A"
 run 1 "REVOKE SELECT ON system.numbers FROM $B"
 run 0 "REVOKE SELECT ON *.* FROM $B"
 grants

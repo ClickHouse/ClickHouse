@@ -17,6 +17,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <algorithm>
+#include <iterator>
 #include <mutex>
 #include <Storages/StorageFactory.h>
 
@@ -120,6 +121,55 @@ namespace
             /// GRANT
             roles_to_grant = roles_to_grant_or_revoke.getMatchingIDs();
         }
+    }
+
+    /// A name that the current user cannot see must get the same error whether it exists or not.
+    void checkAccessBeforeResolvingNames(
+        const ContextAccessWrapper & current_user_access,
+        const ASTGrantQuery & query,
+        const AccessRightsElements & elements_to_grant,
+        const AccessRightsElements & elements_to_revoke)
+    {
+        /// `ALL` is every user and every role, and the checks after the names are resolved can name any of them.
+        const bool can_see_all_grantees = !query.grantees->all
+            || current_user_access.getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
+
+        const Strings roles_to_resolve = query.roles ? query.roles->getNamesToResolve() : Strings{};
+        if (can_see_all_grantees
+            && std::ranges::all_of(roles_to_resolve, [&](const String & name) { return current_user_access.isRoleVisible(name); })
+            && std::ranges::all_of(query.grantees->getNamesToResolve(), [&](const String & name) { return current_user_access.isUserOrRoleVisible(name); }))
+            return;
+
+        const Strings role_names = query.roles ? query.roles->getNamesWithoutExcept() : Strings{};
+
+        if (!query.current_grants)
+            current_user_access.checkGrantOption(elements_to_grant);
+        if (!query.is_revoke)
+            current_user_access.checkAdminOptionByNames(role_names);
+
+        /// Whoever can grant to anyone can find out if a name exists by granting to it.
+        /// `REVOKE` does not require the grant option for a right that the grantee does not have, so it is checked later.
+        if (current_user_access.hasAnyGrantOrAdminOption())
+        {
+            if (!current_user_access.canGrantToAnyName())
+            {
+                if (query.grantees->all)
+                    current_user_access.checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
+                current_user_access.checkGranteesAreAllowedByNames(query.grantees->getNamesToResolve());
+
+                Strings hidden_roles;
+                std::ranges::copy_if(roles_to_resolve, std::back_inserter(hidden_roles), [&](const String & name) { return !current_user_access.isRoleVisible(name); });
+                current_user_access.checkAdminOptionByNames(hidden_roles);
+            }
+            return;
+        }
+
+        current_user_access.checkCanChangeGrants();
+        current_user_access.checkGrantOption(elements_to_revoke);
+        current_user_access.checkAdminOptionByNames(role_names);
+
+        /// This always throws: with both rights every name is visible.
+        current_user_access.checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
     }
 
     /// Checks if the current user has enough access rights granted with grant option to grant or revoke specified access rights.
@@ -727,12 +777,20 @@ BlockIO InterpreterGrantQuery::execute()
     /// `ASTGrantQuery` into access rights.
     query.access_rights_elements.throwIfFilterIsNotCompilable();
 
-    std::vector<UUID> grantees = RolesOrUsersSet{*query.grantees, access_control, getContext()->getUserID()}.getMatchingIDs(access_control);
-
     /// Collect access rights and roles we're going to grant or revoke.
     AccessRightsElements elements_to_grant;
     AccessRightsElements elements_to_revoke;
     collectAccessRightsElementsToGrantOrRevoke(query, elements_to_grant, elements_to_revoke);
+
+    /// Replacing empty database with the default. This step must be done before replication to avoid privilege escalation.
+    String current_database = getContext()->getCurrentDatabase();
+    elements_to_grant.replaceEmptyDatabase(current_database);
+    elements_to_revoke.replaceEmptyDatabase(current_database);
+    query.access_rights_elements.replaceEmptyDatabase(current_database);
+
+    checkAccessBeforeResolvingNames(*current_user_access, query, elements_to_grant, elements_to_revoke);
+
+    std::vector<UUID> grantees = RolesOrUsersSet{*query.grantees, access_control, getContext()->getUserID()}.getMatchingIDs(access_control);
 
     std::vector<UUID> roles_to_grant;
     RolesOrUsersSet roles_to_revoke;
@@ -750,12 +808,6 @@ BlockIO InterpreterGrantQuery::execute()
                 entity ? entity->getName() : String{});
         }
     }
-
-    /// Replacing empty database with the default. This step must be done before replication to avoid privilege escalation.
-    String current_database = getContext()->getCurrentDatabase();
-    elements_to_grant.replaceEmptyDatabase(current_database);
-    elements_to_revoke.replaceEmptyDatabase(current_database);
-    query.access_rights_elements.replaceEmptyDatabase(current_database);
 
     /// Executing on cluster.
     if (!query.cluster.empty())

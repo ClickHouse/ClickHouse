@@ -382,9 +382,17 @@ BlockIO InterpreterCreateUserQuery::execute()
     if (query.global_valid_until)
         global_valid_until = getValidUntilFromAST(query.global_valid_until, valid_until_context, query.global_valid_until_is_interval, valid_for_base_time);
 
+    /// Must be called before the names are resolved: the error must not tell whether a hidden role exists.
+    auto check_admin_option_for_hidden_roles = [&](const ASTRolesOrUsersSet & roles)
+    {
+        if (!std::ranges::all_of(roles.getNamesToResolve(), [&](const String & name) { return access->isRoleVisible(name); }))
+            access->checkAdminOptionByNames(roles.getNamesWithoutExcept());
+    };
+
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
     {
+        check_admin_option_for_hidden_roles(*query.roles);
         roles_from_query = RolesOrUsersSet{*query.roles, access_control};
         chassert(!query.alter && !roles_from_query->all);
         for (const UUID & role : roles_from_query->getMatchingIDs())
@@ -398,6 +406,8 @@ BlockIO InterpreterCreateUserQuery::execute()
         /// limited by an authentication method's GRANTS clause must not do (the ALTER path is otherwise
         /// authorized with plain ALTER_USER and does not go through the admin-option check below).
         access->checkCanAdministerDefaultRoles();
+        if (!query.alter && !query.default_roles->all)
+            check_admin_option_for_hidden_roles(*query.default_roles);
         default_roles_from_query = RolesOrUsersSet{*query.default_roles, access_control};
         if (!query.alter && !default_roles_from_query->all)
         {

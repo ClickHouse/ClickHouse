@@ -2821,6 +2821,8 @@ void Context::setCurrentRoles(const RolesOrUsersSet & new_current_roles, bool ch
 
 void Context::setCurrentRoles(const Strings & new_current_roles, bool check_grants)
 {
+    if (check_grants)
+        getAccess()->checkRolesAreVisible(new_current_roles);
     setCurrentRoles(getAccessControl().getIDs<Role>(new_current_roles), check_grants);
 }
 

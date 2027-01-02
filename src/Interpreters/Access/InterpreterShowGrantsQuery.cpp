@@ -189,6 +189,14 @@ std::vector<AccessEntityPtr> InterpreterShowGrantsQuery::getEntities() const
     const auto & access_control = getContext()->getAccessControl();
 
     const auto & show_query = query_ptr->as<ASTShowGrantsQuery &>();
+
+    /// Ask for both rights: asking for one of them would tell whether the name belongs to a user or to a role.
+    for (const auto & name : show_query.for_roles->getNamesToResolve())
+    {
+        if (!access->isUserOrRoleVisible(name))
+            access->checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
+    }
+
     auto ids = RolesOrUsersSet{*show_query.for_roles, access_control, getContext()->getUserID()}.getMatchingIDs(access_control);
 
     CachedAccessChecking show_users(access, AccessType::SHOW_USERS);

@@ -84,7 +84,10 @@ void InterpreterSetRoleQuery::setRole(const ASTSetRoleQuery & query)
     if (query.kind == ASTSetRoleQuery::Kind::SET_ROLE_DEFAULT)
         session_context->setCurrentRolesDefault();
     else
+    {
+        session_context->getAccess()->checkRolesAreVisible(query.roles->getNamesToResolve());
         session_context->setCurrentRoles(RolesOrUsersSet{*query.roles, session_context->getAccessControl()});
+    }
 }
 
 
@@ -119,6 +122,27 @@ BlockIO InterpreterSetRoleQuery::setDefaultRole(const ASTPtr & updated_query_ptr
         to_users_for_check = without_self;
     }
     getContext()->checkAccess(to_users_for_check->collectRequiredGrants(AccessType::ALTER_USER));
+
+    auto access = getContext()->getAccess();
+
+    /// Without `ALTER USER` the statement changes only the user's own default roles, which can be only roles granted to the user.
+    /// No grant is required for `CURRENT_USER`, so `ALTER USER` on the user's own name is looked at separately.
+    const auto required_grants = query.to_users->collectRequiredGrants(AccessType::ALTER_USER);
+    const bool can_alter_users = required_grants.empty()
+        ? access->getAccessRightsWithImplicit()->isGranted(AccessType::ALTER_USER, access->getUserName())
+        : access->isGranted(required_grants);
+    if (!can_alter_users)
+        access->checkRolesAreVisible(query.roles->getNamesToResolve());
+
+    /// `collectRequiredGrants` skips the names in `EXCEPT`, but they are resolved too.
+    if (query.to_users->except_names)
+    {
+        for (const auto & name : query.to_users->except_names->toStrings())
+        {
+            if (!access->isUserVisible(name))
+                access->checkAccess(AccessType::ALTER_USER, name);
+        }
+    }
 
     auto & access_control = getContext()->getAccessControl();
 

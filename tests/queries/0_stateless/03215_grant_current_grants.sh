@@ -16,7 +16,8 @@ ${CLICKHOUSE_CLIENT} --query "CREATE USER $user1, $user2, $user3;";
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT, CREATE TABLE, CREATE VIEW ON $db.* TO $user1 WITH GRANT OPTION;";
 
 ${CLICKHOUSE_CLIENT} --query "GRANT CURRENT GRANTS ON $db.* TO $user2" --user $user1;
-${CLICKHOUSE_CLIENT} --query "GRANT CURRENT GRANTS ON $db.* TO $user3" --user $user2;
+# $user2 cannot grant anything and cannot see $user3.
+(( $(${CLICKHOUSE_CLIENT} --query "GRANT CURRENT GRANTS ON $db.* TO $user3" --user $user2 2>&1 | grep -c "ACCESS_DENIED") >= 1 )) && echo "OK" || echo "UNEXPECTED"
 
 ${CLICKHOUSE_CLIENT} --query "SHOW GRANTS FOR $user2" | sed 's/ TO.*//';
 ${CLICKHOUSE_CLIENT} --query "SHOW GRANTS FOR $user3" | sed 's/ TO.*//';

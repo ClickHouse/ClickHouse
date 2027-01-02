@@ -1335,6 +1335,97 @@ void ContextAccess::checkCanChangeGrants() const
         throw Exception(ErrorCodes::READONLY, "{}: Cannot change grants in readonly mode.", getUserName());
 }
 
+bool ContextAccess::isRoleVisible(const String & role_name) const
+{
+    if (params.full_access)
+        return true;
+
+    auto current_user = getUser();
+    if (getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_ROLES))
+        return true;
+
+    auto role_id = access_control->find<Role>(role_name);
+    return role_id && (current_user->granted_roles.isGranted(*role_id) || getRolesInfo()->enabled_roles.contains(*role_id));
+}
+
+bool ContextAccess::isUserVisible(const String & user_name_) const
+{
+    if (params.full_access)
+        return true;
+
+    getUser(); /// Throws if the user was dropped.
+    if (getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_USERS))
+        return true;
+
+    auto id = access_control->find<User>(user_name_);
+    return id && (id == getUserID());
+}
+
+bool ContextAccess::isUserOrRoleVisible(const String & name) const
+{
+    if (params.full_access)
+        return true;
+
+    /// The user is looked up first, as in `RolesOrUsersSet`.
+    if (access_control->find<User>(name))
+        return isUserVisible(name);
+    if (access_control->find<Role>(name))
+        return isRoleVisible(name);
+
+    return isUserVisible(name) && isRoleVisible(name);
+}
+
+void ContextAccess::checkRolesAreVisible(const Strings & role_names) const
+{
+    for (const auto & role_name : role_names)
+    {
+        if (!isRoleVisible(role_name))
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "{}: Not enough privileges. To execute this query, it's necessary to have the role {} granted",
+                getUserName(), backQuoteIfNeed(role_name));
+    }
+}
+
+bool ContextAccess::hasAnyGrantOrAdminOption() const
+{
+    if (params.full_access)
+        return true;
+    if (params.readonly)
+        return false;
+    if (!getGrantableRights().isEmpty())
+        return true;
+    /// Such a session cannot administer roles, see `checkAdminOptionImplHelper`.
+    if (params.authentication_grants)
+        return false;
+    return getAccessRightsWithImplicit()->isGranted(AccessType::ROLE_ADMIN) || !getRolesInfo()->enabled_roles_with_admin_option.empty();
+}
+
+bool ContextAccess::canGrantToAnyName() const
+{
+    return params.full_access || getUser()->grantees.all;
+}
+
+void ContextAccess::checkGranteesAreAllowedByNames(const Strings & names) const
+{
+    if (canGrantToAnyName())
+        return;
+
+    auto current_user = getUser();
+    for (const auto & name : names)
+    {
+        if (isUserOrRoleVisible(name))
+            continue;
+
+        auto id = access_control->find<User>(name);
+        if (!id)
+            id = access_control->find<Role>(name);
+        if (!id || !current_user->grantees.match(*id))
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "{}: Not enough privileges. Role or user {} is not allowed as grantee",
+                getUserName(), backQuote(name));
+    }
+}
+
 bool ContextAccess::isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const
 {
     if (params.full_access)
@@ -1386,6 +1477,13 @@ void ContextAccessWrapper::checkAnyAccessToTable(std::string_view database, std:
 {
     if (!getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, database, table))
         checkAccess(AccessType::SELECT, database, table);
+}
+
+void ContextAccessWrapper::checkAdminOptionByNames(const Strings & role_names) const
+{
+    const auto & access_control = context->getAccessControl();
+    for (const auto & role_name : role_names)
+        checkAdminOption(access_control.find<Role>(role_name).value_or(UUIDHelpers::Nil), role_name);
 }
 
 
