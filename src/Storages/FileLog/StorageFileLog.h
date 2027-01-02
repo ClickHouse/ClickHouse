@@ -232,7 +232,7 @@ private:
     size_t getMaxBlockSize() const;
     size_t getPollTimeoutMillisecond() const;
 
-    bool streamToViews();
+    bool streamToViews(bool & reschedule, std::atomic<size_t> & rows_read);
     bool checkDependencies(const StorageID & table_id);
 
     bool updateFileInfos();

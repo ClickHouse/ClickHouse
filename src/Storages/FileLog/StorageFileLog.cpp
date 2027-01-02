@@ -878,9 +878,9 @@ size_t StorageFileLog::getTableDependentCount() const
 
 void StorageFileLog::increaseWaitTime()
 {
-    if (milliseconds_to_wait
-        < static_cast<uint64_t>((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds()))
-        milliseconds_to_wait *= (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+    const UInt64 max_wait = (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds();
+    const UInt64 factor = (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+    milliseconds_to_wait = milliseconds_to_wait > max_wait / factor ? max_wait : milliseconds_to_wait * factor;
 }
 
 void StorageFileLog::threadFunc()
@@ -894,6 +894,7 @@ void StorageFileLog::threadFunc()
     }
 
     bool reschedule = false;
+    std::atomic<size_t> rows_read = 0;
     try
     {
         auto table_id = getStorageID();
@@ -908,6 +909,8 @@ void StorageFileLog::threadFunc()
             // Keep streaming as long as there are attached views and streaming is not cancelled
             while (!task->stream_cancelled)
             {
+                rows_read = 0;
+
                 if (!checkDependencies(table_id))
                 {
                     /// For this case, we can not wait for watch thread to wake up
@@ -917,7 +920,7 @@ void StorageFileLog::threadFunc()
 
                 LOG_DEBUG(log, "Started streaming to {} attached views", dependencies_count);
 
-                if (streamToViews())
+                if (streamToViews(reschedule, rows_read))
                 {
                     LOG_TRACE(log, "Stream stalled. Reschedule.");
                     increaseWaitTime();
@@ -941,6 +944,9 @@ void StorageFileLog::threadFunc()
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
+        /// The records that a failed round has read are skipped, so repeating it by time would skip more of them at every attempt.
+        reschedule = rows_read == 0;
+        increaseWaitTime();
     }
 
     // Wait for attached views
@@ -967,12 +973,14 @@ void StorageFileLog::threadFunc()
     }
 }
 
-bool StorageFileLog::streamToViews()
+bool StorageFileLog::streamToViews(bool & reschedule, std::atomic<size_t> & rows_read)
 {
     std::lock_guard lock(file_infos_mutex);
     if (running_streams)
     {
         LOG_INFO(log, "Another select query is running on this table, need to wait it finish.");
+        /// No directory event tells that the other query finished.
+        reschedule = true;
         return true;
     }
 
@@ -1055,18 +1063,17 @@ bool StorageFileLog::streamToViews()
 
     assertBlocksHaveEqualStructure(input.getHeader(), block_io.pipeline.getHeader(), "StorageFileLog streamToViews");
 
-    std::atomic<size_t> rows = 0;
     {
         block_io.pipeline.complete(std::move(input));
         block_io.pipeline.setNumThreads(max_streams_number);
         block_io.pipeline.setConcurrencyControl(new_context->getSettingsRef()[Setting::use_concurrency_control]);
-        block_io.pipeline.setProgressCallback([&](const Progress & progress) { rows += progress.read_rows.load(); });
+        block_io.pipeline.setProgressCallback([&](const Progress & progress) { rows_read += progress.read_rows.load(); });
         CompletedPipelineExecutor executor(block_io.pipeline);
         executor.execute();
     }
 
     UInt64 milliseconds = watch.elapsedMilliseconds();
-    LOG_DEBUG(log, "Pushing {} rows to {} took {} ms.", rows.load(), table_id.getNameForLogs(), milliseconds);
+    LOG_DEBUG(log, "Pushing {} rows to {} took {} ms.", rows_read.load(), table_id.getNameForLogs(), milliseconds);
 
     bool stalled = updateFileInfos();
     return stalled && !read_more_after_skipped_records;
@@ -1212,7 +1219,7 @@ Optional parameters:
 - `poll_max_batch_size` — Maximum amount of records to be polled in a single poll. Default: [max_block_size](/reference/settings/session-settings/max#max_block_size).
 - `max_block_size` — The maximum batch size (in records) for poll. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
 - `max_threads` - Number of max threads to parse files, default is 0, which means the number will be max(1, physical_cpu_cores / 4).
-- `poll_directory_watch_events_backoff_init` - The initial sleep value for the streaming task of the table, which backs off while there are no new data. On macOS it is also the initial sleep value of the thread that watches the directory. Default: `500`.
+- `poll_directory_watch_events_backoff_init` - The initial sleep value for the streaming task of the table, which backs off while there are no new data or an attempt fails. On macOS it is also the initial sleep value of the thread that watches the directory. Default: `500`.
 - `poll_directory_watch_events_backoff_max` - The max sleep value for the streaming task of the table. On macOS it is also the max sleep value of the thread that watches the directory. Default: `32000`.
 - `poll_directory_watch_events_backoff_factor` - The speed of backoff, exponential by default. Default: `2`.
 - `handle_error_mode` — How to handle errors for FileLog engine. Possible values: default (a direct `SELECT` throws an exception if a record fails to parse; while the table streams into materialized views, such a record is skipped and the error is written to the server log), stream (the exception message and raw record will be saved in virtual columns `_error` and `_raw_record`).
@@ -1223,6 +1230,10 @@ Optional parameters:
 The delivered records are tracked automatically, so each record in a log file is only counted once. A file that is shorter than the offset recorded for it when it is next read, as after `logrotate` with `copytruncate`, is read again from the beginning. A truncation is not detected if the file grows back to at least that offset before it is next read. A file with several names in the directory (hard links) is read under one of them.
 
 A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it. Since version 27.1, a table whose file or directory does not exist when the server starts waits for it, and starts reading once it appears. A file that is found at that moment and that the table has read before continues from its saved offset.
+
+If an insert into a materialized view fails before it reads any records (for example, the destination table has too many parts), the table logs the error and tries again after a while. The wait grows up to `poll_directory_watch_events_backoff_max`. Before version 27.1, a table that reads a directory tried again only when a file in the directory changed.
+
+If an insert fails after it has read records, these records are skipped. A table that reads a directory then goes on with the next records when a file in the directory changes.
 
 `SELECT` is not particularly useful for reading records (except for debugging), because each record can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
 
