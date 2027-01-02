@@ -593,7 +593,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         ]
         if env.BASE_BRANCH and env.PR_NUMBER:
             commands.append(
-                f"git fetch --prune --no-recurse-submodules --filter=tree:0 origin {env.BASE_BRANCH} ||:"
+                f"timeout --verbose 300 git fetch --prune --no-recurse-submodules --filter=tree:0 origin {env.BASE_BRANCH} ||:"
             )
     else:
         # No fetch, but keep a result so the downstream results[-1].is_ok()
