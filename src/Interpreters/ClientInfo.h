@@ -194,6 +194,9 @@ public:
     /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
     /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
     bool is_restricted_replay = false;
+    /// Not sent. The connection was authenticated with the interserver secret of a cluster, so `query_kind` and
+    /// `initial_user` come from another server. Without it any client may mark its query as secondary.
+    bool is_interserver_authenticated = false;
 
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};

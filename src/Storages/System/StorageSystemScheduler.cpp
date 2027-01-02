@@ -156,6 +156,10 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
             "For `allocation_limit` nodes only. The effective soft memory limit above which reclaimable allocations are asked to spill "
             "(the smaller of `max_memory_before_spill` and `max_memory_to_spill_ratio * max_memory`). Values not below the hard limit mean spilling is disabled."
         },
+        {"admission_limit", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
+            "For `allocation_limit` nodes only. The effective admission threshold: while more memory is allocated, new queries wait in the queue "
+            "(the smaller of `max_memory_before_queue` and `max_memory_to_queue_ratio * max_memory`). NULL if there is no threshold."
+        },
         // AllocationQueue
         {"rejects", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For `allocation_queue` nodes only. The total number of resource allocations rejected from this node."
@@ -222,6 +226,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         Field victims;
         Field spills;
         Field soft_limit;
+        Field admission_limit;
         Field rejects;
         Field pending;
 
@@ -291,6 +296,8 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         {
             max_cost = ptr->getLimit();
             soft_limit = ptr->getSoftLimit();
+            if (ptr->getAdmissionLimit() != std::numeric_limits<ResourceCost>::max())
+                admission_limit = ptr->getAdmissionLimit();
         }
         if (auto * ptr = dynamic_cast<AllocationQueue *>(node))
         {
@@ -371,6 +378,8 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i]->insert(spills);
         ++i;
         res_columns[i]->insert(soft_limit);
+        ++i;
+        res_columns[i]->insert(admission_limit);
         ++i;
         res_columns[i]->insert(rejects);
         ++i;
