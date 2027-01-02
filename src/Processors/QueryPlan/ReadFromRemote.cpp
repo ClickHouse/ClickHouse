@@ -84,6 +84,7 @@ namespace Setting
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool parallel_replicas_filter_pushdown;
     extern const SettingsBool parallel_replicas_allow_in_with_subquery;
+    extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsMap additional_table_filters;
 }
 
@@ -609,9 +610,27 @@ static bool addFilters(
         return false;
 
     auto table_expressions = extractTableExpressions(query_node->getJoinTreeNodeTyped());
-    /// Case with JOIN is not supported so far.
+
+    bool optimize_final = settings[Setting::enable_optimize_predicate_expression_to_final_subquery];
+    bool optimize_with = settings[Setting::allow_push_predicate_when_subquery_contains_with];
+    ASTs predicates{predicate};
+
+    /// The subquery joins several tables: there is no single table to rewrite the identifiers of the predicate
+    /// against, but they do not need it - they are the projection names of the subquery (see
+    /// `tryBuildAdditionalFilterAST`), which its `HAVING` resolves. `rewriteSubquery` applies the same guards as
+    /// for one table and puts the predicate into `HAVING`; the receiving side moves the conjuncts that do not
+    /// depend on aggregation to `WHERE` and pushes them down through the join.
+    /// With `prefer_column_name_to_alias` the receiving side resolves a projection name that is also a column of a
+    /// joined table to that column instead of the projected expression, e.g. `number` of `l.number + 1 AS number`.
     if (table_expressions.size() != 1)
-        return false;
+    {
+        if (settings[Setting::prefer_column_name_to_alias])
+            return false;
+
+        TableWithColumnNamesAndTypes no_table(DatabaseAndTableWithAlias{}, NamesAndTypesList{});
+        PredicateRewriteVisitor::Data data(rewrite_context, predicates, no_table, optimize_final, optimize_with);
+        return data.rewriteSubquery(getSelectQuery(query_ast), {});
+    }
 
     /// Extract the storage snapshot, identifier (when available) and alias from the table expression.
     /// Supported cases:
@@ -663,10 +682,6 @@ static bool addFilters(
         table_snapshot->getColumns(GetColumnsOptions::Kind::Ordinary));
     table_with_columns.table.alias = table_alias;
 
-    bool optimize_final = settings[Setting::enable_optimize_predicate_expression_to_final_subquery];
-    bool optimize_with = settings[Setting::allow_push_predicate_when_subquery_contains_with];
-
-    ASTs predicates{predicate};
     PredicateRewriteVisitor::Data data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
 
     return data.rewriteSubquery(getSelectQuery(query_ast), table_with_columns.columns.getNames());

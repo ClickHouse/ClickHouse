@@ -1,10 +1,10 @@
 -- The rewrite that splices a pushed condition into the query the replicas run refuses some fragments as
 -- a whole, and then the condition stays above the initiator's copy of the fragment as well: what the
--- replicas do not get must not order that copy's read. One case per kind of refusal, and one shape that
--- looks refusable but is taken:
+-- replicas do not get must not order that copy's read. One case per kind of refusal, and shapes that
+-- look refusable but are taken:
 --
---   * a join tree of more than one table, which leaves the rewrite no single table to put the predicate
---     against (`findRewriteTarget`) - even with read-in-order asked to reach through the join;
+--   * a join tree of more than one table: the rewrite puts the predicate into the `HAVING` of the shipped
+--     query by the names of its projection, so the replicas get it and the initiator's copy takes it too;
 --   * `LIMIT BY`, one of the subquery clauses `subqueryAcceptsPushedPredicate` refuses;
 --   * a non-deterministic `SELECT` list, refused because the pushed copy of the condition would call the
 --     function a second time;
@@ -67,7 +67,7 @@ SET query_plan_join_swap_table = false;
 SET allow_push_predicate_ast_for_distributed_subqueries = 1;
 SET serialize_query_plan = 0;
 
-SELECT 'join: the condition stays above the fragment, and nothing is ordered';
+SELECT 'join: the rewrite takes it, so the condition goes into the fragment';
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS step
 FROM (EXPLAIN description = 0, actions = 1 SELECT tenant, ts FROM v_join_pr_rewrite_shapes WHERE tenant = 2 LIMIT 5)
 WHERE explain LIKE '%Read type%' OR explain LIKE '%Prewhere filter column%';
