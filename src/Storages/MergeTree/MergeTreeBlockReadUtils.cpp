@@ -330,15 +330,27 @@ NameSet injectRequiredColumns(
         /// (to be resolvable by the StorageSnapshot). This handles cases where the table schema has changed
         /// since the part was created: columns may have been added (not in the part) or dropped (not in metadata).
         const auto & part_columns = data_part_info_for_reader.getColumns();
+        const bool share_nested = (*data_part_info_for_reader.getStorageSettings())[MergeTreeSetting::share_nested_offsets];
         NamesAndTypesList available_columns;
+        bool has_column_without_values_to_read = false;
         for (const auto & column : part_columns)
         {
-            if (storage_snapshot->tryGetColumn(options, column.name))
+            const bool is_dropped = alter_conversions && alter_conversions->isColumnDropped(column.name, share_nested);
+            if (!is_dropped && storage_snapshot->tryGetColumn(options, column.name))
                 available_columns.push_back(column);
+            else if (is_dropped || storage_snapshot->metadata->getColumns().has(column.name))
+                has_column_without_values_to_read = true;
         }
 
         if (available_columns.empty())
+        {
+            /// The part stores only columns that are `ALIAS` or `EPHEMERAL` by now, or that a pending mutation drops. Reading one
+            /// evaluates its expression instead, which can throw. The number of rows comes from the index granularity.
+            if (has_column_without_values_to_read)
+                return injected_columns;
+
             available_columns = part_columns;
+        }
 
         const auto minimum_size_column_name = data_part_info_for_reader.getColumnNameWithMinimumCompressedSize(available_columns);
         columns.push_back(minimum_size_column_name);

@@ -1394,7 +1394,7 @@ When planning an `ALTER TABLE`, distinguish a metadata change from the work requ
 |---|---|---|---|
 | `ADD COLUMN` | No rewrite; old parts supply the default value at read time. | Metadata wait follows `alter_sync`. | Metadata size and replica availability. |
 | `RENAME COLUMN` | No row rewrite, but it is an ordering barrier after earlier mutations. | Metadata wait follows `alter_sync`. | Earlier mutations and replica availability. |
-| `DROP COLUMN` | Removes column files; this is not purely a metadata change. | Metadata and mutation ordering apply. | Number and size of column files. |
+| `DROP COLUMN`, or `MODIFY COLUMN` of a stored column to `ALIAS` or `EPHEMERAL` | Removes column files; this is not purely a metadata change. | Metadata and mutation ordering apply. | Number and size of column files. |
 | `MODIFY COLUMN` default, comment, or representation-preserving type | No immediate rewrite. | Metadata wait follows `alter_sync`. | Metadata size and replica availability. |
 | Other `MODIFY COLUMN` type changes | A `READ_COLUMN` mutation rewrites the affected column in existing parts. | Wait behavior follows `alter_sync` (default `1`; Cloud default `0`). | Affected parts and bytes, conversion cost, and background load. |
 | `UPDATE`, `DELETE`, and `MATERIALIZE ...` | Background mutations rewrite affected parts. | Asynchronous by default; `mutations_sync` controls waiting. | Affected parts and bytes, and background load. |
@@ -1633,7 +1633,7 @@ For examples of column-level settings modifying, see [Column-level Settings](/re
 
 If the `IF EXISTS` clause is specified, the query won't return an error if the column does not exist.
 
-When changing the type, values are converted as if the [toType](/reference/functions/regular-functions/type-conversion-functions) functions were applied to them. If only the default expression is changed, the query changes metadata only.
+When changing the type, values are converted as if the [toType](/reference/functions/regular-functions/type-conversion-functions) functions were applied to them. If only the default expression is changed, the query changes metadata only. Turning a stored column into `ALIAS` or `EPHEMERAL` also removes its data from existing parts with a mutation, unless a key, skip index or projection reads it, or the table has a `UNIQUE KEY`.
 
 Example:
 

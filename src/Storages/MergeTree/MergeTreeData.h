@@ -1412,7 +1412,7 @@ public:
         const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr context) const;
 
     /// A pending `CLEAR COLUMN` is applied when the part is read, so no unfinished mutation ahead of it may read the column.
-    /// The same holds for an ALTER that takes away an array of a `Nested` whose sizes another member may need.
+    /// The same holds for an ALTER that stops storing a column or takes away an array of a `Nested` whose sizes another member may need.
     void checkAlterDoesntReorderInProgressMutationReads(
         const AlterCommands & commands,
         const std::map<std::string, MutationCommands> & unfinished_mutations,

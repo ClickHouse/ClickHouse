@@ -1032,7 +1032,7 @@ static void splitAndModifyMutationCommands(
                 const auto name_in_part = nameInPart(command.column_name);
                 bool has_column = part_columns.has(name_in_part) || part_columns.hasNested(name_in_part)
                     || part->getSerializationInfos().isMissingColumn(name_in_part);
-                if (has_column || command.read_for_patch)
+                if (has_column || command.read_for_patch || command.add_to_part)
                 {
                     for_interpreter.push_back(command);
                     mutated_columns.insert(command.column_name);
@@ -1281,6 +1281,11 @@ static void splitAndModifyMutationCommands(
                     continue;
                 }
 
+                /// The column stored values before it became `ALIAS` or `EPHEMERAL`. Reading it by its name evaluates its expression
+                /// instead, which can throw.
+                if (table_columns.has(column.name) && !table_columns.hasPhysical(column.name))
+                    continue;
+
                 for_interpreter.emplace_back(
                     MutationCommand{.type = MutationCommand::Type::READ_COLUMN, .column_name = column.name, .data_type = column.type});
             }
@@ -1418,7 +1423,7 @@ static void splitAndModifyMutationCommands(
                 const auto name_in_part = nameInPart(command.column_name);
                 if (part_columns.has(name_in_part)
                     || part->getSerializationInfos().isMissingColumn(name_in_part)
-                    || command.read_for_patch)
+                    || command.read_for_patch || command.add_to_part)
                 {
                     for_interpreter.push_back(command);
                     for_file_renames.push_back(command);
@@ -5246,6 +5251,82 @@ static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands 
     return discarded;
 }
 
+/// A part cannot be left without columns. If the new part would store no column that the table stores, because the commands drop it
+/// or it is `ALIAS` or `EPHEMERAL` by now, the part gets the default values of another one.
+static void addColumnIfAllAreDropped(
+    const MergeTreeDataPartPtr & part,
+    const StorageMetadataPtr & metadata_snapshot,
+    const AlterConversions & alter_conversions,
+    const ContextPtr & context,
+    MutationCommands & commands)
+{
+    /// `alter_conversions` also has the drops that this mutation does not apply, such as a `CLEAR COLUMN` that ran before the part
+    /// was attached. The new part keeps a column under such a name.
+    MutationCommands drops_and_renames;
+    std::ranges::copy_if(commands, std::back_inserter(drops_and_renames), [](const auto & command)
+    {
+        return command.type == MutationCommand::DROP_COLUMN || command.type == MutationCommand::RENAME_COLUMN;
+    });
+    const AlterConversions applied_conversions(drops_and_renames, {}, context);
+
+    const auto & columns = metadata_snapshot->getColumns();
+    const bool share_nested_offsets = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+    bool stores_column_of_table = false;
+    for (const auto & column : part->getColumns())
+    {
+        if (applied_conversions.isColumnDropped(column.name, share_nested_offsets))
+        {
+            stores_column_of_table = true;
+            continue;
+        }
+
+        const auto name = alter_conversions.columnHasNewName(column.name) ? alter_conversions.getColumnNewName(column.name) : column.name;
+        if (columns.hasPhysical(name) || name == RowExistsColumn::name)
+            return;
+        /// A column renamed before the part was attached is dropped under its new name.
+        stores_column_of_table |= columns.has(name)
+            || (applied_conversions.hasDroppedColumns() && alter_conversions.isColumnDropped(column.name, share_nested_offsets));
+    }
+
+    /// A mutation fails on a part that stores only columns unknown to the table, because adding them back recovers its data.
+    if (!stores_column_of_table)
+        return;
+
+    auto candidates = columns.getAllPhysical();
+    auto prefer = [&](auto && predicate)
+    {
+        auto preferred = candidates;
+        std::erase_if(preferred, [&](const auto & column) { return !predicate(column.name); });
+        if (!preferred.empty())
+            candidates = std::move(preferred);
+    };
+    /// A default expression can throw on the default values of the columns that it reads.
+    prefer([&](const String & name) { return !columns.hasDefault(name); });
+    prefer([&](const String & name) { return !alter_conversions.isColumnDropped(name, share_nested_offsets); });
+    const auto new_column = ExpressionActions::getSmallestColumn(candidates);
+
+    /// The part can get a column cleared, or added again after a drop. Its values in the source part are not read,
+    /// see `AlterConversions::isColumnDropped`.
+    bool is_cleared = false;
+    std::erase_if(commands, [&](const auto & command)
+    {
+        if (command.type != MutationCommand::DROP_COLUMN || command.column_name != new_column.name)
+            return false;
+        is_cleared |= command.clear;
+        return true;
+    });
+
+    commands.push_back(MutationCommand
+    {
+        .type = MutationCommand::READ_COLUMN,
+        .column_name = new_column.name,
+        .data_type = new_column.type,
+        /// `CLEAR COLUMN` also recalculates what depends on the column.
+        .read_for_patch = is_cleared,
+        .add_to_part = true,
+    });
+}
+
 static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
 {
     /// The partition ids of a command scoped with `IN PARTITION` are resolved once, when the mutation
@@ -5655,6 +5736,8 @@ bool MutateTask::prepare()
             .read_for_patch = true,
         });
     }
+
+    addColumnIfAllAreDropped(ctx->source_part, ctx->metadata_snapshot, *alter_conversions, ctx->context, ctx->commands_for_part);
 
     /// Coalesce before splitting so a `DROP` or `RENAME` that the split omits
     /// remains a grouping barrier. Keep file-rename planning based on the

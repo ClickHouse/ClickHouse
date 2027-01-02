@@ -1,0 +1,57 @@
+compact	Compact
+compact	1	0
+compact after merge	1	0
+wide	Wide
+wide	1	0
+wide after merge	1	0
+ephemeral	1	0
+one statement	1	0
+remove alias	1	0
+to default	1	5
+nested	1	[11]	[0]
+pending	1	0
+pending done	1	0
+pending after merge	1	0
+created alias mutations	0
+replicated	1	0
+indexed mutations	0
+pending read	1	7	42
+pending write	99	0
+pending type change	99	UInt64	0
+only q	5	abc	12
+only q	5	abc	12
+only q stores	['id']
+only q remove alias	5	abc	0
+only q remove alias	5	abc	0
+only q after merge	5	abc	0
+only q after merge	5	abc	0
+only q ephemeral	5	6
+only q replicated	0	0
+only q block columns	0	7
+only q block columns stores	['id']
+only q pending	0	0
+only q pending done	0	0
+only q added again	5	0
+only q added again done	104	99
+only two	0	7	8
+only two stores	['id']
+only q attached	0	7
+only q attached small	0	7
+only q throwing	
+only q throwing	5	5
+only q patch	5
+only q patch	6
+only q patch	5
+only q patch	6
+only q default compact	0
+only q default wide	0
+only q materialized	0
+only q new materialized	0	7
+queued	1	8	
+same alter	1	43	UInt64
+cleared attached	7	[5]	[0]
+cleared attached stores	['n.a']
+renamed attached	0	7
+drop index	1	0
+add index mutations	0
+ttl	1	0	5
