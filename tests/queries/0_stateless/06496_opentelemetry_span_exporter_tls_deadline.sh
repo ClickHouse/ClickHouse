@@ -41,8 +41,9 @@ fail()
     exit 1
 }
 
-# A certificate for 127.0.0.1 that is its own CA: the exporter verifies the host name strictly.
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/key.pem" -out "$DIR/cert.pem" -days 1 -subj "/CN=127.0.0.1" \
+# A certificate for 127.0.0.1 that is its own CA, valid for a hundred years: `openssl` issues it by the clock of the
+# machine, and the server verifies it by its own clock, which a job of the CI shifts by decades.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/key.pem" -out "$DIR/cert.pem" -days 36500 -subj "/CN=127.0.0.1" \
     -addext "subjectAltName=IP:127.0.0.1" -addext "basicConstraints=critical,CA:TRUE" > "$DIR/openssl.log" 2>&1
 [ -s "$DIR/cert.pem" ] || fail "openssl did not make the certificate:"
 
