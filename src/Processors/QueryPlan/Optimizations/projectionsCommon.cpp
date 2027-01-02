@@ -25,6 +25,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
+#include <Functions/indexHint.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
@@ -728,6 +730,32 @@ static ContextPtr getContextForProjectionAnalysis(const ContextPtr & context)
     return projection_context;
 }
 
+bool filterReadsVirtualColumnOfProjectionPart(
+    const ActionsDAG::Node * filter_node, const ProjectionDescription & projection, const ColumnsDescription & table_columns)
+{
+    return anyReachableNode({filter_node}, [&](const ActionsDAG::Node * node)
+    {
+        if (node->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            const auto * index_hint = FunctionIndexHint::tryGet(node->function_base);
+            return index_hint && std::ranges::any_of(index_hint->getActions().getOutputs(), [&](const ActionsDAG::Node * argument)
+            {
+                return filterReadsVirtualColumnOfProjectionPart(argument, projection, table_columns);
+            });
+        }
+
+        const auto & name = node->result_name;
+        if (node->type != ActionsDAG::ActionType::INPUT || !projection.metadata->virtuals.has(name))
+            return false;
+
+        /// A filter reads the offsets that the projection stores as `_parent_part_offset`, but `indexHint` keeps `_part_offset`.
+        if (name == "_part_offset")
+            return !projection.sample_block.has(name);
+
+        return !projection.providesColumn(name, table_columns);
+    });
+}
+
 bool analyzeProjectionCandidate(
     ProjectionCandidate & candidate,
     const MergeTreeDataSelectExecutor & reader,
@@ -856,6 +884,10 @@ void filterPartsAndCollectProjectionCandidates(
     const ActionsDAG::Node * filter_node,
     const ContextPtr & context)
 {
+    /// The analysis evaluates the filter on the projection part's own rows.
+    if (filterReadsVirtualColumnOfProjectionPart(filter_node, projection, reading.getStorageMetadata()->getColumns()))
+        return;
+
     RangesInDataParts projection_parts;
     UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> valid_parts;
 

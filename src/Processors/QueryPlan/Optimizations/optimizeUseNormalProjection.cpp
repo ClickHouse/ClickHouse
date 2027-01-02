@@ -274,11 +274,15 @@ UseProjectionsResult optimizeUseNormalProjections(
     {
         for (const auto & col : required_columns)
         {
+            /// The row index of a lazy read can address the rows of the projection parts, see `can_serve_lazy_read`.
+            if (col == "_part_offset" && reading->readsPartOffsetOnlyForRowIndex())
+                continue;
+
             if (!projection->providesColumn(col, table_columns))
                 return false;
         }
 
-        return true;
+        return !query.filter_node || !filterReadsVirtualColumnOfProjectionPart(query.filter_node, *projection, table_columns);
     };
 
     /// A lazy read reads more columns of the rows of the read by their part offsets. Read from a projection instead, the

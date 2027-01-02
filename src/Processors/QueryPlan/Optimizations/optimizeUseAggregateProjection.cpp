@@ -1469,6 +1469,15 @@ UseProjectionsResult optimizeUseAggregateProjections(
         {
             for (auto & candidate : candidates.real)
             {
+                if (candidate.has_filter
+                    && filterReadsVirtualColumnOfProjectionPart(
+                        candidate.dag.getOutputs().front(), *candidate.projection, metadata->getColumns()))
+                {
+                    result.projection_reject_reasons.try_emplace(
+                        candidate.projection->name, "the filter reads a virtual column that the projection does not provide");
+                    continue;
+                }
+
                 auto required_column_names = candidate.dag.getRequiredColumnsNames();
 
                 auto projection_query_info = query_info;

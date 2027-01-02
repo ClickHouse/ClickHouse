@@ -97,13 +97,13 @@ extern const MergeTreeSettingsBool add_minmax_index_for_block_offset_column;
 
 bool ProjectionDescription::providesColumn(const String & column_name, const ColumnsDescription & table_columns) const
 {
-    bool stored = false;
+    /// A column of the table hides the virtual column of the same name.
     if (table_columns.hasPhysical(column_name))
-    {
-        stored = sample_block.findByName(column_name) != nullptr;
-    }
-    else if (auto column_in_table = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-             column_in_table && column_in_table->isSubcolumn())
+        return sample_block.findByName(column_name) != nullptr;
+
+    bool stored = false;
+    if (auto column_in_table = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+        column_in_table && column_in_table->isSubcolumn())
     {
         /// A subcolumn of a table column is provided only by the same column of the projection, which stores
         /// the column itself in place of its subcolumns (see `fillProjectionDescriptionByQuery`).
@@ -114,7 +114,18 @@ bool ProjectionDescription::providesColumn(const String & column_name, const Col
     {
         stored = sample_block.findColumnOrSubcolumnByName(column_name).has_value();
     }
-    return stored || metadata->virtuals.has(column_name);
+    if (stored)
+        return true;
+
+    /// A projection part stores the parent's `_part_offset` as `_parent_part_offset`.
+    if (column_name == "_part_offset")
+        return with_parent_part_offset;
+
+    /// A projection part keeps its rows in another order, so it would give its own granule numbers.
+    if (column_name == "_part_granule_offset")
+        return false;
+
+    return metadata->virtuals.has(column_name);
 }
 
 bool ProjectionDescription::isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const
