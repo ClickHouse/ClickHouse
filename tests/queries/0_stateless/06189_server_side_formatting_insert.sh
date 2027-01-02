@@ -75,6 +75,12 @@ $CLIENT --ignore-error \
     --query "INSERT INTO t_recovery FORMAT CSV" \
     --query "SELECT 42" \
     --query "SELECT count() FROM t_recovery" < "$BAD_GZ" 2>&1 | grep -o "CANNOT_DECOMPRESS\|^[0-9]*$" | uniq
+# The same with `partial_result_on_first_cancel`: the only `Cancel` of the client ends the upload.
+$CLIENT --ignore-error --partial_result_on_first_cancel 1 \
+    --query "CREATE TEMPORARY TABLE t_recovery (x UInt64) ENGINE = Memory" \
+    --query "INSERT INTO t_recovery FORMAT CSV" \
+    --query "SELECT 42" \
+    --query "SELECT count() FROM t_recovery" < "$BAD_GZ" 2>&1 | grep -o "CANNOT_DECOMPRESS\|^[0-9]*$" | uniq
 rm -f "$BAD_GZ"
 
 echo "--- an INSERT that finishes before reading all the data keeps the session"
