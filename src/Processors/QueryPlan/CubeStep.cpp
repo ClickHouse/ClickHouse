@@ -67,7 +67,7 @@ CubeStep::CubeStep(AggregationDescription description_, AggregationSettings aggr
 {
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
     /// rows. This step only merges the resulting states into the `CUBE` levels (see
-    /// `GroupByModifierTransform::merge`), and its aggregates carry no argument names, which the adaptive
+    /// `GroupByModifierTransform::merge`), and its aggregates have states and no arguments, which the adaptive
     /// setup in the `Aggregator` constructor needs. So the switch is off for this step's own aggregator only.
     aggregation_settings.enable_adaptive_aggregator = false;
     output_header = makeOutputHeader();
@@ -119,7 +119,7 @@ void CubeStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQue
             return addGroupingSetForTotals(header, keys_size, description.group_by_use_nulls, settings, (UInt64(1) << keys_size) - 1);
 
         auto transform_params = std::make_shared<AggregatingTransformParams>(
-            header, makeGroupByModifierParams(description, aggregation_settings), description.final);
+            header, makeAggregatorParams(description, aggregation_settings, /*hints=*/ {}), description.final);
         return std::make_shared<CubeTransform>(header, std::move(transform_params), description.group_by_use_nulls);
     });
 }

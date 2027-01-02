@@ -61,7 +61,7 @@ RollupStep::RollupStep(AggregationDescription description_, AggregationSettings 
 {
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
     /// rows. This step only merges the resulting states into the `ROLLUP` levels (see
-    /// `GroupByModifierTransform::merge`), and its aggregates carry no argument names, which the adaptive
+    /// `GroupByModifierTransform::merge`), and its aggregates have states and no arguments, which the adaptive
     /// setup in the `Aggregator` constructor needs. So the switch is off for this step's own aggregator only.
     aggregation_settings.enable_adaptive_aggregator = false;
     output_header = makeOutputHeader();
@@ -83,7 +83,7 @@ void RollupStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             return addGroupingSetForTotals(header, keys_size, description.group_by_use_nulls, settings, keys_size);
 
         auto transform_params = std::make_shared<AggregatingTransformParams>(
-            header, makeGroupByModifierParams(description, aggregation_settings), true);
+            header, makeAggregatorParams(description, aggregation_settings, /*hints=*/ {}), true);
         return std::make_shared<RollupTransform>(header, std::move(transform_params), description.group_by_use_nulls);
     });
 }

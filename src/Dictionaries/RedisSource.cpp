@@ -38,7 +38,7 @@ namespace DB
         RedisKeys keys_,
         SharedHeader sample_block,
         size_t max_block_size_)
-        : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
+        : ISource(sample_block)
         , connection(std::move(connection_))
         , keys(std::move(keys_))
         , storage_type(RedisStorageType::SIMPLE)
@@ -54,7 +54,7 @@ namespace DB
         RedisHashMapKeys hash_map_keys_,
         SharedHeader sample_block,
         size_t max_block_size_)
-        : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
+        : ISource(sample_block)
         , connection(std::move(connection_))
         , hash_map_keys(std::move(hash_map_keys_))
         , storage_type(RedisStorageType::HASH_MAP)

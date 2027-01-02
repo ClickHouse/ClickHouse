@@ -8,7 +8,7 @@
 --   6. make_distributed_plan: the read falls back to local execution, which applies the bitmap
 --   7. top-k: a skip-index top-k read returns the live top row, not the dead one its minmax holds
 --   8. vector index: a nearest-neighbour read returns the live nearest row, not the dead one the index shortlists
---   9. transactions: a read is refused after the transaction failed, also when it failed setting a snapshot below the watermark
+--   9. transactions: a read is refused at a reserved snapshot, and after the transaction failed, also when it failed setting a snapshot below the watermark
 
 SET enable_unique_key = 1;
 
@@ -235,6 +235,11 @@ ORDER BY (k);
 
 BEGIN TRANSACTION;
 SET TRANSACTION SNAPSHOT 33;  -- { serverError INVALID_TRANSACTION }
+SELECT count() FROM uk_snapshot;  -- { serverError INVALID_TRANSACTION }
+ROLLBACK;
+
+BEGIN TRANSACTION;
+SET TRANSACTION SNAPSHOT 1;
 SELECT count() FROM uk_snapshot;  -- { serverError INVALID_TRANSACTION }
 ROLLBACK;
 

@@ -434,8 +434,15 @@ partition column, but is only correct when rows with the same primary key cannot
 in different partitions — e.g. event-log tables whose partition column is set at insert
 time and never changes.
 
-This setting only affects partitioned tables whose partition-key columns are not contained
-in the sorting key; for other tables partition pruning is always applied.
+This setting only affects partitioned tables where at least one of these is true:
+
+- The partition-key columns are not contained in the sorting key.
+- A partition-key column has a floating-point type, or a type that contains one. `-0.0` and `0.0` are equal
+  in the sorting key, but the partition expression can tell them apart.
+- The partition key applies `assumeNotNull` to a `Nullable` column. All `NULL`s are equal in the sorting key,
+  but `assumeNotNull` returns the value stored under each one.
+
+For other tables partition pruning is always applied.
 
 Possible values:
 

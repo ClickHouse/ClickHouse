@@ -5,8 +5,6 @@
 #include <AggregateFunctions/SingleValueDataTuple.h>
 #include <AggregateFunctions/StoredFixedSizeValues.h>
 #include <Columns/ColumnTuple.h>
-#include <Common/CacheLine.h>
-#include <Common/HashTable/Prefetching.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -210,18 +208,6 @@ constexpr bool is_result_of_width<ArgMinMaxResultOfWidth<Storage>> = true;
 /// Whether the result of `Data` is an `ArgMinMaxResultOfWidth`.
 template <typename Data>
 constexpr bool has_result_of_width = is_result_of_width<std::remove_cvref_t<decltype(std::declval<const Data &>().result())>>;
-
-/// Prefetches the cache lines that `[begin, begin + size)` intersects, at most `max_lines` of them.
-ALWAYS_INLINE inline void prefetchLines(const void * begin, size_t size, size_t max_lines)
-{
-    if (size == 0 || max_lines == 0)
-        return;
-    const uintptr_t first = reinterpret_cast<uintptr_t>(begin) / CH_CACHE_LINE_SIZE;
-    const uintptr_t last_in_range = (reinterpret_cast<uintptr_t>(begin) + size - 1) / CH_CACHE_LINE_SIZE;
-    const uintptr_t last = first + std::min<uintptr_t>(last_in_range - first, max_lines - 1);
-    for (uintptr_t line = first; line <= last; ++line)
-        prefetchAddress(reinterpret_cast<const void *>(line * CH_CACHE_LINE_SIZE));
-}
 
 /// Returns the first arg value found for the minimum/maximum value. Example: argMin(arg, value).
 /// When return_both is true, returns tuple (arg, value). Example: argAndMin(arg, value).
@@ -444,10 +430,7 @@ public:
     {
         if constexpr (has_runtime_result_type<Data>)
         {
-            if (result_type_index == TypeIndex::String)
-                insertResultsWithPrefetch<true, true>(row_begin, row_end, places, place_offset, to, arena);
-            else
-                insertResultsWithPrefetch<true, false>(row_begin, row_end, places, place_offset, to, arena);
+            insertResultsOfRuntimeType<true>(row_begin, row_end, places, place_offset, to, arena);
             return;
         }
         if constexpr (has_result_of_width<Data>)
@@ -466,10 +449,7 @@ public:
     {
         if constexpr (has_runtime_result_type<Data>)
         {
-            if (result_type_index == TypeIndex::String)
-                insertResultsWithPrefetch<false, true>(row_begin, row_end, places, place_offset, to, arena);
-            else
-                insertResultsWithPrefetch<false, false>(row_begin, row_end, places, place_offset, to, arena);
+            insertResultsOfRuntimeType<false>(row_begin, row_end, places, place_offset, to, arena);
             return;
         }
         if constexpr (has_result_of_width<Data>)
@@ -484,12 +464,6 @@ public:
     }
 
 private:
-    /// A state is prefetched this many places ahead, and a long `String` value once its state has arrived.
-    static constexpr size_t state_prefetch_distance = 32;
-    static constexpr size_t value_prefetch_distance = 16;
-    static constexpr size_t max_state_lines = sizeof(Data) / CH_CACHE_LINE_SIZE + 2;
-    static constexpr size_t max_value_lines = 4;
-
     void insertResultsOfWidth(size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to) const
     {
         static_assert(std::is_trivially_destructible_v<Data>);
@@ -502,35 +476,18 @@ private:
         }
     }
 
-    template <bool destroy, bool prefetch_string_values>
-    void insertResultsWithPrefetch(
+    template <bool destroy>
+    void insertResultsOfRuntimeType(
         size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const
     {
-        size_t i = row_begin;
-        try
-        {
-            for (; i < row_end; ++i)
-            {
-                if (i + state_prefetch_distance < row_end)
-                    prefetchLines(places[i + state_prefetch_distance] + place_offset, sizeof(Data), max_state_lines);
-                if (prefetch_string_values && i + value_prefetch_distance < row_end)
-                {
-                    const std::string_view value = assert_cast<const SingleValueDataString &>(
-                        this->data(places[i + value_prefetch_distance] + place_offset).result()).getValueOutsideState();
-                    prefetchLines(value.data(), value.size(), max_value_lines);
-                }
-                insertResultInto(places[i] + place_offset, to, arena);
-                if constexpr (destroy)
-                    this->destroyUpToState(places[i] + place_offset);
-            }
-        }
-        catch (...)
-        {
-            if constexpr (destroy)
-                for (; i < row_end; ++i)
-                    this->destroy(places[i] + place_offset);
-            throw;
-        }
+        if (result_type_index == TypeIndex::String)
+            insertResultsWithPrefetch<Data, destroy>(
+                *this, row_begin, row_end, places, place_offset, to, arena,
+                [](ConstAggregateDataPtr place)
+                { return assert_cast<const SingleValueDataString &>(Base::data(place).result()).getValueOutsideState(); });
+        else
+            insertResultsWithPrefetch<Data, destroy>(
+                *this, row_begin, row_end, places, place_offset, to, arena, [](ConstAggregateDataPtr) { return std::string_view{}; });
     }
 };
 

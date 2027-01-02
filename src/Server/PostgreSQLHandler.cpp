@@ -92,6 +92,7 @@ namespace ErrorCodes
 {
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int OPENSSL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
@@ -798,6 +799,7 @@ PostgreSQLHandler::PostgreSQLHandler(
     bool secure_required_,
     Int32 connection_id_,
     std::optional<String> default_session_user_,
+    const String & forwarded_for_,
     VectorWithMemoryTracking<std::shared_ptr<PostgreSQLProtocol::PGAuthentication::AuthenticationMethod>> & auth_methods_,
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_)
@@ -809,6 +811,7 @@ PostgreSQLHandler::PostgreSQLHandler(
     , secure_required(secure_required_)
     , connection_id(connection_id_)
     , default_session_user(std::move(default_session_user_))
+    , forwarded_for(forwarded_for_)
     , read_event(read_event_)
     , write_event(write_event_)
     , authentication_manager(auth_methods_)
@@ -906,6 +909,7 @@ void PostgreSQLHandler::run()
     session = std::make_unique<Session>(server.context(), ClientInfo::Interface::POSTGRESQL);
     SCOPE_EXIT({ session.reset(); });
 
+    session->setForwardedFor(forwarded_for);
     session->setClientConnectionId(connection_id);
 
     /// A `CancelRequest` for this connection arrives on a different connection, so the secret has
@@ -1079,10 +1083,11 @@ bool PostgreSQLHandler::startup()
             : String(server.context()->getServerSettings()[ServerSetting::default_session_user]);
 
     const auto & user_name = start_up_msg->user;
+    const auto client_address = getClientAddress();
     if (user_name.empty())
     {
         auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED, "Got an empty user name from PostgreSQL startup message");
-        session->onAuthenticationFailure(user_name, socket().peerAddress(), exception);
+        session->onAuthenticationFailure(user_name, client_address, exception);
         message_transport->send(
             PostgreSQLProtocol::Messaging::ErrorOrNoticeResponse(
                 PostgreSQLProtocol::Messaging::ErrorOrNoticeResponse::ERROR, "28P01", "Invalid user or password"),
@@ -1090,7 +1095,8 @@ bool PostgreSQLHandler::startup()
         return false;
     }
 
-    authentication_manager.authenticate(user_name, *session, *message_transport, socket().peerAddress());
+    /// As in `TCPHandler`: the physical peer (a proxy, if any) is kept as `connection_address` of the session.
+    authentication_manager.authenticate(user_name, *session, *message_transport, client_address, socket().peerAddress());
 
     in->clearHandshakeTimeout();
 
@@ -1167,6 +1173,22 @@ void PostgreSQLHandler::establishSecureConnection(Int32 & payload_size, Int32 & 
             true);
         throw Exception(ErrorCodes::OPENSSL_ERROR, "SSL connection required.");
     }
+}
+
+Poco::Net::SocketAddress PostgreSQLHandler::getClientAddress()
+{
+    const auto & client_info = session->getClientInfo();
+    if (!server.context()->getAuthUseForwardedAddress() || client_info.forwarded_for.empty())
+        return socket().peerAddress();
+
+    /// As in `TCPHandler`: an invalid address is an error instead of authenticating with the address of the proxy.
+    auto forwarded_address = client_info.getLastForwardedFor();
+    if (!forwarded_address)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Invalid forwarded client address: expected an IP literal with an optional numeric port");
+
+    return *forwarded_address;
 }
 
 void PostgreSQLHandler::makeSecureConnectionSSL()

@@ -98,7 +98,7 @@ private:
 /// one provider. A lookup reads only immutable members and the internally-locked `FileCache`. The one
 /// piece of shared mutable state (`ReaderAnchorCache`) is internally synchronized.
 ///
-/// Cache key: `custom_cache_key`, else `FileCacheKey::fromPath`. Origin: `custom_origin`, else the
+/// Cache key: `custom_cache_key`, else `FileCacheKey::fromObject`. Origin: `custom_origin`, else the
 /// per-object `Data`/`System` classification.
 class DiskCacheProvider : public ICacheProvider
 {
@@ -107,6 +107,7 @@ public:
         FileCachePtr cache_,
         const FilesystemCacheSettings & cache_settings_,
         ThrottlerPtr local_throttler_ = nullptr,
+        const String & storage_hash_ = {},
         std::optional<FileCacheKey> custom_cache_key_ = std::nullopt,
         std::optional<FileCacheOriginInfo> custom_origin_ = std::nullopt);
 
@@ -125,6 +126,7 @@ private:
     FilesystemCacheSettings cache_settings;
     /// Forwarded to each `DiskCacheReader` to honour `max_local_read_bandwidth`.
     ThrottlerPtr local_throttler;
+    String storage_hash;
     std::optional<FileCacheKey> custom_cache_key;
     std::optional<FileCacheOriginInfo> custom_origin;
     /// The byte range [begin, end) the reader stays within, in the file's physical offsets (the cache's

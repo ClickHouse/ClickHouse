@@ -28,6 +28,7 @@
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 
@@ -49,6 +50,7 @@ namespace ErrorCodes
     extern const int CANNOT_DROP_FUNCTION;
     extern const int CANNOT_CREATE_RECURSIVE_FUNCTION;
     extern const int BAD_ARGUMENTS;
+    extern const int ILLEGAL_STREAM;
 }
 
 
@@ -108,6 +110,16 @@ namespace
         }
     }
 
+    void validateSQLFunctionHasNoStream(const IAST & node)
+    {
+        const auto * table_expression = node.as<ASTTableExpression>();
+        if (table_expression && table_expression->stream_settings)
+            throw Exception(ErrorCodes::ILLEGAL_STREAM, "STREAM is not supported in a SQL user defined function");
+
+        for (const auto & child : node.children)
+            validateSQLFunctionHasNoStream(*child);
+    }
+
     void validateSQLFunction(ASTPtr function, const String & name)
     {
         ASTFunction * lambda_function = function->as<ASTFunction>();
@@ -137,6 +149,7 @@ namespace
 
         validateNestedLambdaArgumentLists(*function_body);
         validateSQLFunctionRecursiveness(*function_body, name);
+        validateSQLFunctionHasNoStream(*function_body);
     }
 }
 
