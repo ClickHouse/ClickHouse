@@ -1,4 +1,6 @@
 #include <Backups/BackupFactory.h>
+#include <Interpreters/Context.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Common/Exception.h>
 
 
@@ -33,6 +35,24 @@ BackupFactory & BackupFactory::instance()
 {
     static BackupFactory the_instance;
     return the_instance;
+}
+
+void BackupFactory::checkSourceAccessForMetadataLocation(
+    const ContextPtr & context,
+    const NamedCollectionPtr & collection,
+    const Strings & location_keys,
+    const Strings & destination_keys)
+{
+    if (collection)
+    {
+        for (const auto & key : location_keys)
+        {
+            if (context->getUserID())
+                checkNamedCollectionOverride(*collection, key, context, destination_keys);
+            else
+                checkNamedCollectionOverrideLock(*collection, key);
+        }
+    }
 }
 
 BackupMutablePtr BackupFactory::createBackup(const CreateParams & params) const

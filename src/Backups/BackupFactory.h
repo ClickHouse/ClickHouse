@@ -58,6 +58,15 @@ public:
     /// Creates a new backup or opens it.
     BackupMutablePtr createBackup(const CreateParams & params) const;
 
+    /// A location named by a backup's metadata and read with the backup's credentials is authorized as an override
+    /// of `location_keys` with the engine's `destination_keys` when the backup is opened through a named collection.
+    /// A context with no user (a host of `ON CLUSTER`) checks only the override lock: the initiator checked the grants as the user.
+    static void checkSourceAccessForMetadataLocation(
+        const ContextPtr & context,
+        const NamedCollectionPtr & collection,
+        const Strings & location_keys,
+        const Strings & destination_keys);
+
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     void registerBackupEngine(const String & engine_name, const CreatorFn & creator_fn);
 

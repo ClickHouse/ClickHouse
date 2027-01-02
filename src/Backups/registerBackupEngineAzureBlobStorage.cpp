@@ -109,7 +109,8 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
         String blob_path;
         AzureBlobStorage::ConnectionParams connection_params;
 
-        if (auto collection = params.backup_info.getNamedCollection(params.context, azureDestinationKeys()))
+        auto collection = params.backup_info.getNamedCollection(params.context, azureDestinationKeys());
+        if (collection)
         {
             String connection_url = collection->getAnyOrDefault<String>({"connection_string", "storage_account_url"}, "");
             String container_name = collection->get<String>("container");
@@ -221,6 +222,8 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
 
             auto snapshot_reader_creator = [&](const String & endpoint, const String & container_name)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    params.context, collection, {"connection_string", "container", "blob_path"}, azureDestinationKeys());
                 connection_params.endpoint.storage_account_url = endpoint;
                 connection_params.endpoint.container_name = container_name;
                 return std::make_shared<BackupReaderAzureBlobStorage>(
