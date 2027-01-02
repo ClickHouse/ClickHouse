@@ -604,6 +604,7 @@ static bool tryAddReadFromQueryResultCacheStep(
     const Settings & settings,
     const Settings & settings_for_key,
     const StorageLimitsList & storage_limits,
+    const NamesAndTypes & result_columns,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
     const SelectQueryOptions & options,
@@ -616,7 +617,7 @@ static bool tryAddReadFromQueryResultCacheStep(
 
     QueryResultCache::Key key(
         ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(),
-        query_context->getUserID(), query_context->getCurrentRoles(), &storage_limits);
+        query_context->getUserID(), query_context->getCurrentRoles(), &storage_limits, &result_columns);
 
     /// Reuse the same key and account for just the final outcome, including a hit after waiting.
     std::optional<QueryResultCacheReader> reader;
@@ -668,6 +669,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
     const Settings & settings,
     const Settings & settings_for_key,
     const StorageLimitsList & storage_limits,
+    const NamesAndTypes & result_columns,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
     bool skip_context_check,
@@ -685,7 +687,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
         settings[Setting::query_cache_share_between_users],
         created_at, expires_at,
         settings[Setting::query_cache_compress_entries],
-        &storage_limits);
+        &storage_limits, &result_columns);
 
     const size_t num_query_runs = settings[Setting::query_cache_min_query_runs] ? query_result_cache->recordQueryRun(key) : 1; /// try to avoid locking a mutex in recordQueryRun()
     if (num_query_runs <= settings[Setting::query_cache_min_query_runs])
@@ -890,20 +892,22 @@ void Planner::buildPlanForUnionNode()
     /// the read and the write use different keys. Take a copy for both, as `buildPlanForQueryNode` does.
     ASTPtr ast;
     std::optional<Settings> settings_copy;
+    NamesAndTypes result_columns;
     QueryResultCacheOnDiskPtr query_result_cache_on_disk;
     std::shared_ptr<QueryResultCache::InsertToken> insert_token;
     if (should_cache)
     {
         ast = query_tree->toAST({.qualify_indentifiers_with_database = false});
         settings_copy = settings;
+        result_columns = union_node.computeProjectionColumns();
 
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
         if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
             && tryAddReadFromQueryResultCacheStep(
-                query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
-                select_query_options, insert_token))
+                query_plan, ast, query_context, settings, *settings_copy, storage_limits, result_columns,
+                query_result_cache, query_result_cache_on_disk, select_query_options, insert_token))
             return;
     }
 
@@ -1065,7 +1069,8 @@ void Planner::buildPlanForUnionNode()
 
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
-            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, result_columns,
+            query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache, std::move(insert_token));
 }
 
@@ -1125,8 +1130,8 @@ void Planner::buildPlanForQueryNode()
     /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.
     if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
         && tryAddReadFromQueryResultCacheStep(
-            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
-            select_query_options, insert_token))
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_node.getProjectionColumns(),
+            query_result_cache, query_result_cache_on_disk, select_query_options, insert_token))
         return;
 
     StorageLimitsList current_storage_limits = storage_limits;
@@ -1842,7 +1847,8 @@ void Planner::buildPlanForQueryNode()
     /// then add a step which stores the result in the query cache.
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
-            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_node.getProjectionColumns(),
+            query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache, std::move(insert_token));
 
     query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();

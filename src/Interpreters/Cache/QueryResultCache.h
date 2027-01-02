@@ -3,6 +3,7 @@
 #include <Common/CacheBase.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
+#include <Core/NamesAndTypes.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
 #include <Interpreters/Context_fwd.h>
@@ -65,7 +66,7 @@ public:
         /// ----------------------------------------------------
         /// The actual key (data which gets hashed):
 
-        /// The hash of the query AST, database, settings and inherited storage limits.
+        /// The hash of the query AST, database, settings, and for a subquery the inherited storage limits and result types.
         /// Unlike the query string, the AST is agnostic to lower/upper case (SELECT vs. select).
         IASTHash ast_hash;
 
@@ -124,8 +125,8 @@ public:
         /// interpreter, so it takes the decision from here and keeps the exemption of a query served from the cache.
         bool ignore_quota = false;
 
-        /// For both constructors, pass the enclosing queries' storage limits for a subquery (even if
-        /// the list is empty). A top-level query has no enclosing query and passes `nullptr`.
+        /// For both constructors, pass the enclosing queries' storage limits (even if the list is empty) and the
+        /// result columns for a subquery. A top-level query passes `nullptr` for both.
         /// This overload constructs a key for writing.
         Key(ASTPtr ast_,
             const String & current_database,
@@ -137,7 +138,8 @@ public:
             std::chrono::time_point<std::chrono::system_clock> created_at_,
             std::chrono::time_point<std::chrono::system_clock> expires_at_,
             bool is_compressed,
-            const StorageLimitsList * subquery_limits = nullptr);
+            const StorageLimitsList * subquery_limits = nullptr,
+            const NamesAndTypes * subquery_columns = nullptr);
 
         /// Construct a key for a lookup without result metadata.
         Key(ASTPtr ast_,
@@ -145,7 +147,8 @@ public:
             const Settings & settings,
             const String & query_id_,
             std::optional<UUID> user_id_, const std::vector<UUID> & current_user_roles_,
-            const StorageLimitsList * subquery_limits = nullptr);
+            const StorageLimitsList * subquery_limits = nullptr,
+            const NamesAndTypes * subquery_columns = nullptr);
 
         bool operator==(const Key & other) const;
     };
