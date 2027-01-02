@@ -42,7 +42,7 @@ Sets the evaluation time to be used with promql dialect, as a Unix timestamp in 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "11000"},{"label": "New setting to limit the resolution of a range query in the Prometheus HTTP API, as in Prometheus."}]}]}/>
 
-Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`). As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit. The [prometheusQueryRange](/reference/functions/table-functions/prometheusQueryRange) table function is not limited.
+Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`) and in the [prometheusQuery](/reference/functions/table-functions/prometheusQuery) table function evaluating a query over a range. As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit.
 
 ## promql_push_down_label_matchers {#promql_push_down_label_matchers}
 
