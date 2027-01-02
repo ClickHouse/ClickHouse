@@ -7804,6 +7804,11 @@ void StorageMergeTree::attachRestoredParts(
     {
         if (leader_election_ptr)
             transaction.setPublishFenceEpoch(admission_epoch);
+        else
+            /// The failure handler below takes the parts out of the working set, so the parts that `renameParts`
+            /// has published before a failure have to be renamed back to their temporary directories by the
+            /// rollback, which the destructors of the parts then remove.
+            transaction.setJournalPublishedRenames();
 
         auto lock = lockParts();
 
