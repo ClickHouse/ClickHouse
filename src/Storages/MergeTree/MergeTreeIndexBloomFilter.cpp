@@ -899,6 +899,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
             {
                 if (prepared_set->hasExplicitSetElements())
                 {
+                    if (setCastMayReorderTupleElements(lhs_argument.getDAGNode()->result_type, *prepared_set))
+                        return false;
+
                     const auto prepared_info = getPreparedSetInfo(prepared_set);
                     if (traverseTreeIn(function_name, lhs_argument, prepared_set, prepared_info.type, prepared_info.column, out))
                         return true;
