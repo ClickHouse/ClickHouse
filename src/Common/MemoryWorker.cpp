@@ -14,6 +14,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/OSThreadNiceValue.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Scheduler/IResourceManager.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
@@ -657,6 +658,12 @@ bool MemoryWorker::lookUpCgroupsV2MemoryFiles()
 }
 #endif
 
+void MemoryWorker::setResourceManager(std::weak_ptr<IResourceManager> manager)
+{
+    std::lock_guard lock(rss_update_mutex);
+    resource_manager = std::move(manager);
+}
+
 void MemoryWorker::setReleasableCache(std::shared_ptr<IMemoryReleasableCache> cache)
 {
     std::lock_guard lock(releasable_cache_mutex);
@@ -1267,6 +1274,9 @@ void MemoryWorker::updateResidentMemoryThread()
                 MemoryTracker::updateAllocated(memory_usage.allocated, /*log_change=*/false);
             else
                 MemoryTracker::updateUncorrected();
+
+            if (auto manager = resource_manager.lock())
+                manager->reportMemoryUsage(total_memory_tracker.get());
 
             /// Capture the settings generation before reading ratio/ceiling. We re-read
             /// it just before `setHardLimit` and skip the write if a reload happened

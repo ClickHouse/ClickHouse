@@ -132,7 +132,7 @@ void FairAllocation::propagateUpdate(ISpaceSharedNode & from_child, Update && up
 {
     SCHED_DBG("{} -- propagateUpdate(from_child={}, update={})", getPath(), from_child.basename, update.toString());
     apply(update);
-    if (update.attached || update.detached || update.increase)
+    if (update.attached || update.detached || update.increase || update.consumed_delta)
     {
         if (setIncrease(from_child, update.increase ? *update.increase : from_child.increase, update.detached == &from_child))
             update.setIncrease(increase);
@@ -209,7 +209,7 @@ void FairAllocation::updateKey(ISpaceSharedNode & from_child, IncreaseRequest * 
     // - Weights: We normalize by weight to achieve fair division according to weights.
     // - Pending: We only take into account increase requests of non-pending allocations, because pending allocations do not consume resources yet.
     ResourceCost increase_size = new_increase && new_increase->kind != IncreaseRequest::Kind::Pending ? new_increase->size : 0;
-    double new_key = double(from_child.allocated + increase_size) / from_child.info.weight;
+    double new_key = double(from_child.getUsage() + increase_size) / from_child.info.weight;
     if (!from_child.usageKeyEquals(new_key))
     {
         SCHED_DBG("{} -- updateKey(from_child={}, new_increase={}): key = {}, allocated = {}, weight = {}, increase.size = {}",

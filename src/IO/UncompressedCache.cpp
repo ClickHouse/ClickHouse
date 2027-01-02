@@ -10,7 +10,7 @@ UncompressedCache::UncompressedCache(const String & cache_policy,
     CurrentMetrics::Metric count_metric,
     size_t max_size_in_bytes,
     double size_ratio)
-    : Base(cache_policy, size_in_bytes_metric, count_metric, max_size_in_bytes, 0, size_ratio)
+    : Base(cache_policy, size_in_bytes_metric, count_metric, max_size_in_bytes, 0, size_ratio, MemoryConsumer::system().add())
 {
     /// Shared by all queries, see `CacheBase::markServerOwned`.
     markServerOwned();

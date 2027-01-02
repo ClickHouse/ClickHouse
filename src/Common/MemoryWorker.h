@@ -17,6 +17,8 @@
 namespace DB
 {
 
+class IResourceManager;
+
 /// Result of the combined read of the usage value and the inactive-file statistic.
 /// `inactive_file` is empty when the kernel does not expose the corresponding key
 /// (`inactive_file` on cgroup v2, `total_inactive_file` on cgroup v1) in `memory.stat`:
@@ -136,6 +138,7 @@ public:
 
     /// Register (or, with nullptr, unregister) a cache to resize on every tick, see `releasable_cache`.
     void setReleasableCache(std::shared_ptr<IMemoryReleasableCache> cache);
+    void setResourceManager(std::weak_ptr<IResourceManager> manager);
 
     enum class MemoryUsageSource : uint8_t
     {
@@ -188,6 +191,7 @@ private:
 
     std::mutex rss_update_mutex;
     std::condition_variable rss_update_cv;
+    std::weak_ptr<IResourceManager> resource_manager; /// Protected by `rss_update_mutex`.
 
     std::mutex purge_dirty_pages_mutex;
     std::condition_variable purge_dirty_pages_cv;

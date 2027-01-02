@@ -24,6 +24,7 @@
 #include <Common/WakeupFd.h>
 #include <Common/Scheduler/CPULeaseAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
+#include <Common/Scheduler/MemoryConsumer.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationQueue.h>
@@ -95,6 +96,7 @@ namespace CurrentMetrics
     extern const Metric QueryPipelineExecutorThreadsScheduled;
     extern const Metric ConcurrencyControlAcquired;
     extern const Metric ConcurrencyControlPreempted;
+    extern const Metric MemoryReservationActual;
 }
 
 
@@ -3032,6 +3034,163 @@ TEST(SchedulerWorkloadResourceManager, ServerLimitsAutoCreateAndRemove)
     EXPECT_EQ(t.storage.getMemoryReservationResourceName(), "");
     EXPECT_EQ(t.storage.getEntitySource(WORKLOAD, ""), "implicit");
     EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
+}
+
+TEST(SchedulerWorkloadResourceManager, ServerMemoryOutsideReservations)
+{
+    ResourceTest t;
+    t.query("CREATE WORKLOAD queries");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000});
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+    auto classifier = t.manager->acquire("queries");
+    auto link = classifier->get(memory);
+    MemoryReservation query(link, "running", 400, 1);
+    MemoryTracker tracker;
+    tracker.adjustWithUntrackedMemory(100);
+    query.syncWithMemoryTracker(&tracker);
+
+    /// The server uses 600 bytes, including 100 of the reservation. Only 100 more can be admitted.
+    t.manager->reportMemoryUsage(600);
+    TestAllocation pending(link, "pending", 200);
+    t.manager->forEachNode([&](const String &, const String & path, ISchedulerNode * node)
+    {
+        if (path == "/limit")
+        {
+            auto & limit = dynamic_cast<AllocationLimit &>(*node);
+            EXPECT_EQ(limit.getUnattributed(), 500);
+            EXPECT_EQ(limit.getUsage(), 900);
+            EXPECT_EQ(limit.increase, nullptr);
+        }
+    });
+    pending.assertIncreaseEnqueued();
+
+    /// The reservation stays at 400 as the query grows into it. The next sample releases 100 bytes.
+    tracker.adjustWithUntrackedMemory(100);
+    query.syncWithMemoryTracker(&tracker);
+    t.manager->reportMemoryUsage(600);
+    pending.waitSync();
+    tracker.adjustWithUntrackedMemory(-200);
+}
+
+TEST(SchedulerWorkloadResourceManager, ServerMemoryResourceReplacement)
+{
+    ResourceTest t;
+    t.query("CREATE WORKLOAD queries");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000});
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+    auto classifier = t.manager->acquire("queries");
+    auto link = classifier->get(memory);
+    MemoryReservation query(link, "running", 400, 1);
+    MemoryTracker tracker;
+    tracker.adjustWithUntrackedMemory(100);
+    query.syncWithMemoryTracker(&tracker);
+    t.manager->reportMemoryUsage(600);
+    TestAllocation pending(link, "pending", 200);
+    t.manager->forEachNode([](const String &, const String & path, ISchedulerNode * node)
+    {
+        if (path == "/limit")
+            EXPECT_EQ(dynamic_cast<AllocationLimit &>(*node).getUsage(), 900);
+    });
+    pending.assertIncreaseEnqueued();
+
+    /// The old resource receives no more samples. Its last sample must not block admission forever.
+    t.query("CREATE RESOURCE replacement (MEMORY RESERVATION)");
+    pending.waitSync();
+
+    /// The metric includes queries still running on the old resource and excludes unused reservations.
+    {
+        auto replacement = t.manager->acquire("queries");
+        MemoryReservation other(replacement->get("replacement"), "other", 300, 1);
+        MemoryTracker other_tracker;
+        other_tracker.adjustWithUntrackedMemory(50);
+        other.syncWithMemoryTracker(&other_tracker);
+        EXPECT_EQ(CurrentMetrics::get(CurrentMetrics::MemoryReservationActual), 150);
+        other_tracker.adjustWithUntrackedMemory(-50);
+    }
+    EXPECT_EQ(CurrentMetrics::get(CurrentMetrics::MemoryReservationActual), 100);
+    tracker.adjustWithUntrackedMemory(-100);
+}
+
+TEST(SchedulerWorkloadResourceManager, ServerMemoryCacheAttribution)
+{
+    ResourceTest t;
+    t.query("CREATE WORKLOAD queries");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000, .memory_to_spill_ratio = 0.8});
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+    auto classifier = t.manager->acquire("queries");
+    TestAllocation query(classifier->get(memory), "query", 300);
+    query.waitSync();
+    query.reportReclaimable(200);
+
+    auto cache = MemoryConsumer::system().add();
+    auto check_sample = [&](Int64 bytes)
+    {
+        cache->setUsage(bytes);
+        /// A total of 500 outside queries plus the 300 reserved above is exactly the spill threshold.
+        t.manager->reportMemoryUsage(500);
+        auto system_classifier = t.manager->acquire("system");
+        auto * queue = system_classifier->get(memory).allocation_queue;
+        ASSERT_NE(queue, nullptr);
+        bool seen = false;
+        t.manager->forEachNode([&](const String &, const String & path, ISchedulerNode * node)
+        {
+            if (path == "/limit")
+            {
+                seen = true;
+                auto & limit = dynamic_cast<AllocationLimit &>(*node);
+                EXPECT_EQ(limit.getUsage(), 800);
+                EXPECT_EQ(limit.getUnattributed(), 500 - bytes);
+                EXPECT_EQ(queue->consumed, bytes);
+            }
+        });
+        EXPECT_TRUE(seen);
+        EXPECT_EQ(query.spillCount(), 0);
+    };
+
+    check_sample(0);
+    check_sample(400);
+    check_sample(100);
+    t.query("CREATE WORKLOAD system SETTINGS precedence = 2");
+    check_sample(150);
+    t.query("DROP WORKLOAD system");
+    check_sample(200);
+}
+
+TEST(SchedulerWorkloadResourceManager, ServerMemoryCacheReconfiguration)
+{
+    ResourceTest t;
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD system");
+    auto cache = MemoryConsumer::system().add();
+    cache->setUsage(300);
+
+    auto check_sample = [&](Int64 expected_cache, Int64 expected_unattributed)
+    {
+        t.manager->reportMemoryUsage(500);
+        Int64 cache_bytes = 0;
+        Int64 unattributed = 0;
+        t.manager->forEachNode([&](const String &, const String & path, ISchedulerNode * node)
+        {
+            if (path == "/limit")
+                unattributed = dynamic_cast<AllocationLimit &>(*node).getUnattributed();
+            if (auto * queue = dynamic_cast<IAllocationQueue *>(node))
+                cache_bytes += queue->consumed;
+        });
+        EXPECT_EQ(cache_bytes, expected_cache);
+        EXPECT_EQ(unattributed, expected_unattributed);
+    };
+
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000});
+    check_sample(300, 200);
+    t.setImplicitEntities({});
+    check_sample(0, 0);
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000});
+    check_sample(300, 200);
+    t.query("CREATE WORKLOAD child IN system");
+    check_sample(0, 500);
+    t.query("DROP WORKLOAD child");
+    cache->setUsage(600);
+    check_sample(600, 0);
 }
 
 // The root limit caps the aggregate reservation of all workloads, which declare no memory limit themselves.

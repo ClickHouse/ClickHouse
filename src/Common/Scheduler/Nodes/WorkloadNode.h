@@ -919,6 +919,11 @@ public:
             this->removeChild(child.get());
     }
 
+    [[nodiscard]] AllocationLimit * getAllocationLimit() const
+    {
+        return static_cast<AllocationLimit *>(impl.semaphore.get());
+    }
+
 private:
     /// Attaches an immediate child (used through `reparent()`)
     void attachChild(const std::shared_ptr<ISchedulerNode> & child_) override

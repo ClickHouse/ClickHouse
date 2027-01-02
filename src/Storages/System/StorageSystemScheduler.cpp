@@ -95,7 +95,7 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
             "For `inflight_limit` nodes only. Upper limit for inflight_requests leading to constraint violation."
         },
         {"max_cost", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
-            "For `inflight_limit` nodes, upper limit for inflight_cost leading to constraint violation. For `allocation_limit` nodes, upper limit for `allocated`."
+            "For `inflight_limit` nodes, upper limit for inflight_cost leading to constraint violation. For `allocation_limit` nodes, admission limit for `allocated` plus `consumed`."
         },
 
         // ThrottlerConstraint
@@ -115,6 +115,12 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         // ISpaceSharedNode
         {"allocated", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For space-shared nodes only. The currently allocated amount of resource under this node."
+        },
+        {"consumed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
+            "For space-shared nodes only. Usage reported without admission, counted against limits in addition to `allocated`."
+        },
+        {"unattributed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
+            "For `allocation_limit` nodes only. The part of `consumed` charged directly to the server limit because no workload accounts for it."
         },
         {"reclaimable", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For space-shared nodes only. Memory available for new spill requests under this node. "
@@ -210,6 +216,8 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         Field throttling_us;
         Field tokens;
         Field allocated;
+        Field consumed;
+        Field unattributed;
         Field reclaimable;
         Field reclaiming;
         Field allocations;
@@ -275,6 +283,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         if (auto * ptr = dynamic_cast<ISpaceSharedNode *>(node))
         {
             allocated = ptr->allocated;
+            consumed = ptr->consumed;
             reclaimable = ptr->reclaimable;
             reclaiming = ptr->reclaiming;
             allocations = ptr->allocations;
@@ -291,6 +300,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         {
             max_cost = ptr->getLimit();
             soft_limit = ptr->getSoftLimit();
+            unattributed = ptr->getUnattributed();
         }
         if (auto * ptr = dynamic_cast<AllocationQueue *>(node))
         {
@@ -347,6 +357,10 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i]->insert(tokens);
         ++i;
         res_columns[i]->insert(allocated);
+        ++i;
+        res_columns[i]->insert(consumed);
+        ++i;
+        res_columns[i]->insert(unattributed);
         ++i;
         res_columns[i]->insert(reclaimable);
         ++i;

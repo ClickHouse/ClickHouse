@@ -55,7 +55,7 @@ class RestorerFromBackup;
  *
  * Implicit entities. The implicit layer synthesizes from the server configuration (see
  * `ImplicitWorkloadEntitiesConfig`) the resources `__server_cpu__` (MASTER THREAD, WORKER THREAD) and
- * `__server_memory__` (MEMORY RESERVATION), the workload `default` and the root workload (see below). User entities
+ * `__server_memory__` (MEMORY RESERVATION), the workloads `default` and `system` and the root workload (see below). User entities
  * shadow them. The names of the implicit resources are reserved: statements and loads reject user entities with these
  * names. Implicit entities cannot be dropped.
  *
@@ -107,6 +107,7 @@ using WorkloadEntities = std::map<WorkloadEntityKey, ASTPtr>;
 /// Reserved names of the implicit resources.
 inline constexpr std::string_view IMPLICIT_CPU_RESOURCE_NAME = "__server_cpu__";
 inline constexpr std::string_view IMPLICIT_MEMORY_RESOURCE_NAME = "__server_memory__";
+inline constexpr std::string_view SYSTEM_WORKLOAD_NAME = "system";
 
 /// Server configuration of the implicit entities (see above). Limits are already resolved from the
 /// server settings to effective numbers; a limit that is off or unbounded is `unlimited`.

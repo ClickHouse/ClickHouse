@@ -125,6 +125,30 @@ struct ValueWeight
     size_t operator()(const size_t & x) const { return x; }
 };
 
+TEST(SLRUCache, ReportResidentBytesAcrossShards)
+{
+    using Cache = DB::CacheBase<int, size_t, std::hash<int>, ValueWeight>;
+    DB::MemoryConsumer::Group group;
+    Cache first(CurrentMetrics::MarkCacheBytes, CurrentMetrics::MarkCacheFiles, 10, 0, 0.5, group.add());
+    auto value = std::make_shared<size_t>(6);
+    first.getOrSet(1, [&] { return value; });
+    EXPECT_EQ(group.getUsage(), 6);
+    {
+        Cache second("SLRU", CurrentMetrics::MarkCacheBytes, CurrentMetrics::MarkCacheFiles, 10, 0, 0.5, group.add());
+        second.setMany({1, 2}, {std::make_shared<size_t>(4), std::make_shared<size_t>(8)});
+        EXPECT_EQ(group.getUsage(), 14);
+        first.replaceIfMatches(1, value, std::make_shared<size_t>(3));
+        EXPECT_EQ(group.getUsage(), 11);
+        second.setMaxSizeInBytes(5);
+        EXPECT_EQ(group.getUsage(), 3);
+        second.set(3, std::make_shared<size_t>(2));
+        EXPECT_EQ(group.getUsage(), 5);
+    }
+    EXPECT_EQ(group.getUsage(), 3);
+    first.clear();
+    EXPECT_EQ(group.getUsage(), 0);
+}
+
 TEST(SLRUCache, evictOnElements)
 {
     using SimpleCacheBase = DB::CacheBase<int, size_t, std::hash<int>, ValueWeight>;
