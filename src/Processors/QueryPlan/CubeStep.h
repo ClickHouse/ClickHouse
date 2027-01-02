@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Names.h>
 #include <Processors/QueryPlan/AggregationDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -21,6 +22,9 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
+    /// the key conditions that the filter push-down has copied below the step
+    [[nodiscard]] NameSet & getConditionsCopiedBelow() { return conditions_copied_below; }
+
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
@@ -33,6 +37,7 @@ private:
 
     AggregationDescription description;
     AggregationSettings aggregation_settings;
+    NameSet conditions_copied_below;
 };
 
 }
