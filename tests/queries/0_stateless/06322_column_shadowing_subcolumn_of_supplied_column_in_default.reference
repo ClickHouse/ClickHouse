@@ -52,7 +52,8 @@ parameter:                      2002
 7	49	1007
 8	86	1044
 -- such an alias next to a subcolumn of a column with a non-deterministic default, both missing in the part
-20
+20	20
+Lazily read columns: lazy
 -- an alias of a value binds the name, so the parent can read the column
 1	77	77
 2	84	84
@@ -70,6 +71,9 @@ parameter:                      2002
 1	47
 2	10
 3	47
+-- the lambda is in another default
+1	1	46	9
+2	1	45	8
 -- the alias of a parameter with the name of a lambda binds the name, so the parent can read the column
 1	77	77
 2	85	85

@@ -234,9 +234,11 @@ SELECT '-- such an alias next to a subcolumn of a column with a non-deterministi
 DROP TABLE IF EXISTS t_shadow_alias_random;
 CREATE TABLE t_shadow_alias_random (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
 INSERT INTO t_shadow_alias_random SELECT number FROM numbers(1000);
-ALTER TABLE t_shadow_alias_random ADD COLUMN p Tuple(x UInt64) DEFAULT tuple(rand64()), ADD COLUMN d UInt64 DEFAULT arrayMap((x -> 42) AS `p.x`, [1])[1] + `p.x`;
-SELECT countIf(d = x + 42) FROM (SELECT p.x AS x, d FROM t_shadow_alias_random ORDER BY x LIMIT 20)
-SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 100;
+ALTER TABLE t_shadow_alias_random ADD COLUMN p Tuple(x UInt64) DEFAULT tuple(rand64()), ADD COLUMN d UInt64 DEFAULT arrayMap((x -> 42) AS `p.x`, [1])[1] + `p.x`, ADD COLUMN lazy UInt64 DEFAULT id + 1;
+SET query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 100;
+SELECT countIf(d = x + 42), countIf(lazy = id + 1) FROM (SELECT p.x AS x, id, d, lazy FROM t_shadow_alias_random ORDER BY x LIMIT 20);
+-- `d` is not read lazily, and the optimization is applied.
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT p.x AS x, d, lazy FROM t_shadow_alias_random ORDER BY x LIMIT 20) WHERE explain ILIKE '%lazily read columns%';
 DROP TABLE t_shadow_alias_random;
 
 SELECT '-- an alias of a value binds the name, so the parent can read the column';
@@ -290,6 +292,24 @@ INSERT INTO t_shadow_alias_of_lambda_identifier (id) VALUES (1);
 INSERT INTO t_shadow_alias_of_lambda_identifier (id, p, d) VALUES (2, tuple(7), DEFAULT), (3, DEFAULT, DEFAULT);
 SELECT id, d FROM t_shadow_alias_of_lambda_identifier ORDER BY id;
 DROP TABLE t_shadow_alias_of_lambda_identifier;
+
+SELECT '-- the lambda is in another default';
+DROP TABLE IF EXISTS t_shadow_alias_of_lambda_in_another_default;
+CREATE TABLE t_shadow_alias_of_lambda_in_another_default
+(
+    id UInt64,
+    a Map(String, UInt64),
+    `a.key_x` Tuple(y UInt8) EPHEMERAL tuple(44),
+    p Tuple(y UInt8) EPHEMERAL tuple(7),
+    lambda UInt64 DEFAULT arrayMap((x -> 1) AS f, [1])[1],
+    shadowed UInt64 DEFAULT arrayMap(f AS `a.key_x.y`, [1])[1] + `a.key_x.y`,
+    not_shadowed UInt64 DEFAULT arrayMap(f AS `p.y`, [1])[1] + `p.y`
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_of_lambda_in_another_default (id, a, `a.key_x`, p) VALUES (1, map('x.y', 11), tuple(45), tuple(8));
+INSERT INTO t_shadow_alias_of_lambda_in_another_default (id, a) VALUES (2, map('x.y', 11));
+SELECT id, lambda, shadowed, not_shadowed FROM t_shadow_alias_of_lambda_in_another_default ORDER BY id;
+DROP TABLE t_shadow_alias_of_lambda_in_another_default;
 
 SELECT '-- the alias of a parameter with the name of a lambda binds the name, so the parent can read the column';
 DROP TABLE IF EXISTS t_shadow_alias_of_parameter;

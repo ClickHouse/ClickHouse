@@ -11,6 +11,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/misc.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -43,6 +44,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
@@ -258,7 +260,8 @@ void collectLambdaAliases(const ASTPtr & ast, NameSet & aliases)
 }
 
 /// Removes the aliases of the identifiers that are lambdas and not values: such an alias does not bind the name of a value.
-void removeAliasesOfLambdaIdentifiers(ASTPtr & expression, const ColumnsDescription & columns)
+/// Returns the names of the lambdas.
+NameSet removeAliasesOfLambdaIdentifiers(ASTPtr & expression, const ColumnsDescription & columns)
 {
     NameSet lambdas;
     collectLambdaAliases(expression, lambdas);
@@ -283,6 +286,7 @@ void removeAliasesOfLambdaIdentifiers(ASTPtr & expression, const ColumnsDescript
             removed = true;
         });
     }
+    return lambdas;
 }
 
 /// The names of the columns and the subcolumns that a default expression reads. `requiredColumns` does not follow the scopes
@@ -313,6 +317,61 @@ NameSet getNamesReadByDefault(const ASTPtr & default_expression, const ColumnsDe
             names.insert(name);
     });
     return names;
+}
+
+void collectFunctionNames(const ASTPtr & ast, NameSet & names)
+{
+    checkStackSize();
+
+    if (const auto * function = ast->as<ASTFunction>())
+        names.insert(function->name);
+
+    for (const auto & child : ast->children)
+        collectFunctionNames(child, names);
+}
+
+/// Collects the bodies of the SQL functions that an expression calls or passes by name. Only the analyzer expands the functions
+/// in the structure of a table function.
+void collectBodiesOfSQLFunctions(const ASTPtr & ast, const ColumnsDescription & columns, NameSet & visited_functions, ASTs & bodies)
+{
+    checkStackSize();
+
+    auto expression = ast->clone();
+    NameSet aliases = removeAliasesOfLambdaIdentifiers(expression, columns);
+
+    NameSet names;
+    collectFunctionNames(expression, names);
+    std::erase_if(names, [&](const String & name) { return aliases.contains(name); });
+
+    collectValueAliases(expression, aliases);
+    forEachIdentifier(expression, /*parameters=*/ {}, /*outer_aliases=*/ {}, aliases, [&](const ASTPtr & identifier, bool has_alias)
+    {
+        const auto & name = identifier->as<ASTIdentifier &>().name();
+        if (!has_alias && !columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, name))
+            names.insert(name);
+    });
+
+    for (const auto & name : names)
+    {
+        if (!visited_functions.insert(name).second)
+            continue;
+
+        auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+        if (const auto * sql_function = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr; sql_function && sql_function->function_core)
+        {
+            bodies.push_back(sql_function->function_core);
+            collectBodiesOfSQLFunctions(sql_function->function_core, columns, visited_functions, bodies);
+        }
+    }
+}
+
+ASTs getBodiesOfSQLFunctions(const ASTPtr & expression, const ColumnsDescription & columns)
+{
+    ASTs bodies;
+    NameSet visited_functions;
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        collectBodiesOfSQLFunctions(expression, columns, visited_functions, bodies);
+    return bodies;
 }
 
 /// Whether the NULLs of the column `name` of the block are replaced by the default of the column of type `type`.
@@ -362,6 +421,9 @@ void addDefaultRequiredExpressionsRecursively(
         RequiredSourceColumnsVisitor::Data columns_context;
         RequiredSourceColumnsVisitor(columns_context).visit(column_default_expr);
         NameSet required_columns_names = getNamesReadByDefault(column_default_expr, columns, prefer_column_name_to_alias);
+
+        for (const auto & body : getBodiesOfSQLFunctions(column_default_expr, columns))
+            RequiredSourceColumnsVisitor(columns_context).visit(body);
 
         auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
 
@@ -534,17 +596,22 @@ struct ResolvedExpressionList
     QueryTreeNodePtr expression;
     ContextMutablePtr context;
     std::shared_ptr<TableNode> table;
+    /// The columns whose subcolumns the expression reads, and which are neither in `header` nor calculated by it.
+    NameSet missing_columns;
 };
 
 /// The expression that replaces a column of the table that is not in the header. It may contain other such columns until it is ready.
 struct ColumnReplacement
 {
+    /// The column of the table that the expression is made from.
+    String column_name;
     QueryTreeNodePtr node;
     bool in_progress = false;
     bool ready = false;
 };
 
-void replaceColumns(QueryTreeNodePtr & node, const QueryTreeNodePtr & table, UnorderedMapWithMemoryTracking<String, ColumnReplacement> & replacements)
+void replaceColumns(
+    QueryTreeNodePtr & node, const QueryTreeNodePtr & table, UnorderedMapWithMemoryTracking<String, ColumnReplacement> & replacements, NameSet & missing_columns)
 {
     checkStackSize();
 
@@ -556,7 +623,10 @@ void replaceColumns(QueryTreeNodePtr & node, const QueryTreeNodePtr & table, Uno
 
         auto & replacement = it->second;
         if (!replacement.node)
-            throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "There is no column for {} in a default expression", backQuote(it->first));
+        {
+            missing_columns.insert(replacement.column_name);
+            return;
+        }
         if (replacement.in_progress)
             throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Default expressions of columns depend on each other through a subcolumn");
 
@@ -566,7 +636,7 @@ void replaceColumns(QueryTreeNodePtr & node, const QueryTreeNodePtr & table, Uno
             replacement.node = replacement.node->clone();
             for (auto & child : replacement.node->getChildren())
                 if (child)
-                    replaceColumns(child, table, replacements);
+                    replaceColumns(child, table, replacements, missing_columns);
             replacement.in_progress = false;
             replacement.ready = true;
         }
@@ -576,7 +646,7 @@ void replaceColumns(QueryTreeNodePtr & node, const QueryTreeNodePtr & table, Uno
 
     for (auto & child : node->getChildren())
         if (child)
-            replaceColumns(child, table, replacements);
+            replaceColumns(child, table, replacements, missing_columns);
 }
 
 /// The analyzer looks for a column with the whole name before it looks for a subcolumn. So the table that the expressions
@@ -595,8 +665,20 @@ ResolvedExpressionList resolveExpressionList(
             calculated_columns.emplace(expr_list->children[i]->tryGetAlias(), i);
 
     NameSet columns_of_subcolumns;
-    for (const auto & [_, subcolumn] : subcolumns)
+    /// The alias of a calculated column `a` would take the name `a.b.c` of a subcolumn of `a.b`, so such an `a` is not an alias.
+    NameSet calculated_columns_without_alias;
+    for (const auto & [name, subcolumn] : subcolumns)
+    {
         columns_of_subcolumns.insert(subcolumn.column_name);
+
+        auto first_part = name.substr(0, name.find('.'));
+        if (auto it = calculated_columns.find(first_part);
+            it != calculated_columns.end() && first_part != subcolumn.column_name && !header.has(first_part))
+        {
+            expression->as<ListNode &>().getNodes().at(it->second)->removeAlias();
+            calculated_columns_without_alias.insert(first_part);
+        }
+    }
 
     ColumnsDescription fake_column_descriptions{};
     auto add_column = [&](const String & name, const DataTypePtr & type)
@@ -611,7 +693,7 @@ ResolvedExpressionList resolveExpressionList(
     {
         if (const auto * in_header = header.findByName(column.name))
             add_column(column.name, in_header->type);
-        else if (columns_of_subcolumns.contains(column.name))
+        else if (columns_of_subcolumns.contains(column.name) || calculated_columns_without_alias.contains(column.name))
             add_column(column.name, column.type);
     }
     for (const auto & column : header)
@@ -631,50 +713,77 @@ ResolvedExpressionList resolveExpressionList(
     QueryAnalyzer analyzer(false);
     analyzer.resolve(expression, fake_table_expression, execution_context);
 
+    NameSet missing_columns;
     if (!subcolumns.empty())
     {
         /// The names are resolved now, so no alias or lambda parameter in the expressions can take the names used here.
         UnorderedMapWithMemoryTracking<String, ColumnReplacement> replacements;
+        auto get_calculated_column = [&](const String & name) -> QueryTreeNodePtr
+        {
+            auto it = calculated_columns.find(name);
+            if (it == calculated_columns.end())
+                return nullptr;
+
+            auto column = expression->as<ListNode &>().getNodes().at(it->second);
+            /// The default value of a type is a literal, its type is not the one of the column.
+            if (const auto & type = columns.get(name).type; !column->getResultType()->equals(*type))
+                column = createCastFunction(column, type, execution_context);
+            return column;
+        };
+
+        for (const auto & name : calculated_columns_without_alias)
+            replacements.try_emplace(name, name, get_calculated_column(name));
+
         for (const auto & [name, subcolumn] : subcolumns)
         {
             const auto & column_name = subcolumn.column_name;
-            QueryTreeNodePtr column;
-            if (auto it = calculated_columns.find(column_name); it != calculated_columns.end())
-            {
-                column = expression->as<ListNode &>().getNodes().at(it->second);
-                /// The default value of a type is a literal, its type is not the one of the column.
-                if (const auto & type = columns.get(column_name).type; !column->getResultType()->equals(*type))
-                    column = createCastFunction(column, type, execution_context);
-            }
-            else if (header.has(column_name))
+            auto column = get_calculated_column(column_name);
+            if (!column && header.has(column_name))
                 column = std::make_shared<ColumnNode>(
                     NameAndTypePair{column_name, header.getByName(column_name).type}, fake_table_expression);
 
             if (!header.has(column_name))
-                replacements.try_emplace(column_name, column);
-            replacements[name].node = column
+                replacements.try_emplace(column_name, column_name, column);
+            replacements.try_emplace(name, column_name, column
                 ? createResolvedFunction(execution_context, "getSubcolumn", {column, std::make_shared<ConstantNode>(subcolumn.subcolumn_name)})
-                : nullptr;
+                : nullptr);
         }
 
-        replaceColumns(expression, fake_table_expression, replacements);
+        replaceColumns(expression, fake_table_expression, replacements, missing_columns);
     }
 
-    return {std::move(expression), std::move(execution_context), std::move(fake_table_expression)};
+    return {std::move(expression), std::move(execution_context), std::move(fake_table_expression), std::move(missing_columns)};
 }
 
-std::optional<ActionsDAG> createExpressionsAnalyzer(
-    const Block & header,
-    ASTPtr expr_list,
-    bool save_unneeded_columns,
-    ContextPtr context,
-    const ColumnsDescription & columns,
-    const SubcolumnReferences & subcolumns = {})
+struct ResolvedDefaults
 {
-    if (!expr_list)
-        return {};
+    ASTPtr expression_list;
+    ResolvedExpressionList resolved;
+};
 
-    auto resolved = resolveExpressionList(header, expr_list, context, columns, subcolumns);
+/// Only the analyzer knows whether a name in a default is a subcolumn: the name can be the alias of a lambda from another
+/// default, or be in the body of a SQL function. So a parent that it finds missing is added to the calculated columns.
+std::optional<ResolvedDefaults> resolveDefaults(
+    const Block & header, NamesAndTypesList required_columns, const ColumnsDescription & columns, ContextPtr context,
+    bool null_as_default, const NameToNameMap & nested_sizes_sources)
+{
+    while (true)
+    {
+        auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources, context);
+        if (!defaults.expression_list)
+            return {};
+
+        auto resolved = resolveExpressionList(header, defaults.expression_list, context, columns, defaults.subcolumns);
+        if (resolved.missing_columns.empty())
+            return ResolvedDefaults{std::move(defaults.expression_list), std::move(resolved)};
+
+        for (const auto & name : resolved.missing_columns)
+            required_columns.emplace_back(name, columns.get(name).type);
+    }
+}
+
+ActionsDAG createExpressionsAnalyzer(const Block & header, const ASTPtr & expr_list, bool save_unneeded_columns, ResolvedExpressionList resolved)
+{
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
 
@@ -713,13 +822,9 @@ void performRequiredConversions(Block & block, const NamesAndTypesList & require
     if (conversion_expr_list->children.empty())
         return;
 
-    std::optional<ActionsDAG> dag = createExpressionsAnalyzer(block, conversion_expr_list, true, context, columns);
-
-    if (dag)
-    {
-        auto expression = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context));
-        expression->execute(block);
-    }
+    auto dag = createExpressionsAnalyzer(block, conversion_expr_list, true, resolveExpressionList(block, conversion_expr_list, context, columns));
+    auto expression = std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
+    expression->execute(block);
 }
 
 static bool needConvertAnyNullToDefault(const Block & header, const NamesAndTypesList & required_columns, const ColumnsDescription & columns)
@@ -739,10 +844,8 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default)
 {
-    auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default, /*nested_sizes_sources=*/ {}, context);
-    if (!defaults.expression_list)
-        return nullptr;
-    return resolveExpressionList(header, defaults.expression_list, context, columns, defaults.subcolumns).expression;
+    auto defaults = resolveDefaults(header, required_columns, columns, context, null_as_default, /*nested_sizes_sources=*/ {});
+    return defaults ? defaults->resolved.expression : nullptr;
 }
 
 std::optional<ActionsDAG> evaluateMissingDefaults(
@@ -757,8 +860,10 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     if (!columns.hasDefaults() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
         return {};
 
-    auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources, context);
-    return createExpressionsAnalyzer(header, defaults.expression_list, save_unneeded_columns, context, columns, defaults.subcolumns);
+    auto defaults = resolveDefaults(header, required_columns, columns, context, null_as_default, nested_sizes_sources);
+    if (!defaults)
+        return {};
+    return createExpressionsAnalyzer(header, defaults->expression_list, save_unneeded_columns, std::move(defaults->resolved));
 }
 
 /// The column of `columns` or `available_columns` that `name` is or is a subcolumn of, exact names first.
@@ -796,7 +901,11 @@ NameSet getColumnsReadByDefault(
         auto expression = expressions.back();
         expressions.pop_back();
 
-        for (const auto & required : getNamesReadByDefault(expression, columns, prefer_column_name_to_alias))
+        auto names = getNamesReadByDefault(expression, columns, prefer_column_name_to_alias);
+        for (const auto & body : getBodiesOfSQLFunctions(expression, columns))
+            names.merge(getNamesReadByDefault(body, columns, prefer_column_name_to_alias));
+
+        for (const auto & required : names)
         {
             auto name = getColumnOfSubcolumn(columns, available_columns, required);
             if (!visited.insert(name).second)
@@ -1396,6 +1505,9 @@ NameSet getNonDeterministicDefaults(
     /// default was created with off.
     ContextMutablePtr context_for_defaults;
 
+    /// A reader resolves the names in a default with the settings of the server, not of the query.
+    const bool prefer_column_name_to_alias = context->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias];
+
     /// For each column with a default visited, whether its default is non-deterministic. A subcolumn, which a default
     /// can read as well, is filled together with its column.
     std::unordered_map<String, bool> visited;
@@ -1418,10 +1530,14 @@ NameSet getNonDeterministicDefaults(
             enableAllExperimentalSettings(context_for_defaults);
         }
 
-        const bool result = callsNonDeterministicFunction(*it->second.expression, context_for_defaults)
-            || std::ranges::any_of(
-                getNamesReadByDefault(it->second.expression, columns, context->getSettingsRef()[Setting::prefer_column_name_to_alias]),
-                is_non_deterministic);
+        auto expressions = getBodiesOfSQLFunctions(it->second.expression, columns);
+        expressions.push_back(it->second.expression);
+        const bool result = std::ranges::any_of(expressions, [&](const ASTPtr & expression)
+        {
+            return callsNonDeterministicFunction(*expression, context_for_defaults)
+                || std::ranges::any_of(
+                    getNamesReadByDefault(expression, columns, prefer_column_name_to_alias), is_non_deterministic);
+        });
         visited.emplace(it->first, result);
         return result;
     };
