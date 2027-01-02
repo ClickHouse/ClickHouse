@@ -491,7 +491,8 @@ void addMultiPassTopK(
         {
             auto gate = std::make_shared<MultiPassTopKGateTransform>(header, run_original);
             connect(*stream, gate->getInputs().front());
-            connect(*control++, gate->getInputs().back());
+            connect(*control, gate->getInputs().back());
+            ++control;
             processors.push_back(std::move(gate));
         }
         processors.push_back(std::move(controller));

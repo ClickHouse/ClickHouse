@@ -140,7 +140,11 @@ public:
     {
         size_t stream = 0;
         pipeline.addSimpleTransform([&](const SharedHeader & header)
-            { return std::make_shared<TopKKeySketchTransform>(header, sketch, stream++); });
+        {
+            auto transform = std::make_shared<TopKKeySketchTransform>(header, sketch, stream);
+            ++stream;
+            return transform;
+        });
     }
 
 private:
