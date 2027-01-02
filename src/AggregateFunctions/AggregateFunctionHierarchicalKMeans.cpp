@@ -170,23 +170,24 @@ void assignRows(
 }
 
 /// Lower `best_sq_dist[row]` to the squared distance from that point to `centroid`, for the k-means++
-/// seeding pass. Returns the sum over the range, in double because it feeds the sampling threshold.
+/// seeding pass. Keep the squared distances in double: for small, nonzero vectors their squares can
+/// underflow to zero in Float32, making distinct directions indistinguishable when choosing seeds.
 double updateMinSqDist(
-    const Float * __restrict points, size_t num_points, size_t dim, const Float * __restrict centroid, Float * __restrict best_sq_dist)
+    const Float * __restrict points, size_t num_points, size_t dim, const Float * __restrict centroid, double * __restrict best_sq_dist)
 {
     double total = 0;
     for (size_t row = 0; row < num_points; ++row)
     {
         const Float * __restrict point = points + row * dim;
-        Float sq_dist = 0.0f;
+        double sq_dist = 0;
         for (size_t coord = 0; coord < dim; ++coord)
         {
-            const Float diff = point[coord] - centroid[coord];
+            const double diff = static_cast<double>(point[coord]) - static_cast<double>(centroid[coord]);
             sq_dist += diff * diff;
         }
         if (sq_dist < best_sq_dist[row])
             best_sq_dist[row] = sq_dist;
-        total += static_cast<double>(best_sq_dist[row]);
+        total += best_sq_dist[row];
     }
     return total;
 }
@@ -232,7 +233,7 @@ void assignRows(
     TargetSpecific::Default::assignRows(points, num_points, dim, centroids_transposed, centroid_sq_norms, num_centroids, assignment, best_score_out);
 }
 
-double updateMinSqDist(const Float * points, size_t num_points, size_t dim, const Float * centroid, Float * best_sq_dist)
+double updateMinSqDist(const Float * points, size_t num_points, size_t dim, const Float * centroid, double * best_sq_dist)
 {
 #if USE_X86_64_MULTITARGET_CODE
     if (isArchSupported(TargetArch::x86_64_v4))
@@ -491,7 +492,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
     FloatRows float_rows(points, num_threads);
 
     /// --- k-means++ initialization ---
-    VectorWithMemoryTracking<Float> best_sq_dist(num_points, std::numeric_limits<Float>::max());
+    VectorWithMemoryTracking<double> best_sq_dist(num_points, std::numeric_limits<double>::max());
     VectorWithMemoryTracking<double> partial_sums(num_threads, 0.0);
     {
         const size_t first_row = rng() % num_points;
@@ -510,7 +511,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
             /// Summed over the whole range, as the kernel sums it, so the threshold does not depend on the chunking.
             double total = 0;
             for (size_t row = begin; row < end; ++row)
-                total += static_cast<double>(best_sq_dist[row]);
+                total += best_sq_dist[row];
             partial_sums[thread] = total;
         });
 
@@ -524,7 +525,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
         size_t picked_row = num_points - 1;
         for (size_t row = 0; row < num_points; ++row)
         {
-            running_sum += static_cast<double>(best_sq_dist[row]);
+            running_sum += best_sq_dist[row];
             if (running_sum >= target)
             {
                 picked_row = row;
