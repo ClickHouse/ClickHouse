@@ -5,6 +5,10 @@
 namespace DB
 {
 
+/// clang cannot verify the attribute through the casts in the body.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunknown-warning-option"
+#pragma clang diagnostic ignored "-Wlifetime-safety-lifetimebound-violation"
 /* This base class adds public methods:
  *  -       Derived * as<Derived>()
  *  - const Derived * as<Derived>() const
@@ -22,7 +26,7 @@ private:
 
 public:
     template <class Derived, class Self>
-    decltype(auto) as(this Self && self)
+    decltype(auto) as(this Self && self [[clang::lifetimebound]])
     {
         using Object = std::remove_reference_t<Self>;
         using Target = std::remove_reference_t<Derived>;
@@ -36,5 +40,6 @@ public:
             return typeid_cast<Result *>(&base);
     }
 };
+#pragma clang diagnostic pop
 
 }

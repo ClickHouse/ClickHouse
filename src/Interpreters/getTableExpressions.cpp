@@ -47,7 +47,8 @@ const ASTTableExpression * getTableExpression(const ASTSelectQuery & select, siz
     if (!select.tables())
         return {};
 
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.size() <= table_number)
         return {};
 

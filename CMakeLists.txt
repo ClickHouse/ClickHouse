@@ -1265,7 +1265,7 @@ if (FUZZER)
         file (CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/src/Fuzzers/fuzzer_targets.h" CONTENT "${fuzzer_targets_header}" @ONLY)
         file (CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/programs/clickhouse-fuzzers.list" CONTENT "${fuzzer_targets_list}\n" @ONLY)
 
-        clickhouse_add_executable (clickhouse-fuzzers src/Fuzzers/main.cpp)
+        clickhouse_add_executable (clickhouse-fuzzers src/Fuzzers/main.cpp src/Fuzzers/LogicalErrorReporter.cpp)
         target_include_directories (clickhouse-fuzzers PRIVATE "${CMAKE_BINARY_DIR}/src/Fuzzers")
         target_include_directories (clickhouse-fuzzers SYSTEM PRIVATE "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/compiler-rt/lib/fuzzer")
         target_link_libraries (clickhouse-fuzzers PRIVATE ch_contrib::fuzzer_no_main ${fuzzer_targets})

@@ -825,11 +825,12 @@ class Runner:
         # collector stamps the counter-baseline time (oom_kill_since_ts) at job
         # start; bound --since to it (realtime epoch, same clock as journald).
         since_ts = metrics.get("oom_kill_since_ts")
-        since = f"--since @{int(since_ts)} " if since_ts else ""
+        # Not both: with `--since`, older systemd takes the oldest `-n` lines, not the newest.
+        window = f"--since @{int(since_ts)}" if since_ts else "-n 2000"
         kernel_log = ""
         try:
             kernel_log = (
-                Shell.get_output(f"journalctl -k --no-pager {since}-n 2000 2>/dev/null")
+                Shell.get_output(f"journalctl -k --no-pager {window} 2>/dev/null")
                 or ""
             )
         except Exception:

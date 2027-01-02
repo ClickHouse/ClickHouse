@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <bit>
 #include <memory>
 
 using namespace DB;
@@ -31,10 +32,10 @@ std::unique_ptr<TestSet> makeTwoLevel(size_t start, size_t count)
 
 /// Identity of the two-level pointee a `UniqExactSet` currently owns, as an opaque token. `getTwoLevelSet()`
 /// returns `shared_ptr<TwoLevelSet>` before the fix and `shared_ptr<SharedTwoLevelSet>` after it; taking `.get()`
-/// as `const void *` compiles against both, and identity (not contents) is all this test compares.
-const void * pointeeAddress(const TestSet & set)
+/// as an integer compiles against both, and identity (not contents) is all this test compares.
+uintptr_t pointeeAddress(const TestSet & set)
 {
-    return set.getTwoLevelSet().get();
+    return std::bit_cast<uintptr_t>(set.getTwoLevelSet().get());
 }
 }
 
@@ -70,7 +71,7 @@ TEST(UniqExactSharedPointeeCoW, ForksEscapedPointeeAfterUseCountDrop)
     writer->convertToTwoLevel();
     ASSERT_TRUE(writer->isTwoLevel());
 
-    const void * escaped_pointee = nullptr;
+    uintptr_t escaped_pointee = 0;
     {
         /// Fast-path adopt: empty `sibling` merges `writer`, so `sibling.two_level_set = writer.getTwoLevelSet()`
         /// and `sibling` ends up sharing writer's pointee P, exactly as merging one state into an empty
@@ -109,5 +110,5 @@ TEST(UniqExactSharedPointeeCoW, EmptyIntersectionDoesNotFork)
     auto writer = makeTwoLevel(0, 10);
     const auto shared = writer->getTwoLevelSet();
     writer->merge(left);
-    EXPECT_EQ(pointeeAddress(*writer), shared.get());
+    EXPECT_EQ(pointeeAddress(*writer), std::bit_cast<uintptr_t>(shared.get()));
 }

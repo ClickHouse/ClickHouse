@@ -810,7 +810,8 @@ DataTypePtr getBaseTypeOfArray(DataTypePtr type, const Names & tuple_elements)
             if (it == tuple_elements.end())
                 break;
 
-            const auto & nested_tuple = assert_cast<const DataTypeTuple &>(*type_map->getNestedDataType());
+            const auto nested_type = type_map->getNestedDataType();
+            const auto & nested_tuple = assert_cast<const DataTypeTuple &>(*nested_type);
             auto pos = nested_tuple.tryGetPositionByName(*it);
             if (!pos)
                 break;

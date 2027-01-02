@@ -416,7 +416,8 @@ void StorageMemory::mutate(const MutationCommands & commands, ContextPtr context
     else
     {
         /// just some of the column affected, we need update it with new column
-        const auto & old_blocks = data.get()->blocks;
+        const auto old_data = data.get();
+        const auto & old_blocks = old_data->blocks;
         /// Partial-column mutations preserve the input block count *and* per-block row counts.
         /// Both shape checks are required before suppressing a late cancellation flag, because
         /// `PullingPipelineExecutor::pull(Block)` can return `true` with an empty block on

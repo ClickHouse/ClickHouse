@@ -113,25 +113,18 @@ ColumnsWithTypeAndName reconcileConstness(
     return common;
 }
 
-ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, bool use_variant_as_common_type)
+ColumnWithTypeAndName getSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, const DataTypePtr & type)
 {
     if (columns.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No src columns for supercolumn");
 
     ColumnWithTypeAndName result = *columns[0];
-
-    /// Determine common type.
+    result.type = type;
 
     size_t num_const = 0;
-    DataTypes types(columns.size());
-    for (size_t i = 0; i < columns.size(); ++i)
-    {
-        types[i] = columns[i]->type;
-        if (isColumnConst(*columns[i]->column))
+    for (const auto * column : columns)
+        if (isColumnConst(*column->column))
             ++num_const;
-    }
-
-    result.type = use_variant_as_common_type ? getLeastSupertypeOrVariant(types) : getLeastSupertype(types);
 
     /// Create supertype column saving constness if possible.
 
@@ -158,6 +151,15 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
         result.column = result.type->createColumn();
 
     return result;
+}
+
+ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, bool use_variant_as_common_type)
+{
+    DataTypes types(columns.size());
+    for (size_t i = 0; i < columns.size(); ++i)
+        types[i] = columns[i]->type;
+
+    return getSuperColumn(columns, use_variant_as_common_type ? getLeastSupertypeOrVariant(types) : getLeastSupertype(types));
 }
 
 }

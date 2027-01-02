@@ -1321,7 +1321,8 @@ NameSet getTableExpressionAliases(const ASTTablesInSelectQuery & tables)
 
 /// Appends each table a read of `ast` (an `expandWithElements` output) reaches, then a version of its data that changes with
 /// each committed write of rows: the active part names of a `MergeTree` table (immutable, never reused), the generation, first
-/// block number and row count of a `Memory` one, the file sizes of a `Log`, `TinyLog` or `StripeLog` one.
+/// block number and row count of a `Memory` one, the file sizes of a `Log`, `TinyLog` or `StripeLog` one, the table state
+/// (metadata file, version, snapshot) of a data lake one.
 /// Not recorded: other engines, `APPLY` members (not reached by the `WITH` expansion) and a name as an `IN` operand (may be a column).
 void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & parts, size_t depth = 0, const NameSet & from_aliases = {})
 {
@@ -1359,6 +1360,18 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
             {
                 parts.push_back(storage->getStorageID().getNameForLogs());
                 parts.push_back(std::to_string(stripe_log_table->totalBytes(context).value_or(0)));
+            }
+            else if (const auto lake = resolveStorageProxyLoading(storage); lake->isDataLake())
+            {
+                lake->updateExternalDynamicMetadataIfExists(context);
+                const auto metadata = lake->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+                parts.push_back(storage->getStorageID().getNameForLogs());
+                if (metadata->datalake_table_state)
+                {
+                    WriteBufferFromOwnString state;
+                    serializeDataLakeTableStateSnapshot(*metadata->datalake_table_state, state);
+                    parts.push_back(state.str());
+                }
             }
             else if (storage->getName() == "View")
             {

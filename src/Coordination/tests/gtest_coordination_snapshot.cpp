@@ -2080,7 +2080,8 @@ TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
             state_machine2->init();
             EXPECT_EQ(state_machine2->last_commit_index(), 2);
             state_manager.loadLogStore(state_machine2->last_commit_index(), state == "no_reserved_logs" ? 0 : 1000);
-            auto & changelog2 = *state_manager.getLogStore();
+            const auto log_store2 = state_manager.getLogStore();
+            auto & changelog2 = *log_store2;
             state_machine2->setLogStore(&changelog2);
             EXPECT_EQ(changelog2.next_slot(), state == "mid_purge" ? 3 : 5);
             if (state == "compacted")

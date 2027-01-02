@@ -196,11 +196,14 @@ public:
 
     /// `set`, and whether `mapped` is in the cache right after it: the policy can refuse it or evict it at once.
     /// If it is, calls `on_resident` under the same lock, so nothing else can replace it before the call returns.
-    template <typename OnResident>
-    bool setAndContains(const Key & key, const MappedPtr & mapped, OnResident && on_resident)
+    /// `on_replaced` gets the previous value of the key, if there is one, under the same lock.
+    template <typename OnReplaced, typename OnResident>
+    bool setAndContains(const Key & key, const MappedPtr & mapped, OnReplaced && on_replaced, OnResident && on_resident)
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        if (const auto replaced = cache_policy->get(key))
+            on_replaced(replaced);
         cache_policy->set(key, mapped);
         if (!cache_policy->contains(key))
             return false;

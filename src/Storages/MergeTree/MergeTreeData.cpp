@@ -1755,8 +1755,10 @@ void MergeTreeData::checkProperties(
     const MergeTreeSettings * alter_effective_settings,
     bool is_projection) const
 {
+    const auto current_settings = getSettings();
+
     /// The settings the table will have after this operation, used by the checks that also run on load.
-    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
+    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *current_settings;
 
     if (!new_metadata.sorting_key.definition_ast && !allow_empty_sorting_key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ORDER BY cannot be empty");
@@ -2069,7 +2071,7 @@ void MergeTreeData::checkProperties(
     /// `effective_settings` (no pending change). On the `checkAlterIsPossible` path it is the OLD
     /// (pre-`ALTER`) value, while `effective_settings` is the post-`ALTER` value; the difference
     /// lets us detect an `ALTER` that flips a gate from enabled to disabled.
-    const MergeTreeSettings & live_settings = *getSettings();
+    const MergeTreeSettings & live_settings = *current_settings;
 
     for (const auto & projection : new_metadata.projections)
     {
@@ -6838,14 +6840,14 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
     /// An explicit transaction, or `implicit_transaction=1`, is already the pin.
     if (auto txn = local_context->getCurrentTransaction())
     {
-        /// Delete bitmaps are kept for the snapshot a transaction registers when it begins, until it ends:
-        /// `SET TRANSACTION SNAPSHOT` registers nothing.
+        /// `SET TRANSACTION SNAPSHOT` refuses a snapshot below the watermark, except the reserved ones, and no delete
+        /// bitmaps are kept for those.
         const auto state = txn->getState();
         const CSN snapshot_csn = txn->getSnapshot();
-        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < txn->tid.start_csn)
+        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < Tx::MaxReservedCSN)
             throw Exception(ErrorCodes::INVALID_TRANSACTION,
-                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot is below its start",
-                txn->tid, getStorageID().getNameForLogs());
+                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot {} is a reserved one",
+                txn->tid, getStorageID().getNameForLogs(), snapshot_csn);
         return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid);
     }
 
@@ -6860,6 +6862,11 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
         snapshot_csn, txn->tid);
 
     return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid, std::move(pin));
+}
+
+std::unique_ptr<PartitionLock> MergeTreeData::createUniqueKeyPartitionLock(const String & /*partition_id*/)
+{
+    return std::make_unique<PartitionLock>();
 }
 
 UniqueKeyTxnManager & MergeTreeData::uniqueKeyTxnManager() const
@@ -6922,6 +6929,16 @@ void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
 
     DeleteBitmapFileOps::checkPack(*part);
     uniqueKeyTxnManager().deleteBitmapStore().loadPart(*part);
+}
+
+std::unique_ptr<BlockAllocation> MergeTreeData::allocateUniqueKeyBlock(IMergeTreeDataPart & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot write UNIQUE KEY part {}", getStorageID().getNameForLogs(), part.name);
+}
+
+void MergeTreeData::publishUniqueKeyPart(MutableDataPartPtr & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &, const ContextPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot publish UNIQUE KEY part {}", getStorageID().getNameForLogs(), part->name);
 }
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
@@ -12631,7 +12648,7 @@ void MergeTreeData::movePartitionToTable(const PartitionCommand & command, Conte
     if (dest_storage->getStorageID() == this->getStorageID())
         return;
 
-    auto * dest_storage_merge_tree = castStorage<MergeTreeData>(dest_storage, DeferredTable::Load).get();
+    auto dest_storage_merge_tree = castStorage<MergeTreeData>(dest_storage, DeferredTable::Load);
     if (!dest_storage_merge_tree)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Cannot move partition from table {} to table {} with storage {}",
@@ -12783,7 +12800,7 @@ Pipe MergeTreeData::alterPartition(
                 auto resolved = query_context->resolveStorageID({command.from_database, command.from_table});
                             auto from_storage = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(resolved, query_context));
 
-                auto * from_storage_merge_tree = castStorage<MergeTreeData>(from_storage, DeferredTable::Load).get();
+                auto from_storage_merge_tree = castStorage<MergeTreeData>(from_storage, DeferredTable::Load);
                 if (!from_storage_merge_tree)
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "Cannot replace partition from table {} with storage {} to table {}",
@@ -13811,7 +13828,7 @@ MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context)
     auto shared_lock_holder = std::make_optional<DataPartsSharedLock>(readLockParts());
     std::optional<DataPartsLock> lock_holder;
 
-    if (const auto * txn = local_context->getCurrentTransaction().get())
+    if (const auto txn = local_context->getCurrentTransaction())
     {
         /// In case of transactions we cannot use shared version
         auto parts = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::Outdated}, *shared_lock_holder);
@@ -13848,7 +13865,7 @@ MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context)
 DataPartsVector MergeTreeData::getVisibleDataPartsVectorUnlocked(ContextPtr local_context, const DataPartsLock & lock) const
 {
     DataPartsVector res;
-    if (const auto * txn = local_context->getCurrentTransaction().get())
+    if (const auto txn = local_context->getCurrentTransaction())
     {
         res = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::Outdated}, lock);
         filterVisibleDataParts(res, txn->getSnapshot(), txn->tid);
@@ -16282,7 +16299,8 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
-                const auto & range = part->getMinMaxIndex()->hyperrectangle[i];
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & range = minmax_index->hyperrectangle[i];
                 if (isUnusableComputedBound(range.left, range.right, range.left))
                     return {};
                 auto & min_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos]);
@@ -16295,7 +16313,8 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
-                const auto & range = part->getMinMaxIndex()->hyperrectangle[i];
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & range = minmax_index->hyperrectangle[i];
                 if (isUnusableComputedBound(range.left, range.right, range.right))
                     return {};
                 auto & max_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos]);

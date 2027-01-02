@@ -230,7 +230,7 @@ public:
         [[nodiscard]] StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & snapshot_, const ContextPtr & context_, bool with_data) const;
 
         [[nodiscard]] StoragePtr getStorage() const;
-        [[nodiscard]] const MergeTreeData * getMergeTreeData() const;
+        [[nodiscard]] const MergeTreeData * getMergeTreeData() const [[clang::lifetimebound]];
         [[nodiscard]] AlterConversionsPtr getAlterConversions() const { return alter_conversions; }
         [[nodiscard]] MergeTreeData::DataPartPtr getMergeTreeDataPart() const;
         [[nodiscard]] bool isMutatingDataPart() const;
@@ -256,6 +256,7 @@ public:
 
     private:
         StoragePtr storage;
+        std::shared_ptr<MergeTreeData> storage_merge_tree;
 
         /// Special case for *MergeTree.
         MergeTreeData * data = nullptr;
