@@ -26,9 +26,9 @@ doc_type: 'reference'
   ## 데이터 타입 매핑 {#data-types-matching}
 </div>
 
-출력 시에는 ClickHouse 타입과 BSON 타입 사이에 다음과 같은 대응 관계를 사용합니다:
+출력 시에는 ClickHouse 타입과 BSON 유형 사이에 다음과 같은 대응 관계를 사용합니다:
 
-| ClickHouse 타입                                                                                 | BSON 타입                                                                                                                           |
+| ClickHouse 타입                                                                                 | BSON 유형                                                                                                                           |
 | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | [Bool](/ko/reference/data-types/boolean)                                                      | `\x08` boolean                                                                                                                    |
 | [Int8/UInt8](/ko/reference/data-types/int-uint)/[Enum8](/ko/reference/data-types/enum)        | `\x10` int32                                                                                                                      |
@@ -39,7 +39,7 @@ doc_type: 'reference'
 | [Float32/Float64](/ko/reference/data-types/float)                                             | `\x01` double                                                                                                                     |
 | [Date](/ko/reference/data-types/date)/[Date32](/ko/reference/data-types/date32)               | `\x10` int32                                                                                                                      |
 | [DateTime](/ko/reference/data-types/datetime)                                                 | `\x12` int64                                                                                                                      |
-| [DateTime64](/ko/reference/data-types/datetime64)                                             | `\x09` datetime                                                                                                                   |
+| [DateTime64](/ko/reference/data-types/datetime64)                                             | `\x09` datetime, epoch 이후 경과한 밀리초(정밀도가 3보다 크면 밀리초 단위로 잘림)                                                                         |
 | [Decimal32](/ko/reference/data-types/decimal)                                                 | `\x10` int32                                                                                                                      |
 | [Decimal64](/ko/reference/data-types/decimal)                                                 | `\x12` int64                                                                                                                      |
 | [Decimal128](/ko/reference/data-types/decimal)                                                | `\x05` binary, `\x00` binary subtype, size = 16                                                                                   |
@@ -52,18 +52,18 @@ doc_type: 'reference'
 | [UUID](/ko/reference/data-types/uuid)                                                         | `\x05` binary, `\x04` uuid subtype, size = 16                                                                                     |
 | [Array](/ko/reference/data-types/array)                                                       | `\x04` array                                                                                                                      |
 | [Tuple](/ko/reference/data-types/tuple)                                                       | `\x04` array                                                                                                                      |
-| [Named Tuple](/ko/reference/data-types/tuple)                                                 | `\x03` 문서(document)                                                                                                                   |
-| [Map](/ko/reference/data-types/map)                                                           | `\x03` 문서(document)                                                                                                                   |
+| [Named Tuple](/ko/reference/data-types/tuple)                                                 | `\x03` 문서(document)                                                                                                               |
+| [Map](/ko/reference/data-types/map)                                                           | `\x03` 문서(document)                                                                                                               |
 | [IPv4](/ko/reference/data-types/ipv4)                                                         | `\x10` int32                                                                                                                      |
 | [IPv6](/ko/reference/data-types/ipv6)                                                         | `\x05` binary, `\x00` binary subtype                                                                                              |
 
-입력 시에는 BSON 타입과 ClickHouse 타입 사이에 다음과 같은 대응 관계를 사용합니다:
+입력 시에는 BSON 유형과 ClickHouse 타입 사이에 다음과 같은 대응 관계를 사용합니다:
 
-| BSON 유형                                  | ClickHouse 유형                                                                                                                                                                       |
+| BSON 유형                                  | ClickHouse 타입                                                                                                                                                                       |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `\x01` double                            | [Float32/Float64](/ko/reference/data-types/float)                                                                                                                                   |
 | `\x02` string                            | [String](/ko/reference/data-types/string)/[FixedString](/ko/reference/data-types/fixedstring)                                                                                       |
-| `\x03` 문서(document)                          | [Map](/ko/reference/data-types/map)/[Named Tuple](/ko/reference/data-types/tuple)                                                                                                   |
+| `\x03` 문서(document)                      | [Map](/ko/reference/data-types/map)/[Named Tuple](/ko/reference/data-types/tuple)                                                                                                   |
 | `\x04` array                             | [Array](/ko/reference/data-types/array)/[Tuple](/ko/reference/data-types/tuple)                                                                                                     |
 | `\x05` binary, `\x00` binary subtype     | [String](/ko/reference/data-types/string)/[FixedString](/ko/reference/data-types/fixedstring)/[IPv6](/ko/reference/data-types/ipv6)                                                 |
 | `\x05` binary, `\x02` old binary subtype | [String](/ko/reference/data-types/string)/[FixedString](/ko/reference/data-types/fixedstring)                                                                                       |
@@ -71,12 +71,17 @@ doc_type: 'reference'
 | `\x05` binary, `\x04` uuid subtype       | [UUID](/ko/reference/data-types/uuid)                                                                                                                                               |
 | `\x07` ObjectId                          | [String](/ko/reference/data-types/string)/[FixedString](/ko/reference/data-types/fixedstring)                                                                                       |
 | `\x08` boolean                           | [Bool](/ko/reference/data-types/boolean)                                                                                                                                            |
-| `\x09` datetime                          | [DateTime64](/ko/reference/data-types/datetime64)                                                                                                                                   |
+| `\x09` datetime                          | [DateTime64](/ko/reference/data-types/datetime64), 밀리초에서 컬럼의 정밀도로 변환되며 `DateTime64(3, 'UTC')`로 추론됨                                                                                  |
 | `\x0A` null value                        | [NULL](/ko/reference/data-types/nullable)                                                                                                                                           |
 | `\x0D` JavaScript code                   | [String](/ko/reference/data-types/string)/[FixedString](/ko/reference/data-types/fixedstring)                                                                                       |
 | `\x0E` symbol                            | [String](/ko/reference/data-types/string)/[FixedString](/ko/reference/data-types/fixedstring)                                                                                       |
 | `\x10` int32                             | [Int32/UInt32](/ko/reference/data-types/int-uint)/[Decimal32](/ko/reference/data-types/decimal)/[IPv4](/ko/reference/data-types/ipv4)/[Enum8/Enum16](/ko/reference/data-types/enum) |
 | `\x12` int64                             | [Int64/UInt64](/ko/reference/data-types/int-uint)/[Decimal64](/ko/reference/data-types/decimal)/[DateTime64](/ko/reference/data-types/datetime64)                                   |
+
+버전 27.1부터 `DateTime64` 값은 읽고 쓸 때 밀리초 단위로 변환됩니다.
+이전 버전에서는 컬럼의 정밀도 그대로 값을 기록했습니다.
+예를 들어 이전 버전에서 `DateTime64(6)` 컬럼으로 기록한 파일에는 마이크로초 값이 저장되어 있습니다.
+이러한 파일을 읽으려면 해당 컬럼에 `DateTime64(3)`을 사용하고 `fromUnixTimestamp64Micro(toUnixTimestamp64Milli(x))`로 변환하십시오.
 
 다른 BSON 타입은 지원되지 않습니다. 또한 서로 다른 정수 타입 간 변환도 수행합니다.
 예를 들어 BSON `int32` 값은 ClickHouse의 [`UInt8`](/ko/reference/data-types/int-uint)로 삽입할 수 있습니다.

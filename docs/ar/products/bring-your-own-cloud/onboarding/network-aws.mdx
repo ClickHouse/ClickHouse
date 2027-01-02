@@ -62,7 +62,7 @@ doc_type: 'reference'
     2. ابحث عن ClickHouse معرّف VPC. ثم عدّل كل جدول توجيه مرتبط بالشبكات الفرعية الخاصة.
     3. انقر على الزر تعديل ضمن علامة التبويب Routes.
     4. انقر على Add another route.
-    5. أدخل نطاق CIDR الخاص بـ VPC المستهدف في خانة Destination.
+    5. أدخل نطاق CIDR الخاص بـ VPC المستهدف في خانة الوجهة.
     6. اختر “اتصال التناظر” ومعرّف اتصال التناظر في خانة Target.
 
     <div className="ch-image-lg">
@@ -79,7 +79,7 @@ doc_type: 'reference'
     2. ابحث عن معرّف VPC المستهدف.
     3. انقر على الزر تعديل ضمن علامة التبويب Routes.
     4. انقر على Add another route.
-    5. أدخل نطاق CIDR الخاص بـ ClickHouse VPC في خانة Destination.
+    5. أدخل نطاق CIDR الخاص بـ ClickHouse VPC في خانة الوجهة.
     6. اختر “اتصال التناظر” ومعرّف اتصال التناظر في خانة Target.
 
     <div className="ch-image-lg">
@@ -103,7 +103,7 @@ doc_type: 'reference'
 * **نقطة النهاية العامة**: `h5ju65kv87.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 * **نقطة النهاية الخاصة**: `h5ju65kv87-private.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 
-اختياريًا، بعد التحقق من أن ربط VPC النظيري يعمل، يمكنك طلب إزالة موازن التحميل العام لـ ClickHouse BYOC.
+اختياريًا، بعد التحقق من أن ربط VPC النظيري يعمل، يمكنك تعطيل **موازن التحميل العام** للبنية التحتية لـ BYOC الخاصة بك من وحدة تحكم ClickHouse Cloud. راجع [موازنات الأحمال](/ar/products/bring-your-own-cloud/configuration/configurations#load-balancers).
 
 <div id="setup-privatelink">
   ## إعداد PrivateLink {#setup-privatelink}

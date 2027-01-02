@@ -104,6 +104,10 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 この上限は、`WITH` 要素 (共通テーブル式およびエイリアス付きの式) をクエリ内に置換することで生成されるノード数にも適用されます。これは `WITH` 要素が置換されるすべての箇所が対象で、`SELECT` クエリ、`CREATE VIEW` および `CREATE MATERIALIZED VIEW`、完全な定義を伴う `ATTACH`、`ALTER TABLE ... MODIFY QUERY`、`ALTER TABLE ... UPDATE/DELETE` および論理更新 `UPDATE` におけるミューテーションの式、分散 `INSERT ... SELECT`、さらに `UNION` を構成するすべてのクエリへの `WITH` 要素の伝播が含まれます。上限を超えた場合、クエリは `TOO_BIG_AST` エラーで失敗します。
 
+この上限は、SQL のユーザー定義関数の呼び出しを関数のボディに置換する際にコピーされるノード数にも適用されます。この置換は、`CREATE TABLE`、`CREATE VIEW`、`ALTER TABLE`、`UPDATE`、`DELETE` など、式を保存するクエリで行われます。カウント対象にはクエリのノードと、ボディや引数のすべてのコピーが含まれ、後続の置換で破棄されるコピーも対象となります。
+
+クエリまたは保存済みの式を解析する際には、この上限が個々の式すべてに適用されます。クエリの場合は、サブクエリを含むクエリ全体のノード数にも適用されます。さらに、解析処理でラムダ関数や SQL のユーザー定義関数の呼び出しを置換する際に作成されるコピーの合計ノード数にも適用されます。後から破棄されるコピーもカウント対象となります。これらの上限のいずれかを超えた場合、クエリは `BAD_ARGUMENTS` エラーで失敗します。
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
@@ -145,7 +149,7 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 設定可能な値:
 
-* 0 または `auto` - CPU コア数 (デフォルト) 。`clickhouse-client` および `clickhouse-local` が自身で圧縮を行う `INTO OUTFILE` の場合は、クライアントマシンの CPU コア数になります。
+* 0 または `auto` - CPU コア数 (デフォルト) 。`clickhouse-client` および `clickhouse-local` が自身で圧縮を行う `INTO OUTFILE` の場合は、クライアントマシンの CPU コア数になります。HTTP 経由の場合は、サーバーが `INTO OUTFILE` のファイルを圧縮します。
 * 1 - シングルスレッドで圧縮します。
 * 1 より大きい正の整数 - 最大でこの数のスレッドを使用して圧縮します。
 

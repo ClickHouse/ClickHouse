@@ -498,17 +498,17 @@ Las siguientes funciones del host pueden importarse y usarse en los módulos:
 
 ## Configuración {#settings}
 
-Las siguientes configuraciones a nivel de consulta controlan la ejecución de WebAssembly UDF:
+Las siguientes configuraciones a nivel de consulta controlan la ejecución de UDF de WebAssembly:
 
-* `webassembly_udf_max_fuel` — Límite de fuel por ejecución de una instancia de WebAssembly UDF. Cada instrucción de WebAssembly consume cierta cantidad de fuel. El valor se escala por 1024 antes de pasarse al runtime, por lo que `webassembly_udf_max_fuel = 1` corresponde a aproximadamente 1024 unidades de fuel. Establézcalo en 0 para no tener ningún límite finito. Se aplica solo a las funciones cuya configuración por función `webassembly_udf_enable_fuel` es true, que es el valor predeterminado.
+* `webassembly_udf_max_fuel` — Límite de fuel por ejecución de una instancia de UDF de WebAssembly. Cada instrucción de WebAssembly consume cierta cantidad de fuel. El valor se escala por 1024 antes de pasarse al tiempo de ejecución, por lo que `webassembly_udf_max_fuel = 1` corresponde a aproximadamente 1024 unidades de fuel. Establézcalo en 0 para no tener ningún límite finito. Se aplica solo a las funciones cuya configuración por función `webassembly_udf_enable_fuel` es true, que es el valor predeterminado.
 
-* `webassembly_udf_max_memory` — Límite de memoria en bytes por instancia de WebAssembly UDF.
+* `webassembly_udf_max_memory` — Límite de memoria en bytes por instancia de UDF de WebAssembly. Limita cada memoria lineal y, desde la versión 26.12, cada tabla de la instancia.
 
-* `webassembly_udf_max_input_block_size` — Número máximo de filas que se pasan a una WebAssembly UDF en un solo bloque, para cada ABI. Establézcalo en 0 para que `webassembly_udf_input_split_memory_ratio` dimensione las llamadas de una función `ABI BUFFERED_V1`; los demás ABI reciben entonces el bloque completo del pipeline.
+* `webassembly_udf_max_input_block_size` — Número máximo de filas que se pasan a una UDF de WebAssembly en un solo bloque, para cada ABI. Establézcalo en 0 para que `webassembly_udf_input_split_memory_ratio` dimensione las llamadas de una función `ABI BUFFERED_V1`; los demás ABI reciben entonces el bloque completo del pipeline.
 
-* `webassembly_udf_input_split_memory_ratio` — La fracción de la memoria lineal con la que un módulo declara que se inicia (de su techo de memoria, en el caso de un módulo que se inicia sin pages) que puede ocupar la entrada de una llamada. Se usa para dividir los bloques de una función `ABI BUFFERED_V1` cuando `webassembly_udf_max_input_block_size` es 0; los demás ABI no transportan ningún bloque de entrada serializado y lo ignoran. Valor predeterminado: `0.5`, lo que deja el resto de la memoria al working set propio del guest: un ratio cercano a 1 puede fallar igualmente dentro del allocator del guest. Establézcalo en 0, o establezca `compatibility` en una versión anterior a 26.9, para pasar el bloque completo del pipeline en una sola llamada. Debe ser al menos 0 y como máximo 1.
+* `webassembly_udf_input_split_memory_ratio` — La fracción de la memoria lineal con la que un módulo declara que se inicia (de su techo de memoria, en el caso de un módulo que se inicia sin pages) que puede ocupar la entrada de una llamada. Se usa para dividir los bloques de una función `ABI BUFFERED_V1` cuando `webassembly_udf_max_input_block_size` es 0; los demás ABI no transportan ningún bloque de entrada serializado y lo ignoran. Valor predeterminado: `0.5`, lo que deja el resto de la memoria al working set propio del guest: una proporción cercana a 1 puede fallar igualmente dentro del allocator del guest. Establézcalo en 0, o establezca `compatibility` en una versión anterior a 26.9, para pasar el bloque completo del pipeline en una sola llamada. Debe ser al menos 0 y como máximo 1.
 
-* `webassembly_udf_max_instances` — Número máximo de instancias de WebAssembly UDF que pueden ejecutarse en paralelo por función.
+* `webassembly_udf_max_instances` — Número máximo de instancias de UDF de WebAssembly que pueden ejecutarse en paralelo por función.
 
 Ejemplo de uso:
 

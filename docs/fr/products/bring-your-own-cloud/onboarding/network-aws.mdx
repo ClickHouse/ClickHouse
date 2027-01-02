@@ -30,7 +30,7 @@ Dans la console ClickHouse Cloud, activez le **load balancer privé** pour votre
 Pour créer ou supprimer un appairage de VPC pour ClickHouse BYOC, suivez les étapes suivantes :
 
 <Steps>
-  <Step title="Créer une connexion de peering" id="step-1-create-a-peering-connection">
+  <Step title="Créer une connexion d’appairage" id="step-1-create-a-peering-connection">
     1. Accédez au VPC Dashboard dans le compte ClickHouse BYOC.
     2. Sélectionnez Connexions d’appairage.
     3. Cliquez sur Create Connexion d’appairage
@@ -45,7 +45,7 @@ Pour créer ou supprimer un appairage de VPC pour ClickHouse BYOC, suivez les é
     </div>
   </Step>
 
-  <Step title="Accepter la demande de connexion de peering" id="step-2-accept-the-peering-connection-request">
+  <Step title="Accepter la demande de connexion d’appairage" id="step-2-accept-the-peering-connection-request">
     Dans le compte de peering, sur la page (VPC -&gt; Connexions d’appairage -&gt; Actions -&gt; Accept request), le client peut approuver cette demande d’appairage de VPC.
 
     <div className="ch-image-lg">
@@ -103,7 +103,7 @@ Pour accéder à ClickHouse de manière privée, un load balancer privé et un p
 * **Point de terminaison public** : `h5ju65kv87.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 * **Point de terminaison privé** : `h5ju65kv87-private.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 
-Une fois le bon fonctionnement du peering vérifié, vous pouvez, si vous le souhaitez, demander la suppression du load balancer public pour ClickHouse BYOC.
+Une fois le bon fonctionnement du peering vérifié, vous pouvez, si vous le souhaitez, désactiver le **Public load balancer** de votre infrastructure BYOC dans la Console ClickHouse Cloud. Consultez [Load Balancers](/fr/products/bring-your-own-cloud/configuration/configurations#load-balancers).
 
 <div id="setup-privatelink">
   ## Configurer PrivateLink {#setup-privatelink}

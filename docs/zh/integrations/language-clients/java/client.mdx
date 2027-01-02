@@ -21,35 +21,16 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   ## 设置 {#setup}
 
   * Maven Central (项目页面) ：https://mvnrepository.com/artifact/com.clickhouse/client-v2
-  * 每夜构建 (代码仓库链接) ：https://central.sonatype.com/repository/maven-snapshots/
 
   <br />
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>client-v2</artifactId>
-          <version>0.9.8</version>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation("com.clickhouse:client-v2:0.9.8")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation 'com.clickhouse:client-v2:0.9.8'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>client-v2</artifactId>
+      <version>0.10.0</version>
+  </dependency>
+  ```
 
   <br />
 
@@ -108,7 +89,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
     请使用 [openssl](https://docs.openssl.org/master/man1/openssl/) 等工具验证证书和密钥：
 
-    * 检查密钥完整性：`openssl rsa -in [key-file.key] -check -noout`
+    * 检查密钥完整性：`openssl pkey -in [key-file.key] -check -noout`
     * 检查客户端证书是否包含与用户匹配的 CN：
       * 从用户证书中获取 CN：`openssl x509 -noout -subject -in [user.cert]`
       * 验证 database 中是否设置了相同的值：`select name, auth_type, auth_params from system.users where auth_type = 'ssl_certificate'` (该查询会输出 `auth_params`，类似 ` {"common_names":["some_user"]}`)
@@ -154,16 +135,16 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   <Tabs>
     <Tab title="连接与端点">
-      | 方法                                                                      | 参数                                                               | 描述                                                 | 默认值       | 键                           |
-      | ----------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------- | --------- | --------------------------- |
-      | `addEndpoint(String endpoint)`                                          | `endpoint` - URL 格式的服务器地址                                        | 将服务器端点添加到可用服务器列表。目前仅支持一个端点。                        | `none`    | `none`                      |
-      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - 连接协议<br />`host` - IP 或主机名<br />`secure` - 使用 HTTPS | 将服务器端点添加到可用服务器列表。目前仅支持一个端点。                        | `none`    | `none`                      |
-      | `enableConnectionPool(boolean enable)`                                  | `enable` - 用于启用/禁用的标志                                            | 设置是否启用连接池。                                         | `true`    | `connection_pool_enabled`   |
-      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - 连接数                                           | 设置客户端可为每个服务器端点打开的连接数。                              | `10`      | `max_open_connections`      |
-      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - 超时值<br />`unit` - 时间单位                               | 设置连接的生存时间 (TTL)，超过该时间后，连接将被视为非活动状态。                | `-1`      | `connection_ttl`            |
-      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - 超时值<br />`unit` - 时间单位                               | 设置 HTTP 连接的 Keep-Alive 超时时间。设为 `0` 可禁用 Keep-Alive。 | -         | `http_keep_alive_timeout`   |
-      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` 或 `FIFO`                                     | 选择连接池使用的策略。                                        | `FIFO`    | `connection_reuse_strategy` |
-      | `setDefaultDatabase(String database)`                                   | `database` - 数据库名称                                               | 设置默认数据库。                                           | `default` | `database`                  |
+      | 方法                                                                      | 参数                                                               | 描述                                                                | 默认值       | 键                           |
+      | ----------------------------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------- | --------- | --------------------------- |
+      | `addEndpoint(String endpoint)`                                          | `endpoint` - URL 格式的服务器地址                                        | 将服务器端点添加到可用服务器列表。可以添加多个端点：如果请求因可重试的原因失败，该端点将被隔离 30 秒，请求会转发到下一个端点。 | `none`    | `none`                      |
+      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - 连接协议<br />`host` - IP 或主机名<br />`secure` - 使用 HTTPS | 将服务器端点添加到可用服务器列表。可以添加多个端点：如果请求因可重试的原因失败，该端点将被隔离 30 秒，请求会转发到下一个端点。 | `none`    | `none`                      |
+      | `enableConnectionPool(boolean enable)`                                  | `enable` - 用于启用/禁用的标志                                            | 设置是否启用连接池。                                                        | `true`    | `connection_pool_enabled`   |
+      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - 连接数                                           | 设置客户端可为每个服务器端点打开的连接数。                                             | `10`      | `max_open_connections`      |
+      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - 超时值<br />`unit` - 时间单位                               | 设置连接的生存时间 (TTL)，超过该时间后，连接将被视为非活动状态。                               | `-1`      | `connection_ttl`            |
+      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - 超时值<br />`unit` - 时间单位                               | 设置 HTTP 连接的 Keep-Alive 超时时间。设为 `0` 可禁用 Keep-Alive。                | -         | `http_keep_alive_timeout`   |
+      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` 或 `FIFO`                                     | 选择连接池使用的策略。                                                       | `FIFO`    | `connection_reuse_strategy` |
+      | `setDefaultDatabase(String database)`                                   | `database` - 数据库名称                                               | 设置默认数据库。                                                          | `default` | `database`                  |
     </Tab>
 
     <Tab title="身份验证">
@@ -178,14 +159,14 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="超时与重试">
-      | 方法                                                           | 参数                                     | 描述                                   | 默认值                                                          | 键                            |
-      | ------------------------------------------------------------ | -------------------------------------- | ------------------------------------ | ------------------------------------------------------------ | ---------------------------- |
-      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - 超时值<br />`unit` - 时间单位     | 设置任何传出连接的建立超时时间。                     | -                                                            | `connection_timeout`         |
-      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - 超时值<br />`unit` - 时间单位     | 设置连接请求超时时间。仅在从连接池获取连接时生效。            | `10000`                                                      | `connection_request_timeout` |
-      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - 超时值<br />`unit` - 时间单位     | 设置会影响读写操作的套接字超时时间                    | `0`                                                          | `socket_timeout`             |
-      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - 超时值<br />`timeUnit` - 时间单位 | 设置查询的最大执行超时时间                        | `0`                                                          | `max_execution_time`         |
-      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - `ClientFaultCause` 的枚举常量    | 设置可恢复或可重试的故障类型。                      | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` | `client_retry_on_failures`   |
-      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - 重试次数                    | 设置由 `retryOnFailures` 定义的失败类型的最大重试次数 | `3`                                                          | `retry`                      |
+      | 方法                                                           | 参数                                     | 描述                                                                                                                                                                                                                 | 默认值                                                                            | 键                            |
+      | ------------------------------------------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ---------------------------- |
+      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - 超时值<br />`unit` - 时间单位     | 设置任何传出连接的建立超时时间。                                                                                                                                                                                                   | -                                                                              | `connection_timeout`         |
+      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - 超时值<br />`unit` - 时间单位     | 设置连接请求超时时间。仅在从连接池获取连接时生效。                                                                                                                                                                                          | `10000`                                                                        | `connection_request_timeout` |
+      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - 超时值<br />`unit` - 时间单位     | 设置会影响读写操作的套接字超时时间                                                                                                                                                                                                  | `0`                                                                            | `socket_timeout`             |
+      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - 超时值<br />`timeUnit` - 时间单位 | 设置查询的最大执行超时时间                                                                                                                                                                                                      | `0`                                                                            | `max_execution_time`         |
+      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - `ClientFaultCause` 的枚举常量    | 设置可恢复或可重试的故障类型。`ClientFaultCause.None` 会禁用重试。发生 `NoHttpResponse` 及其他某些故障后，服务器可能已经执行了该请求，因此重试可能导致写入语句被执行两次。如需关闭某个操作的重试，请在该操作的设置中将 `client_retry_on_failures` 设为 `Collections.singletonList(ClientFaultCause.None)`。 | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` `ServerRetryable` | `client_retry_on_failures`   |
+      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - 重试次数                    | 设置由 `retryOnFailures` 定义的失败类型的最大重试次数。配置了多个端点时，最大重试次数取该值与“端点数减 1”中的较大者。请参阅[重试与输入流](#insert-stream-retries)。                                                                                                         | `3`                                                                            | `retry`                      |
     </Tab>
 
     <Tab title="套接字选项">
@@ -199,26 +180,30 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="压缩">
-      | 方法                                        | 参数                  | 描述                                | 默认值     | 键                                          |
-      | ----------------------------------------- | ------------------- | --------------------------------- | ------- | ------------------------------------------ |
-      | `compressServerResponse(boolean enabled)` | `enabled` - 启用/禁用标志 | 设置服务端是否压缩响应。                      | `true`  | `compress`                                 |
-      | `compressClientRequest(boolean enabled)`  | `enabled` - 启用/禁用标志 | 设置客户端是否压缩请求。                      | `false` | `decompress`                               |
-      | `useHttpCompression(boolean enabled)`     | `enabled` - 启用/禁用标志 | 如果已启用相应选项，设置客户端/服务端通信是否使用 HTTP 压缩 | -       | -                                          |
-      | `appCompressedData(boolean enabled)`      | `enabled` - 启用/禁用标志 | 告知客户端压缩将由应用程序处理。                  | `false` | `app_compressed_data`                      |
-      | `setLZ4UncompressedBufferSize(int size)`  | `size` - 大小 (字节)    | 设置用于接收数据流中未压缩部分的缓冲区大小。            | `65536` | `compression.lz4.uncompressed_buffer_size` |
-      | `disableNativeCompression`                | `disable` - 禁用标志    | 禁用原生压缩。若设为 `true`，则会禁用原生压缩。       | `false` | `disable_native_compression`               |
+      | 方法                                        | 参数                                                                | 描述                                | 默认值        | 键                                          |
+      | ----------------------------------------- | ----------------------------------------------------------------- | --------------------------------- | ---------- | ------------------------------------------ |
+      | `compressServerResponse(boolean enabled)` | `enabled` - 启用/禁用标志                                               | 设置服务端是否压缩响应。                      | `true`     | `compress`                                 |
+      | `compressClientRequest(boolean enabled)`  | `enabled` - 启用/禁用标志                                               | 设置客户端是否压缩请求。                      | `false`    | `decompress`                               |
+      | `useHttpCompression(boolean enabled)`     | `enabled` - 启用/禁用标志                                               | 如果已启用相应选项，设置客户端/服务端通信是否使用 HTTP 压缩 | -          | -                                          |
+      | `appCompressedData(boolean enabled)`      | `enabled` - 启用/禁用标志                                               | 告知客户端压缩将由应用程序处理。                  | `false`    | `app_compressed_data`                      |
+      | `setLZ4UncompressedBufferSize(int size)`  | `size` - 大小 (字节)                                                  | 设置用于接收数据流中未压缩部分的缓冲区大小。            | `65536`    | `compression.lz4.uncompressed_buffer_size` |
+      | `setMaxCompressionBlockSize(int size)`    | `size` - 大小 (字节)，取值范围为 `1048576` 至 `1073741824` (即 1 MiB 至 1 GiB) | 设置读取原生压缩响应块时可接受的最大未压缩块大小。         | `67108864` | `compression.max_block_size`               |
+      | `disableNativeCompression`                | `disable` - 禁用标志                                                  | 禁用原生压缩。若设为 `true`，则会禁用原生压缩。       | `false`    | `disable_native_compression`               |
     </Tab>
 
     <Tab title="SSL/安全">
-      | 方法                                          | 参数                  | 描述                                        | 默认值 | Key                  |
-      | ------------------------------------------- | ------------------- | ----------------------------------------- | --- | -------------------- |
-      | `setSSLTrustStore(String path)`             | `path` - 本地系统上的文件路径 | 设置客户端是否使用 SSL 信任库来验证服务器主机。                | -   | `trust_store`        |
-      | `setSSLTrustStorePassword(String password)` | `password` - 敏感值    | 设置用于解锁由 `setSSLTrustStore` 指定的 SSL 信任库的密码 | -   | `key_store_password` |
-      | `setSSLTrustStoreType(String type)`         | `type` - 信任库类型名称    | 设置由 `setSSLTrustStore` 指定的信任库类型。          | -   | `key_store_type`     |
-      | `setRootCertificate(String path)`           | `path` - 本地系统上的文件路径 | 设置客户端是否使用指定的根 (CA) 证书来验证服务器主机。            | -   | `sslrootcert`        |
-      | `setClientCertificate(String path)`         | `path` - 本地系统上的文件路径 | 设置客户端证书路径，该证书在建立 SSL 连接时使用，并用于 SSL 身份验证。  | -   | `sslcert`            |
-      | `setClientKey(String path)`                 | `path` - 本地系统上的文件路径 | 设置用于加密与服务器之间 SSL 通信的客户端私钥。                | -   | `ssl_key`            |
-      | `sslSocketSNI(String sni)`                  | `sni` - 服务器名称字符串    | 设置在 SSL/TLS 连接中用于 SNI (服务器名称指示) 的服务器名称。   | -   | `ssl_socket_sni`     |
+      | 方法                                           | 参数                                                    | 描述                                                                                                                                                                                                                                                                                                                                                          | 默认值      | 键                    |
+      | -------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- |
+      | `setSSLTrustStore(String path)`              | `path` - 本地系统上的文件路径                                   | 设置客户端是否使用 SSL 信任库来校验服务器主机。它取代了 `setRootCertificate`。它不能与 `setClientCertificate` 同时设置：如需同时使用两者，请通过 `setSSLContext` 设置您自己的 `SSLContext`。                                                                                                                                                                                                                      | -        | `trust_store`        |
+      | `setSSLTrustStorePassword(String password)`  | `password` - 密钥值                                      | 设置用于解锁 `setSSLTrustStore` 所指定 SSL 信任库的密码                                                                                                                                                                                                                                                                                                                    | -        | `key_store_password` |
+      | `setSSLTrustStoreType(String type)`          | `type` - 信任库类型名称                                      | 设置 `setSSLTrustStore` 所指定信任库的类型。                                                                                                                                                                                                                                                                                                                            | -        | `key_store_type`     |
+      | `setRootCertificate(String path)`            | `path` - 本地系统上的文件路径，或 PEM 内容                          | 设置客户端是否使用指定的根 (CA) 证书来校验服务器主机。                                                                                                                                                                                                                                                                                                                              | -        | `sslrootcert`        |
+      | `setClientCertificate(String path)`          | `path` - 本地系统上的文件路径，或 PEM 内容                          | 设置客户端证书。客户端将其用于双向 TLS 和 SSL 身份验证。                                                                                                                                                                                                                                                                                                                           | -        | `sslcert`            |
+      | `setClientKey(String path)`                  | `path` - 本地系统上的文件路径，或 PEM 内容                          | 设置客户端证书 (`setClientCertificate`) 对应的私钥。客户端将其用于双向 TLS 和 SSL 身份验证。该私钥必须是 PKCS#8 PEM 格式 (`BEGIN PRIVATE KEY`) 的未加密 RSA 私钥。                                                                                                                                                                                                                                     | -        | `ssl_key`            |
+      | `sslSocketSNI(String sni)`                   | `sni` - 服务器名称字符串                                      | 设置在 SSL/TLS 连接中用于 SNI (Server Name Indication，服务器名称指示) 的服务器名称。设置后，客户端还会在 `Host` 请求头中发送该名称，并且不再校验服务器证书中的主机名，即使使用 `SSLMode.STRICT` 也是如此。除非使用 `SSLMode.TRUST`，否则客户端仍会校验证书链。                                                                                                                                                                                    | -        | `ssl_socket_sni`     |
+      | `setSSLMode(SSLMode sslMode)`                | `sslMode` - `STRICT`、`VERIFY_CA`、`TRUST` 或 `DISABLED` | 设置客户端在安全连接中校验服务器的方式。`STRICT` 校验证书链和主机名。`VERIFY_CA` 仅校验证书链。`TRUST` 接受任何服务器证书：仅限用于测试。`DISABLED` 为预留值，不适用于 `https://` 端点。                                                                                                                                                                                                                                      | `STRICT` | `ssl_mode`           |
+      | `setSSLCipherSuites(String... cipherSuites)` | `cipherSuites` - JSSE 密码套件名称                          | 设置客户端可使用的 TLS 密码套件，例如 `TLS_AES_256_GCM_SHA384`。未设置时，客户端使用传输方式的默认密码套件。密码套件不决定密钥交换组，密钥交换组由 JVM 选择。                                                                                                                                                                                                                                                            | -        | `ssl_cipher_suites`  |
+      | `setSSLContext(SSLContext sslContext)`       | `sslContext` - 已配置的 `javax.net.ssl.SSLContext`        | 设置一个供客户端直接使用的 `SSLContext`。它不能与信任库 (`trust_store`、`key_store_type`、`key_store_password`) 、CA 证书、客户端证书或客户端密钥选项同时设置。此时 `ssl_mode` 仅控制主机名检查。`ssl_socket_sni` 和 `ssl_cipher_suites` 仍然生效：`ssl_socket_sni` 还会关闭主机名检查，即使使用 `SSLMode.STRICT` 也是如此。在客户端中，只能通过此方法设置该项：`setOption("ssl_context", ...)` 会被拒绝。在 JDBC 中，请使用 `Properties.put()` 将该对象放入连接的 `Properties` 中。 | -        | `ssl_context`        |
     </Tab>
 
     <Tab title="Proxy">
@@ -255,19 +240,20 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="高级">
-      | 方法                                                                        | 参数                                                      | 描述                                                                      | 默认值      | 键                            |
-      | ------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------- | -------- | ---------------------------- |
-      | `setOption(String key, String value)`                                     | `key` - 配置选项键<br />`value` - 选项值                        | 设置客户端选项的原始值。在从属性文件读取配置时非常有用。                                            | -        | -                            |
-      | `useAsyncRequests(boolean async)`                                         | `async` - 启用/禁用标志                                       | 设置客户端是否应在单独的线程中执行请求。默认禁用，因为应用程序更清楚如何组织多线程任务。                            | `false`  | `async`                      |
-      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - 执行器服务实例                             | 为操作任务设置执行器服务。                                                           | `none`   | `none`                       |
-      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - 用于生成查询 ID 的 `Supplier<String>`             | 设置自定义查询 ID 生成器，在操作设置 (`InsertSettings`, `QuerySettings`) 中未指定查询 ID 时使用。 | -        | -                            |
-      | `setClientNetworkBufferSize(int size)`                                    | `size` - 大小 (以字节为单位)                                    | 设置应用程序内存空间中缓冲区的大小，该缓冲区用于在套接字与应用程序之间复制数据。                                | `300000` | `client_network_buffer_size` |
-      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - 启用/禁用标志                                       | 如果启用，读取器将使用预分配的缓冲区进行数值转码，从而降低数值数据的 GC 压力。                               | -        | -                            |
-      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - 匹配策略实现                                     | 设置自定义策略，用于在注册 DTO 时匹配 DTO 类字段与 DB 列。                                    | `none`   | `none`                       |
-      | `setClientName(String clientName)`                                        | `clientName` - 应用程序名称字符串                                | 设置调用应用程序的附加信息。该信息将作为 `User-Agent` 请求头传递。                                | -        | `client_name`                |
-      | `registerClientMetrics(Object registry, String name)`                     | `registry` - Micrometer registry 实例<br />`name` - 指标组名称 | 使用 Micrometer (https://micrometer.io/) registry 实例注册传感器。                | -        | -                            |
-      | `setServerVersion(String version)`                                        | `version` - 服务器版本字符串                                    | 设置服务器版本以避免进行版本检测。                                                       | -        | `server_version`             |
-      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - 类型提示映射                              | 为 ClickHouse 类型设置类型提示映射。例如，可使多维数组以 Java 容器的形式呈现。                        | -        | `type_hint_mapping`          |
+      | 方法                                                                        | 参数                                                      | 描述                                                                                                                                                                                                                                                                | 默认值      | 键                            |
+      | ------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------- |
+      | `setOption(String key, String value)`                                     | `key` - 配置选项键<br />`value` - 选项值                        | 设置客户端选项的原始值。在从属性文件读取配置时非常有用。                                                                                                                                                                                                                                      | -        | -                            |
+      | `useAsyncRequests(boolean async)`                                         | `async` - 启用/禁用标志                                       | 设置客户端是否应在单独的线程中执行请求。默认禁用，因为应用程序更清楚如何组织多线程任务。                                                                                                                                                                                                                      | `false`  | `async`                      |
+      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - 执行器服务实例                             | 为操作任务设置执行器服务。                                                                                                                                                                                                                                                     | `none`   | `none`                       |
+      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - 用于生成查询 ID 的 `Supplier<String>`             | 设置自定义查询 ID 生成器，在操作设置 (`InsertSettings`, `QuerySettings`) 中未指定查询 ID 时使用。                                                                                                                                                                                           | -        | -                            |
+      | `setClientNetworkBufferSize(int size)`                                    | `size` - 大小 (以字节为单位)                                    | 设置应用程序内存空间中缓冲区的大小，该缓冲区用于在套接字与应用程序之间复制数据。                                                                                                                                                                                                                          | `300000` | `client_network_buffer_size` |
+      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - 启用/禁用标志                                       | 如果启用，读取器将使用预分配的缓冲区进行数值转码，从而降低数值数据的 GC 压力。                                                                                                                                                                                                                         | -        | -                            |
+      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - 匹配策略实现                                     | 设置自定义策略，用于在注册 DTO 时匹配 DTO 类字段与 DB 列。                                                                                                                                                                                                                              | `none`   | `none`                       |
+      | `setClientName(String clientName)`                                        | `clientName` - 应用程序名称字符串                                | 设置用于标识应用程序的客户端名称。该名称将作为 `User-Agent` 请求头的第一部分传递。请使用此方法，而不要直接设置 `User-Agent` 请求头。此方法不会更改客户端元数据。                                                                                                                                                                    | -        | `client_name`                |
+      | `setClientName(String clientName, Map<String, String> metadata)`          | `clientName` - 应用程序名称字符串<br />`metadata` - 键/值对         | 设置客户端名称和客户端元数据。元数据会按 Map 的迭代顺序添加到 `User-Agent` 请求头的注释组中；如果 Map 中未设置 `lv`、`os`、`arch` 和 `hc` 这些键，则随后追加这些条目。键和值必须为可打印 ASCII 字符，键不得包含空格或 `:;(),=` 中的任何字符，值不得包含 `;()` 中的任何字符。以属性形式设置时，值的格式为 `key1=value1,key2=value2` (值中的 `,` 或 `\` 需使用 `\` 转义) 。仅限客户端级别：不会从操作设置中读取。 | -        | `client_id_metadata`         |
+      | `registerClientMetrics(Object registry, String name)`                     | `registry` - Micrometer registry 实例<br />`name` - 指标组名称 | 使用 Micrometer (https://micrometer.io/) registry 实例注册传感器。                                                                                                                                                                                                          | -        | -                            |
+      | `setServerVersion(String version)`                                        | `version` - 服务器版本字符串                                    | 设置服务器版本以避免进行版本检测。                                                                                                                                                                                                                                                 | -        | `server_version`             |
+      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - 类型提示映射                              | 为 ClickHouse 类型设置类型提示映射。例如，可使多维数组以 Java 容器的形式呈现。                                                                                                                                                                                                                  | -        | `type_hint_mapping`          |
     </Tab>
   </Tabs>
 
@@ -276,22 +262,37 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   ### 客户端识别 {#client-identification}
 
   查询日志中有两个字段用于标识发起请求的应用程序：`client_name` 和 `http_user_agent`。Native TCP 协议使用 `client_name` 标识应用程序，HTTP 协议使用 `http_user_agent` 标识应用程序。Client builder 提供了 `setClientName` 方法，可为两种协议正确设置相应的值。
-  字段 `http_user_agent` 遵循 `User-Agent` 请求头的通用格式：`application-name[/version] [(operating-system; architecture; ...)]`。
-  这组值会在每个 layer 中重复出现：应用程序层、客户端库层、HTTP 客户端库层。由 `setClientName` 方法设置的内容在列表中排在最前面。
+  字段 `http_user_agent` 遵循 ClickHouse 客户端的标准格式： `<application>/<version> clickhouse-java-v2/<version> (<key>:<value>; ...; lv:java/<java version>; os:<operating system>; arch:<CPU architecture>; hc:ahc_<Apache HttpClient version>)`.
+  由 `setClientName` 方法设置的内容排在最前面。通过 `setClientName(String, Map)` 设置的键/值对会添加到注释组中，随后依次追加 `lv`、`os`、`arch` 和 `hc` (前提是这些键值对中未设置这些键) 。
 
   例如：
 
   ```java showLineNumbers
-  client.setClientName("my-app-01/1.0");
+  import com.clickhouse.client.api.Client;
+
+  import java.util.LinkedHashMap;
+  import java.util.Map;
+
+  public Client createClientWithMetadata() {
+      Map<String, String> metadata = new LinkedHashMap<>();
+      metadata.put("fv", "flink/2.0.0");
+      metadata.put("api", "table");
+
+      return new Client.Builder()
+              // ...
+              .setClientName("my-app-01/1.0", metadata)
+              .build();
+  }
   ```
 
   将产生以下 `http_user_agent` 值：
 
   ```
-  my-app-01/1.0 clickhouse-java-v2/0.9.6-SNAPSHOT (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 clickhouse-java-v2/0.12.0 (fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
-  应用程序可以设置自定义 HTTP 请求头 `User-Agent` 来标识自身，但 `clickhouse-java-v2/0.9.6-SNAPSHOT` 部分会自动追加到该请求头的末尾。
+  请使用 `setClientName` 标识应用程序，不要为此设置 `User-Agent` 请求头：自定义的 `User-Agent` 请求头会替换
+  客户端名称，而且客户端仍会在该请求头末尾追加其自身的 `clickhouse-java-v2/0.12.0 (...)` 部分。
 
   ### 操作标识 {#operation-identification}
 
@@ -310,6 +311,32 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   QuerySettings querySettings = new QuerySettings();
   querySettings.logComment("some-comment");
   ```
+
+  ### 会话 {#sessions}
+
+  ClickHouse [HTTP 会话](/zh/concepts/features/connect-to-clickhouse/protocols/http) 会保留其查询中通过 `SET` 指定的设置以及创建的临时表。`Client.Builder#setSessionId` 为客户端的所有操作设置会话 ID，`QuerySettings#setSessionId` 则仅为单个操作设置会话 ID。在同一会话中，服务器一次只执行一个查询。如果在该会话的另一个查询运行期间启动新查询，新查询将失败，并返回代码为 `373` (`SESSION_IS_LOCKED`) 的 `ServerException`。
+
+  套接字超时 (`Client.Builder#setSocketTimeout`、`Client#setNetworkTimeout`、`QuerySettings#setNetworkTimeout`) 和 `Client#cancelTransportRequest` 只会在客户端停止请求。服务器会继续执行该查询，直到查询结束，或者向已关闭的连接发送数据失败为止。因此，在结束前不返回任何数据的查询 (例如聚合) 会一直运行到完成。在此之前，该会话中的所有查询都会失败，并报错 `SESSION_IS_LOCKED`。
+
+  启用 `Client.Builder#useAsyncRequests(true)` 时，返回的 `CompletableFuture` 上的超时并不会终止请求：请求和查询仍会继续执行，会话也会一直处于锁定状态，直到查询结束。`Client.Builder#setExecutionTimeout` 设置的超时 (例如在 `queryAll` 中) 就属于这类超时。
+
+  服务器仅对 `readonly` &gt; 0 的查询应用 `cancel_http_readonly_queries_on_client_close` 设置。由于客户端使用 `POST` 发送查询，在 `readonly=0` 的默认值下，该设置不起作用。
+
+  要释放会话，请使用 `KILL QUERY ... SYNC` 在服务器上停止该查询。该语句须在不带会话的操作中发送 (`QuerySettings#clearSession`) ：若在该会话中执行 `KILL QUERY`，同样会因 `SESSION_IS_LOCKED` 而失败。该查询必须具有应用程序已知的查询 ID (`QuerySettings#setQueryId`) ：
+
+  ```java showLineNumbers
+  QuerySettings noSession = new QuerySettings().clearSession();
+  try (QueryResponse response = client.query("KILL QUERY WHERE query_id = {id:String} SYNC",
+          Collections.singletonMap("id", queryId), noSession).get()) {
+      // the server stopped the query: the session is free
+  }
+  ```
+
+  * `SYNC` 会让 `KILL QUERY` 一直等到查询停止后再返回。若不使用该选项，该会话中的下一个查询仍可能失败。
+  * 如果查询已经结束，26.11 及更高版本的服务器会返回 `NOTHING_TO_KILL` (代码 `785`) 。请参阅 [KILL](/zh/reference/statements/kill) 中的设置 `kill_throw_if_noop`。
+  * `KILL QUERY` 只会停止接收该语句的服务器上的查询。如果服务器位于负载均衡器之后，请使用 `KILL QUERY ON CLUSTER <cluster>`，并指定包含该会话所在服务器的集群。`ON CLUSTER` 依赖分布式 DDL，且不会返回 `NOTHING_TO_KILL`。
+
+  您还可以在服务器端设置一个短于套接字超时的时间限制：`QuerySettings#setMaxExecutionTime` (单位为秒) 。服务器会在达到该限制时终止查询并返回 `TIMEOUT_EXCEEDED` (错误代码 `159`) ，此时会话即被释放。
 
   ### 服务器设置 {#server-settings}
 
@@ -529,6 +556,83 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   | [Markdown](/zh/reference/formats/Markdown)                                                                       |   -  |  raw |
   | [Form](/zh/reference/formats/Form)                                                                               |  raw |   -  |
 
+  ## 数据类型 {#data-types}
+
+  数据库数据类型由读取器或写入器映射为 Java 类型，且在各种格式中通常遵循相似的规则 (不过，自定义或格式专用的读取器和写入器可能采用不同的映射) 。
+
+  **ClickHouse / Java 类型映射**
+
+  下表汇总了 ClickHouse 数据库类型与 Java 类型之间的典型映射。转换方式取决于数据
+  格式以及读取器/写入器的实现。下表列出了在使用 ClickHouse 二进制格式
+  (如 `RowBinary` 和 `Native`) 时所支持的转换。
+
+  读取器接口： `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatReader`
+  写入器接口： `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatWriter`
+
+  | ClickHouse 类型                        | Java 类型 (读取器)                                                 | Java 类型 (写入器)                                                                       |
+  | ------------------------------------ | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+  | `Bool`                               | `boolean`                                                     | `boolean`                                                                           |
+  | `Int8`                               | `byte`, `short`, `int`, `long`                                | `byte`, `short`, `int`, `long`                                                      |
+  | `UInt8`                              | `short`, `int`, `long`                                        | `byte`, `short`, `int`, `long`                                                      |
+  | `Int16`                              | `short`, `int`, `long`                                        | `short`, `int`, `long`                                                              |
+  | `UInt16`                             | `int`, `long`                                                 | `short`, `int`, `long`                                                              |
+  | `Int32`                              | `int`, `long`                                                 | `int`, `long`                                                                       |
+  | `UInt32`                             | `long`                                                        | `int`, `long`                                                                       |
+  | `Int64`                              | `long`, `BigInteger`                                          | `long`, `BigInteger`                                                                |
+  | `UInt64`                             | `BigInteger`, `long`                                          | `long`, `BigInteger`                                                                |
+  | `Int128`, `UInt128`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                |
+  | `Int256`, `UInt256`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                |
+  | `BFloat16`                           | `float`, `double`                                             | `float`                                                                             |
+  | `Float32`                            | `float`, `double`                                             | `float`, `double`                                                                   |
+  | `Float64`                            | `double`                                                      | `float`, `double`                                                                   |
+  | `Decimal`, `Decimal32`..`Decimal256` | `BigDecimal`                                                  | `BigDecimal`, `String`                                                              |
+  | `String`, `FixedString`              | `String`, `byte[]`                                            | `String`, `byte[]`                                                                  |
+  | `Date`                               | `LocalDate`                                                   | `LocalDate`                                                                         |
+  | `Date32`                             | `LocalDate`                                                   | `LocalDate`                                                                         |
+  | `DateTime`, `DateTime32`             | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp` |
+  | `DateTime64`                         | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp` |
+  | `Time`, `Time64`                     | `LocalTime`, `LocalDateTime`, `Duration`, `TemporalAmount`    | `int` (`Time`), `long`, `BigInteger`, `Instant` (`Time64`)                          |
+  | `Interval*`                          | `TemporalAmount` (`Period` / `Duration`), `Duration`          | `Period` (日期类时间间隔) 、`Duration` (时间/天级时间间隔)                                          |
+  | `Enum8`, `Enum16`                    | `String`, `byte` (`Enum8`), `short` (`Enum16`), `int`         | `String`, `byte`, `short`, `int`                                                    |
+  | `UUID`                               | `UUID`, `String`                                              | `UUID`, `String`                                                                    |
+  | `IPv4`, `IPv6`                       | `Inet4Address`, `Inet6Address`, `String`                      | `Inet4Address` (`IPv4`), `Inet6Address` (`IPv6`)                                    |
+  | `Nullable(T)`                        | `T` 或 `null`                                                  | `T` 或 `null`                                                                        |
+  | `LowCardinality(T)`                  | `T`                                                           | `T`                                                                                 |
+  | `Array(T)`                           | `List<T>`、基本类型 `T[]`、`String[]`、`Object[]`                    | `List<T>`、`T[]`                                                                     |
+  | `Tuple`                              | `Object[]`、`List<?>` (POJO)                                   | `Object[]`、`List<?>`                                                                |
+  | `Map(K, V)`                          | `Map<K, V>`                                                   | `Map<K, V>`                                                                         |
+  | `Nested`                             | `List<Object[]>`, `Object[]`                                  | `List<Object[]>`, `Object[][]`                                                      |
+  | `Point`                              | `double[]`                                                    | `double[]`                                                                          |
+  | `Ring`, `LineString`, `MultiPoint`   | `double[][]`                                                  | `double[][]`                                                                        |
+  | `Polygon`, `MultiLineString`         | `double[][][]`                                                | `double[][][]`                                                                      |
+  | `MultiPolygon`                       | `double[][][][]`                                              | `double[][][][]`                                                                    |
+  | `Geometry`                           | `double[]` … `double[][][][]`                                 | `double[]` … `double[][][][]`                                                       |
+  | `QBit(T, N)`                         | `float[]`, `double[]`, `List<T>`                              | `float[]`, `double[]`, `List<T>` (长度为 `N`)                                          |
+  | `Variant`, `Dynamic`                 | `Object` (已解析的运行时值)                                           | `Object` (支持的标量/array/Map 类型)                                                       |
+  | `JSON`                               | `Map<String, Object>`, `String`                               | `String`                                                                            |
+  | `SimpleAggregateFunction(f, T)`      | `T`                                                           | `T`                                                                                 |
+
+  **说明：**
+
+  * **有符号与无符号整数：** 无符号类型 (`UInt8`、`UInt16`、`UInt32`) 在读取时会扩展为更大一级的有符号 Java 基本类型 (`short`、`int`、`long`) ，以确保超出有符号最大值的数值不会溢出；`UInt64`、`Int128`、`UInt128`、`Int256` 和 `UInt256` 则使用 `BigInteger`。若使用范围更窄的 getter (例如对 `UInt8 > 127` 调用 `getByte`，或对 `UInt64 > Long.MAX_VALUE` 调用 `getLong`) ，会抛出 `ArithmeticException`。
+  * **二进制字符串 (`String`、`FixedString`) ：** 默认情况下，字符串在读取时会解码为 UTF-8 `String`。如需通过 `getByteArray(...)` (或 POJO 的 `byte[]` 字段) 读取原始二进制字节且不进行 UTF-8 转码，请启用 `Client.Builder#binaryStringSupport(true)` (或针对单个查询设置 `binary_string_support`) 。
+  * **日期 (`Date`、`Date32`) ：** 请使用 `java.time.LocalDate` (与时区无关的日历日期) 。注意，`RowBinary` 写入器不支持 `java.sql.Date`。
+  * **时间戳 (`DateTime`、`DateTime64`) ：** **优先使用 `ZonedDateTime`、`OffsetDateTime` 或 `Instant`**，而非 `LocalDateTime`。ClickHouse 将 `DateTime` / `DateTime64` 存储为 UTC 纪元值。由于 `LocalDateTime` 不包含时区偏移量，使用它很容易引发时区混乱：
+    * **写入**时，`LocalDateTime` 会按该列声明的时区 (例如 `DateTime('Asia/Tokyo')`) 进行解释；如果该列未指定时区参数，则按 **`UTC`** 解释——*而非* JVM 的默认时区。
+    * **读取**时，读取器会使用该列的时区 (或客户端已配置的时区) 将时间戳解码为 `ZonedDateTime`，而 `getLocalDateTime(...)` 只是直接去掉其中的时区信息 (`toLocalDateTime()`) ，因此结果可能与应用程序所在环境的本地时间不一致。
+    * 使用 `Instant` 或 `ZonedDateTime` / `OffsetDateTime`，可确保精确时间点在客户端、服务器和列时区之间始终明确无歧义。
+  * **可空性：** 通过基本类型 getter (`getInt`、`getLong`、`getDouble`、`getBoolean`、`getEnum8` 等) 读取 `NULL` 值，或将其读取到基本类型的 POJO 字段中时，会抛出 `NullValueException`。请先调用 `hasValue(...)` 进行检查，或改用装箱类型/对象类型。
+  * **`LowCardinality(T)`：** 客户端将其视为透明的存储修饰符。`LowCardinality(T)` (或 `LowCardinality(Nullable(T))`) 列会被解包为其底层类型 `T`，读取和写入时均遵循与该类型完全相同的 Java 类型转换规则。
+  * **容器类型 (`Array`、`Tuple`、`Map`、`Nested`) ：** `getList(...)` 可将任意 `Array` 读取为 `List<T>`；基本类型数组 getter (`getIntArray`、`getDoubleArray` 等) 用于读取一维基本类型数组；`getObjectArray(...)` 则可将任意一维或多维数组读取为 `Object[]`。`Tuple` 通过 `getTuple(...)` 读取为 `Object[]` (写入时及 POJO 映射中均接受 `Object[]` 或 `List<?>`) 。
+  * **枚举：** `Enum8` 和 `Enum16` 可按标签 (`String`) 或数值 (`getEnum8`/`getEnum16`/`getInteger`) 进行读写。
+  * **Decimal：** `Decimal` 和 `Decimal32`/`64`/`128`/`256` 映射为 `BigDecimal`，以保留标度和 precision。
+  * **`JSON`** (适用于 `RowBinary` 系列格式；`Native` 格式请参见 [#3526](https://github.com/ClickHouse/clickhouse-java/issues/3526)) ：默认情况下，读取器会将 `JSON` 值返回为 `Map<String, Object>`。如需以 `String` 形式获取 JSON 文本，请在客户端级别 (`Client.Builder#serverSetting`) 或操作级别 (`QuerySettings#serverSetting`) 设置服务器设置 `output_format_binary_write_json_as_string=1`。
+    * 读取器仅根据客户端或操作上的此设置来确定 `JSON` 值 (包括 `Array(JSON)` 中的值) 的布局。而服务器可能从 `SETTINGS` 子句、会话中的 `SET` 语句，或者用户、其角色或其设置配置文件的设置中获取另一个值。这样一来，服务器写入的布局就与读取器预期的不一致：结果可能不含任何行，或包含错误的值却不报任何错误；也可能读取失败，例如报错 `Failed to read value for column <name>` ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)) 。
+    * 如果用户、其角色或其 profile 的设置中已指定此设置，请在客户端或操作上设置相同的值。不要通过 `SETTINGS` 子句或 `SET` 更改此设置。
+    * `readonly=1` 的用户只能发送其设置中给定的值。发送其他值会失败，并报错 `Cannot modify 'output_format_binary_write_json_as_string' setting in readonly mode`。如需读取另一种布局，请在用户、其角色或其 profile 的设置中更改该值，并在客户端上设置相同的值。也可以通过 `changeable_in_readonly` 约束，仅允许用户更改此设置，例如在 `CREATE USER` 或 `CREATE SETTINGS PROFILE` 中使用 `SETTINGS readonly = 1, output_format_binary_write_json_as_string CHANGEABLE_IN_READONLY`。此约束要求在服务器配置中启用 `access_control_improvements.settings_constraints_replace_previous`，默认配置已启用该项 (参见[设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings)) 。不要为用户设置 `readonly=2`：这类用户可以更改除 `readonly` 之外的所有设置，包括其 profile 所设定的限制，例如 `max_execution_time` 和 `max_memory_usage`。
+
+  以编程方式读取或写入数据时，为确保可移植性，请优先使用上述规范形式的 Java 类型。
+
   ## 插入 API {#insert-api}
 
   ### insert(String tableName, InputStream data, ClickHouseFormat format) {#insertstring-tablename-inputstream-data-clickhouseformat-format}
@@ -571,6 +675,25 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   }
 
   ```
+
+  #### 重试与输入流 {#insert-stream-retries}
+
+  每次重试之前 (参见 [客户端配置](#client-configuration) 中的 `retryOnFailures` 和 `setMaxRetries`) ，客户端都会对 `InputStream` 调用 `reset()`。客户端不会调用 `mark()`，因此应用程序必须在数据起始位置设置标记。如果 `reset()` 失败，插入操作将失败，并抛出 `ClientException: Failed to reset stream before next attempt`。
+
+  | 流                                                    | 重试                                           |
+  | ---------------------------------------------------- | -------------------------------------------- |
+  | `ByteArrayInputStream`                               | 支持。标记默认位于数据的起始位置，直到应用程序设置新的标记。               |
+  | 未设置标记的 `BufferedInputStream`                         | 失败：`IOException: Resetting to invalid mark`。 |
+  | 调用 `mark(readlimit)` 之后的 `BufferedInputStream`       | 数据大小不超过 `readlimit` 时可成功。                    |
+  | `markSupported()` 返回 `false` 的流，例如 `FileInputStream` | 失败：`IOException: mark/reset not supported`。  |
+
+  ```java
+  BufferedInputStream data = new BufferedInputStream(source);
+  data.mark(Integer.MAX_VALUE); // keep all data for a retry
+  client.insert(TABLE_NAME, data, ClickHouseFormat.CSV).get();
+  ```
+
+  对于无法重置的流，请将 `insert` 方法与 `DataStreamWriter` 配合使用 (客户端在每次重试时都会再次调用 `onOutput`) ，或者使用 `retryOnFailures(ClientFaultCause.None)` 禁用重试。
 
   ### insert(String tableName, List&lt;?&gt; data, InsertSettings settings) {#insertstring-tablename-listlt-data-insertsettings-settings}
 
@@ -664,7 +787,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   按原样发送 `sqlQuery`。响应格式由查询设置决定。`QueryResponse` 将保存对响应流的引用，该流应由支持相应格式的读取器 (reader) 读取。
 
-  **签名**
+  **函数签名**
 
   ```java
   CompletableFuture<QueryResponse> query(String sqlQuery, QuerySettings settings)
@@ -713,7 +836,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   按原样发送 `sqlQuery`，同时发送查询参数，以便服务器编译 SQL 表达式。
 
-  **签名**
+  **函数签名**
 
   ```java
   CompletableFuture<QueryResponse> query(String sqlQuery, Map<String, Object> queryParams, QuerySettings settings)
@@ -761,7 +884,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   以 `RowBinaryWithNamesAndTypes` 格式查询数据，并以集合形式返回结果。读取性能与使用 reader 时相同，但需要占用更多内存来存储完整的数据集。
 
-  **签名**
+  **函数签名**
 
   ```java
   List<GenericRecord> queryAll(String sqlQuery)
@@ -795,27 +918,48 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### killQuery(String queryId) {#killquerystring-queryid}
+
+  在服务器上停止查询：即发送 [`KILL QUERY`](/zh/reference/statements/kill#kill-query) `WHERE query_id = '<queryId>'`. 客户端发送该语句时不携带会话 ID (参见[会话](#sessions)) ，因为若在该查询所在的会话中发送，服务器会以 `SESSION_IS_LOCKED` 拒绝。`KILL QUERY` 使用随机的查询 ID，在调用线程中 (异步操作同样如此) 通过对象池中的某个连接执行。该方法在 `KILL QUERY` 执行完毕后返回。它不会等待查询停止 (不使用 `SYNC`) ，也不会告知是否找到了该查询。如果查询未在运行 (已结束或尚未开始) ，该方法不会抛出错误：它会忽略 ClickHouse 26.11 及更高版本返回的 `NOTHING_TO_KILL` 错误 (对应设置 [`kill_throw_if_noop`](/zh/reference/settings/session-settings/other#kill_throw_if_noop)).
+
+  **函数签名**
+
+  ```java
+  void killQuery(String queryId)
+  void killQuery(String queryId, String clusterName)
+  ```
+
+  **参数**
+
+  `queryId` - 要停止的查询的 ID，例如 `QueryResponse#getQueryId()`.
+
+  `clusterName` - 集群名称,或 `null`。指定集群名称时,客户端会发送 `KILL QUERY ON CLUSTER <clusterName>`:集群中的每台服务器都会收到该 `KILL QUERY`,由正在运行该查询的服务器将其停止。如果客户端的连接可能落到集群中的不同服务器上(例如经由负载均衡器,或在 ClickHouse Cloud 上,其集群为 `default`),请使用此参数,因为 `KILL QUERY` 只会停止接收该语句的服务器上的查询。服务器会将 `ON CLUSTER` 作为分布式 DDL 查询执行:这需要 Keeper 以及 `CLUSTER` 和 `KILL QUERY` 授权,且该方法会在集群中的服务器执行完 `KILL QUERY` 后返回。如果这些服务器未在 [`distributed_ddl_task_timeout`](/zh/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout) 内执行完毕,服务器将返回错误(在 `distributed_ddl_output_mode` 为默认值时:代码 `159`,`TIMEOUT_EXCEEDED`),各服务器则会在稍后执行该 `KILL QUERY`。
+
+  **示例**
+
+  请参阅[在结束前关闭响应](#closing-a-response-before-the-end)。
+
   ### QuerySettings {#querysettings}
 
   查询操作的配置选项。
 
   **配置方法**
 
-  | 方法                                                | 描述                                                                                                           |
-  | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-  | `setQueryId(String queryId)`                      | 设置将分配给该操作的查询 ID。                                                                                             |
-  | `setFormat(ClickHouseFormat format)`              | 设置响应格式。完整列表请参见 `RowBinaryWithNamesAndTypes`。                                                                 |
-  | `setMaxExecutionTime(Integer maxExecutionTime)`   | 设置该操作在服务器端的执行时间。不会影响读取超时。                                                                                    |
-  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | 请求服务器在发送响应前等待查询结束。                                                                                           |
-  | `setUseServerTimeZone(Boolean useServerTimeZone)` | 将使用服务器时区 (参见客户端配置) 来解析操作结果中的日期/时间类型。默认为 `false`。                                                             |
-  | `setUseTimeZone(String timeZone)`                 | 请求服务器使用 `timeZone` 进行时间转换。请参见 [session&#95;timezone](/zh/reference/settings/session-settings#session_timezone)。 |
-  | `serverSetting(String name, String value)`        | 为该操作设置单个服务器级设置。                                                                                              |
-  | `serverSetting(String name, Collection values)`   | 为某项操作设置一个具有多个值的服务器设置。集合中的项应为 `String` 值。                                                                     |
-  | `httpHeader(String key, String value)`            | 为查询设置自定义 HTTP 请求头。                                                                                           |
-  | `httpHeader(String key, Collection values)`       | 设置包含多个值的自定义 HTTP 请求头。                                                                                        |
-  | `httpHeaders(Map headers)`                        | 设置多个自定义 HTTP 请求头。                                                                                            |
-  | `setDBRoles(Collection dbRoles)`                  | 设置在执行操作前生效的 DB 角色。集合中的项应为 `String` 值。                                                                        |
-  | `setOption(String option, Object value)`          | 以原始格式设置一个配置选项。这不是服务器级设置项。                                                                                    |
+  | 方法                                                | 描述                                                                                                                                                                                                                                                            |
+  | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `setQueryId(String queryId)`                      | 设置将分配给该操作的查询 ID。                                                                                                                                                                                                                                              |
+  | `setFormat(ClickHouseFormat format)`              | 设置响应格式。完整列表请参见 `RowBinaryWithNamesAndTypes`。                                                                                                                                                                                                                  |
+  | `setMaxExecutionTime(Integer maxExecutionTime)`   | 设置该操作在服务器端的执行时间。不会影响读取超时。                                                                                                                                                                                                                                     |
+  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | 设置 HTTP 参数 `wait_end_of_query`。为 `true` 时，服务器会在查询结束后才发送响应。这样响应中的服务器指标是完整的，但第一行数据也要等到查询结束后才能获取。`Client#queryRecords` 方法以及返回 `List<GenericRecord>` 的 `Client#queryAll` 方法始终将其设为 `true`。请参阅[等待查询结束](/zh/integrations/language-clients/java/jdbc#wait-end-of-query)。 |
+  | `setUseServerTimeZone(Boolean useServerTimeZone)` | 将使用服务器时区 (参见客户端配置) 来解析操作结果中的日期/时间类型。默认为 `false`。                                                                                                                                                                                                              |
+  | `setUseTimeZone(String timeZone)`                 | 请求服务器使用 `timeZone` 进行时间转换。请参见 [session&#95;timezone](/zh/reference/settings/session-settings#session_timezone)。                                                                                                                                                  |
+  | `serverSetting(String name, String value)`        | 为该操作设置单个服务器级设置。                                                                                                                                                                                                                                               |
+  | `serverSetting(String name, Collection values)`   | 为某项操作设置一个具有多个值的服务器设置。集合中的项应为 `String` 值。                                                                                                                                                                                                                      |
+  | `httpHeader(String key, String value)`            | 为查询设置自定义 HTTP 请求头。                                                                                                                                                                                                                                            |
+  | `httpHeader(String key, Collection values)`       | 设置包含多个值的自定义 HTTP 请求头。                                                                                                                                                                                                                                         |
+  | `httpHeaders(Map headers)`                        | 设置多个自定义 HTTP 请求头。                                                                                                                                                                                                                                             |
+  | `setDBRoles(Collection dbRoles)`                  | 设置在执行操作前生效的 DB 角色。集合中的项应为 `String` 值。                                                                                                                                                                                                                         |
+  | `setOption(String option, Object value)`          | 以原始格式设置一个配置选项。这不是服务器级设置项。                                                                                                                                                                                                                                     |
 
   ### QueryResponse {#queryresponse}
 
@@ -833,10 +977,46 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   | `String getQueryId()`           | 返回该操作的查询 ID，该 ID 由应用程序分配 (通过操作设置) 或由服务器分配。 |
   | `TimeZone getTimeZone()`        | 返回处理响应中的 Date/DateTime 类型时应使用的时区。          |
 
+  #### 提前关闭响应 {#closing-a-response-before-the-end}
+
+  如果应用程序在读取完所有行之前就关闭了 `QueryResponse`，客户端会读取响应的剩余部分并将其丢弃，以便对象池能够复用该 HTTP 连接。对读取器或响应的 `InputStream` 调用 `close()`，以及对 `Records` 调用 `close()` 时，也是如此。服务器不会停止查询，而是照常发送完整结果。因此，当结果较大时，`close()` 的耗时可能与执行完整查询相当。
+
+  简而言之：
+
+  * 如果应用程序只需要部分行，请在查询中添加 `LIMIT`。
+  * 在服务器端设置限制：将 [`max_result_rows`](/zh/reference/settings/session-settings/max-result#max_result_rows) 与 [`result_overflow_mode`](/zh/reference/settings/session-settings/other#result_overflow_mode) `'break'` 搭配使用 (若使用默认值 `'throw'`，结果达到限制时查询会失败) ，或使用 `QuerySettings#setMaxExecutionTime(seconds)`。
+  * 要停止正在运行的查询，请在关闭响应的同时，使用该查询的查询 ID 调用 [`killQuery`](#killquerystring-queryid)。服务器会停止该查询，`close()` 仅读取服务器停止前已发送的数据：
+
+  ```java
+  try (QueryResponse response = client.query(sql).get()) {
+      ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+      while (reader.hasNext()) {
+          reader.next();
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId()));
+              response.close(); // reads the rest of the response until the server stops the query
+              kill.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  请在调用 `close()` 的同时调用 `killQuery`，而不要在其之前调用。当应用程序不读取数据时，服务器会一直等待，直到能够写入下一批数据，且只有在完成这次写入后才能停止查询。因此，若在 `close()` 之前调用 `killQuery`，它最多会等待 `http_send_timeout` (默认 30 秒) ，随后 `close()` 会失败。`killQuery` 会占用对象池中的另一个连接：如果对象池中的所有连接都可能被占用，请在另一个 `Client` 上调用 `killQuery`。
+
+  `KILL QUERY` 只会在接收到它的服务器上停止查询。当客户端的连接可能被路由到集群中的不同服务器时 (例如通过负载均衡器，或在使用集群 `default` 的 ClickHouse Cloud 上) ，请指定集群名称。随后客户端会发送 `KILL QUERY ON CLUSTER`，由集群中正在执行该查询的服务器将其停止：
+
+  ```java
+  CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId(), "my_cluster"));
+  ```
+
+  启用 `wait_end_of_query` (`QuerySettings#waitEndOfQuery`，对于 `queryRecords` 则始终启用) 时，服务器会先生成完整结果，然后才发送第一行。此时 `KILL QUERY` 无法停止结果的传输，`killQuery` 也无法缩短 `close()` 的耗时：请使用 `LIMIT` 或在服务器端设置限制。
+
   ### 示例 {#examples}
 
   * 示例代码可在[仓库](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2)中找到
-  * 参考 Spring Service 的[实现](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service)
+  * 参考 Spring Service 的[实现](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service)
 
   ## 通用 API {#common-api}
 
@@ -844,7 +1024,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   获取 `table` 的 schema。
 
-  **签名**
+  **函数签名**
 
   ```java
   TableSchema getTableSchema(String table)
@@ -865,7 +1045,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   从 SQL 语句中拉取 schema。
 
-  **签名**
+  **函数签名**
 
   ```java
   TableSchema getTableSchemaFromQuery(String sql)
@@ -886,7 +1066,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   为 Java 类编译序列化与反序列化 layer，以便通过 `schema` 进行数据读写。该 method 将为 getter/setter 对及其对应列创建序列化器和反序列化器。
   列的匹配通过从方法名中提取列名来实现。例如，`getFirstName` 对应的列为 `first_name` 或 `firstname`。
 
-  **签名**
+  **函数签名**
 
   ```java
   void register(Class<?> clazz, TableSchema schema)
@@ -909,7 +1089,8 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   完整的示例代码存放在代码仓库的 &#39;example&#96; [文件夹](https://github.com/ClickHouse/clickhouse-java/tree/main/examples)中：
 
   * [client-v2](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2) - 主要示例。
-  * [demo-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service) - 展示如何在 Spring Boot 应用程序中使用该客户端的示例。
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) - 展示如何使用 Jackson 和 Gson 读取 `JSONEachRow` 结果的示例 (参见[读取 JSONEachRow](#reading-jsoneachrow)) 。
+  * [demo-spring-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service) - 展示如何在 Spring Boot 应用程序中使用该客户端和 JDBC 驱动并集成可观测性的示例。
   * [demo-kotlin-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-kotlin-service) - 在 Ktor (Kotlin) 应用中使用客户端的示例。
 
   ## 读取数据 {#reading-data}
@@ -923,6 +1104,119 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     (不会将任何数据加载到内存中) ，并通过 `GenericRecord` 访问数据。
 
   **注意：** 流式方法要求快速读取，否则可能导致服务器写入超时，因为数据是直接从网络流中读取的。
+
+  ### 读取 JSONEachRow {#reading-jsoneachrow}
+
+  <Note>
+    `JSONEachRow` 读取器目前处于 Beta 阶段，其 API 和行为可能会在后续发行版中有所变化。
+  </Note>
+
+  `JSONEachRowFormatReader` 逐行读取 [`JSONEachRow`](/zh/reference/formats/JSON/JSONEachRow) 响应。由于它与 `ClickHouseBinaryFormatReader` 都实现了 `ClickHouseFormatReader`，因此两者提供相同的访问器。
+
+  客户端本身不包含 JSON 库，仅提供面向 JSON 库的接口：由 `JsonParserFactory` 创建 `JsonParser`，再由该解析器借助相应的库读取响应。客户端提供两个工厂函数：适用于 Jackson 的 `JacksonJsonParserFactory` 和适用于 Gson 的 `GsonJsonParserFactory`。您的应用程序需将 Jackson 或 Gson 添加为依赖项 (参见[读取器的设置](#jsoneachrow-setup)) ，或针对其他库自行实现 `JsonParserFactory`。
+
+  #### 用例 {#jsoneachrow-use-cases}
+
+  * **将 `JSON` 值读取为 JSON 库的对象。** `readValue(...)` 会将 `JSON`、`Map`、`Array` 或 `Tuple` 列的值以该库生成的 `Map` 和 `List` 对象形式返回。已在使用这些对象的代码无需再次解析字符串。
+  * **将值转换为应用程序中的类。** 扩展工厂，将应用程序的配置传给该库 (Jackson 模块和特性、Gson 类型适配器和数值策略) ，然后使用同一个库转换值，例如 `mapper.convertValue(payload, Payload.class)` (Jackson) 或 `gson.fromJson(gson.toJsonTree(payload), Payload.class)` (Gson) 。[示例](#jsoneachrow-examples)演示了如何对 `JSON` 列执行此操作。
+  * **沿用应用程序中已有的 JSON 库。** 客户端不会向 classpath 中额外引入第二个 JSON 库。
+  * **通过 JDBC 读取 `JSON` 值。** 设置连接属性 `jdbc_json_parser_factory` 和 `format=JSONEachRow` 后，`ResultSet.getObject(...)` 会将 `JSON` 列以该库的 `Map` 形式返回 (参见 [JSONEachRow 结果集](/zh/integrations/language-clients/java/jdbc#jsoneachrow)) 。
+
+  如果需要获取服务器返回的列类型，或需要使用 `JSONEachRow` 读取器不支持的访问器 (参见[限制](#jsoneachrow-limitations)) ，请使用二进制格式并调用 `client.newBinaryFormatReader(response)`。
+
+  #### 设置读取器 {#jsoneachrow-setup}
+
+  请将工厂所用的 JSON 库添加到应用程序中。`client-v2` 将 Jackson 和 Gson 声明为 `provided` 依赖项，因此您的构建不会通过客户端引入它们。如果缺少该库，工厂的构造函数将因 `NoClassDefFoundError` 而失败。
+
+  从该库的官方代码仓库获取 Maven 或 Gradle 的依赖声明以及最新版本：
+
+  * `JacksonJsonParserFactory`：[Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) (`com.fasterxml.jackson.core:jackson-databind`) 。需要 2.11 或更高的 2.x 版本。不兼容 Jackson 3 (`tools.jackson.core`) ，因为 Jackson 3 使用了不同的包名。
+  * `GsonJsonParserFactory`：[Gson](https://github.com/google/gson) (`com.google.code.gson:gson`) 。需要 2.8.9 或更高版本。
+
+  然后在查询设置中将格式设为 `JSONEachRow`，并针对每个响应，将工厂函数创建的解析器传给读取器。读取器和工厂函数位于 `com.clickhouse.client.api.data_formats` 软件包中，`ClickHouseFormat` 则位于 `com.clickhouse.data` 中。
+
+  ```java
+  JsonParserFactory parserFactory = new GsonJsonParserFactory();
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSONEachRow);
+
+  try (QueryResponse response = client.query("SELECT id, price, payload FROM orders", settings).get();
+       JSONEachRowFormatReader reader = new JSONEachRowFormatReader(
+               parserFactory.createJsonParser(response.getInputStream()))) {
+      while (reader.next() != null) {
+          long id = reader.getLong("id");
+          BigDecimal price = reader.getBigDecimal("price");
+          Map<String, Object> payload = reader.readValue("payload"); // JSON column
+      }
+  }
+  ```
+
+  请在设置中指定格式：使用 `QuerySettings#setFormat(ClickHouseFormat.JSONEachRow)` 或客户端选项 `format`。在 ClickHouse 26.8+ 中，客户端的格式请求头优先于 SQL 中的 `FORMAT` 子句。此时，若仅使用 `FORMAT JSONEachRow` 子句，返回的将是 `RowBinaryWithNamesAndTypes` 响应，从而导致读取器失败。`client.newBinaryFormatReader(response)` 不接受 `JSONEachRow` 响应，会抛出 `IllegalArgumentException`。
+
+  如需使用其他 JSON 库，请实现 `JsonParserFactory`：
+
+  * `createJsonParser(InputStream)` 为单个响应返回一个 `JsonParser`。
+  * 解析器的 `nextRow()` 以 `Map<String, Object>` 的形式返回下一行，到达流末尾时返回 `null`。
+  * 该 Map 按 JSON 对象中的顺序保留键 (例如使用 `LinkedHashMap`) 。读取器根据第一行的键确定列顺序。
+  * JSON 数组对应 `java.util.List`，JSON 对象对应 `Map`，JSON 数字对应 `Number`。读取器的访问器要求使用这些类。
+  * `JsonParser` 实现了 `AutoCloseable`。读取器的 `close()` 会调用解析器的 `close()`。
+
+  #### 职责 {#jsoneachrow-responsibilities}
+
+  读取器不解析 JSON。具体分工如下：
+
+  * **JSON 库负责解析该数据流。** 工厂会为每个响应创建一个解析器，解析器每次读取一行。
+  * **每个值的 Java 类由解析器决定**，例如 `Integer`、`Double` 或 `BigDecimal`。读取器不会更改该类。如需更改，请扩展该工厂并覆盖 `createMapper()` (Jackson) 或 `customize(GsonBuilder)` (Gson) 。
+  * **数字以 JSON 数字还是字符串形式输出，由服务器设置决定** (参见[数字](#jsoneachrow-numbers)) 。
+  * **读取器提供行和访问器。** 它仅支持读取 `JSONEachRow`。它从第一行的键中获取列名，并根据第一行各值的 Java 类推断出一个最简 schema。该 schema 不包含服务器端的列类型。若某列的第一个值为 `null`，则该列的类型为 `String`。
+
+  #### 示例 {#jsoneachrow-examples}
+
+  该代码仓库提供了两个可运行的示例。每个示例都会创建一个包含 `JSON` 列 `payload` 的表并插入若干行，然后分别使用 `JacksonJsonParserFactory`、`GsonJsonParserFactory` 以及这两个工厂各自的子类读取该表，共四次。这些子类会修改库的设置，并将 `payload` 转换为 `Payload` 类。运行示例需要 JDK 17，以及从该代码仓库构建的客户端构建版本 (参见各示例 README 中的“Requirements”部分) 。
+
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) ([`ClientV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/client-v2-json-processors/src/main/java/com/clickhouse/examples/client_v2/json_processors/ClientV2JsonProcessorsExample.java)) ：客户端示例，使用 `QuerySettings#setFormat` 和 `JSONEachRowFormatReader`。
+  * [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)) ：JDBC 驱动示例，使用连接属性 `jdbc_json_parser_factory` 和 `format`。
+
+  读取器的设计详见 [client-v2-json-support.md](https://github.com/ClickHouse/clickhouse-java/blob/main/docs/client-v2-json-support.md)。
+
+  #### 数值 {#jsoneachrow-numbers}
+
+  数字对应的 Java 类取决于解析器工厂和 JSON 值，而非列类型：
+
+  | JSON 值                             | `JacksonJsonParserFactory`                 | `GsonJsonParserFactory` |
+  | ---------------------------------- | ------------------------------------------ | ----------------------- |
+  | 整数，例如 `5` 或 `18446744073709551615` | `Integer`、`Long` 或 `BigInteger`：取能容纳该值的最小类 | `BigDecimal`            |
+  | 带小数部分或指数的数字，例如 `0.1`               | `Double`                                   | `BigDecimal`            |
+  | 字符串，例如 `"18446744073709551615"`    | `String`                                   | `String`                |
+
+  服务器会去除 `Decimal` 值末尾的零 ([`output_format_decimal_trailing_zeros`](/zh/reference/settings/formats/output-format#output_format_decimal_trailing_zeros) 为 `0`) ，因此 `1.00` 会输出为 JSON 整数 `1`。
+
+  **使用 Jackson 处理 `Decimal` 值。** 默认情况下，服务器会将 `Decimal` 值以 JSON 数字形式写出 ([`output_format_json_quote_decimals`](/zh/reference/settings/formats/output-format#output_format_json_quote_decimals) 为 `0`) 。`JacksonJsonParserFactory` 会将每个带小数部分的值转换为 `Double`。 有效数字超过 15 位的值可能会丢失精度，且不会产生任何错误： `toDecimal128('12345678901234567890.12', 2)` 会变成 `1.2345678901234567E19`。`getBigDecimal(...)` 无法恢复丢失的数字位。如需获取精确值，请采用以下任一方法：
+
+  * 使用 `GsonJsonParserFactory`。它会将所有数字读取为 `BigDecimal`。
+  * 将服务器设置 `output_format_json_quote_decimals=1`。这样服务器会以字符串形式写出 `Decimal` 值，`getBigDecimal(...)` 即可返回精确值。但对此类列调用 `getDouble(...)` 会抛出 `ClassCastException`。请勿同时设置 `json_disable_number_quoting`，因为它会设置 `output_format_json_quote_decimals=0`。
+  * 继承 `JacksonJsonParserFactory` 并启用 `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`。这样所有带小数部分的数字都会解析为 `BigDecimal`，`Float32` 或 `Float64` 列中的数字也不例外。
+
+  ```java
+  public class BigDecimalJacksonParserFactory extends JacksonJsonParserFactory {
+      @Override
+      protected ObjectMapper createMapper() {
+          return new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+      }
+  }
+  ```
+
+  **64 位整数。** ClickHouse 25.8 及更高版本默认将 `Int64`、`UInt64` 及更大的整数输出为 JSON 数字 ([`output_format_json_quote_64bit_integers`](/zh/reference/settings/formats/output-format#output_format_json_quote_64bit_integers) 为 `0`) 。更早的版本则将其输出为字符串，导致 `getLong(...)` 抛出 `ClassCastException` 而失败。对于这些版本，请设置服务器设置 `output_format_json_quote_64bit_integers=0`。也可以通过客户端选项 `json_disable_number_quoting` (类型为 `Boolean`：`settings.setOption(ClientConfigProperties.JSON_DISABLE_NUMBER_QUOTING.getKey(), true)`) 实现同样的设置。对于 `JSONEachRow` 请求，该选项会发送 `output_format_json_quote_64bit_integers=0`、`output_format_json_quote_64bit_floats=0` 和 `output_format_json_quote_decimals=0`。仅当通过设置指定格式 (`setFormat` 或选项 `format`) 时，该选项才会生效；若仅通过 SQL 中的 `FORMAT` 子句指定格式，则不会生效。
+
+  **自定义 Gson 工厂。** `GsonJsonParserFactory` 在 `customize(GsonBuilder)` 中设置了 `ToNumberPolicy.BIG_DECIMAL`。重写 `customize` 会替换该策略；如需保留，请先调用 `super.customize(builder)`。如果重写时未设置任何数值策略，Gson 将使用其默认策略，把所有数字都转换为 `Double`：例如，`Int64` 值 `9007199254740993` 会变为 `9.007199254740992E15`。
+
+  #### 限制 {#jsoneachrow-limitations}
+
+  * 日期时间值以 JSON 字符串形式表示。`getLocalDate(...)` 可解析 `Date` 值。`getLocalDateTime(...)` 无法解析 `DateTime` 或 `DateTime64` 值的文本 (默认格式为 `2026-12-06 01:02:03`) ，而 `getOffsetDateTime(...)` 仅在设置 `date_time_output_format=iso` 时才能解析。请使用 `getString(...)` 读取这些值，再在应用程序中自行解析。
+  * `getByte(...)`、`getShort(...)`、`getInteger(...)` 和 `getLong(...)` 不检查取值范围：对 `UInt64` 值 `18446744073709551615` 调用 `getLong(...)` 会返回 `-1`，对 `Decimal` 值 `1.5` 调用则返回 `1`。请使用 `getBigInteger(...)` 读取 `UInt64` 值，使用 `getBigDecimal(...)` 读取 `Decimal` 值，或者使用 `getString(...)`。
+  * 以下访问器会抛出 `UnsupportedOperationException`：`getInstant`、`getZonedDateTime`、`getDuration`、`getTemporalAmount`、`getInet4Address`、`getInet6Address`、`getGeoPoint`、`getGeoRing`、`getGeoPolygon`、`getGeoMultiPolygon` 和 `getClickHouseBitmap`。
+  * JSON 数组在解析器中表示为 `List`。`getList(...)` 直接返回该列表，`getTuple(...)` 将其作为 `Object[]` 返回，而显式指定类型的数组访问器 (`getIntArray(...)`、`getStringArray(...)` 等) 会对其中的元素进行转换。JSON 对象表示为 `Map`，请使用 `readValue(...)` 读取。命名 `Tuple` 默认输出为 JSON 对象，因此对其调用 `getTuple(...)` 会失败。
+  * `Enum` 值表示为其名称 (一个 `String`) ，因此 `getEnum8(...)` 和 `getEnum16(...)` 会失败。请改用 `getString(...)`。
+  * 默认情况下，服务器会将 `nan`、`inf` 和 `-inf` 写为 JSON `null` ([`output_format_json_quote_denormals`](/zh/reference/settings/formats/output-format#output_format_json_quote_denormals) 为 `0`) ，因此读取器无法将它们与 `NULL` 区分开来。设置 `output_format_json_quote_denormals=1` 后，它们会输出为字符串 `nan`、`inf` 和 `-inf`。
 
   ### 读取数组 {#reading-arrays}
 
@@ -975,6 +1269,48 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  ### 读取 `WITH TOTALS` 查询的汇总 {#reading-totals}
+
+  服务器仅在部分格式中输出 `GROUP BY ... WITH TOTALS` 查询的汇总行 (参见 [WITH TOTALS 修饰符](/zh/reference/statements/select/group-by#with-totals-modifier)) 。许多格式不支持汇总行，例如 `RowBinary` 系列格式、`Native` 和 `JSONEachRow`。如果所用格式不支持汇总行，结果中将只包含各分组的行，客户端也不会引发错误。
+
+  | 读取路径                                                                                                                               | 汇总行                                                                                                        |
+  | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+  | `ClickHouseBinaryFormatReader` (`RowBinary` 系列格式、`Native`) 、`queryAll()` 和 `queryRecords()`                                        | 不可用                                                                                                        |
+  | 使用 `JSONEachRow` 格式的 `JSONEachRowFormatReader`                                                                                     | 不可用                                                                                                        |
+  | 使用 `JSONEachRowWithProgress` 格式的 `JSONEachRowFormatReader`                                                                         | 不支持。读取器会把每一行都当作数据行返回，即使是那些并非数据行的行 (例如 `progress`，以及自 ClickHouse 25.1 起的 `totals`) 也不例外，并以第一行作为 schema 的依据。 |
+  | `QueryResponse#getInputStream()` 搭配 `JSON`、`JSONCompact`、`JSONEachRowWithProgress` (ClickHouse 25.1+) 、`TabSeparated*` 或 `CSV*` 格式 | 可用。由应用程序解析数据流。                                                                                             |
+
+  通过 `QuerySettings#setFormat()` 设置格式。在 ClickHouse 26.8 及更高版本中，如果客户端发送了格式请求头，SQL 中的 `FORMAT` 子句将不起作用 (参见[查询 API](#query-api)) 。
+
+  本示例使用 Jackson 读取 `JSON` 响应中的 `totals` 字段 (应用程序需添加 `jackson-databind` 依赖) ：
+
+  ```java
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSON);
+  String sql = "SELECT greater, sum(number) AS s FROM (SELECT number, number > 5 AS greater FROM numbers(10)) " +
+          "GROUP BY greater WITH TOTALS ORDER BY greater";
+  try (QueryResponse response = client.query(sql, settings).get()) {
+      JsonNode result = new ObjectMapper().readTree(response.getInputStream());
+      JsonNode rows = result.get("data");     // the group rows
+      JsonNode totals = result.get("totals"); // the totals row
+  }
+  ```
+
+  `readTree()` 会将整个响应全部保存在内存中。如需以流式方式处理较大的结果，请在应用程序中逐行解析数据流。在 `TabSeparated*` 和 `CSV*` 格式中，汇总行位于一个空行之后；在 `JSONEachRowWithProgress` (ClickHouse 25.1+) 中，`{"totals": {...}}` 行位于各 `{"row": {...}}` 行之后。
+
+  若要让每个读取器都能读取汇总，请将 `WITH TOTALS` 替换为 `WITH ROLLUP` (单个键) 或 `GROUPING SETS ((key1, key2), ())`。这样，汇总会以普通行的形式出现在结果中，即总计行。该行的键列取其类型的默认值 (例如 `0`) ，而该值也可能是真实存在的键值。可通过查询 `grouping(...)` 来定位该行：在默认设置下，该值在分组行中为 `0`，在总计行中不为 `0`。
+
+  ```sql
+  SELECT greater, sum(number) AS s, grouping(greater) AS is_total
+  FROM (SELECT number, number > 5 AS greater FROM numbers(10))
+  GROUP BY greater WITH ROLLUP
+  ORDER BY is_total, greater
+  ```
+
+  总计行的行为与汇总行不同：
+
+  * `ORDER BY` 会将总计行与各分组行一起排序，而 `LIMIT` 可能会将其截掉。若要让总计行排在最后，可先按 `grouping(...)` 排序。
+  * `HAVING` 同样作用于总计行，且总计行涵盖所有分组。在默认的 [`totals_mode`](/zh/reference/settings/session-settings/totals#totals_mode) 下，汇总行仅包含满足 `HAVING` 条件的分组。
 
   ## 可观测性与监控 {#v2-o11y}
 
@@ -1039,6 +1375,33 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### 优化 {#v2-optimization}
+
+  #### 压缩模式与支持的算法 {#v2-compression}
+
+  该客户端支持两种传输层压缩机制，以及一种应用程序透传模式：
+
+  | 模式                                                                                     | 线上传输方式                                                                                                 | 支持的算法                                                                                                                                                                  | 读取 (服务器 → 客户端)                                                                               | 写入 (客户端 → 服务器)                                                                                 |
+  | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+  | **ClickHouse Native 数据块压缩**&#x20;*&#x20;(`useHttpCompression` 为 `false` 时的默认模式)&#x20;*&#x20;| 使用 ClickHouse 原生的 25 字节分帧块格式，附带 `CityHash128` 校验和，通过查询参数 `compress=1` (读取) 和 `decompress=1` (写入) 启用。   | `LZ4`、`ZSTD` ([`CompressionMethod`](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/CompressionMethod.java)) | **默认启用** (`compress=true`) 。自动解压缩服务器返回的 `LZ4` (`0x82`) 和 `ZSTD` (`0x90`) 数据块。                | **默认禁用** (`decompress=false`) 。启用后，默认使用 `ZSTD` 压缩数据块 (可通过 `compressionMethod(...)` 改为 `LZ4`) 。 |
+  | **HTTP 压缩** *(`useHttpCompression(true)`)*                                             | 使用标准 HTTP 请求头 (读取时使用 `Accept-Encoding`，写入时使用 `Content-Encoding`) ，并配合查询参数 `enable_http_compression=1`。 | `lz4`&#x20;*&#x20;(默认)&#x20;*、`zstd`、`gzip`、`deflate`                                                                                                                  | 默认发送 `Accept-Encoding: lz4`；可通过 `httpHeader("Accept-Encoding", "<algo>")` 在客户端级别或单个查询级别进行覆盖。 | 默认发送 `Content-Encoding: lz4`；可通过 `httpHeader("Content-Encoding", "<algo>")` 在客户端级别或单次插入级别进行覆盖。 |
+  | **由应用程序压缩的数据** *(`appCompressedData`)*                                                 | 配合 `enable_http_compression=1` 和 `Content-Encoding: <algo>`，将预压缩的有效载荷直接以流式方式发送到服务器，客户端无需重新压缩。          | `gzip`、`lz4`、`zstd`、`deflate`、`br`、`xz`、`bz2`、`snappy`&#x20;*&#x20;(ClickHouse 服务器支持的任意格式均可)&#x20;*&#x20;                                                                   | 不适用                                                                                          | 通过 `InsertSettings.appCompressedData(true, "<algo>")` 启用。                                      |
+
+  #### 配置属性参考文档 {#configuration-properties-reference}
+
+  压缩设置可以在 `Client.Builder` 上进行全局配置，也可以通过 `QuerySettings` 和 `InsertSettings` 针对每个操作单独覆盖：
+
+  | 属性键 (`ClientConfigProperties`)                                                       | `Client.Builder` 方法                    | 操作级别 (`QuerySettings` / `InsertSettings`)                                                                        | 默认值                      | 适用于         | 描述                                                                                                            |
+  | ------------------------------------------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------- |
+  | `compress` (`COMPRESS_SERVER_RESPONSE`)                                              | `compressServerResponse(boolean)`      | `QuerySettings.setOption("compress", boolean)`                                                                   | `true`                   | 读取          | 请求服务器压缩查询响应。                                                                                                  |
+  | `decompress` (`COMPRESS_CLIENT_REQUEST`)                                             | `compressClientRequest(boolean)`       | `InsertSettings.compressClientRequest(boolean)`                                                                  | `false`                  | 写入          | 将客户端请求的有效载荷压缩后再发送到服务器。                                                                                        |
+  | `compression.method` (`COMPRESSION_METHOD`)                                          | `compressionMethod(CompressionMethod)` | `InsertSettings.setOption("compression.method", CompressionMethod)`                                              | `CompressionMethod.ZSTD` | 写入 (Native) | 指定客户端请求的原生块压缩算法，可选 `LZ4` 或 `ZSTD`。                                                                            |
+  | `client.use_http_compression` (`USE_HTTP_COMPRESSION`)                               | `useHttpCompression(boolean)`          | `InsertSettings.useHttpCompression(boolean)` / `QuerySettings.setOption("client.use_http_compression", boolean)` | `false`                  | 读取 &amp; 写入 | 将 ClickHouse 原生块压缩切换为基于标准 HTTP 请求头的压缩 (`enable_http_compression=1`) 。                                         |
+  | `app_compressed_data` (`APP_COMPRESSED_DATA`)                                        | `appCompressedData(boolean)`           | `InsertSettings.appCompressedData(boolean, String)`                                                              | `false`                  | 写入          | 表示插入流已由应用程序完成压缩；会设置 `useHttpCompression(true)` 和 `Content-Encoding`。                                          |
+  | `compression.lz4.uncompressed_buffer_size` (`COMPRESSION_LZ4_UNCOMPRESSED_BUF_SIZE`) | `setLZ4UncompressedBufferSize(int)`    | `setOption("compression.lz4.uncompressed_buffer_size", int)`                                                     | `65536` (64 KB)          | 读取 &amp; 写入 | 用于原生块压缩和解压缩的未压缩块缓冲区大小 (以字节为单位) 。                                                                              |
+  | `compression.max_block_size` (`COMPRESSION_MAX_BLOCK_SIZE`)                          | `setMaxCompressionBlockSize(int)`      | `QuerySettings.setOption("compression.max_block_size", int)`                                                     | `67108864` (64 MiB)      | 读取 (Native) | 读取原生压缩响应块时允许的最大未压缩块大小，以字节为单位 (1 MiB 至 1 GiB) 。                                                                |
+  | `disable_native_compression` (`DISABLE_NATIVE_COMPRESSION`)                          | `disableNativeCompression(boolean)`    | 仅限 client-level                                                                                                  | `false`                  | 读取 &amp; 写入 | 禁用 JNI/原生 `lz4-java` 绑定 (`LZ4Factory.fastestInstance()`) ，回退到纯 Java 实现 (`LZ4Factory.fastestJavaInstance()`) 。 |
+
   ### 上报的指标 {#v2-o11y-metrics}
 
   #### 运行指标 {#operational-metrics}
@@ -1095,6 +1458,8 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  服务器指标来自 `X-ClickHouse-Summary` 响应头。对于返回结果集的查询，服务器会在发送首批行之前发送此响应头，因此这些值仅反映截至该时刻的进度。如需获取完整的值，请设置 `QuerySettings#waitEndOfQuery(true)`。`Client#queryRecords` 会自动设置该选项，因此其返回的 `Records` 中的指标是完整的。
 
   ### 上报的 span {#v2-o11y-spans}
 
@@ -1202,22 +1567,22 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="SSL 与安全">
-      | V1 配置                                                  | V2 构建器方法                                  | 备注                                       |
-      | ------------------------------------------------------ | ----------------------------------------- | ---------------------------------------- |
-      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                          |
-      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                          |
-      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                          |
-      | `ClickHouseClientOption#SSL`                           | ✗                                         | 参见 `Client.Builder#addEndpoint`          |
-      | `ClickHouseClientOption#SSL_MODE`                      | ✗                                         |                                          |
-      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | 应使用 `useSSLAuthentication` 启用 SSL 身份验证   |
-      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                          |
-      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                          |
-      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                          |
-      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                          |
-      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                          |
-      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                          |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                          |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | 参见 `Client.Builder#sslSocketSNI` 来设置 SNI |
+      | V1 配置                                                  | V2 构建器方法                                  | 备注                                            |
+      | ------------------------------------------------------ | ----------------------------------------- | --------------------------------------------- |
+      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                               |
+      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                               |
+      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                               |
+      | `ClickHouseClientOption#SSL`                           | ✗                                         | 参见 `Client.Builder#addEndpoint`               |
+      | `ClickHouseClientOption#SSL_MODE`                      | `Client.Builder#setSSLMode`               | V2 取值：`STRICT`、`VERIFY_CA`、`TRUST`、`DISABLED` |
+      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | 客户端用于验证服务器证书的 CA 证书                           |
+      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                               |
+      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                               |
+      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                               |
+      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                               |
+      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                               |
+      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                               |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                               |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | 参见 `Client.Builder#sslSocketSNI` 来设置 SNI      |
     </Tab>
 
     <Tab title="套接字选项">
@@ -1255,16 +1620,16 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="超时与重试">
-      | V1 配置                                           | V2 Builder 方法                        | 注释                   |
-      | ----------------------------------------------- | ------------------------------------ | -------------------- |
-      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                      |
-      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | 另见 `retryOnFailures` |
-      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                      |
-      | `ClickHouseClientOption#FAILOVER`               | ✗                                    |                      |
-      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                      |
-      | `ClickHouseClientOption#SESSION_ID`             | ✗                                    |                      |
-      | `ClickHouseClientOption#SESSION_CHECK`          | ✗                                    |                      |
-      | `ClickHouseClientOption#SESSION_TIMEOUT`        | ✗                                    |                      |
+      | V1 配置                                           | V2 Builder 方法                        | 注释                                                       |
+      | ----------------------------------------------- | ------------------------------------ | -------------------------------------------------------- |
+      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                                                          |
+      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | 另见 `retryOnFailures`                                     |
+      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                                                          |
+      | `ClickHouseClientOption#FAILOVER`               | ✓                                    | 并非 Builder 方法：客户端 V2 默认会在通过 `addEndpoint` 指定的各端点之间进行故障转移 |
+      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                                                          |
+      | `ClickHouseClientOption#SESSION_ID`             | `Client.Builder#setSessionId`        |                                                          |
+      | `ClickHouseClientOption#SESSION_CHECK`          | `Client.Builder#setSessionCheck`     |                                                          |
+      | `ClickHouseClientOption#SESSION_TIMEOUT`        | `Client.Builder#setSessionTimeout`   |                                                          |
     </Tab>
 
     <Tab title="时区">
@@ -1324,7 +1689,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
       | `ClickHouseClientOption#MAX_RESULT_ROWS`                         | ✗                   | 属于服务端设置                                                               |
       | `ClickHouseClientOption#RESULT_OVERFLOW_MODE`                    | ✗                   | 属于服务端设置                                                               |
       | `ClickHouseHttpOption#RECEIVE_QUERY_PROGRESS`                    | ✗                   | 属于服务端设置                                                               |
-      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                   | 属于服务端设置                                                               |
+      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                   | HTTP 参数。参见 `QuerySettings#waitEndOfQuery`                             |
       | `ClickHouseHttpOption#REMEMBER_LAST_SET_ROLES`                   | `Client#setDBRoles` | 现为运行时配置。另请参见 `QuerySettings#setDBRoles` 和 `InsertSettings#setDBRoles` |
     </Tab>
 
@@ -1344,26 +1709,26 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="其他">
-      | V1 配置                                                                            | V2 构建器方法                          | 注释        |
-      | -------------------------------------------------------------------------------- | --------------------------------- | --------- |
-      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | 会话支持将后续评估 |
-      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |           |
-      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |           |
-      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |           |
-      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |           |
-      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |           |
-      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |           |
-      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | 使用客户端名称   |
-      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |           |
-      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |           |
-      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |           |
-      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |           |
-      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |           |
-      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |           |
-      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |           |
-      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |           |
-      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |           |
-      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |           |
+      | V1 配置                                                                            | V2 构建器方法                          | 注释                                               |
+      | -------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------ |
+      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | 不支持自动会话；请使用 `Client.Builder#setSessionId` 显式设置会话 |
+      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |                                                  |
+      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |                                                  |
+      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |                                                  |
+      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |                                                  |
+      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |                                                  |
+      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |                                                  |
+      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | 使用客户端名称                                          |
+      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |                                                  |
+      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |                                                  |
+      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |                                                  |
+      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |                                                  |
+      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |                                                  |
+      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |                                                  |
+      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |                                                  |
+      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |                                                  |
+      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |                                                  |
+      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |                                                  |
     </Tab>
   </Tabs>
 
@@ -1596,26 +1961,26 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   <Tabs>
     <Tab title="Maven">
       ```xml
-      <!-- https://mvnrepository.com/artifact/org.lz4/lz4-java -->
+      <!-- https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java -->
       <dependency>
-          <groupId>org.lz4</groupId>
+          <groupId>at.yawk.lz4</groupId>
           <artifactId>lz4-java</artifactId>
-          <version>1.8.0</version>
+          <version>1.12.1</version>
       </dependency>
       ```
     </Tab>
 
     <Tab title="Gradle (Kotlin)">
       ```kotlin
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation("org.lz4:lz4-java:1.8.0")
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation("at.yawk.lz4:lz4-java:1.12.1")
       ```
     </Tab>
 
     <Tab title="Gradle">
       ```groovy
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation 'org.lz4:lz4-java:1.8.0'
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation 'at.yawk.lz4:lz4-java:1.12.1'
       ```
     </Tab>
   </Tabs>
@@ -1751,11 +2116,11 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   Java client 提供了配置选项，用于为失败查询设置故障转移和重试行为：
 
-  | 属性                                 | 默认值    | 描述                                                                                                                      |
-  | ---------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------- |
-  | failover                           | `0`    | 单个请求允许发生故障转移的最大次数。值为 0 或负数表示不进行故障转移。发生故障转移时，会根据 load-balancing 策略将失败的请求发送到其他节点，以从故障中恢复。                                 |
-  | retry                              | `0`    | 请求可重试的最大次数。零或负值表示不重试。只有在 ClickHouse server 返回 `NETWORK_ERROR` 错误码时，重试才会将请求发送到同一节点                                       |
-  | repeat&#95;on&#95;session&#95;lock | `true` | 当会话被锁定时，是否持续重试执行直到超时 (根据 `session_timeout` 或 `connect_timeout`) 。如果 ClickHouse 服务器返回 `SESSION_IS_LOCKED` 错误代码，则会重试失败的请求 |
+  | 属性                                 | 默认值    | 描述                                                                                                                                                                                                                                                                                                                                                                             |
+  | ---------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | failover                           | `0`    | 单个请求允许发生故障转移的最大次数。值为 0 或负数表示不进行故障转移。发生故障转移时，会根据 load-balancing 策略将失败的请求发送到其他节点，以从故障中恢复。                                                                                                                                                                                                                                                                                        |
+  | retry                              | `0`    | 请求可重试的最大次数。零或负值表示不重试。只有在 ClickHouse server 返回 `NETWORK_ERROR` 错误码时，重试才会将请求发送到同一节点                                                                                                                                                                                                                                                                                              |
+  | repeat&#95;on&#95;session&#95;lock | `true` | 当会话被锁定时，是否持续重试执行直到超时 (根据 `session_timeout` 或 `connect_timeout`) 。如果 ClickHouse 服务器返回 `SESSION_IS_LOCKED` 错误代码，则会重试失败的请求。发生 `socket_timeout` 后，服务器仍会继续执行该查询，会话也会一直保持锁定，直到查询结束。当 `session_timeout` 为 `0` (默认值) 或更小时，客户端最多重试 `connect_timeout` 指定的时长 (默认 `5000` ms) 。如果查询运行时间超过该时长，下一个查询将因 `SESSION_IS_LOCKED` 而失败。要释放会话，请在不带 `session_id` 的请求中，针对该查询 ID 发送 `KILL QUERY ... SYNC` |
 
   ### 添加自定义 HTTP 请求头 {#v1-adding-custom-http-headers}
 

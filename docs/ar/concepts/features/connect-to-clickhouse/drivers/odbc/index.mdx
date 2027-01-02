@@ -63,6 +63,55 @@ $reader.Close()
 $conn.Close()
 ```
 
+## التثبيت على Linux {#installation-on-linux}
+
+يتضمّن كل إصدار على
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)
+مشغّلًا مبنيًّا مسبقًا لنظام Linux بمعمارية x86&#95;64، وهو `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`. يعمل المشغّل
+من خلال مدير المشغّلات [unixODBC](https://www.unixodbc.org/)، لذا ثبّت unixODBC أولًا، مثلًا باستخدام
+`sudo apt install unixodbc` على Debian وUbuntu.
+
+نزّل الأرشيف واستخرج المشغّل إلى مجلد مثل `/opt/clickhouse-odbc`:
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+يحتوي الأرشيف على مشغّل ANSI ‏`lib/libclickhouseodbc.so`، ومشغّل Unicode ‏`lib/libclickhouseodbcw.so`، وكذلك
+ملفات تهيئة نموذجية في `share/doc/clickhouse-odbc/config`.
+
+سجّل المشغّلات بإضافة ما يلي إلى الملف `/etc/odbcinst.ini`:
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+بعد ذلك، عرّف مصدر بيانات في الملف `~/.odbc.ini`، مع تحديد عنوان URL واسم المستخدم وكلمة المرور:
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+لاختبار المشغّل، نفّذ استعلامًا باستخدام أداة `isql` المرفقة مع unixODBC. يُفترض أن يعرض الاستعلام إصدار خادم ClickHouse
+لديك:
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## معلمات التكوين {#configuration-parameters}
 
 تمثل المعلمات أدناه الإعدادات الأكثر استخدامًا لإنشاء اتصال باستخدام برنامج تشغيل ODBC لـ ClickHouse، وهي تغطي الخيارات الأساسية للمصادقة وسلوك الاتصال ومعالجة البيانات. تتوفر قائمة كاملة بالمعلمات المدعومة في صفحة المشروع على GitHub
@@ -99,6 +148,61 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## TLS ما بعد الكم {#post-quantum-tls}
+
+لا يتضمن المشغّل أي إعداد لتبادل مفاتيح TLS، إذ تحدد مكتبة TLS التي يستخدمها مجموعات تبادل المفاتيح التي يعرضها المشغّل،
+ثم يختار الخادم إحداها. ولا يتاح تبادل المفاتيح ما بعد الكم إلا لاتصالات HTTPS عبر TLS 1.3.
+وبالتهيئة الافتراضية، يختار ClickHouse 25.11 والإصدارات الأحدث، وكذلك إصدار 25.8 LTS بدءًا من 25.8.23، المجموعة الهجينة
+`X25519MLKEM768` عندما يعرضها العميل. وإذا كان وكيل أو موازن أحمال ينهي اتصال TLS، فإن المشغّل يتفاوض على
+المجموعة مع ذلك المكوّن، لا مع ClickHouse. وللاطلاع على جانب الخادم، ومعرفة كيفية التحقق مما تتفاوض عليه نقطة نهاية الخادم،
+راجع
+[هل يستخدم ClickHouse التشفير ما بعد الكمي؟](/ar/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+* **Linux:** يتضمن المشغّل مكتبة OpenSSL خاصة به مرتبطةً ارتباطًا ثابتًا، لذا لا يهم إصدار OpenSSL المثبّت في
+  النظام. بدءًا من الإصدار 1.6.0، هذه المكتبة هي OpenSSL 3.5. أما الإصدارات الأقدم فتتضمن إصدارًا أقدم من OpenSSL لا يحتوي على مجموعات
+  ما بعد الكم. إذا كان متغير البيئة `OPENSSL_CONF` مُعيّنًا، يقرأ المشغّل ملف تهيئة OpenSSL الذي
+  يشير إليه. وإلا، يقرأ المشغّل الملف `/etc/ssl/openssl.cnf`. إذا لم يحتوِ هذا الملف على إعداد `Groups`، يعرض المشغّل
+  `X25519MLKEM768` أولًا. وإذا كان الخادم يدعم مجموعة كلاسيكية دون `X25519MLKEM768`، يستخدم المشغّل تلك
+  المجموعة الكلاسيكية. ومن بين المجموعات الهجينة، لا يعرض المشغّل افتراضيًا سوى `X25519MLKEM768`. أما إذا كان الخادم
+  لا يدعم سوى مجموعة هجينة أخرى، مثل `SecP256r1MLKEM768` أو `SecP384r1MLKEM1024`، فتفشل مصافحة TLS.
+
+  يستبدل إعداد `Groups` المجموعات التي يعرضها المشغّل. وقد يعيّنه ملف توزيعة Linux نفسها: على
+  سبيل المثال، في Rocky Linux 9.9 تعيّن سياسة التشفير الافتراضية مجموعات كلاسيكية فقط. ويوضح الملف الوارد في
+  [كيفية فرضه](/ar/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  موضع هذا الإعداد. في إعداد `Groups`، تمثل `DEFAULT` قائمة المجموعات التي يعرضها المشغّل في غياب إعداد
+  `Groups`. فمع `Groups = DEFAULT`، يعرض المشغّل `X25519MLKEM768` والمجموعات الكلاسيكية الافتراضية. لإضافة
+  مجموعة، ضعها بعد `DEFAULT`. على سبيل المثال، إذا كان الخادم لا يدعم سوى `SecP384r1MLKEM1024`، فعيّن
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. ولإجراء تبادل مفاتيح ما بعد الكم مع خادم ClickHouse بتهيئته
+  الافتراضية، يجب أن تتضمن القائمة التي لا تحتوي على `DEFAULT` المجموعة `X25519MLKEM768`. وللاتصال أيضًا بخادم لا يدعم سوى
+  مجموعات كلاسيكية، يجب أن تتضمن القائمة إحداها، مثل `X25519` أو `P-256` أو `P-384`. فمع القائمة
+  `X25519MLKEM768:X25519`، يرفض الخادم الذي يدعم TLS 1.3 ولا يدعم سوى `P-256` أو `P-384` الاتصال. وإذا
+  حدّد إعداد `Groups` مجموعة لا تعرفها مكتبة OpenSSL المضمّنة، يتجاهل المشغّل الإعداد دون إظهار أي
+  خطأ، ثم يعرض مجموعاته الافتراضية. لذا، إذا وُجد خطأ إملائي في اسم مجموعة في ملف &quot;كيفية فرضه&quot;، فقد
+  يتصل المشغّل باستخدام مجموعة كلاسيكية.
+
+  عندما يشير `OPENSSL_CONF` إلى الملف الوارد في
+  [كيفية فرضه](/ar/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)،
+  لا يعرض المشغّل أي مجموعة غير `X25519MLKEM768`. وعندئذٍ يفشل الاتصال بخادم يدعم TLS 1.3 دون
+  `X25519MLKEM768`، مع SQLSTATE `HY000` والرسالة `TLS connect error: ... handshake failure`. ويتجاهل
+  المشغّل السطر `MinProtocol` في الملف، فيقبل أيضًا TLS 1.2. ومن ثَمّ، إذا كان الخادم لا يدعم سوى
+  TLS 1.2، فقد يتصل المشغّل باستخدام تبادل مفاتيح RSA أو DHE، وهو تبادل غير مقاوم للحوسبة الكمية. كما ينطبق `OPENSSL_CONF`
+  على مكتبات OpenSSL الأخرى في التطبيق، لا على المشغّل وحده.
+
+  افتراضيًا، لا تفتح `SQLConnect` و`SQLDriverConnect` اتصالًا بالخادم، بل يُعيد أول استدعاء يرسل
+  استعلامًا خطأ TLS. ومن أمثلة ذلك `SQLExecDirect` و`SQLExecute` و`SQLNumResultCols` بعد `SQLPrepare`
+  و`SQLTables` و`SQLColumns` و`SQLGetInfo` مع `SQL_DBMS_VER`. وإذا عيّن DSN أو سلسلة الاتصال
+  `VerifyConnectionEarly=on`، فإن `SQLConnect` أو `SQLDriverConnect` هي التي تُعيد الخطأ.
+* **macOS:** يستخدم المشغّل مكتبة OpenSSL المضمّنة نفسها المستخدمة في Linux، لا مكدس TLS الخاص بنظام macOS. لذا ينطبق ما ورد
+  بشأن Linux.
+* **Windows:** يستخدم المشغّل مكدس TLS الخاص بـ Windows ‏(Schannel)، ولذلك فإن تهيئة Windows هي التي تحدد المجموعات.
+  لا يدعم Schannel المجموعات الهجينة إلا في Windows 11 وإصدارات البناء من Windows Server 2025 Insider Preview التي
+  تذكرها Microsoft. اسم `X25519MLKEM768` في Windows هو `x25519_mlkem768`. تعمل المجموعات الهجينة مع TLS 1.3 فقط،
+  وهي معطّلة افتراضيًا. يفعّلها مسؤول الجهاز عبر Group Policy أو عبر أوامر TLS
+  في PowerShell ‏(cmdlets). راجع
+  [TLS supported groups in Windows](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later).
+  احتفظ بالمجموعات الكلاسيكية في القائمة، إذ لا يستخدم Windows إلا المجموعات الواردة فيها، والخادم الذي لا يدعم المجموعة
+  الهجينة يحتاج إلى مجموعة كلاسيكية.
 
 ## تكامل Microsoft Power BI {#powerbi-integration}
 

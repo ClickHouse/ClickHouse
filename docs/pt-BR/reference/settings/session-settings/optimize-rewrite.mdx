@@ -13,6 +13,22 @@ import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/Versio
 
 Estas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são geradas automaticamente a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## optimize_rewrite_aggregate_function_or_null {#optimize_rewrite_aggregate_function_or_null}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Nova configuração para responder `sumOrNull`, `avgOrNull`, `minOrNull` e `maxOrNull` a partir de projeções e estatísticas, assim como as funções simples."}]}]} />
+
+Reescreve as funções de agregação `sumOrNull`, `avgOrNull`, `minOrNull` e `maxOrNull` como a função simples correspondente, acompanhada de uma verificação de que havia ao menos uma linha a agregar.
+Por exemplo, `sumOrNull(x)` é calculada como `if(count() = 0, NULL, sum(x))`.
+
+As funções simples passam então a ser respondidas a partir de projeções e das estatísticas das partes de dados, sem a necessidade de ler a tabela.
+Para ser usada por essas funções, uma projeção de agregação precisa calcular `count`.
+O argumento da função permanece inalterado: as otimizações de aritmética dentro de funções de agregação, como calcular `sum(x + 1)` como `sum(x) + count(x)`, não se aplicam.
+Uma função não é reescrita se alguma projeção de uma tabela da consulta a contiver na forma `-OrNull`, pois essa projeção responde apenas a essa forma.
+
+Isso também vale para as funções que recebem o sufixo `-OrNull` por meio da configuração [`aggregate_functions_null_for_empty`](/pt-BR/reference/settings/session-settings/aggregate#aggregate_functions_null_for_empty), desde que a consulta leia apenas de tabelas `MergeTree` deste servidor, sem réplicas paralelas.
+
 ## optimize_rewrite_aggregate_function_with_if {#optimize_rewrite_aggregate_function_with_if}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

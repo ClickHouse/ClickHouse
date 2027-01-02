@@ -49,7 +49,7 @@ SharedMergeTree 以外でも、分散索引解析を有効にします (Cloud �
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
 
-分散実行計画 (`make_distributed_plan`) として実行され、worker を保持している、またはリースできる初期クエリにおいて、`distributed_index_analysis` とは独立してステートレスワーカー上で分散索引解析を実行します。worker は、共有テーブルのオブジェクトストレージ上にあるテーブルを解析します。現時点では、この設定を有効にするとレプリカ上での索引解析 (`distributed_index_analysis`) が無効になります。そのため、worker が引き受けない読み取りや他のクエリの読み取りは、ローカルで解析されます。worker には streaming exchange が必要です。`Persisted` のエクスチェンジを使用する場合 (`distributed_plan_force_exchange_kind` で指定した場合、またはストリーミングリスナーが設定されていない場合)、読み取りはローカルで解析されます。MergeTreeの設定 `distributed_index_analysis_min_parts_to_activate` および `distributed_index_analysis_min_indexes_bytes_to_activate` が適用されます。
+分散実行計画 (`make_distributed_plan`) として実行され、worker を保持している、またはリースできる初期クエリにおいて、`distributed_index_analysis` とは独立してステートレスワーカー上で分散索引解析を実行します。worker は、共有テーブルのオブジェクトストレージ上にあるテーブルの読み取りのうち、主キー条件またはスキップ索引によって絞り込みが可能なものを解析します。ただし、`FINAL`、`SAMPLE`、`_part_offset` 条件、ベクトル検索、top-k、または送信できない `IN` 集合を含む読み取りは対象外です。worker は、パーティション値を条件に畳み込むこと (`use_constant_folding_in_index_analysis`) も、パーティションの minmax 索引によってキーカラムの範囲を制限することも行わないため、ローカルでの解析よりも多くのグラニュールを選択する場合があります。現時点では、この設定を有効にするとレプリカ上での索引解析 (`distributed_index_analysis`) が無効になります。そのため、worker が引き受けない読み取りや他のクエリの読み取りは、ローカルで解析されます。worker には streaming exchange が必要です。`Persisted` のエクスチェンジを使用する場合 (`distributed_plan_force_exchange_kind` で指定した場合、またはストリーミングリスナーが設定されていない場合)、読み取りはローカルで解析されます。MergeTreeの設定 `distributed_index_analysis_min_parts_to_activate` および `distributed_index_analysis_min_indexes_bytes_to_activate` が適用されます。
 
 ## distributed_index_analysis_only_on_coordinator {#distributed_index_analysis_only_on_coordinator}
 

@@ -24,7 +24,7 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `type` ([String](/zh/reference/data-types/string)) — 调度节点类型。
 * `weight` ([Float64](/zh/reference/data-types/float)) — 节点权重，由 `fair` 类型的父节点使用。
 * `priority` ([Int64](/zh/reference/data-types/int-uint)) — 节点的 priority，由 &#39;priority&#39; 类型的父节点使用 (值越小，优先级越高) 。
-* `precedence` ([Int64](/zh/reference/data-types/int-uint)) — 节点的优先次序，由空间共享 (内存) 父节点用于确定准入和驱逐顺序 (值越小，优先次序越高) 。
+* `precedence` ([Int64](/zh/reference/data-types/int-uint)) — 节点的优先次序，由空间共享父节点 (内存预留和查询槽位) 用于确定准入和驱逐顺序 (值越小，优先次序越高) 。
 * `is_active` ([Nullable(UInt8)](/zh/reference/data-types/nullable)) — 此节点当前是否处于活动状态，即存在待出队的资源请求且约束已满足。
 * `active_children` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 处于活动状态的子节点数量。
 * `dequeued_requests` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 从此节点出队的资源请求总数。
@@ -44,26 +44,26 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `inflight_requests` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `inflight_limit` 节点。从此节点出队且当前处于使用状态的资源请求数量。
 * `inflight_cost` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `inflight_limit` 节点。从此节点出队且当前处于使用状态的所有资源请求的成本总和 (例如，字节) 。
 * `max_requests` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `inflight_limit` 节点。会导致违反约束的 inflight&#95;requests 上限。
-* `max_cost` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `inflight_limit` 节点。会导致违反约束的 inflight&#95;cost 上限。
-* `max_speed` ([Nullable(Float64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 节点。带宽上限，单位为每秒标记数。
-* `max_burst` ([Nullable(Float64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 节点。标记桶限流器中可用标记数的上限。
-* `throttling_us` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 节点。该节点处于限流状态的总微秒数。
-* `tokens` ([Nullable(Float64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 节点。标记桶限流器中当前可用的标记数。
-* `allocated` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点下当前已分配的资源量。
-* `reclaimable` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点下可用于新落盘请求的内存。对每个内存分配，会从其上报的可回收内存中减去尚未完成的请求，结果若为负则按零计，再进行求和。
-* `reclaiming` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点下已请求溢写但尚未结算的内存，包括尚未开始执行的请求。结算时按所请求的数量核销，与实际释放的数量无关。
-* `allocations` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点下当前正在进行的资源分配数。
-* `updates` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。通过该节点传播的更新总数。
-* `increases` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点批准的资源增加请求总数。
-* `decreases` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点批准的资源减少请求总数。
-* `admits` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点准入的资源分配总数。
-* `removes` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。从该节点移除的资源分配总数。
-* `killers` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点因资源增加请求而发起的驱逐总数。
-* `victims` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。从该节点驱逐的资源分配总数。
-* `spills` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于空间共享节点。该节点因超出内存软限制而发出的落盘请求总数。
-* `soft_limit` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `allocation_limit` 节点。实际生效的内存软限制，超过该值时会要求可回收的内存分配执行落盘 (取 `max_memory_before_spill` 与 `max_memory_to_spill_ratio * max_memory` 中的较小值) 。若该值不低于硬限制，则表示溢写已禁用。
-* `rejects` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 `allocation_queue` 节点。被该节点拒绝的资源分配总数。
-* `pending` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 `allocation_queue` 节点。该节点中当前待处理的资源分配数。
+* `max_cost` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 对于 `inflight_limit` 节点，表示 inflight&#95;cost 的上限，超出即违反约束。对于 `allocation_limit` 节点，表示 `allocated` 的上限。
+* `max_speed` ([Nullable(Float64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 和 `allocation_rate_limit` 节点。速度上限，单位为每秒标记数 (对于 `QUERY` 资源，则为每秒查询数) 。
+* `max_burst` ([Nullable(Float64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 和 `allocation_rate_limit` 节点。令牌桶限流器中可用标记数的上限。
+* `throttling_us` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 和 `allocation_rate_limit` 节点。该节点处于限流状态的总时长 (微秒) 。
+* `tokens` ([Nullable(Float64)](/zh/reference/data-types/nullable)) — 仅适用于 `bandwidth_limit` 和 `allocation_rate_limit` 节点。令牌桶限流器中当前可用的标记数。
+* `allocated` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点下当前已分配的资源量。
+* `reclaimable` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点下可用于新落盘请求的内存。对于每个内存分配，会先从其报告的可回收内存中减去尚未完成的请求量，结果小于零时按零计，然后再求和。
+* `reclaiming` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点下已请求溢写但尚未结算的内存，包括尚未开始执行的请求。结算时会注销所请求的量，与实际释放的量无关。
+* `allocations` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点下当前运行中的资源内存分配数量。
+* `updates` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。经由该节点传播的更新总数。
+* `increases` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点批准的增加请求总数。
+* `decreases` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点批准的减少请求总数。
+* `admits` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点准入的内存分配总数。
+* `removes` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。从该节点移除的内存分配总数。
+* `killers` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点因增加请求而发起的淘汰总数。
+* `victims` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。从该节点淘汰的内存分配总数。
+* `spills` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 space-shared 节点。该节点因超出其内存软限制而发出的落盘请求总数。
+* `soft_limit` ([Nullable(Int64)](/zh/reference/data-types/nullable)) — 仅适用于 `allocation_limit` 节点。实际生效的内存软限制，超过该值时会要求可回收的内存分配进行落盘 (取 `max_memory_before_spill` 与 `max_memory_to_spill_ratio * max_memory` 中的较小值) 。若该值不低于硬限制，则表示溢写已禁用。
+* `rejects` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 `allocation_queue` 节点。该节点拒绝的资源内存分配总数。
+* `pending` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 仅适用于 `allocation_queue` 节点。该节点中当前待处理的资源内存分配数量。
 
 ## 示例 {#examples}
 

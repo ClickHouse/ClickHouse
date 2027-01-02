@@ -13,9 +13,7 @@ Backup 데이터베이스 엔진을 사용하면 [백업](/ko/concepts/features/
 
 Backup 데이터베이스 엔진은 증분 백업과 비증분 백업을 모두 지원합니다.
 
-<div id="creating-a-database">
-  ## 데이터베이스 만들기
-</div>
+## 데이터베이스 만들기 {#creating-a-database}
 
 ```sql
 CREATE DATABASE backup_database
@@ -29,9 +27,11 @@ ENGINE = Backup('database_name_inside_backup', Disk('disk_name', 'backup_name'))
 * `database_name_inside_backup` — 백업 내부의 데이터베이스 이름입니다.
 * `backup_destination` — 백업 대상입니다.
 
-<div id="usage-example">
-  ## 사용 예시
-</div>
+## 설정 {#settings}
+
+* `backup_metadata_sha256` — 백업과 각 기준 백업의 메타데이터 파일(`.backup`)에 대한 SHA-256 값입니다. 소문자 16진수로 표기하며, 해당 백업의 값을 맨 앞에 두고 쉼표로 구분합니다. 이 값은 데이터베이스 생성 시 서버가 설정합니다. 서버는 데이터베이스를 생성하는 사용자의 권한으로 백업을 열고, 연 백업을 바탕으로 이 값을 설정합니다. 설정된 값은 `SHOW CREATE DATABASE`로 확인할 수 있습니다. 이후 데이터베이스는 이 백업만 엽니다. 대상에 다른 백업이 있으면 데이터베이스 연결이 `BACKUP_METADATA_MISMATCH` 오류로 실패하고, 서버 시작 시에는 데이터베이스가 테이블 없이 로드됩니다. 대상의 명명된 컬렉션이 변경되었거나, 동일한 경로에 백업이 다시 생성되었거나, 메타데이터 파일을 덮어쓴 경우가 이에 해당합니다. 새 백업을 읽으려면 데이터베이스를 다시 생성하십시오. `CREATE DATABASE`에서 이 설정을 지정하는 경우, 해당 값은 대상에 있는 백업과 일치해야 합니다. 이 설정을 지원하지 않는 서버에서 생성된 데이터베이스에는 이 값이 없으며, 대상에 있는 백업을 그대로 엽니다.
+
+## 사용 예시 {#usage-example}
 
 `Disk` 백업 대상을 사용하는 예시를 살펴보겠습니다. 먼저 `storage.xml`에서 백업 디스크를 설정합니다:
 

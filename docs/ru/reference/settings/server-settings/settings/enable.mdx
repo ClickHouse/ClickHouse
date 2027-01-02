@@ -22,7 +22,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 ## enable_iceberg_rest_catalog {#enable_iceberg_rest_catalog}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Включает экспериментальный сервер REST-каталога Iceberg, настроенный в разделе `iceberg_rest_catalog`. Изменение вступает в силу после перезапуска сервера.
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Включает экспериментальный REST-каталог Iceberg. Он используется (а) базами данных с `catalog_type = 'clickhouse'` и (б) внешними клиентами через слушатели, настроенные в разделе `iceberg_rest_catalog`. Изменение вступает в силу после перезапуска сервера.
 
 ## enable_read_through_distributed_cache {#enable_read_through_distributed_cache}
 

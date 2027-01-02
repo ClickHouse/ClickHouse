@@ -52,6 +52,8 @@ DDL-запросы с базой данных `Replicated` работают ан
 
 Запросы [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/ru/reference/statements/alter/partition) разрешены, но не реплицируются. Движок базы данных только добавит/загрузит/удалит партицию/часть на текущей реплике. Однако если сама таблица использует движок таблицы Replicated, то после применения `ATTACH` данные будут реплицированы.
 
+Вторая таблица в запросах [`MOVE PARTITION ... TO TABLE`](/ru/reference/statements/alter/partition#move-partition-to-table) и [`REPLACE PARTITION ... FROM`](/ru/reference/statements/alter/partition#replace-partition) должна находиться в той же базе данных, если запрос реплицируется: таблица из другой базы данных на каждой реплике является отдельной таблицей, поэтому такой запрос отклоняется.
+
 Если вам нужно только настроить кластер без поддержки репликации таблиц, обратитесь к возможности [Cluster Discovery](/ru/guides/oss/deployment-and-scaling/cluster-discovery).
 
 ## Пример использования {#usage-example}

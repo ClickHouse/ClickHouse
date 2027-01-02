@@ -15,7 +15,7 @@ doc_type: 'guide'
 * メッセージ subject をパブリッシュまたはサブスクライブする。
 * 新しいメッセージが利用可能になり次第処理する。
 
-## テーブルの作成
+## テーブルの作成 {#creating-a-table}
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -140,7 +140,7 @@ NATS server の設定は、ClickHouse の設定ファイルを使用して追加
 </nats>
 ```
 
-## 説明
+## 説明 {#description}
 
 `SELECT` は、メッセージの読み取りにはあまり適していません (`debugging` 目的を除く) 。各メッセージは一度しか読み取れないためです。より実用的なのは、[materialized view](/ja/reference/statements/create/view) を使用してリアルタイムのスレッドを作成することです。これを行うには、次の手順に従います。
 
@@ -181,7 +181,7 @@ ATTACH TABLE consumer;
 
 `ALTER` を使用してターゲットテーブルを変更する場合は、ターゲットテーブルとビューのデータの不整合を避けるため、materialized viewを無効化することを推奨します。
 
-## 仮想カラム
+## 仮想カラム {#virtual-columns}
 
 * `_subject` - NATS メッセージの subject。データ型: `String`。
 
@@ -192,7 +192,7 @@ ATTACH TABLE consumer;
 
 注: 仮想カラム `_raw_message` と `_error` に値が入るのは、パース中に例外が発生した場合のみです。メッセージが正常にパースされた場合、これらは常に `NULL` です。
 
-## データフォーマットのサポート
+## データフォーマットのサポート {#data-formats-support}
 
 NATS エンジンは、ClickHouse でサポートされているすべての[フォーマット](/ja/reference/formats/index)に対応しています。
 1 つの NATS メッセージに含まれる行数は、そのフォーマットが行ベースかブロックベースかによって異なります。
@@ -200,7 +200,7 @@ NATS エンジンは、ClickHouse でサポートされているすべての[フ
 * 行ベースのフォーマットでは、1 つの NATS メッセージに含める行数を `nats_max_rows_per_message` の設定で制御できます。
 * ブロックベースのフォーマットでは、ブロックをより小さなパーツに分割することはできませんが、1 つのブロックに含まれる行数は一般設定の [max&#95;block&#95;size](/ja/reference/settings/session-settings/max#max_block_size) で制御できます。
 
-## JetStream の使用
+## JetStream の使用 {#using-jetstream}
 
 NATS JetStream で NATS エンジンを使用する前に、NATS の stream と durable pull コンシューマーを作成する必要があります。これには、たとえば [NATS CLI](https://github.com/nats-io/natscli) パッケージの `nats` ユーティリティを使用できます。
 
@@ -315,7 +315,25 @@ CREATE TABLE nats_jet_stream (
 
 JetStream テーブルでは少なくとも 1 回の配信が保証されます。メッセージは依存する materialized view への挿入後にのみ確認応答されるため、挿入に失敗したり中断されたりしたメッセージは未確認応答のままとなり、再配信されます。JetStream を使用しない Core NATS には確認応答や再生機能がないため、最大 1 回の配信となり、中断されたメッセージは失われます。
 
-## データ耐久性
+## SQLセキュリティ {#sql-security}
+
+このテーブルは、[materialized view](/ja/reference/statements/create/view#sql_security) がクエリを実行するときと同様に、消費したデータをバックグラウンドで定義者の権限に基づいてパースします。これは、`Values` のように式を評価するフォーマットで重要になります。この句は、エンジンとその設定の後に記述します：
+
+```sql
+CREATE TABLE t (...) ENGINE = NATS(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — データは定義者のアクセス権限でパースされます。フォーマット設定は定義者の設定プロファイルではなく、テーブルとサーバーから取得されるため、定義者が誰であっても同じデータは同じようにパースされます。
+* `SQL SECURITY INVOKER` — バックグラウンドでのデータ利用を呼び出すユーザーが存在しないため、データはユーザーなしでパースされます。そのため、`Values` 形式などに含まれるSQL式は解釈されず、リテラルのみが受け付けられます。
+* `SQL SECURITY NONE` はサポートされていません。
+
+バージョン 26.12 より前に作成されたテーブルなど、この句を持たないテーブルは、`SQL SECURITY INVOKER` と同様に、ユーザーなしでデータをパースします。新しいテーブルにデフォルトでこの句が付与されるのは、[`apply_default_sql_security_to_streaming_tables`](/ja/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) サーバー設定が有効な場合のみです。その場合、テーブルには [`default_streaming_table_sql_security`](/ja/reference/settings/session-settings/default#default_streaming_table_sql_security)、つまり `DEFINER = CURRENT_USER SQL SECURITY DEFINER` が付与されます。
+
+テーブルに対して直接 `SELECT` を実行した場合、データは実行したユーザーの権限でパースされます。句は `ALTER TABLE ... MODIFY SQL SECURITY` で変更できます。テーブルの定義者となっているユーザーは削除できません。ただし、`Ordinary` データベース内のテーブルは例外で、その場合テーブルは消費を停止します。バージョン 26.11 以前のサーバーでは、この句を持つテーブルを読み込めません。
+
+アドレス、トピック、パスなどのデータのソース、フォーマット、またはスキーマを[名前付きコレクション](/ja/reference/statements/create/named-collection)から取得するテーブルには、定義者を設定できません。定義者としてパースされる内容が `ALTER NAMED COLLECTION` によって変更されないよう、これらはテーブル定義内で指定してください。これらをコレクションから取得する、定義者付きの保存済みテーブルは読み込まれますが、データはユーザーなしでパースされます。
+
+## データ耐久性 {#data-durability}
 
 このセクションは JetStream にのみ該当します。Core NATS には acknowledgement がなく、上述のとおり at-most-once であるため、acknowledgement 済みのメッセージが失われうる window は存在しません。
 

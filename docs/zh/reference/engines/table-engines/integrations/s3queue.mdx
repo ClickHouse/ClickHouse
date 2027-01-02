@@ -466,6 +466,24 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 3. ClickHouse 节点发生设备级断电时可能会丢失行。文件一旦完成插入，就会在 Keeper 中记录为已处理 (当 `after_processing = 'delete'` 时，其源对象也会被删除) ，但插入的行只有在目标分片执行 fsync 后才会持久化，而默认情况下这不会同步发生 (`fsync_after_insert = 0`) 。Keeper 会被强制同步，并且通常运行在单独的节点上，因此能够在该节点断电后继续存活。如果节点在文件提交为已处理后、目标分片 fsync 前断电，重启时不会重新读取该文件，其行将丢失 (使用 `after_processing = 'delete'` 时无法恢复) 。普通的进程 kill 不会暴露此问题，因为页缓存仍会保留。对于推荐的 materialized view 消费路径 (仅在整个插入管道完成后才提交文件) ，在目标 `MergeTree` 表上设置 `fsync_after_insert = 1` (以及 `fsync_part_directory = 1`) 可确保在文件提交为已处理前插入的分片已持久化，从而大幅缩小这一时间窗口。这不适用于设置了 `commit_on_select = 1` 的直接 `INSERT ... SELECT`，在这种情况下，文件会在读取结束时提交，而目标 sink 尚未完成其最后一个分片。
 
+## SQL 安全性 {#sql-security}
+
+该表在后台以其 definer 的权限解析所消费的数据，与 [materialized view](/zh/reference/statements/create/view#sql_security) 执行其查询的方式相同。这一点对于会计算表达式的格式 (例如 `Values`) 尤为重要。该子句位于引擎及其设置之后：
+
+```sql
+CREATE TABLE t (...) ENGINE = S3Queue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 以 definer 的访问权限解析数据。格式设置取自表和服务器，而非 definer 的设置配置文件，因此无论 definer 是谁，相同的数据都会以相同方式解析。
+* `SQL SECURITY INVOKER` — 在没有用户的情况下解析数据，因为后台数据消费没有调用者，所以其中的 SQL 表达式 (例如 `Values` 格式中的表达式) 不会被解释，仅接受字面量。
+* 不支持 `SQL SECURITY NONE`。
+
+没有该子句的表 (例如在 26.12 版本之前创建的表) 会在没有用户的情况下解析数据，效果与 `SQL SECURITY INVOKER` 相同。仅当启用了 [`apply_default_sql_security_to_streaming_tables`](/zh/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 服务器设置时，新表才会默认带有该子句，其值取自 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security)，即 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`。
+
+直接对该表执行 `SELECT` 时，会以执行查询的用户的权限解析数据。可使用 `ALTER TABLE ... MODIFY SQL SECURITY` 更改该子句。当某个用户是某张表的 definer 时，无法删除该用户；但 `Ordinary` 数据库中的表除外，删除后该表会停止消费。26.11 及更早版本的服务器无法加载带有该子句的表。
+
+如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据来源 (例如地址、topic 或路径) 、格式或 schema，则该表不能设置 definer。请在表定义中直接设置这些内容，以确保 `ALTER NAMED COLLECTION` 无法更改以 definer 身份解析的内容。对于已存储的、设置了 definer 且从集合中获取这些内容的表，仍可正常加载，但会在没有用户的情况下解析数据。
+
 ## 内部信息 {#introspection}
 
 如需查看内部信息，可使用无状态表 `system.s3queue_metadata_cache` 和 `system.s3_queue_metadata`，以及持久化表 `system.s3queue_log`。

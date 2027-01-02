@@ -711,6 +711,19 @@ spark.sql.catalog.clickhouse.option.ssl_mode   NONE
   </Tab>
 </Tabs>
 
+### 読み取り整合性 {#read-consistency}
+
+読み取りは、単一の特定時点のスナップショットではありません。各 Spark タスクはそれぞれ独自のクエリを実行し、各クエリはそのタスクの開始時点に存在するデータを参照します。そのため、読み取りの実行中に挿入された行は、返されることもあれば返されないこともあります。
+
+固定時点までのデータを読み取るには、`inserted_at DateTime DEFAULT now()` のような insert-time カラムでフィルタします:
+
+```scala
+spark.table("clickhouse.default.example_table")
+  .where("inserted_at <= timestamp'2026-12-16 12:00:00'")
+```
+
+フィルタはすべてのタスクにプッシュダウンされるため、すべてのタスクで同じカットオフが使用されます。カットオフの基準となるのは行のタイムスタンプであり、その行の挿入がコミットされた時点ではありません。そのため、読み取り開始後にコミットされた挿入であっても、カットオフより前のタイムスタンプを持つ行が含まれている可能性があります。
+
 ## データの書き込み {#write-data}
 
 <Warning>

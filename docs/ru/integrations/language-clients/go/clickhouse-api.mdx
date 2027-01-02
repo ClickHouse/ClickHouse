@@ -16,7 +16,9 @@ doc_type: 'reference'
 
 Следующий пример возвращает версию сервера и показывает, как подключиться к ClickHouse, предполагая, что ClickHouse не защищён и доступен для пользователя `default`.
 
-Обратите внимание, что для подключения используется стандартный порт `native`.
+Обратите внимание, что для подключения используется стандартный порт `Native`.
+
+В этом примере подключение к локальному серверу выполняется открытым текстом. Для удалённого сервера используйте TLS: см. [TLS](/ru/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -603,7 +605,11 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 if err != nil {
     return err
 }
-if err := clickhouse_tests.CheckMinServerServerVersion(conn, 22, 6, 1); err != nil {
+ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 22, 6, 1)
+if err != nil {
+    return err
+}
+if !ok {
     return nil
 }
 // we can use context to pass settings to a specific API call

@@ -24,33 +24,15 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   ### 设置 {#setup}
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>clickhouse-jdbc</artifactId>
-          <version>0.9.8</version>
-          <classifier>all</classifier>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation("com.clickhouse:clickhouse-jdbc:0.9.8:all")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation 'com.clickhouse:clickhouse-jdbc:0.9.8:all'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>clickhouse-jdbc</artifactId>
+      <version>0.10.0</version>
+      <classifier>all</classifier>
+  </dependency>
+  ```
 
   如果您在应用程序中使用 JDBC 驱动，且该应用程序需要将 jar 添加到 classpath，则需要从以下地址下载 jar：
 
@@ -90,21 +72,27 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   ### 连接属性 {#connection-properties}
 
   主要配置参数在 [Java client](/zh/integrations/language-clients/java/client#client-configuration) 中定义，应原样传递给驱动程序。驱动程序还有一些自身属性，不属于客户端配置，列举如下。
+  `Driver#getPropertyInfo` 会返回所有客户端属性和驱动程序属性，以及它们的默认值和描述。
+  对于取值固定的属性 (例如 `ssl_mode`、`compression.method` 和 `jdbc_sql_parser`) ，`DriverPropertyInfo#choices` 中包含这些可选值。
+  `ssl_mode` 的可选值还包括 `none`，它是驱动程序为 `TRUST` 定义的别名。对于其他属性，`choices` 为 `null`。
+  所有 `Driver#getPropertyInfo` 结果共享同一组 `choices` 数组，因此请勿修改这些数组。
 
   **驱动属性**：
 
-  | 属性                                  | 默认值      | 描述                                                                             |
-  | ----------------------------------- | -------- | ------------------------------------------------------------------------------ |
-  | `disable_frameworks_detection`      | `true`   | 禁用对 User-Agent 的框架识别                                                           |
-  | `jdbc_ignore_unsupported_values`    | `false`  | 在不影响驱动程序工作的情况下抑制 `SQLFeatureNotSupportedException`                             |
-  | `clickhouse.jdbc.v1`                | `false`  | 使用旧版 JDBC 实现，而不是新版 JDBC                                                        |
-  | `default_query_settings`            | `null`   | 允许在执行查询操作时传递默认查询设置                                                             |
-  | `jdbc_resultset_auto_close`         | `true`   | `Statement` 关闭时会自动关闭 `ResultSet`                                               |
-  | `beta.row_binary_for_simple_insert` | `false`  | 使用基于 `RowBinary` 写入器的 `PreparedStatement` 实现。仅适用于 `INSERT INTO ... VALUES` 语句。 |
-  | `jdbc_resultset_auto_close`         | `true`   | `Statement` 关闭时会自动关闭 `ResultSet`                                               |
-  | `jdbc_use_max_result_rows`          | `false`  | 启用后，可使用服务器属性 `max_result_rows` 限制查询返回的行数，并覆盖用户设置的溢出模式。详见 JavaDoc。              |
-  | `jdbc_sql_parser`                   | `JAVACC` | 配置要使用的 SQL 解析器。可选值：`ANTLR4`、`ANTLR4_PARAMS_PARSER`、`JAVACC`。                   |
-  | `remember_last_set_roles`           | `true`   | 记住该连接上次设置的角色。                                                                  |
+  | 属性                                          | 默认值      | 描述                                                                                                                                                                |
+  | ------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `disable_frameworks_detection`              | `false`  | 禁用对 User-Agent 的框架识别                                                                                                                                              |
+  | `jdbc_ignore_unsupported_values`            | `false`  | 在不影响驱动程序工作的情况下抑制 `SQLFeatureNotSupportedException`                                                                                                                |
+  | `clickhouse.jdbc.v1`                        | `false`  | 使用旧版 JDBC 实现，而不是新版 JDBC                                                                                                                                           |
+  | `default_query_settings`                    | `null`   | 允许在执行查询操作时传递默认查询设置                                                                                                                                                |
+  | `jdbc_resultset_auto_close`                 | `true`   | `Statement` 关闭时会自动关闭 `ResultSet`                                                                                                                                  |
+  | `beta.row_binary_for_simple_insert`         | `false`  | 使用基于 `RowBinary` 写入器的 `PreparedStatement` 实现。仅适用于 `INSERT INTO ... VALUES` 语句。该写入器不会将 `String` 转换为其他类型，详见 [PreparedStatement 内部结构](#preparedstatement-internals)。 |
+  | `jdbc_resultset_auto_close`                 | `true`   | `Statement` 关闭时会自动关闭 `ResultSet`                                                                                                                                  |
+  | `jdbc_use_max_result_rows`                  | `false`  | 启用后，可使用服务器属性 `max_result_rows` 限制查询返回的行数，并覆盖用户设置的溢出模式。详见 JavaDoc。                                                                                                 |
+  | `jdbc_sql_parser`                           | `JAVACC` | 配置要使用的 SQL 解析器。可选值：`ANTLR4`、`ANTLR4_PARAMS_PARSER`、`JAVACC`。                                                                                                      |
+  | `remember_last_set_roles`                   | `true`   | 记住该连接上次设置的角色。                                                                                                                                                     |
+  | `jdbc_multi_dimensional_array_element_type` | `true`   | 对于多维数组，`Array.getBaseTypeName()` 和 `Array.getBaseType()` 返回其元素类型，即下一层级的数组。设为 `false` 则返回最内层的非数组类型，与早期版本的行为一致。参见下文的 **数组元素类型元数据**。                                 |
+  | `jdbc_json_parser_factory`                  | `null`   | 用于处理 `JSONEachRow` 结果的 `JsonParserFactory` 类的全限定名 (Beta) 。该类必须提供一个 public 无参构造函数。参见 [JSONEachRow 结果集](#jsoneachrow)。                                              |
 
   <Info>
     **服务器设置**
@@ -138,7 +126,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   ```sql
   jdbc:ch:http://localhost:8123/?user=default&password=password&client_name=my-app-01
-  // credentials should be passed in `Properties`. Here it is just for example.
+  // credentials shoud be passed in `Properties`. Here it is just for example.
   ```
 
   注意：无需对 JDBC URL 或属性进行 URL 编码，系统会自动完成编码。
@@ -148,6 +136,67 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   我们有意避免在连接属性中添加默认设置，以防止与只读 profile 产生冲突。
   但某些用户需要传递格式设置 (例如将 JSON 读取为 String) ，对此我们建议使用 `readonly=2` profile。
   有关只读 profile 的更多信息，请参阅[此处](/zh/concepts/features/configuration/settings/constraints-on-settings#read-only)。
+
+  ### 等待查询结束 {#wait-end-of-query}
+
+  HTTP 参数 `wait_end_of_query` 控制服务器何时开始发送响应。
+  驱动程序不会为应用程序的语句设置该参数，因此会采用服务器默认值 `0`，即服务器在查询执行期间就开始发送结果集中的行。
+  设置 `wait_end_of_query=1` 后，服务器会先缓存完整的响应，待查询结束后才将其发送。
+
+  如需为某个连接启用此功能，请在连接属性中将 `clickhouse_setting_wait_end_of_query` 属性设为 `1`，或在 JDBC URL 中添加 `clickhouse_setting_wait_end_of_query=1`：
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.put(ClientConfigProperties.serverSetting("wait_end_of_query"), "1"); // clickhouse_setting_wait_end_of_query
+
+  Connection conn = Driver.connect("jdbc:ch:http://localhost:8123/", properties);
+  ```
+
+  要为单条语句启用该功能，请使用 `com.clickhouse.jdbc.StatementImpl#getLocalSettings` (参见[操作标识](#operation-identification)) ：
+
+  ```java
+  StatementImpl stmt = (StatementImpl) conn.createStatement();
+  stmt.getLocalSettings().waitEndOfQuery(true);
+  ```
+
+  驱动程序会将该属性作为 `wait_end_of_query` URL 参数发送。该参数不是设置，服务器会在解析查询之前就读取它。因此：
+
+  * `readonly=1` profile 接受该参数。请勿在属性中使用设置名称 `http_wait_end_of_query`，否则会被 `readonly=1` profile 拒绝。
+  * 无法通过查询的 `SETTINGS` 子句启用该设置。服务器会将 `SETTINGS wait_end_of_query=1` 视为未知设置并拒绝执行，而 `SETTINGS http_wait_end_of_query=1` 对响应不会产生任何影响。
+
+  服务器设置 [`http_wait_end_of_query`](/zh/reference/settings/session-settings#http_wait_end_of_query) 决定了该参数的默认值。如需为某个用户的所有 HTTP 查询启用该参数，请在该用户的设置配置文件中进行配置。
+
+  | 行为                                                                                    | `wait_end_of_query=0` (默认)                                                                | `wait_end_of_query=1`                                                                                                                                       |
+  | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | 结果集的第一行                                                                               | 服务器发送首批数据时即可获取。                                                                           | 仅在查询结束后才能获取。                                                                                                                                                |
+  | 服务器资源                                                                                 | 服务器在查询执行过程中发送数据。                                                                          | 服务器会保留完整的响应。当 [`http_response_buffer_size`](/zh/reference/settings/session-settings#http_response_buffer_size) 为默认值 `0` 时，服务器会将每个响应都写入其磁盘上的临时 File，即使响应很小也是如此。 |
+  | `executeUpdate` 和 `executeBatch` 的更新计数                                                | 不受此参数影响。对于不返回结果集的语句，服务器会在语句执行结束后发送摘要。                                                     | 不受此参数影响。                                                                                                                                                    |
+  | 返回结果集的查询所对应的统计信息，例如跨度属性 `db.response.returned_rows` 和 `clickhouse.response.read_rows` | 可能不完整。服务器会在发送第一批行之前发送 `X-ClickHouse-Summary` 请求头，因此该请求头仅包含截至此时的进度，`result_rows` 可能为 `0`。  | 完整。                                                                                                                                                         |
+  | 查询过程中发生错误                                                                             | 如果服务器已经发送了部分行，`ResultSet.next()` 可能会先返回这些行，然后才抛出异常。其中最后一行的值可能不正确，因为驱动程序会把错误消息的一部分当作行数据读取。 | `executeQuery` 会抛出包含服务器错误代码的 `SQLException`，应用程序不会收到任何行。                                                                                                    |
+
+  建议：
+
+  * 对于返回大量行的查询，请保留默认设置。这样应用程序可以在查询运行期间处理这些行，服务器也不会保留结果。
+  * 对于结果较小的查询，如果应用程序需要完整的统计信息，或者必须在处理行之前获取错误，请使用 `wait_end_of_query=1`。
+  * 使用 `wait_end_of_query=1` 时，驱动程序在查询结束之前不会收到任何数据。请将套接字超时设置为长于最长查询的执行时间。该超时由属性 `socket_timeout` 设置 (默认值为 `0`，即不超时) ，也可以通过 `Connection#setNetworkTimeout` 修改。
+
+  ### 会话与超时 {#sessions}
+
+  属性 `clickhouse_setting_session_id` (可在连接属性或 JDBC URL 中指定) 用于为连接设置 ClickHouse 会话。在同一会话中，服务器一次只执行一个查询。
+
+  发生套接字超时 (由属性 `socket_timeout` 或 `Connection#setNetworkTimeout` 控制) 后，服务器仍会继续执行该查询。对于结束前不返回任何数据的查询 (例如聚合查询) ，会一直执行到完成。在此之前，使用同一会话 ID 的每条语句都会失败，并抛出错误代码为 `373` (`SESSION_IS_LOCKED`) 的 `SQLException`，即使在新连接中也是如此。
+
+  如需停止会话中长时间运行的查询，可使用以下方法。默认情况下，这些方法会在服务器端终止该查询：
+
+  * `Statement#setQueryTimeout` 会设置服务器设置 `max_execution_time`：查询达到该时限时由服务器终止，会话随即释放。当 `async=true` 时，驱动程序仅在客户端应用查询超时，会话将保持锁定状态，与发生套接字超时后的情况相同。
+  * `Statement#cancel()` 会通过一个不带会话的请求，针对该语句的查询发送 `KILL QUERY`。查询停止后，会话即被释放。该 `KILL QUERY` 不带 `SYNC`，因此 `cancel()` 可能在查询停止前就返回：在此之前启动的语句会因 `SESSION_IS_LOCKED` 而失败。
+
+  套接字超时时间应长于查询超时时间。如需在套接字超时后释放会话，请执行以下操作：
+
+  * 如果没有任何代码在该连接上调用过 `Connection#setNetworkTimeout`，请调用同一语句的 `Statement#cancel()`。
+  * 如果已传入 executor 调用过 `Connection#setNetworkTimeout` (连接池也可能会调用它) ，驱动程序会在发生套接字超时时关闭该连接。此时，请通过一个不带会话的连接，针对该查询 ID (`StatementImpl#getLastQueryId()`) 发送 `KILL QUERY ... SYNC`。如果查询已经结束，26.11 及更高版本的服务器会返回 `NOTHING_TO_KILL` (代码 `785`) 。
 
   ### 客户端标识 {#client-identification}
 
@@ -166,10 +215,14 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   两种方式都会在查询日志中生成以下 `http_user_agent` 值：
 
   ```
-  my-app-01/1.0 jdbc-v2/0.9.7 clickhouse-java-v2/0.9.6 (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 jdbc-v2/0.12.0 clickhouse-java-v2/0.12.0 (lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
+  要向请求头的注释组添加键值对，请设置 `client_id_metadata` 属性。例如，
+  `client_id_metadata=fv=flink/2.0.0,api=table` 会生成 `(fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)`。
+
   **注意：** 建议将 `client_name` 属性设置为 `app_name/version` 格式，以便在查询日志中识别应用程序。
+  请使用客户端名称来标识应用程序，而不要为此设置自定义的 `User-Agent` HTTP 请求头：这样做会替换请求头中的应用程序部分，包括 `jdbc-v2/<version>`。
 
   ### 操作标识 {#operation-identification}
 
@@ -231,7 +284,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   #### 初始配置 {#initial-configuration}
 
-  要在 JDBC 中配置初始 JWT 身份验证，请在连接属性中或直接在 JDBC URL 中传递 `bearer_token` 属性：
+  要在 JDBC 中配置初始 JWT 身份验证，请在连接属性中传递 `bearer_token` 属性：
 
   ```java showLineNumbers
   import java.sql.Connection;
@@ -247,11 +300,9 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   }
   ```
 
-  等价的 URL 写法：
-
-  ```plaintext
-  jdbc:ch:https://your-service.clickhouse.cloud:8443?bearer_token=<your_jwt_token>
-  ```
+  <Warning>
+    驱动程序也支持从 JDBC URL 中读取 `bearer_token`，但请勿将令牌放在 URL 中：应用程序、连接池和各类工具经常会把 URL 写入日志和错误消息。请使用 `https://` URL，确保令牌在网络传输过程中经过加密。
+  </Warning>
 
   #### 运行时更新令牌 {#updating-token-at-runtime}
 
@@ -320,7 +371,8 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
     * 如果 `Int16` 列的值可以放入 `Byte`，`rs.getByte(1)` 就可以返回 `Byte` 值。
   * 不建议将较宽类型转换为较窄类型，因为存在数据损坏的风险。
   * `Bool` 类型也可视为数值。
-  * 所有数值类型都可以作为 `java.lang.String` 读取。
+  * 所有数值类型都可以作为 `java.lang.String` 读取。关于 `Float64` 值的文本形式，请参阅[查询中的 Decimal 和 Float64 值](#decimal-and-float64-values-in-queries)。
+  * 通过 `PreparedStatement#setBigDecimal` 设置的 `BigDecimal` 在查询条件中可能会丢失精度。请参阅[查询中的 Decimal 和 Float64 值](#decimal-and-float64-values-in-queries)。
   * 将 Java `Float.MAX_VALUE` 存储为 `Float` 时会出现问题 (https://github.com/ClickHouse/clickhouse-java/issues/809) 。将同一数值存储为 `Double` 即可解决该问题。
 
   **String 类型**
@@ -330,8 +382,8 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   | String        | VARCHAR | java.lang.String |
   | FixedString   | VARCHAR | java.lang.String |
 
-  * `String` 只能作为 `java.lang.String` 或 `byte[]` 读取。
-  * `FixedString` 会按原样读取，并以零填充至该列的长度。 (例如，`FixedString(10)` 中的 `'John'` 会被读取为 `'John\0\0\0\0\0\0\0\0\0'`。)
+  * `String` 只能读取为 `java.lang.String` 或 `byte[]`。
+  * `FixedString(N)` 的值会用零字节 (`\0`) 填充至 `N` 个字节。`getString(...)` 以及返回 `String` 时的 `getObject(...)` 会在最后一个有效的 UTF-8 字符之后截断该值：即移除尾随的 `\0` 字符，以及末尾不完整的多字节字符 (该字符会被解码为 `U+FFFD`) 。例如，值为 `'John'` 的 `FixedString(10)` 会被读取为 `'John'`。`getBytes(...)`、`getBinaryStream(...)` 和 `getObject(..., byte[].class)` 则会返回全部 `N` 个字节。
 
   **枚举类型**
 
@@ -394,14 +446,15 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   | `Array(<Parameterized Type>(<N>))`         | `<参数化类型>(<N>)`                      | `<基本类型对应的 JDBC 类型>`     |
   | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                  | `<内部 Type 对应的 JDBC 类型>` |
   | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`            | `<内部 Type 的 JDBC 类型>`   |
-  | `Array(Array(...(<Type>)))`                | `<Type>` (最内层元素)                    | `<最内层元素的 JDBC 类型>`      |
+  | `Array(Array(...(<Type>)))`                | `Array(...(<Type>))` (array 的下一层级)  | `ARRAY`                 |
   | `Array(Tuple(...))`                        | `Tuple(...)` (完整定义)                 | `OTHER`                 |
   | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (完整定义) | `VARCHAR`               |
 
   以上规则说明：
 
-  * 包装类型 (`Nullable`, `LowCardinality`) 会在 `getBaseTypeName()` 中保留，但 `getBaseType()` 解析得到的是内部类型的 JDBC 代码。
-  * 元数据中的嵌套数组会被展平：`getBaseTypeName()` 返回最内层的非数组元素类型，而不是直接子类型。
+  * 包装器类型 (`Nullable`、`LowCardinality`) 会保留在 `getBaseTypeName()` 中，但 `getBaseType()` 解析为内部类型对应的 JDBC 代码。
+  * 嵌套数组在元数据中不会被扁平化：`getBaseTypeName()` 返回直接子类型 (即下一层数组) ，`getBaseType()` 则返回 `ARRAY`。`getResultSet()` 的 `VALUE` 列也是同一类型；对其调用 `getArray()` 即可读取下一层。
+    将驱动程序属性设置为 `jdbc_multi_dimensional_array_element_type=false` 可恢复旧版行为：在每一层数组中，`getBaseTypeName()` 和 `getBaseType()` 均返回最内层的非数组类型 (对于 `Array(Array(Int32))`，分别为 `Int32` 和 `INTEGER`) 。`getResultSet()` 的 `VALUE` 列元数据始终反映下一层数组，不受该属性影响。
   * 参数化类型 (`FixedString(N)`、完整的 `Enum`/`Tuple` 定义) 会在 `getBaseTypeName()` 中保留其参数。
 
   **示例：**
@@ -428,8 +481,8 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   | Array(Nullable(String))                                                    | Nullable(String)                                                    | VARCHAR         |
   | Array(LowCardinality(String))                                              | LowCardinality(String)                                              | VARCHAR         |
   | Array(LowCardinality(Nullable(String)))                                    | LowCardinality(Nullable(String))                                    | VARCHAR         |
-  | Array(Array(Int32))                                                        | Int32                                                               | INTEGER         |
-  | Array(Array(Array(String)))                                                | String                                                              | VARCHAR         |
+  | Array(Array(Int32))                                                        | Array(Int32)                                                        | ARRAY           |
+  | Array(Array(Array(String)))                                                | Array(Array(String))                                                | ARRAY           |
   | Array(Tuple(name String, val Int32))                                       | Tuple(name String, val Int32)                                       | OTHER           |
   | Array(Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3)) | Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3) | VARCHAR         |
 
@@ -648,25 +701,25 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   | ----------------------- | -------- | --------------------- |
   | UUID                    | OTHER    | java.util.UUID        |
   | IPv4                    | OTHER    | java.net.Inet4Address |
-  | IPv6                    | OTHER    | java.net.Inet6Address |
-  | JSON                    | OTHER    | java.lang.String      |
+  | IPv6                    | OTHER    | java.net.InetAddress  |
+  | JSON                    | OTHER    | java.util.Map         |
   | AggregateFunction       | OTHER    | (二进制表示)               |
   | SimpleAggregateFunction | (所包装的类型) | (所包装的类)               |
 
   * `UUID` 并不是 JDBC 标准类型，但它属于 JDK。默认情况下，`getObject()` 方法返回的是 `java.util.UUID`。
   * 通过 `getObject(columnIndex, String.class)` 方法，可将 `UUID` 作为 `String` 类型读取或写入。
-  * `IPv4` 和 `IPv6` 不是 JDBC 标准类型，但它们属于 JDK。默认情况下，`getObject()` 方法会返回 `java.net.Inet4Address` 和 `java.net.Inet6Address`。
+  * `IPv4` 和 `IPv6` 不是 JDBC 标准类型，但它们属于 JDK。默认情况下，`getObject()` 方法会返回 `java.net.Inet4Address` 和 `java.net.Inet6Address`。IPv4-mapped 形式的 `IPv6` 值 (`::ffff:a.b.c.d`) 会以 `java.net.Inet4Address` 的形式返回。因此，对于 `IPv6`，`ResultSetMetaData#getColumnClassName` 返回的类名为 `java.net.InetAddress`。
   * 通过 `getObject(columnIndex, String.class)` 方法，可以将 `IPv4` 和 `IPv6` 作为 `String` 类型进行读写。
 
   **JSON 类型**
 
-  JSON 类型默认映射为 `Map<String, Object>`，其中键为 JSON 对象的键，值为 JSON 对象的值。
+  默认情况下，`getObject()` 会将 `JSON` 值以 `Map<String, Object>` 的形式返回。该 Map 是扁平的：每个键都是 JSON 对象中某个值的路径，嵌套对象不会转换为嵌套的 Map。对象数组则是由此类扁平 Map 组成的 `List`。
   例如：
 
   ```json
   {
       "key1": "value1",
-      "key2": ["value2", "value3"]
+      "key2": ["value2", "value3"],
       "key3": {
           "key4": "value4",
           "key5": "value5"
@@ -674,32 +727,33 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   }
   ```
 
-  将映射为：
+  返回的结果为：
 
   ```java
   Map<String, Object> map = new HashMap<>();
   map.put("key1", "value1");
   map.put("key2", Arrays.asList("value2", "value3"));
-  map.put("key3", new HashMap<String, Object>() {{
-      put("key4", "value4");
-      put("key5", "value5");
-  }});
+  map.put("key3.key4", "value4");
+  map.put("key3.key5", "value5");
   ```
 
-  还有一种更便捷的方式：将服务器设置 `jdbc_read_json_as_string=true` 传入连接属性，即可将 JSON 读取为字符串。
-  这样驱动程序会将 JSON 值以字符串形式返回，并可使用任意 JSON 库进行解析。
+  如需将 `JSON` 值作为 `String` 读取 (例如使用 JSON 库进行解析) ，请在连接属性中设置服务器设置 `output_format_binary_write_json_as_string=1` (对应属性为 `clickhouse_setting_output_format_binary_write_json_as_string`) 。
+  之后，`getString()` 和 `getObject()` 将返回该值的 JSON 文本，例如 `{"key1":"value1","key2":["value2","value3"],"key3":{"key4":"value4","key5":"value5"}}`.
+  请在连接属性或 URL 中进行设置，而不要仅在设置配置文件或 `SETTINGS` 子句中设置：驱动程序依据此属性读取该列，若未设置，结果可能不含任何行或包含错误的值，且不会报错 ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+  使用 `readonly=1` profile 的用户无法更改此设置 (参见“连接属性”下的 **Readonly Profiles**) 。
+  即使启用了此设置，`ResultSetMetaData#getColumnClassName` 对于 `JSON` 列仍会返回 `java.lang.Object`。
 
   ```java
   Properties properties = new Properties();
   properties.setProperty(
                   ClientConfigProperties.serverSetting(ServerSettings.OUTPUT_FORMAT_BINARY_WRITE_JSON_AS_STRING),
                   "1");
-  try (Connection conn = DriverManager.getConnection(url, properties)) {
-       try (ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
-          while (rs.next()) {
-              String json = rs.getString("json");
-              // ...
-          }
+  try (Connection conn = DriverManager.getConnection(url, properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
+      while (rs.next()) {
+          String json = rs.getString("json");
+          // ...
       }
   }
   ```
@@ -712,6 +766,55 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_64bit_floats"), "0");
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "0");
   ```
+
+  ### PreparedStatement 内部结构 {#preparedstatement-internals}
+
+  `PreparedStatement` 如何发送其参数值，取决于所执行的语句以及连接属性 `beta.row_binary_for_simple_insert`：
+
+  * 仅当以下条件全部满足时，驱动程序才会以 `RowBinary` 格式发送这些值，而不是将其写入 SQL 文本：
+    * `beta.row_binary_for_simple_insert` 为 `true` (默认值为 `false`) 。
+    * 该语句是仅包含一个 `VALUES` 列表的 `INSERT INTO ... VALUES` 语句，且列表中的每个值均为 `?`。例如 `INSERT INTO t VALUES (?, ?)` 或 `INSERT INTO t (c1, c2) VALUES (?, ?)`。
+    * 插入目标是驱动程序能够从语句中识别出的表，而非表函数 (`INSERT INTO FUNCTION ...`) 。
+  * 在其他所有情况下，驱动程序会在客户端将这些值填入 SQL 文本，再将 SQL 文本发送到服务器。
+    这包括所有 `SELECT`、所有 `INSERT INTO ... SELECT`，以及所有满足以下条件之一的 `INSERT`：其 `VALUES` 列表中包含字面量、函数或表达式 (`VALUES (1, ?)`、`VALUES (now(), ?)`、`VALUES (? + 1)`) ，或包含多个 `VALUES` 列表。
+
+  同样的规则也适用于 `executeBatch()`。
+
+  这两种路径对 `String` 值的处理有所不同：
+
+  * `RowBinary` 写入器知道表的列类型，且不会将 `String` 转换为其他类型。自版本 `0.12.0` 起，只有 `String`、`FixedString`、`Enum8`、`Enum16`、`JSON`、`Dynamic` 或 `Variant` 列 (包括嵌套在 `Nullable`、`LowCardinality` 和 `SimpleAggregateFunction` 中的情况) 才会接受通过 `setString()`、`setNString()` 和 `setObject()` 方法传入的非 `null` `String`。对于其他类型的列 (包括 `AggregateFunction` 列) ，setter 会抛出 SQL state 为 `22000` 的 `SQLException` (若 `setObject()` 方法的目标 SQL 类型为日期或时间类型，则会先检查目标类型，并抛出其自身的 `SQLException`) 。请使用与列类型相匹配的 Java 类型对应的 setter 来绑定值，例如 `setInt()`、`setLong()`、`setBigDecimal()`，或者向 `setObject()` 传入 `BigInteger` 或 `UUID`。
+  * 在 SQL 文本中，驱动程序不知道列类型。它会将 `String` 作为用引号括起的字面量发送，再由服务器按照自身规则将其转换为列类型。
+
+  ### 查询中的 Decimal 和 Float64 值 {#decimal-and-float64-values-in-queries}
+
+  在 SQL 文本中 ([PreparedStatement 内部结构](#preparedstatement-internals)) ，`setBigDecimal()` 和 `setObject()` 使用 `BigDecimal.toString()` 写入 `BigDecimal`，且不加引号，例如 `123.45` 或 `1E+20`。
+  对于未加引号且带有小数点或指数的数字，或超出 64 位范围的数字，ClickHouse 会将其读取为 `Float64` (15–17 位有效数字) 。
+  因此，对于高精度 `Decimal` 列，`WHERE col_decimal < ?` 这类条件可能返回错误的结果。而在 `INSERT INTO ... VALUES (?, ?)` 中，作为完整值的 `?` 会保留全精度。
+
+  为保留精度，请使用 `setString()` 设置该值，并将其转换为该列的类型。该表达式会保持其 `Decimal` 类型，在 `SELECT` 和算术运算中同样如此：
+
+  ```java
+  public List<BigDecimal> findBelowThreshold(Connection conn, BigDecimal threshold) throws SQLException {
+      String sql = "SELECT col_decimal FROM test_table WHERE col_decimal < CAST(? AS Decimal(38, 10))";
+      List<BigDecimal> results = new ArrayList<>();
+      try (PreparedStatement ps = conn.prepareStatement(sql)) {
+          // toPlainString() prevents scientific notation (for example 1E+20)
+          ps.setString(1, threshold.toPlainString());
+          try (ResultSet rs = ps.executeQuery()) {
+              while (rs.next()) {
+                  results.add(rs.getBigDecimal(1));
+              }
+          }
+      }
+      return results;
+  }
+  ```
+
+  * `toDecimal64(?, S)`、`toDecimal128(?, S)` 和 `toDecimal256(?, S)` 同样可用，但仅限于配合 `setString()` 使用。
+  * 如果不进行类型转换，字符串值仅在与 `Decimal` 列比较时有效，例如 `WHERE col_decimal < ?`。在 `? + 1`、`abs(?)` 或 `SELECT ?` 中，该值的类型为 `String`。
+  * 使用 client-v2 时，显式指定类型的[查询参数](/zh/integrations/language-clients/java/client#querystring-sqlquery-mapltstring-object-queryparams-querysettings-settings) (例如 `{threshold:Decimal(38, 10)}`) 可以保留全精度。
+
+  对 `Float64` 列调用 `ResultSet#getString` 时会使用 `Double.toString(double)`。因此，返回的文本可能与服务器返回的文本不同，例如 `0.0001` 会变为 `1.0E-4`，`10000000` 会变为 `1.0E7`。
 
   ### 处理日期、时间与时区 {#handling-dates-times-and-timezones}
 
@@ -763,6 +866,55 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### 在读取完毕前关闭 `ResultSet` {#closing-a-resultset-before-the-end}
+
+  如果应用程序在读取完所有行之前就关闭了 `ResultSet`，驱动程序会读取并丢弃响应的剩余部分，以便连接池能够复用该 HTTP 连接。`Statement#close()` 也是如此。服务器不会中止查询，而是仍会发送完整的结果。因此，当结果较大时，`close()` 的耗时可能与执行完整查询相当。
+
+  简而言之：
+
+  * 如果应用程序只需要部分行，请在查询中添加 `LIMIT`。
+  * 使用 `Statement#setMaxRows`，并配合连接属性 `jdbc_use_max_result_rows=true`：驱动程序会发送 [`max_result_rows`](/zh/reference/settings/session-settings/max-result#max_result_rows)，同时设置 `result_overflow_mode = 'break'`。若未设置此属性，`setMaxRows` 仅限制 `ResultSet` 的行数，`close()` 仍会读取完整结果。
+  * 使用 `Statement#setQueryTimeout(seconds)`：驱动程序会发送 [`max_execution_time`](/zh/reference/settings/session-settings/max-execution#max_execution_time) (设置 `async=true` 时不适用) 。
+  * 若要停止正在运行的查询，请在 `ResultSet` 关闭期间调用 `Statement#cancel()`。驱动程序会携带查询 ID 发送 [`KILL QUERY`](/zh/reference/statements/kill#kill-query)，服务器随即停止该查询：
+
+  ```java
+  try (Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM events")) {
+      while (rs.next()) {
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> cancel = CompletableFuture.runAsync(() -> {
+                  try {
+                      stmt.cancel();
+                  } catch (SQLException e) {
+                      throw new CompletionException(e);
+                  }
+              });
+              rs.close(); // reads the rest of the response until the server stops the query
+              cancel.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  请在调用 `ResultSet#close()` 的同时调用 `cancel()`，不要提前调用，并且在 `cancel()` 返回之前保持 `Statement` 处于打开状态：一旦 `Statement#close()` 开始执行，`cancel()` 便不再起作用。 当设置 `clickhouse_setting_wait_end_of_query=1` 时，服务器会在发送第一行之前生成完整的结果，此时 `cancel()` 无法缩短 `close()` 的耗时。 当应用程序不读取数据时，服务器会一直等待，直到能够写入下一批数据，且只有在完成这次写入后才能停止查询。 此时，在 `close()` 之前调用的 `cancel()` 最多会等待 `http_send_timeout` (默认 30 秒) ，随后 `close()` 会失败并抛出 `SQLException`。
+
+  `cancel()` 会使用对象池中的另一个连接。`KILL QUERY` 只会在接收该语句的服务器上停止查询：如果负载均衡器将连接分发到多个服务器，请设置连接属性 `jdbc_cluster_name`，这样 `cancel()` 就会发送 `KILL QUERY ON CLUSTER`。
+
+  ### 带 `WITH TOTALS` 的查询 {#with-totals}
+
+  `ResultSet` 不包含 `GROUP BY ... WITH TOTALS` 查询的汇总行。`ResultSet` 仅读取二进制格式 (默认为 `RowBinaryWithNamesAndTypes`) 或 `JSONEachRow` (通过 `jdbc_json_parser_factory` 设置 `format=JSONEachRow`) ，而服务器在这些格式中不会写入汇总行。因此，`ResultSet` 中只有分组行，驱动程序不会引发错误，`getMoreResults()` 返回 `false`。
+
+  SQL 中的 `FORMAT` 子句无法返回汇总行。ClickHouse 26.8+ 会使用驱动程序的格式，而不是该子句指定的格式。只有在较旧版本的服务器上，或设置 `format=` (空值) 时，该子句才会决定响应的格式。此时，若指定了 `ResultSet` 无法读取的格式 (例如 `JSON` 或 `TabSeparated`) ，`executeQuery()` 将执行失败并抛出 `SQLException`。
+
+  获取汇总结果：
+
+  * 将 `WITH TOTALS` 替换为 `WITH ROLLUP` (单个键) 或 `GROUPING SETS ((key1, key2), ())`。这样，汇总值会作为 `ResultSet` 中的一个普通行 (即总计行) 返回。该行的键列取其类型的默认值 (例如 `0`) ，因此可以查询 `grouping(...)` 来定位该行：在默认设置下，其值在分组行中为 `0`，在总计行中则不为 `0`。
+  * 或者，通过 `conn.unwrap(ConnectionImpl.class).getClient()` 获取客户端，并以包含汇总行的格式读取响应。
+
+  [读取汇总](/zh/integrations/language-clients/java/client#reading-totals)中提供了两者各自的示例，并说明了总计行与汇总行之间的差异 (`ORDER BY`、`LIMIT`、`HAVING`)。
+
   ## 插入 {#insert}
 
   ```java showLineNumbers
@@ -774,6 +926,64 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
       ps.executeBatch(); // stream everything on-hand into ClickHouse
   }
   ```
+
+  ## JSONEachRow 结果集 {#jsoneachrow}
+
+  <Note>
+    `JSONEachRow` 结果集目前处于 Beta 阶段，其行为可能会在后续发行版中有所变化。
+  </Note>
+
+  默认情况下，驱动程序以 `RowBinaryWithNamesAndTypes` 格式读取结果。它也可以借助客户端的 `JSONEachRowFormatReader` 以 `JSONEachRow` 格式读取结果 (参见[读取 JSONEachRow](/zh/integrations/language-clients/java/client#reading-jsoneachrow)) 。例如，以下场景适合采用这种方式：
+
+  * 您的代码仅使用 JDBC API，并通过 `getObject(...)` 以 Jackson 或 Gson 的 `Map` 和 `List` 对象形式获取 `JSON`、`Map`、`Array` 或 `Tuple` 列。
+  * 您的应用程序通过自身的 `ObjectMapper` 或 `Gson` 将这些值转换为自定义类 (参见[用例](/zh/integrations/language-clients/java/client#jsoneachrow-use-cases)) 。
+
+  ### 设置 JSONEachRow {#jsoneachrow-setup}
+
+  该驱动程序不包含 JSON 库，仅提供 `JsonParserFactory` 接口，以及客户端自带的两个工厂函数 `JacksonJsonParserFactory` 和 `GsonJsonParserFactory`。请将所选工厂函数对应的 JSON 库添加到应用程序中：
+
+  * 使用 Maven 或 Gradle 时，添加 `com.fasterxml.jackson.core:jackson-databind` (它会同时引入 `jackson-core` 和 `jackson-annotations`) 或 `com.google.code.gson:gson`。依赖声明和最新版本请从该库的官方代码仓库获取：[Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) 或 [Gson](https://github.com/google/gson)。工厂函数所需的版本详见客户端文档 (参见[读取器的设置](/zh/integrations/language-clients/java/client#jsoneachrow-setup)) 。
+  * 如果您自行将驱动程序 jar 添加到 classpath (例如在 SQL 工具中) ，通常添加的是 `all` jar。该 jar (以及制品 `clickhouse-jdbc-all`) 既不包含 Jackson 类，也不包含 Gson 类。请添加同一 Jackson 版本的 `jackson-databind`、`jackson-core` 和 `jackson-annotations` jar，或者添加 `gson` jar。在 `0.11.3` 及更早版本中，使用 `all` jar 时，即使 Gson 已在 classpath 上，`GsonJsonParserFactory` 也会因 `NoClassDefFoundError` 而失败：请改用 `JacksonJsonParserFactory`，或使用不带 `all` classifier 的 `clickhouse-jdbc`。
+
+  然后设置两个连接属性：
+
+  * `jdbc_json_parser_factory` (`DriverProperties.JSON_PARSER_FACTORY`) ：`JsonParserFactory` 的完整类名，可以是 `com.clickhouse.client.api.data_formats.JacksonJsonParserFactory`、`com.clickhouse.client.api.data_formats.GsonJsonParserFactory`，也可以是自定义类。自定义类必须为 public (嵌套类必须为 `static`) ，且必须提供一个 public 无参构造函数。驱动程序会在创建连接时加载该类，因此如果该工厂所在的库不在 classpath 中，`DriverManager.getConnection(...)` 将会失败。若未设置此属性，`JSONEachRow` 结果会失败并抛出 `SQLException`。
+  * `format` (`ClientConfigProperties.INPUT_OUTPUT_FORMAT`) ：`JSONEachRow`。
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.setProperty(DriverProperties.JSON_PARSER_FACTORY.getKey(), JacksonJsonParserFactory.class.getName());
+  properties.setProperty(ClientConfigProperties.INPUT_OUTPUT_FORMAT.getKey(), "JSONEachRow");
+  // Jackson reads a Decimal number as Double: get Decimal values as strings
+  properties.setProperty(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "1");
+
+  try (Connection conn = DriverManager.getConnection("jdbc:ch:http://localhost:8123/", properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT id, price, payload FROM orders")) {
+      while (rs.next()) {
+          long id = rs.getLong("id");
+          BigDecimal price = rs.getBigDecimal("price");
+          Object payload = rs.getObject("payload"); // Map of the parser
+      }
+  }
+  ```
+
+  ### 值 {#jsoneachrow-values}
+
+  与客户端中的行为相同，解析器会决定每个值对应的 Java 类 (参见[数值](/zh/integrations/language-clients/java/client#jsoneachrow-numbers))：
+
+  * 使用 `JacksonJsonParserFactory` 时，带小数部分的 `Decimal` 值会被解析为 `Double`，可能在不报任何错误的情况下丢失精度，即使使用默认的服务器设置也是如此。如需获得精确值，可以像上面的代码那样设置 `clickhouse_setting_output_format_json_quote_decimals=1`，也可以使用 `GsonJsonParserFactory`，或使用启用了 `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS` 的工厂。设置 `output_format_json_quote_decimals=1` 后，`Decimal` 值会以字符串形式返回：`getBigDecimal(...)` 返回精确值，`getObject(...)` 返回 `String`，而 `getDouble(...)` 会失败。请勿同时设置 `json_disable_number_quoting`，因为它会将 `output_format_json_quote_decimals` 重新设为 `0`。
+  * 25.8 之前的 ClickHouse 版本会将 64 位整数写为字符串。如需获得数字，请设置 `clickhouse_setting_output_format_json_quote_64bit_integers=0`。
+  * `getObject(...)` 会将每个值转换为驱动程序根据第一行推断出的类型所对应的 Java 类。`ResultSetMetaData` 给出的也是该类型，而非服务器上的列类型。因此，读取后续行时可能抛出 `SQLException`：例如使用 Jackson 时，若 `UInt64` 列在第一行中为 `1`，而在后续某行中为 `3000000000`，就会失败。如果第一个值为 `null`，后续的值均为字符串。请使用 `getBigDecimal(...)` 或 `getString(...)` 读取数字。`getLong(...)` 和 `getInt(...)` 不会检查取值范围：对 `UInt64` 值 `18446744073709551615` 调用 `getLong(...)` 会返回 `-1`。
+  * 默认情况下，服务器会将 `nan` 和 `inf` 写为 JSON `null`。此时 `getObject(...)` 返回 `null`，`getDouble(...)` 返回 `0.0`，且 `wasNull()` 为 `true` (参见[限制](/zh/integrations/language-clients/java/client#jsoneachrow-limitations)) 。
+  * JSON 数组会被解析为 `List`：`getArray(...)` 会失败，因此请使用 `getObject(...)` 读取。
+  * 日期时间值为字符串：`getTimestamp(...)` 会失败，因此请使用 `getString(...)` 读取。
+
+  ### 示例 {#jsoneachrow-example}
+
+  示例 [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)) 会创建一个包含 `JSON` 列 `payload` 的表，并插入若干行。随后，它分四次读取该表：分别使用 `JacksonJsonParserFactory`、`GsonJsonParserFactory`，以及这两个工厂各自的子类。这些子类会修改库的设置，并将 `payload` 转换为 `Payload` 类。由于它们是嵌套类，因此在 `jdbc_json_parser_factory` 中的完整名称采用 `package.Outer$Inner` 的形式。它们声明为 `public static`，以便驱动程序能够创建其实例。运行该示例需要 JDK 17，以及从代码仓库构建的驱动程序构建版本 (参见其 README 中的 &quot;Requirements&quot; 部分) 。
 
   ## 可观测性与监控 {#jdbc-v2-o11y}
 
@@ -862,6 +1072,8 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   ### 日志 {#logging}
 
   驱动程序使用 [slf4j](https://www.slf4j.org/) 进行日志记录，并会使用 `classpath` 中第一个可用的实现。
+  驱动程序从不记录 HTTP 传输格式日志。请参阅 [HTTP 传输格式日志](/zh/integrations/java#http-wire-logs)。
+  在任何级别 (包括 `TRACE`) 下，驱动程序都不会记录 SQL、参数值、凭证或其他应用程序数据。客户端会在请求失败时记录查询 ID 和服务器地址。有关日志记录器及其推荐级别，请参阅[客户端和驱动程序记录的内容](/zh/integrations/java#what-the-client-logs)以及[安全的日志配置](/zh/integrations/java#safe-logging-configuration)。
 
   ### 解决大批量插入时的 JDBC 超时问题 {#resolving-jdbc-timeout-on-large-inserts}
 
@@ -944,7 +1156,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   示例：
 
   ```java
-  String url = "jdbc:ch://my-server:8443/default?" +
+  String url = "jdbc:ch:https://my-server:8443/default?" +
               "jdbc_ignore_unsupported_values=true&" +
               "socket_rcvbuf=800000";
 
@@ -952,7 +1164,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   properties.setProperty("socket_rcvbuf", "900000");
   try (Connection conn = DriverManager.getConnection(url, properties)) {
       // Connection will use socket_rcvbuf=800000 and jdbc_ignore_unsupported_values=true
-      // Endpoints: my-server:8443 protocol: http (not secure)
+      // Endpoints: my-server:8443 protocol: https
       // Database: default
   }
   ```
@@ -992,7 +1204,7 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
   | String        | ✅     | VARCHAR      | java.lang.String | VARCHAR      | java.lang.String |
   | FixedString   | ✅     | VARCHAR      | java.lang.String | VARCHAR      | java.lang.String |
 
-  * `FixedString` 在两个版本中都会按原样读取。例如，`'John'` 的 `FixedString(10)` 会读取为 `'John\0\0\0\0\0\0\0\0\0'`。
+  * `FixedString` 文本的处理方式有所不同：V1 会按原样读取，而 V2 中的 `getString(...)` 和 `getObject(...)` (当其返回 `String` 时) 会移除尾随的 `\0` 填充以及末尾不完整的多字节字符。例如，`'John'` 的 `FixedString(10)` 在 V1 中会读取为 `'John\0\0\0\0\0\0'`，在 V2 中则读取为 `'John'`。在 V2 中，`getBytes(...)` 会返回全部 `N` 个字节。
   * 使用 `PreparedStatement#setBytes` 时，会先将其转换为 `unhex('<hex_string>')`，然后按 `String` 类型读取。
   * String 类型以 UTF-8 编码存储。
 
@@ -1055,17 +1267,18 @@ import WideTableWrapper from "/snippets/zh/components/WideTableWrapper/WideTable
 
   | ClickHouse 类型           | 兼容 V1 | JDBC 类型 (V2) | Java 类 (V2)           | JDBC 类型 (V1) | Java 类 (V1)           |
   | ----------------------- | ----- | ------------ | --------------------- | ------------ | --------------------- |
-  | JSON                    | ❌     | OTHER        | java.lang.String      | 不支持          | 不支持                   |
+  | JSON                    | ❌     | OTHER        | java.util.Map         | 不支持          | 不支持                   |
   | AggregateFunction       | ✅     | OTHER        | (二进制表示)               | OTHER        | (二进制表示)               |
   | SimpleAggregateFunction | ✅     | (所包装的类型)     | (所包装的类)               | (所包装的类型)     | (所包装的类)               |
   | UUID                    | ✅     | OTHER        | java.util.UUID        | VARCHAR      | java.util.UUID        |
   | IPv4                    | ✅     | OTHER        | java.net.Inet4Address | VARCHAR      | java.net.Inet4Address |
-  | IPv6                    | ✅     | OTHER        | java.net.Inet6Address | VARCHAR      | java.net.Inet6Address |
+  | IPv6                    | ❌     | OTHER        | java.net.InetAddress  | VARCHAR      | java.net.Inet6Address |
   | Dynamic                 | ❌     | OTHER        | java.Object           | 不支持          | 不支持                   |
   | Variant                 | ❌     | OTHER        | java.Object           | 不支持          | 不支持                   |
 
   * V1 将 `UUID` 视为 `VARCHAR`，但始终返回 `java.util.UUID` 对象。V2 通过将 `UUID` 映射为 `OTHER` 解决了这一问题，并返回 `java.util.UUID` 对象。
   * V1 对 `IPv4` 和 `IPv6` 使用 `VARCHAR`，但始终返回 `java.net.Inet4Address` 和 `java.net.Inet6Address` 对象。V2 通过将 `IPv4` 和 `IPv6` 映射到 `OTHER` 解决了这一问题，并返回 `java.net.Inet4Address` 和 `java.net.Inet6Address` 对象。
+  * V2 将 IPv4-mapped `IPv6` 值 (`::ffff:a.b.c.d`) 作为 `java.net.Inet4Address` 返回，而 V1 将其作为 `java.net.Inet6Address` 返回。如需始终获取 `java.net.Inet6Address`，请使用 `getObject(columnIndex, Inet6Address.class)`。
   * `Dynamic` 和 `Variant` 是 V2 中新增的类型，V1 不支持。
   * `JSON` 基于 `Dynamic` 类型，因此仅在 V2 中受支持。
   * IPv4 和 IPv6 的值可以通过 `getBytes(columnIndex)` 方法读取为 `byte[]`。不过，建议针对这些类型使用专门的类。

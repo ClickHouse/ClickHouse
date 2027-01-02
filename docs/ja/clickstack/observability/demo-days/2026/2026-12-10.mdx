@@ -1,0 +1,129 @@
+---
+slug: /clickstack/observability/demo-days/2026/2026-12-10
+title: 'デモデイズ - 2026-12-10'
+sidebarTitle: '2026-12-10'
+description: '2026-12-10 の ClickStack デモデー'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+canonical: "https://clickhouse.com/docs/clickstack/demo-days/2026/2026-12-10"
+---
+
+## ベータ版に向けたオブザーバビリティアプリの改善 {#observability-apps-improvements-ahead-of-beta}
+
+*デモ担当者: [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+ベータ版の公開に向けて、オブザーバビリティアプリに小規模な変更を中心とした一連の改善を加えました。アプリとは何か、何に使うのかについては、ベータ版の告知記事で説明しています: [Announcing Observability Apps in beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta)。
+
+スタートガイドのチェックリストに **Build an app** タスクが追加されました。Generative AI がまだ有効になっていない場合は、アプリ一覧ページに移動し、有効化の方法が案内されます。有効になっている場合は、新しい組み込みプロンプトのいずれかを使ってビルドが開始されます。
+
+これらの組み込みシステムプロンプトは Alex が作成したもので、システムの概要、**Apps guide &amp; ideas**、**Service and infrastructure map** の 3 つがあります。ガイドでは、アプリでできることの概要をまとめたうえで、自分のデータを使って構築できるアプリを、再利用可能なプロンプトの形で提案します。
+
+アプリからクリップボードへコピーできるようになりました。以前はサンドボックスによってブロックされていたため、ブラウザのクリップボード関数を呼び出しても何も起こりませんでした。現在は、サンドボックスを維持したまま既存の `window` のコピー関数にパッチを当て、コピーが行われるたびにホスト側で通知を表示します。これにより、アプリがバックグラウンドでひそかにクリップボードへ内容を書き込むことはできません。標準のクリップボード経路をすでに使用していたアプリは、変更なしでそのまま動作します。
+
+ビルド中にアプリから別の画面へ移動しても、ビルド完了の通知が製品内のどこにいても届くようになり、アプリに戻るためのリンクも表示されます。時間のかかるビルドを想定した、Mike の発案です。
+
+短いプロンプトは、ビルド前に拡張できます。魔法の杖アイコンをクリックすると、アプリでできることを把握しているエージェントにプロンプトが渡され、より具体的な内容が返されます。これを編集して、必要な部分だけを残し、不要な部分を削除できます。軽量なプランモードとして機能するもので、現在も改良中です。入力欄が空の場合は、用意されたアイデアやテーマをもとにプロンプトを生成します。Javier の発案です。
+
+以前は、ビルド中に API が再起動するとビルドが停止し、同じプロンプトを再送信する必要がありました。現在はクライアント側でビルドが再試行されます。ビルドページを開いたままであれば、ビルドは自動的に再開されます。コンテキストが失われ、途中の状態は永続化されないため、それまでの進捗は失われますが、ユーザー側での操作は不要です。
+
+別の画面に移動していた場合や、他のユーザーが失敗したビルドを見ている場合は、**Try Again** ボタンが表示されます。再試行したユーザーがプロンプトの送信者と異なる場合はチャットにその旨が記録され、エージェントには、プロンプトの送信者、再試行したユーザー、失敗した実行中に途中の状態がアプリへ書き込まれたかどうかが伝えられます。これにより、同じ編集が二重に適用されるのを防ぎます。
+
+**関連 プルリクエスト:** [#3929](https://github.com/ClickHouse/ClickStack/pull/3929) オンボーディングのチェックリストタスク用の拡張ポイントを追加。アプリは ClickHouse オブザーバビリティの一部であるため、オープンソースのリポジトリには該当する PR はありません。#3929 は関連する PR で、チェックリスト側の変更を扱っています。オンボーディングのタスク一覧を拡張ポイントに移すことで、下流のビルドがタスク ID、タスクレジストリ、完了フックをまとめて編集しなくても、「Build an app」のような製品タスクを追加できるようになります。
+
+## 円グラフのスライスと棒グラフの棒からのアドホックフィルター {#ad-hoc-filters-for-pie-slices-and-bars}
+
+*デモ担当者: [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=286" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+これまでも、検索タイル、テーブルのセル、時系列チャートの系列では、ダッシュボードタイル上の値をクリックするとアドホックフィルター条件に変換できました。しかし、円グラフタイルとカテゴリ別棒グラフタイルではこの機能を利用できませんでした。今回のリリースから、スライスまたは棒をクリックすると、時系列チャートと同じツールチップが固定表示され、**Filter for this series** と、単一キーのグループの場合は **Exclude this series** が表示されるようになりました。
+
+これらのアクションは、アドホックフィルターがタイルに適用され、かつスライスを正確に表現できる場合にのみ表示されます。たとえば数値や `DateTime` による group-by など、スライスのラベルに含まれないものでクエリがグループ化されている場合、ラベルだけでフィルタリングするとスライス以外のデータにも一致してしまうため、アクションは表示されません。
+
+PromQL のスライスは、実際のラベルに基づいてフィルタリングされます。以前は、範囲クエリを系列ごとに 1 つの値へ集約する際に `promqlSeriesLabels` が削除されてしまい、フィルタリングに使えるのは `__name__` のみでした。現在は折れ線グラフと同様に、集約後もこれらのラベルが保持されます。
+
+**関連するプルリクエスト:** [#3922](https://github.com/ClickHouse/ClickStack/pull/3922) 円グラフのスライスと棒グラフの棒からアドホックダッシュボードフィルターを作成
+
+## ClickHouse オブザーバビリティにおけるAPIキーアクセス {#api-key-access-for-clickhouse-observability}
+
+*デモ担当者: [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=316" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+ClickStack MCPサーバーとAPIキーが ClickHouse オブザーバビリティに対応しました。これまで MCPサーバーはセルフマネージドの ClickStack でしか動作せず、数週間前にここで紹介したのもその構成でした。
+
+利用するには、ClickHouse オブザーバビリティのインスタンスでエージェントのセクションを開き、APIキーを作成します。これまでロールアウトの障壁となっていたのが汎用クエリエンドポイントでしたが、現在はこれを有効化してキーにアタッチできるようになりました。アタッチすると、クエリはそのキー経由で実行されます。
+
+この機能はすでに利用可能なので、ぜひご自身のインスタンスでお試しください。
+
+**関連プルリクエスト:** [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) 組織のAPIキーの用途を MCP または External API のいずれかに限定できるようにしました。今回の変更はオープンソースのリポジトリには含まれておらず、ClickHouse オブザーバビリティ向けの Cloud 側でのキー管理によるものです。#3869 は関連する変更で、ここで使われるキーのモデルを扱っています。組織のAPIキーは MCP 専用または External API 専用として作成できるため、エージェントに渡したキーで `/api/v2` を呼び出し、MCP ツールが意図的に隠している接続情報を読み取ることはできません。用途外のエンドポイントでキーを使用した場合は、401 ではなく理由付きの 403 が返されます。
+
+## インジェスト制限とアラートを備えた使用量ダッシュボード {#usage-dashboard-with-ingestion-limits-and-alerts}
+
+*デモ担当者: [@nohupped](https://github.com/nohupped)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=371" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+使用量ダッシュボードと、それに対応する使用量アラートの最初のバージョンです。請求書を待たずにインジェスト量を確認できます。
+
+使用量は請求月ではなく暦月単位で集計されます。請求日はコントロールプレーンから取得できないため、現時点では暦月での表示となります。
+
+このダッシュボードは、チームに ClickStack がプロビジョニングされる際に併せてプロビジョニングされ、システムダッシュボードとしてタグ付けされるため、読み取り専用となります。タイルやアラートの対象となるメトリクスは変更できず、編集できるのはアラート通知の部分のみです。
+
+タイルは 5 つあります。取り込み済みログのタイルは、コレクターのインジェストサイズ (バイト単位) を logs シグナルでフィルタして読み取るため、上限を KB、MB、GB、TB 単位で設定できます。メトリクスには読み取れるバイト量がないため、このタイルでは collector がすでに公開しているメトリクスである取り込み済みデータポイント数をカウントし、制限は百万単位または十億単位の件数で指定します。
+
+アラートは、ClickStack に既存のアラート通知モジュールを使い、他の保存済みダッシュボードと同じ手順で作成できるため、後付けの機能のような違和感はありません。異なるのはアラートフォームで、日次上限と月次上限があり、それぞれ個別に単位を指定でき、いずれも設定・変更・削除が可能です。通知は他のアラートと同じメールおよび Webhook チャネルに送信されます。
+
+時間コントロールには現在の暦月を表す **This month** オプションが追加されており、アラートはこのオプションを選択している場合にのみ設定できます。それ以外の期間ではアラートのコントロールがグレーアウトされるため、すでに終了した月を表示したまま上限を設定してしまうことはありません。
+
+デモでは、ホスト型インスタンスではなくローカルスタック上でテスト用ペイロードを使って実行しており、最初のバージョンは当時レビュー中でした。全体の形状についてのフィードバックを、チャットまたは PR でお寄せください。動作を変えるべき点があれば、あわせてお知らせください。
+
+**関連 プルリクエスト:** オープンソースリポジトリには見つかりませんでした。このダッシュボードは ClickHouse オブザーバビリティとともにプロビジョニングされ、最初のバージョンはデモの時点でまだレビュー中でした
+
+## 保存済み検索が時間範囲を保持するように {#saved-searches-keep-their-time-range}
+
+*デモ担当者 [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=679" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+これまでは、直近 1 時間をライブテールで表示している状態で検索を保存しても、開くとライブテールのデフォルトである 15 分に戻っていました。今回から、保存済み検索は保存時の範囲を記録し、その範囲で開くようになりました。小さな変更ですが、複数のユーザーから要望が寄せられていたものです。
+
+保存された範囲がライブテールの対応範囲 (1 分〜6 時間) 内であれば、その時間間隔でライブテールとして開きます。それより長い範囲の場合は、ライブテールをオフにした状態で、現在時刻までの「過去 N」として開きます。これはダッシュボードが `savedDateRange` で採用しているのと同じ方式です。なお、アラートのリンクなど、すでに時刻を含むリンクから開いた場合は、引き続きリンク側の時刻が優先されます。
+
+保存されるのは「過去 N」として表せる範囲のみです。ヒストグラム上でブラッシングして選択した過去のウィンドウは保存されず、その状態で更新しても既存の保存内容がそのまま維持されます。保存モーダルには検索をどの範囲で開くかが表示されるため、迷うことはありません。
+
+これは [@Asheesh7298](https://github.com/Asheesh7298) によるオープンソースのコントリビューションです。いくつかの追加対応は意図的に今回の対象外としています。外部 API v2、MCP、CLI はまだこのフィールドに対応しておらず、また開いた後の URL では範囲が相対値として保持されないため、コピーしたリンクは引き続き固定のウィンドウになります。
+
+**関連 プルリクエスト:** [#3593](https://github.com/ClickHouse/ClickStack/pull/3593) 保存済み検索を保存されたデフォルトの時間範囲で開く
+
+## PagerDuty EU エンドポイント {#pagerduty-eu-endpoint}
+
+*デモ担当者: [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=726" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+PagerDuty インテグレーションが、PagerDuty の EU エンドポイントへの送信に対応しました。これまでは US エンドポイントしか利用できず、EU のアカウントでは動作しなかったため、少なからぬ EU のお客様がこのインテグレーションを利用できない状況でした。
+
+変更自体はシンプルなもので、すでにユーザー向けに提供されています。
+
+**関連する プルリクエスト:** オープンソースのリポジトリには該当するものはありません。これはマネージドの PagerDuty インテグレーションに対する変更です。
+
+## 検索機能付きの設定サイドバー {#settings-sidebar-with-search}
+
+*デモ担当者: [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=752" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+チーム設定は 6 つのタブ構成からサイドバー構成に変わりました。サイドバーは Data、Team、Alerting、Developer の各グループに分かれ、設定ごとに 1 ページが割り当てられています。
+
+検索ボックスでは、ページ名、説明、キーワードに加えて、各ページ内に登録された設定も検索対象になります。たとえば `parallelize` と入力すると Query settings が開き、**Parallelize queries when possible** の位置までスクロールしてその項目がハイライト表示されます。
+
+インジェスト用、個人用、組織用の APIキーは、1 つの APIキーページに統合されました。このページには Cloud API リファレンスと Terraform プロバイダーのドキュメントへのリンクがあります。画面幅が 860px 未満の場合は、サイドバーの代わりに検索可能なセレクトボックスが表示されます。従来の `?tab=` の値やセクションアンカーは該当するページにリダイレクトされるため、既存のリンクやブックマークからも引き続き正しいページに移動できます。
+
+同じ設定には、Mike が 1 週間前に実装した Cmd+K からもアクセスでき、新しいページもそこに登録済みです。ただし、新しいページは 1 つずつ手動でこのメニューに追加する必要があります。今後コンポーネントが増えていくことを考えると、各コンポーネントが Cmd+K から自動的に見つけられるようにする仕組みは、取り組む価値のある課題です。
+
+今回のグループ再編の狙いは、設定がたまたまどのタブに置かれたかではなく、サイドバーを見ればその設定の場所がわかるようにすることです。
+
+**関連 プルリクエスト:** [#3707](https://github.com/ClickHouse/ClickStack/pull/3707) Cmd+K メニューから設定と環境設定を検索、[#3820](https://github.com/ClickHouse/ClickStack/pull/3820) 検索機能付きのチーム設定サイドバーと設定ごとの個別ページ

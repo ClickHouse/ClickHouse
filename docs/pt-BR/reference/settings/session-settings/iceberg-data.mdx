@@ -21,6 +21,14 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 Data files menores que esse valor são selecionados para compactação.
 
+Mais precisamente, aplica-se a sequências ordenadas: os arquivos gravados pelas partes de uma mesclagem de compactação, que cobrem
+intervalos consecutivos da chave de ordenação. Um arquivo que não foi gravado pela compactação constitui uma sequência de um único arquivo. As sequências de uma partição que são menores
+que esse valor são mescladas entre si dentro dos limites de uma mesclagem (`iceberg_compaction_max_bytes_to_merge`,
+`iceberg_compaction_max_rows_to_merge` e `iceberg_max_number_datafiles_to_compact`). As sequências maiores de uma tabela com
+ordenação são mescladas entre si pelo seletor de mesclagem do `MergeTree`, que mescla sequências de tamanho semelhante, de modo que
+o número de sequências cresce logaritmicamente com a quantidade de dados. Em uma tabela sem ordenação, as sequências maiores não são
+mescladas.
+
 O padrão é `0,75` do valor padrão documentado da propriedade de tabela do Iceberg `write.target-file-size-bytes`
 (512 MiB), que é como o procedimento `rewrite_data_files` deriva sua opção `min-file-size-bytes`;
 consulte https://iceberg.apache.org/docs/1.5.2/configuration/.

@@ -173,6 +173,31 @@ Valores possíveis:
 * 0 — Otimização desabilitada.
 * 1 — Otimização habilitada.
 
+## optimize_insert_select_in_order {#optimize_insert_select_in_order}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Nova configuração para ler as linhas de INSERT SELECT na ordem da sorting key da tabela de destino."}]}]} />
+
+Lê as linhas de `INSERT ... SELECT` na ordem da sorting key da tabela [MergeTree](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree) de destino, se o `SELECT` puder retorná-las nessa ordem sem precisar ordená-las. Por exemplo, em `INSERT INTO dst SELECT * FROM src`, quando ambas as tabelas têm o mesmo `ORDER BY`.
+
+Assim, os blocos do `SELECT` já chegam ordenados, de modo que não precisam ser ordenados antes de serem gravados, e as partes criadas não se sobrepõem em relação à sorting key, o que torna a mesclagem delas mais barata.
+
+A otimização é aplicada quando todas as condições a seguir são atendidas:
+
+* O `SELECT` consegue ler de sua tabela na ordem da sorting key dessa tabela, da mesma forma que [optimize&#95;read&#95;in&#95;order](/pt-BR/reference/settings/session-settings/optimize#optimize_read_in_order) faz para `ORDER BY`, e essa ordem abrange toda a sorting key da tabela de destino. Isso requer que `optimize_read_in_order` esteja habilitado.
+* O `SELECT` retorna as colunas da tabela como estão, possivelmente renomeadas, reordenadas, por meio de subconsultas e filtradas em `PREWHERE` (uma condição de `WHERE` geralmente é movida para lá). Funções sobre colunas, um filtro que permanece em `WHERE`, `ARRAY JOIN`, `JOIN`, `GROUP BY`, `ORDER BY`, `LIMIT` e `UNION` desativam a otimização: os fluxos lidos em ordem são mesclados em um só, o que tornaria os cálculos da consulta de thread única.
+* As colunas da sorting key da tabela de destino estão na lista de colunas inseridas, e o `SELECT` as retorna com os mesmos tipos de dados da tabela.
+* A tabela de destino não tem chave de particionamento, ou sua chave de particionamento consiste em funções monotônicas da primeira expressão da sorting key, como em `PARTITION BY toYYYYMM(time) ORDER BY (time, id)`.
+* As linhas são gravadas por uma única thread: [max&#95;insert&#95;threads](/pt-BR/reference/settings/session-settings/max-insert#max_insert_threads) é 1, ou seu valor automático é 1 (ele é limitado pelo número de núcleos de CPU e pela quantidade de espaço livre em disco). Com várias threads de inserção, os fluxos do `SELECT` não são mesclados em um só, para que as linhas sejam lidas, ordenadas e gravadas em paralelo.
+* Nem a tabela de destino nem o destino de qualquer visão materializada sobre ela dependem da ordem das linhas inseridas com sorting keys iguais, como ocorre com `ReplacingMergeTree` e `CollapsingMergeTree`.
+* O `SELECT` não usa réplicas paralelas.
+
+Valores possíveis:
+
+* 0 — Desabilitado.
+* 1 — Habilitado.
+
 ## optimize_inverse_dictionary_lookup {#optimize_inverse_dictionary_lookup}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -14,6 +14,8 @@ doc_type: 'reference'
 
 `total_rows`、`data_compressed_bytes`、`data_uncompressed_bytes` の各カラムは、そのプロジェクションを含むテーブルのアクティブなデータパーツ全体の合計値です。そのため、プロジェクションが構築されるまでは 0 になります。プロジェクションは、たとえばプロジェクションの追加後に行われた挿入処理や `ALTER TABLE ... MATERIALIZE PROJECTION` によって構築されます。各プロジェクションパーツのサイズについては、[system.projection&#95;parts](/ja/operations/system-tables/projection_parts) を参照してください。
 
+`sorting_key` および `query` カラムは、そのテーブルに対する `SHOW COLUMNS` 権限 (`DESCRIBE` および `SHOW CREATE TABLE` の実行に必要な権限) がない場合は空になります。バージョン 27.1 より前は、`SHOW TABLES` 権限があれば十分でした。
+
 ## カラム {#columns}
 
 * `database` ([String](/ja/reference/data-types/string)) — データベース名。

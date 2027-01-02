@@ -13,17 +13,13 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-<div id="default_format">
-  ## default_format
-</div>
+## default_format {#default_format}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "クエリに FORMAT 句がない場合のデフォルトフォーマットに関する新しい設定。"}]}]} />
 
 クエリに `FORMAT` 句がなく、他のフォーマットのオーバーライドも適用されない場合に、クエリ結果のフォーマットを指定します。
 
-<div id="default_materialized_view_sql_security">
-  ## default_materialized_view_sql_security
-</div>
+## default_materialized_view_sql_security {#default_materialized_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
 
@@ -33,17 +29,13 @@ materialized view の作成時に、SQL SECURITY オプションのデフォル�
 
 デフォルト値は `DEFINER` です。
 
-<div id="default_max_bytes_in_join">
-  ## default_max_bytes_in_join
-</div>
+## default_max_bytes_in_join {#default_max_bytes_in_join}
 
 <SettingsInfoBlock type="UInt64" default_value="1000000000" />
 
 制限が必要で、かつ `max_bytes_in_join` が設定されていない場合の、右側のテーブルの最大サイズ。
 
-<div id="default_normal_view_sql_security">
-  ## default_normal_view_sql_security
-</div>
+## default_normal_view_sql_security {#default_normal_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="INVOKER" />
 
@@ -53,9 +45,25 @@ materialized view の作成時に、SQL SECURITY オプションのデフォル�
 
 デフォルト値は `INVOKER` です。
 
-<div id="default_table_engine">
-  ## default_table_engine
-</div>
+## default_streaming_table_sql_security {#default_streaming_table_sql_security}
+
+<SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "DEFINER"},{"label": "新しい設定"}]}]} />
+
+ストリーミングエンジン (`Kafka`、`RabbitMQ`、`NATS`、`Pulsar`、`FileLog`、`S3Queue`、`AzureQueue`) で新規作成するテーブルに適用される、デフォルトの SQL SECURITY です。これらのテーブルは、バックグラウンドで消費したデータを定義者の権限でパースします。この設定は、[`apply_default_sql_security_to_streaming_tables`](/ja/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) サーバー設定が有効な場合にのみ適用されます。無効な場合、この句を指定せずに作成したテーブルは `INVOKER` を指定した場合と同様に動作します。[SQLセキュリティの詳細](/ja/reference/statements/create/view#sql_security)。
+
+データのソースまたはフォーマットを[名前付きコレクション](/ja/reference/statements/create/named-collection)から取得するテーブルには、定義者を設定できません。デフォルトの `DEFINER` のままでは、このようなテーブルの `CREATE TABLE` は失敗します。作成するには、この設定を `INVOKER` にするか、ソースとフォーマットを名前付きコレクションではなくテーブル定義で指定してください。
+
+設定可能な値:
+
+* `DEFINER` — テーブルに `DEFINER = CURRENT_USER SQL SECURITY DEFINER` が設定されます。
+* `INVOKER` — テーブルに `SQL SECURITY INVOKER` が設定され、データはユーザーなしでパースされます。バックグラウンドでのデータ消費を呼び出すユーザーが存在しないためです。
+* `NONE` — テーブルに `SQL SECURITY` 句は設定されません。この句が導入される前に作成されたテーブルと同様に、`INVOKER` と同じ方法でデータをパースし、旧バージョンのサーバーでもロードできます。なお、`SQL SECURITY NONE` 句自体はこれらのエンジンではサポートされていません。
+
+`ON CLUSTER` を使用すると、各ホストで新しいテーブルの定義者が存在するかどうかがチェックされるため、該当ユーザーが存在しないホストではクエリが `UNKNOWN_USER` で失敗します。これは、たとえばユーザーがクエリを実行するホストの `users.xml` にしか定義されていない場合に発生します。これを回避するには、ユーザーをレプリケーションされたアクセスストレージで管理するかすべてのホストで定義する、すべてのホストに存在する `DEFINER` を指定する、またはこの設定を `INVOKER` か `NONE` にする、のいずれかを行ってください。
+
+## default_table_engine {#default_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="MergeTree" />
 
@@ -113,9 +121,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_temporary_table_engine">
-  ## default_temporary_table_engine
-</div>
+## default_temporary_table_engine {#default_temporary_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="Memory" />
 
@@ -149,9 +155,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_view_definer">
-  ## default_view_definer
-</div>
+## default_view_definer {#default_view_definer}
 
 <SettingsInfoBlock type="String" default_value="CURRENT_USER" />
 

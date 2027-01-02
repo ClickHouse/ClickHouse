@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并由 [源文件](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
-<div id="page_cache_block_size">
-  ## page_cache_block_size
-</div>
+## page_cache_block_size {#page_cache_block_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
@@ -27,9 +25,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 较大的值 (如 1 MiB) 适合高吞吐量查询，较小的值 (如 64 KiB) 适合低延迟的点查询。
 
-<div id="page_cache_inject_eviction">
-  ## page_cache_inject_eviction
-</div>
+## page_cache_inject_eviction {#page_cache_inject_eviction}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,9 +33,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 用户态页缓存有时会随机使某些页失效。用于测试。
 
-<div id="page_cache_lookahead_blocks">
-  ## page_cache_lookahead_blocks
-</div>
+## page_cache_lookahead_blocks {#page_cache_lookahead_blocks}
 
 <SettingsInfoBlock type="UInt64" default_value="16" />
 
@@ -49,9 +43,15 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 较高的值适合高吞吐量查询，而低延迟的点查询在不启用预读时效果更好。
 
-<div id="page_cache_max_coalesced_bytes">
-  ## page_cache_max_coalesced_bytes
-</div>
+## page_cache_max_blocks_per_read {#page_cache_max_blocks_per_read}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "该变更已回移到 26.12，并记录在该版本中。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "256"},{"label": "新增设置。通过用户态页缓存进行顺序读取时，一次读取或预取即可加载多个块。"}]}]} />
+
+顺序读取文件时，单次读取或预取所加载的连续用户态页缓存块的最大数量。寻道后的首次读取只加载一个块，此后每次顺序读取加载的块数翻倍，但不超过此数值，也不超过读取缓冲区的大小。设置为 0 或 1 时，每次读取或预取只加载一个块。
+
+## page_cache_max_coalesced_bytes {#page_cache_max_coalesced_bytes}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
 

@@ -10,17 +10,13 @@ doc_type: 'reference'
 
 JSON 문자열에 무작위 변화를 적용합니다.
 
-<div id="syntax">
-  ## 구문
-</div>
+## 구문 {#syntax}
 
 ```sql
 fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 ```
 
-<div id="arguments">
-  ## 인수
-</div>
+## 인수 {#arguments}
 
 | 인수                                 | 설명                                                           |
 | ---------------------------------- | ------------------------------------------------------------ |
@@ -36,18 +32,14 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `max_array_size` (UInt64)          | JSON 배열의 최대 허용 크기입니다.                                        |
 | `max_object_size` (UInt64)         | JSON 객체의 단일 수준에서 허용되는 최대 필드 수입니다.                            |
 | `max_string_value_length` (UInt64) | String 값의 최대 길이입니다.                                          |
-| `min_key_length` (UInt64)          | 키의 최소 길이입니다. 1 이상이어야 합니다.                                    |
+| `min_key_length` (UInt64)          | 키의 최소 길이입니다. 값은 [1, 65536] 범위여야 합니다.                         |
 | `max_key_length` (UInt64)          | 키의 최대 길이입니다. 지정된 경우 `min_key_length` 이상이어야 합니다.              |
 
-<div id="returned-value">
-  ## 반환 값
-</div>
+## 반환 값 {#returned-value}
 
 변형된 JSON 문자열이 들어 있는 단일 컬럼의 테이블 객체입니다.
 
-<div id="usage-example">
-  ## 사용 예시
-</div>
+## 사용 예시 {#usage-example}
 
 ```sql
 CREATE NAMED COLLECTION json_fuzzer AS json_str='{}';

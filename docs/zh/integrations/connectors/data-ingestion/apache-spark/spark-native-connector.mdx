@@ -710,6 +710,19 @@ spark.sql.catalog.clickhouse.option.ssl_mode   NONE
   </Tab>
 </Tabs>
 
+### 读取一致性 {#read-consistency}
+
+一次读取并不是单一的时间点快照。每个 Spark 任务都会运行各自的查询，而每个查询看到的是该任务启动时已存在的数据。读取进行期间插入的行可能会被返回，也可能不会。
+
+若要读取截至某个固定时间点的数据，请按写入时间列进行过滤，例如 `inserted_at DateTime DEFAULT now()`：
+
+```scala
+spark.table("clickhouse.default.example_table")
+  .where("inserted_at <= timestamp'2026-12-16 12:00:00'")
+```
+
+该过滤器会下推到每个任务，因此所有任务使用的截止点都相同。截止点针对的是行的时间戳，而非该行所属插入的提交时间：在读取开始后才提交的插入，仍可能包含时间戳早于截止点的行。
+
 ## 写入数据 {#write-data}
 
 <Warning>

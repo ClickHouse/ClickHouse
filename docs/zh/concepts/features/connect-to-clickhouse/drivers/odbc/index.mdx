@@ -62,6 +62,54 @@ $reader.Close()
 $conn.Close()
 ```
 
+## 在 Linux 上安装 {#installation-on-linux}
+
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)
+上的每个发行版都附带一个适用于 x86&#95;64 Linux 的预构建驱动程序 `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`。该驱动程序
+需通过 [unixODBC](https://www.unixodbc.org/) 驱动程序管理器使用，因此请先安装 unixODBC，例如在 Debian 和 Ubuntu 上可执行
+`sudo apt install unixodbc`。
+
+下载压缩包并解压驱动程序，例如解压到 `/opt/clickhouse-odbc`：
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+该归档文件包含 ANSI 驱动程序 `lib/libclickhouseodbc.so`、Unicode 驱动程序 `lib/libclickhouseodbcw.so`，以及
+位于 `share/doc/clickhouse-odbc/config` 目录下的示例配置文件。
+
+将以下内容添加到 `/etc/odbcinst.ini` 中，以注册这些驱动程序：
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+然后在 `~/.odbc.ini` 中定义数据源，并设置 URL、用户名和密码：
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+要测试驱动程序，请使用 unixODBC 自带的 `isql` 工具运行一条查询。输出中应显示您的 ClickHouse 服务器
+版本：
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## 配置参数 {#configuration-parameters}
 
 以下参数是与 ClickHouse ODBC
@@ -100,6 +148,62 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## 后量子 TLS {#post-quantum-tls}
+
+该驱动程序没有用于配置 TLS 密钥交换的设置。驱动程序提供哪些密钥交换组由其 TLS 库决定，
+再由服务器从中选择一个。只有基于 TLS 1.3 的 HTTPS 连接才支持后量子密钥交换。
+在默认配置下，ClickHouse 25.11 及更高版本，以及 25.8 长期支持版发行版 (自 25.8.23 起) ，会在客户端提供混合
+组 `X25519MLKEM768` 时选用该组。如果由 proxy 或负载均衡器终止 TLS，驱动程序将与该组件而非 ClickHouse 协商
+所用的组。有关服务器端的说明，以及如何检查服务器端点
+实际协商的结果，请参阅
+[ClickHouse 是否使用后量子密码学？](/zh/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)。
+
+* **Linux：** 该驱动程序自带 OpenSSL，并以静态方式链接，因此与系统的 OpenSSL 版本无关。从版本 1.6.0 起，
+  自带的是 OpenSSL 3.5。更早的版本自带较旧的 OpenSSL，不支持任何后量子
+  组。如果设置了 `OPENSSL_CONF` 环境变量，驱动程序会读取该变量所指定的 OpenSSL 配置文件。
+  否则，驱动程序读取 `/etc/ssl/openssl.cnf`。如果该文件中没有 `Groups` 设置，驱动程序会优先提供
+  `X25519MLKEM768`。如果服务器支持某个经典组但不支持 `X25519MLKEM768`，驱动程序会使用该
+  经典组。在混合组中，驱动程序默认仅提供 `X25519MLKEM768`。如果服务器
+  仅支持其他混合组，例如 `SecP256r1MLKEM768` 或 `SecP384r1MLKEM1024`，TLS 握手将会
+  失败。
+
+  `Groups` 设置会替换驱动程序提供的组。Linux 发行版自带的配置文件可能会设置该项：例如，
+  在 Rocky Linux 9.9 上，默认加密策略仅设置了经典组。
+  [如何强制使用](/zh/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  中的文件展示了该设置应放置的位置。在 `Groups` 设置中，`DEFAULT` 表示驱动程序在没有
+  `Groups` 设置时所提供的组列表。设置 `Groups = DEFAULT` 时，驱动程序会提供 `X25519MLKEM768` 和默认的经典组。若要
+  添加某个组，请将其放在 `DEFAULT` 之后。例如，对于仅支持 `SecP384r1MLKEM1024` 的服务器，请设置
+  `Groups = DEFAULT:SecP384r1MLKEM1024`。若要与采用默认配置的 ClickHouse 服务器进行后量子密钥交换，
+  不含 `DEFAULT` 的列表必须包含 `X25519MLKEM768`。若还需连接仅支持
+  经典组的服务器，列表中必须至少包含一个经典组，例如 `X25519`、`P-256` 或 `P-384`。使用列表
+  `X25519MLKEM768:X25519` 时，支持 TLS 1.3 且仅支持 `P-256` 或 `P-384` 的服务器会拒绝连接。如果
+  `Groups` 设置中指定了自带 OpenSSL 无法识别的组，驱动程序会忽略该设置，且不报告任何
+  错误，转而提供其默认组。因此，如果“如何强制使用”中的文件里组名称拼写有误，
+  驱动程序可能会使用经典组建立连接。
+
+  当 `OPENSSL_CONF` 指向
+  [如何强制使用](/zh/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  中的文件时，驱动程序只提供 `X25519MLKEM768`。此时，连接到支持 TLS 1.3 但不支持
+  `X25519MLKEM768` 的服务器会失败，并返回 SQLSTATE `HY000` 和消息 `TLS connect error: ... handshake failure`。
+  驱动程序会忽略该文件中的 `MinProtocol` 行，因此也会接受 TLS 1.2。这样一来，对于仅支持
+  TLS 1.2 的服务器，驱动程序可能会使用 RSA 或 DHE 密钥交换建立连接，而这两种方式都不具备抗量子能力。`OPENSSL_CONF` 还会作用于
+  应用程序中的其他 OpenSSL 库，而不仅限于驱动程序。
+
+  默认情况下，`SQLConnect` 和 `SQLDriverConnect` 不会实际建立到服务器的连接，TLS 错误由第一个发送
+  查询的调用返回，例如 `SQLExecDirect`、`SQLExecute`、`SQLPrepare` 之后的 `SQLNumResultCols`、
+  `SQLTables`、`SQLColumns`，以及带 `SQL_DBMS_VER` 的 `SQLGetInfo`。如果 DSN 或连接字符串设置了
+  `VerifyConnectionEarly=on`，则由 `SQLConnect` 或 `SQLDriverConnect` 返回该错误。
+* **macOS：** 驱动程序使用与 Linux 上相同的自带 OpenSSL，而非 macOS 的 TLS 协议栈。上述 Linux 部分的说明
+  同样适用。
+* **Windows：** 驱动程序使用 Windows 的 TLS 协议栈 (Schannel) ，因此这些组由 Windows 的配置决定。
+  Schannel 仅在 Microsoft 所列的 Windows 11 和 Windows Server 2025 Insider Preview 构建版本中才开始支持混合组。
+  `X25519MLKEM768` 在 Windows 中的名称是 `x25519_mlkem768`。混合组仅适用于 TLS 1.3，
+  且默认处于关闭状态。计算机管理员可通过组策略或 TLS
+  PowerShell cmdlet 启用它们。请参阅
+  [Windows 中 TLS 支持的组](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)。
+  请在列表中保留经典组。Windows 只会使用列表中的组，而不支持混合组的服务器
+  需要使用经典组。
 
 ## Microsoft Power BI 集成 {#powerbi-integration}
 

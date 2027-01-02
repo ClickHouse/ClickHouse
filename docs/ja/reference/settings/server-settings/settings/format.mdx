@@ -12,9 +12,7 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 これらの設定は ClickHouse server を構成するためのもので、ClickHouse のソースコードから自動生成されています。
 
-<div id="format_parsing_thread_pool_queue_size">
-  ## format_parsing_thread_pool_queue_size
-</div>
+## format_parsing_thread_pool_queue_size {#format_parsing_thread_pool_queue_size}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
 
@@ -24,9 +22,13 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
   `0` は無制限を意味します。
 </Note>
 
-<div id="format_schema_path">
-  ## format_schema_path
-</div>
+## format_schema_cache_max_entries {#format_schema_cache_max_entries}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" changeable_without_restart="No" />
+
+[`format_schema_source`](/ja/reference/settings/formats/format-schema#format_schema_source) = `'string'` または `'query'` の場合に `format_schema` 設定で指定され、[`format_schema_path`](/ja/reference/settings/server-settings/settings/format#format_schema_path) の `__cache__` サブディレクトリ内にファイルとして保持されるスキーマの最大数、およびメモリ内に保持されるコンパイル済み [Protobuf](/ja/reference/formats/Protobuf/Protobuf) スキーマの最大数です。この数を超えると、最も長い間使用されていないものから順に削除されます。0 の場合は無制限です。サーバー起動時に適用されます。
+
+## format_schema_path {#format_schema_path}
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/format_schemas/" changeable_without_restart="No" />
 

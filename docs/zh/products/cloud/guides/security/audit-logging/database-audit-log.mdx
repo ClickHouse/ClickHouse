@@ -12,57 +12,119 @@ ClickHouse 默认提供数据库审计日志。本页重点介绍安全相关日
 <Tip>
   **日志保留**
 
-  这些信息会直接记录到系统表中，默认最多保留 30 天。该时长可能更长或更短，并会受到系统中合并操作频率的影响。客户还可以采取额外措施来延长日志存储时间，或将日志导出到安全信息和事件管理 (SIEM) 系统中进行长期存储。详见下文。
+  这些信息会直接记录到系统表中，默认最多保留 30 天。超出保留期的数据将无法再在服务中访问，因此如果您正在调查某个事件，请尽快[导出相关时间窗口内的数据](#exporting-logs)。客户还可以采取额外措施来延长日志存储时间，或将日志导出到安全信息和事件管理 (SIEM) 系统中进行长期存储。详见下文。
 </Tip>
 
-<div id="security-relevant-logs">
-  ## 安全相关日志
-</div>
+## 查询完整的日志历史记录 {#querying-full-log-history}
 
-ClickHouse 主要将与安全相关的数据库事件记录到会话日志和查询日志中。
+`system.query_log` 和 `system.session_log` 等系统日志表是各副本独有的。此外，升级和 schema 变更会为当前表加上数字后缀进行重命名 (例如 `query_log_1`) ，并创建一个新表。如果单独查询 `system.query_log`，则只会返回您当前所连接副本上自最近一次重命名以来已写入的数据，可能仅有一天的数据量。
 
-[system.session&#95;log](/zh/reference/system-tables/session_log) 会记录成功和失败的登录尝试，以及发起身份验证尝试的位置。此信息可用于识别针对 ClickHouse 实例的凭据填充攻击或暴力破解攻击。
-
-显示登录失败的示例查询
+要搜索保留的完整历史记录，请将 [`clusterAllReplicas`](/zh/reference/functions/table-functions/cluster) 与 [`merge`](/zh/reference/functions/table-functions/merge) 表函数结合使用。例如，要检查查询日志最早可追溯到何时：
 
 ```sql
-select event_time
-    ,type
-    ,user
-    ,auth_type
-    ,client_address 
-FROM clusterAllReplicas('default',system.session_log) 
-WHERE type='LoginFailure' 
+SELECT min(event_time) AS oldest, max(event_time) AS newest
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+```
+
+在搜索特定时间窗口时，除其他条件外，还应对 `event_date` 进行过滤。这样 ClickHouse 便可跳过时间窗口之外的数据，即使查询跨越多个表版本，也能保持较快的查询速度。
+
+`default` 集群包含您当前所连接服务的副本。如果该服务属于某个[仓库](/zh/products/cloud/features/infrastructure/warehouses#changes-in-behavior)，请改用 `all_groups.default`，以涵盖该仓库中的所有服务。更多详细信息，请参阅[跨节点和版本查询](/zh/reference/system-tables/overview#querying-across-nodes-and-versions)。
+
+## 安全相关日志 {#security-relevant-logs}
+
+ClickHouse 主要将安全相关的数据库事件记录在会话日志和查询日志中。以下示例查询使用了占位符日期、占位符 IP 地址 `203.0.113.10` 以及占位符用户 `compromised_account`，请将其替换为您调查中获得的实际值。
+
+[system.session&#95;log](/zh/reference/system-tables/session_log) 会记录成功和失败的登录尝试，以及身份验证尝试的来源位置。这些信息可用于识别针对 ClickHouse 实例的撞库攻击或暴力破解攻击。
+
+查询登录失败记录的示例
+
+```sql
+SELECT event_time, type, user, auth_type, client_address AS ip, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND type = 'LoginFailure'
+ORDER BY event_time DESC
 LIMIT 100
 ```
 
-[system.query&#95;log](/zh/reference/system-tables/query_log) 会捕获在 ClickHouse 实例中执行的查询活动。这些信息可用于确定威胁行为者执行了哪些查询。
-
-用于搜索 &quot;compromised&#95;account&quot; 用户活动的示例查询
+示例查询：显示来自特定 IP 地址的登录、登出及失败的登录尝试
 
 ```sql
-SELECT event_time
-    ,address
-    ,initial_user
-    ,initial_address
-    ,forwarded_for
-    ,query 
-FROM clusterAllReplicas('default', system.query_log) 
-WHERE user=’compromised_account’
+SELECT event_time, type, user, interface, client_address AS ip,
+       client_port, client_name, auth_type, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND client_address = toIPv6('203.0.113.10')
+ORDER BY event_time
 ```
 
-<div id="reatining-log-data-within-services">
-  ## 在服务中保留日志数据
-</div>
+[system.query&#95;log](/zh/reference/system-tables/query_log) 会记录在 ClickHouse 实例中执行的查询活动。借助这些信息，可以确定威胁行为者执行了哪些查询、访问了哪些数据库和表，以及读取了多少数据。
+
+以下示例查询用于搜索 `compromised_account` 用户的活动：
+
+```sql
+SELECT event_time, type, address AS ip, client_name, query_kind,
+       databases, tables, read_rows, result_rows, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+ORDER BY event_time
+```
+
+按 IP 地址和用户汇总活动的示例查询
+
+```sql
+SELECT address AS ip, user,
+       min(event_time) AS first_seen, max(event_time) AS last_seen,
+       count() AS queries,
+       sum(ProfileEvents['NetworkSendBytes']) AS bytes_sent,
+       sum(ProfileEvents['NetworkReceiveBytes']) AS bytes_received,
+       groupUniqArray(http_user_agent) AS user_agents,
+       groupUniqArray(client_name) AS clients
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND is_initial_query
+  AND type != 'QueryStart'
+GROUP BY ip, user
+ORDER BY bytes_sent DESC
+```
+
+结果中可能包含 ClickHouse Cloud 为运行服务而管理的内部用户的活动，例如用于监控、指标采集和 Cloud 控制台的用户。这些用户通过 ClickHouse Cloud 内部网络连接，因此其地址是内部地址，而非公网 IP 地址。
+
+示例查询：列出 `compromised_account` 用户执行的写入操作、schema 变更和访问权限变更
+
+```sql
+SELECT event_time, type, address AS ip, query_kind, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+  AND query_kind IN ('Insert', 'Create', 'Alter', 'Drop', 'Rename', 'Delete', 'Update', 'Grant', 'Revoke', 'Backup')
+ORDER BY event_time
+```
+
+## 在服务中保留日志数据 {#reatining-log-data-within-services}
 
 如需更长的保留期或更高的日志持久性，可以使用 materialized views 来实现这些目标。有关 materialized views 的更多信息，包括其概念、优势和实现方法，请参阅我们的 [materialized views](/zh/concepts/features/materialized-views/index) 视频和文档。
 
-<div id="exporting-logs">
-  ## 导出日志
-</div>
+## 导出日志 {#exporting-logs}
 
 系统日志可使用与 SIEM 系统兼容的多种格式写入或导出到存储位置。更多信息，请参阅我们的[表函数](/zh/reference/functions/table-functions/index)文档。最常用的方法有：
 
 * [写入 S3](/zh/reference/functions/table-functions/s3)
 * [写入 GCS](/zh/reference/functions/table-functions/gcs)
 * [写入 Azure Blob 存储](/zh/reference/functions/table-functions/azureBlobStorage)
+
+例如，要将所有副本和所有表版本中一周的查询日志数据以 Parquet 格式导出到 S3 存储桶，可执行以下操作：
+
+```sql
+INSERT INTO FUNCTION s3(
+    'https://<bucket>.s3.amazonaws.com/audit/query_log_2025-11-01_2025-11-07.parquet',
+    '<aws_access_key_id>', '<aws_secret_access_key>', 'Parquet')
+SELECT *
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+```

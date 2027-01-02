@@ -20,21 +20,20 @@ doc_type: 'reference'
 
 함수 인수로 배열을 생성합니다.
 
-인수는 상수여야 하며, 서로 공통 상위 타입(common supertype)을 가져야 합니다.
-그렇지 않으면 생성할 배열의 타입을 결정할 수 없으므로, 최소 1개의 인수를 전달해야 합니다.
-즉, 이 함수로는 빈 배열을 생성할 수 없습니다. 빈 배열을 생성하려면 `emptyArray*` 함수를 사용하십시오.
+인수는 상수 또는 컬럼일 수 있습니다. 인수의 타입에 공통 상위 타입(common supertype)이 없으면 `use_variant_as_common_type`이 활성화된 경우(기본값) 결과는 `Variant` 배열이 되고, 그렇지 않으면 예외가 발생합니다.
+인수 없이 호출하면 `Array(Nothing)` 타입의 빈 배열을 반환합니다. 다른 타입의 빈 배열을 생성하려면 `emptyArray*` 함수를 사용하십시오.
 
 동일한 기능에는 `[ ]` 연산자를 사용하십시오.
 
 **구문**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **인수**
 
-* `x1` — 임의의 타입 T를 갖는 상수 값입니다. 이 인수만 제공되면 배열 타입은 T가 됩니다. - `[, x2, ..., xN]` — `x1`과 공통 상위 타입을 갖는 추가 N개의 상수 값
+* `x1` — 임의의 타입 T를 갖는 값입니다. 이 인수만 제공되면 배열 타입은 `Array(T)`가 됩니다. - `[, x2, ..., xN]` — `x1`과 공통 상위 타입을 갖는 추가 N개의 값
 
 **반환 값**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**잘못된 사용법**
+**공통 상위 타입(common supertype)이 없는 인수**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -766,7 +765,7 @@ SELECT dotProduct((1::UInt16, 2::UInt8, 3::Float32),(4::Int16, 5::Float32, 6::UI
 
 * [`Map`](/ko/reference/data-types/map): `m['key']`는 `key`에 저장된 값을 반환하며, 키가 없으면 값 타입의 기본값을 반환합니다.
 * [`QBit`](/ko/reference/data-types/qbit): `q[n]`은 해당 원소를 포함하는 스트라이드 그룹의 비트 평면만 읽어 QBit 타입의 전체 정밀도로 n번째 벡터 원소를 재구성합니다.
-* [`JSON`](/ko/reference/data-types/newjson) 또는 `Nullable(JSON)`: `json['key']`는 점 표기법 `json.key`와 정확히 동일하게 경로 `key`에 저장된 값을 반환하며, 이때 `key`는 상수 문자열이어야 합니다. `Nullable(JSON)`의 경우 결과는 `json.key`와 동일한 널 허용 규칙을 따릅니다. 즉, `NULL`을 표현할 수 있는 경로(`Dynamic`, 또는 `Nullable`로 감쌀 수 있는 타입이 지정된 경로)는 바깥쪽 `NULL` 행에 대해 `NULL`을 반환하는 반면, `Array`나 `Map`처럼 널 허용이 아닌 타입이 지정된 경로는 해당 위치에서 기본값을 유지합니다. 키는 상수 `Nullable(String)`일 수도 있으며, `NULL` 키는 `NULL`을 반환합니다. 중첩 접근은 `json['a']['b']`와 같이 연결할 수 있습니다.
+* [`JSON`](/ko/reference/data-types/newjson) 또는 `Nullable(JSON)`: `json['key']`는 리터럴(Literal) 서브컬럼 `json.key`가 아니라 [combined 서브컬럼](/ko/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key`의 값을 반환합니다. 예를 들어 `{"a" : {"b" : 1}}`에서 `json['a']`는 `{"b":1}`을 반환하지만, `json.a`는 `NULL`을 반환합니다. 키는 상수 문자열이어야 합니다. `Nullable(JSON)`의 경우 결과는 `json.key`와 동일한 널 허용 규칙을 따릅니다. `NULL`을 표현할 수 있는 경로(`Dynamic`, 또는 `Nullable`로 감쌀 수 있는 타입이 지정된 경로)는 바깥쪽 `NULL` 행에 대해 `NULL`을 반환합니다. `Array`나 `Map`처럼 널 허용이 아닌 타입이 지정된 경로는 해당 위치에서 기본값을 유지합니다. 키는 상수 `Nullable(String)`일 수도 있으며, `NULL` 키는 `NULL`을 반환합니다. 중첩 접근은 `json['a']['b']`와 같이 연결할 수 있습니다.
 
 **구문**
 
@@ -780,7 +779,7 @@ arrayElement(arr, n)
 
 **반환 값**
 
-`n`이 스칼라이면 타입 `T`의 원소를 반환합니다. `n`이 배열이면 인덱스 원소가 널 허용이고 `T`를 `Nullable`로 감쌀 수 있는 경우 `Array(Nullable(T))`를 반환하고, 그렇지 않으면 `Array(T)`를 반환합니다. `Map`이면 타입 `V`의 값을, `JSON`이면 해당 경로에 저장된 값을 반환합니다. [`Any`](/ko/reference/data-types/index) 또는 [`Array(T)`](/ko/reference/data-types/array) 또는 [`Array(Nullable(T))`](/ko/reference/data-types/array)
+`n`이 스칼라이면 타입 `T`의 원소를 반환합니다. `n`이 배열이면 인덱스 원소가 널 허용이고 `T`를 `Nullable`로 감쌀 수 있는 경우 `Array(Nullable(T))`를 반환하고, 그렇지 않으면 `Array(T)`를 반환합니다. `Map`이면 타입 `V`의 값을, `JSON`이면 해당 경로의 combined 서브컬럼 값을 반환합니다. [`Any`](/ko/reference/data-types/index) 또는 [`Array(T)`](/ko/reference/data-types/array) 또는 [`Array(Nullable(T))`](/ko/reference/data-types/array)
 
 **예시**
 
@@ -1227,8 +1226,8 @@ SELECT arrayEnumerateUniqRanked(1, [1, 2, 1], 1);
 **예시 2**
 
 ```sql title=Query
--- with clear_depth=1 and max_array_depth=1, the result of arrayEnumerateUniqRanked
--- is identical to that which arrayEnumerateUniqwould give for the same array.
+-- With clear_depth=1 and max_array_depth=2, the elements of a two-dimensional array
+-- are enumerated together, across all of its rows.
 
 SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 ```
@@ -1244,7 +1243,7 @@ SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 -- for each element of the multidimensional array, what its position is among elements
 -- of the same value. For the first row of the passed array, [1, 2, 3], the corresponding
 -- result is [1, 1, 1], indicating that this is the first time 1, 2 and 3 are encountered.
--- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 3],
+-- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 2],
 -- indicating that 2 is encountered for a second and third time, and 1 is encountered
 -- for the second time. Likewise, for the third row of the provided array [3] the
 -- corresponding result is [2] indicating that 3 is encountered for the second time.
@@ -2082,7 +2081,7 @@ ORDER BY
 
 도입 버전: v1.1.0
 
-람다 `func(x [, y1, y2, ... yN])`가 true를 반환하는 소스 배열의 마지막 요소를 반환합니다. 해당 요소가 없으면 기본값을 반환합니다.
+람다 `func(x [, y1, y2, ... yN])`가 true를 반환하는 소스 배열의 마지막 원소를 반환합니다. 해당 원소가 없으면 기본값을 반환합니다.
 
 **구문**
 
@@ -2092,11 +2091,11 @@ arrayLast(func(x[, y1, ..., yN]), source[, cond1, ... , condN_arr])
 
 **인수**
 
-* `func(x[, y1, ..., yN])` — 소스 배열(`x`)과 조건 배열(`y`)의 요소에 대해 작동하는 람다 함수입니다. [람다 함수](/ko/reference/functions/regular-functions/overview#arrow-operator-and-lambda). - `source` — 처리할 소스 배열입니다. [`Array(T)`](/ko/reference/data-types/array). - `[, cond1, ... , condN]` — 선택 사항입니다. 람다 함수에 추가 인수를 전달하는 N개의 조건 배열입니다. [`Array(T)`](/ko/reference/data-types/array).
+* `func(x[, y1, ..., yN])` — 소스 배열(`x`)과 조건 배열(`y`)의 원소에 대해 작동하는 람다 함수입니다. [람다 함수](/ko/reference/functions/regular-functions/overview#arrow-operator-and-lambda). - `source` — 처리할 소스 배열입니다. [`Array(T)`](/ko/reference/data-types/array). - `[, cond1, ... , condN]` — 선택 사항입니다. 람다 함수에 추가 인수를 전달하는 N개의 조건 배열입니다. [`Array(T)`](/ko/reference/data-types/array).
 
 **반환 값**
 
-`func`가 true인 소스 배열의 마지막 요소를 반환합니다. 해당하는 요소가 없으면 `T`의 기본값을 반환합니다.
+`func`가 true인 소스 배열의 마지막 원소를 반환합니다. 해당하는 원소가 없으면 `T`의 기본값을 반환합니다.
 
 **예시**
 
@@ -2110,10 +2109,10 @@ SELECT arrayLast(x, y -> x=y, ['a', 'b', 'c'], ['a', 'b', 'c'])
 c
 ```
 
-**일치하는 항목 없음**
+**일치 항목 없음**
 
 ```sql title=Query
-SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
+SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
 ```
 
 ```response title=Response
@@ -2524,6 +2523,8 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 도입 버전: v25.1.0
 
 정규화된 Gini 계수를 계산합니다.
+
+예측값이 `NaN`이면 결과의 첫 번째와 세 번째 원소가 `NaN`이 됩니다. 레이블이 `NaN`이면 세 원소 모두 `NaN`이 됩니다.
 
 **구문**
 

@@ -44,8 +44,8 @@ doc_type: 'guide'
 쓰기 작업은 원래의 `INSERT ... SELECT`가 아니라 플러시 쿼리에 귀속됩니다.
 
 * 쓰기 관련 `ProfileEvents`(`InsertedRows`, `InsertedBytes`)는 플러시 쿼리에 귀속되며, `system.query_log`에도 플러시 쿼리의 쓰기 기록이 별도 행으로 남습니다. 원래 `INSERT ... SELECT` 행에서 해당 `ProfileEvents` 값은 `0`입니다. 플러시 쿼리 자체의 쓰기 수치를 확인하려면 `system.query_log`와 `system.asynchronous_insert_log`에서 해당 행을 조회하세요.
-* `wait_for_async_insert = 1`(기본값)이면 쿼리 자체의 `written_rows`와 `written_bytes`(및 HTTP `X-ClickHouse-Summary` 헤더)는 플러시 쿼리의 전체 수치가 아니라 `SELECT`에서 받아들인 행 수와 바이트 수를 보고합니다. 플러시가 실패하면 클라이언트에도 오류가 전달됩니다.
-* `wait_for_async_insert = 0`이면 플러시 결과가 나오기 전에 쿼리가 반환되므로 해당 수치는 보고되지 않습니다.
+* `wait_for_async_insert = 1`(기본값)이면 쿼리 자체의 `written_rows`와 `written_bytes`(및 HTTP `X-ClickHouse-Summary` 헤더)는 플러시 쿼리의 전체 수치가 아니라 `SELECT`에서 받아들인 행 수와 바이트 수를 보고합니다. 이 요약 정보에는 `async_accepted_rows`와 `async_accepted_bytes`도 포함됩니다. 플러시가 실패하면 클라이언트에도 오류가 전달됩니다.
+* `wait_for_async_insert = 0`이면 플러시 결과가 나오기 전에 쿼리가 반환되므로 `written_rows`와 `written_bytes`는 보고되지 않습니다. `X-ClickHouse-Summary`는 큐에 추가된 블록의 크기인 `async_accepted_bytes`만 보고합니다.
 * `WRITTEN_BYTES` 할당량은 플러시 과정에서 한 번 차감되며, 플러시가 실패해도 차감 내역은 되돌려지지 않습니다.
 
 ## 취소 및 타임아웃 {#cancellation-and-timeouts}

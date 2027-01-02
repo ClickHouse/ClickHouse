@@ -14,6 +14,16 @@ doc_type: 'reference'
 
 各行は 1 つのデータパーツを表します。
 
+一部の TTL カラムの内容は、テーブルに対するユーザーの権限によって異なります。
+
+* `move_ttl_info.expression`、`recompression_ttl_info.expression`、`group_by_ttl_info.expression`、
+  `rows_where_ttl_info.expression` は、`SHOW COLUMNS` 権限がない場合は空文字列になります。この権限は `DESCRIBE` や
+  `SHOW CREATE TABLE` の実行にも必要です。
+* これらの TTLルールの `min` および `max` の値と、`delete_ttl_info_min` および `delete_ttl_info_max` は、テーブルの行から算出されるため、
+  `SELECT` 権限がない場合は 0 になります。
+
+バージョン 27.1 より前は、`SHOW TABLES` 権限があれば十分でした。
+
 ## カラム {#columns}
 
 * `partition` ([String](/ja/reference/data-types/string)) — パーティション識別子 (テーブルのパーティションキー式から導出された文字列表現) 。

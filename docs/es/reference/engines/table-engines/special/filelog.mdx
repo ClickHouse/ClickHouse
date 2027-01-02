@@ -126,6 +126,24 @@ Columnas virtuales adicionales cuando `handle_error_mode='stream'`:
 
 Nota: las columnas virtuales `_raw_record` y `_error` solo se rellenan en caso de excepción durante el análisis; siempre son `NULL` cuando el mensaje se analiza correctamente.
 
+## Seguridad SQL {#sql-security}
+
+La table analiza en segundo plano los datos que consume con los permisos de su definidor, del mismo modo que una [vista materializada](/es/reference/statements/create/view#sql_security) ejecuta su consulta. Esto es importante para los formatos que evalúan expresiones, como `Values`. La cláusula se coloca después del motor y sus ajustes:
+
+```sql
+CREATE TABLE t (...) ENGINE = FileLog('path_to_logs', 'format') [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER`: los datos se analizan con los permisos de acceso del definidor. La configuración de formato proviene de la table y del servidor, no del perfil de configuración del definidor, por lo que los mismos datos se analizan de la misma manera con cualquier definidor.
+* `SQL SECURITY INVOKER`: los datos se analizan sin usuario, ya que nadie invoca el consumo en segundo plano; por ello, las expresiones SQL que contengan, como en el formato `Values`, no se interpretan: solo se aceptan literales.
+* `SQL SECURITY NONE` no es compatible.
+
+Una table sin la cláusula, como una creada antes de la versión 26.12, analiza los datos sin usuario, igual que con `SQL SECURITY INVOKER`. Una table nueva recibe la cláusula de forma predeterminada solo si el ajuste del servidor [`apply_default_sql_security_to_streaming_tables`](/es/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) está habilitado: en ese caso recibe [`default_streaming_table_sql_security`](/es/reference/settings/session-settings/default#default_streaming_table_sql_security), que es `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Un `SELECT` directo sobre la table analiza los datos con los permisos del usuario que lo ejecuta. `ALTER TABLE ... MODIFY SQL SECURITY` modifica la cláusula. No se puede eliminar un usuario mientras sea el definidor de una table, salvo en el caso de una table de una base de datos `Ordinary`, que entonces deja de consumir. Un servidor con la versión 26.11 o anterior no puede cargar una table con la cláusula.
+
+Una table no puede tener un definidor si toma el origen de los datos (como la dirección, el topic o la ruta), el formato o el esquema de una [colección con nombre](/es/reference/statements/create/named-collection): establézcalos en la definición de la table, de modo que `ALTER NAMED COLLECTION` no pueda cambiar lo que se analiza en nombre del definidor. Una table almacenada con un definidor que los toma de la colección se carga, pero analiza los datos sin usuario.
+
 ## Durabilidad de los datos {#data-durability}
 
 El motor `FileLog` registra el offset consumido de un fragmento antes de que se confirme el insert al que pertenece, por lo que una interrupción del servidor puede dejar el offset registrado por delante de los datos que llegaron a la table de destino. Al reiniciarse, cada archivo de registro se reanuda desde el offset registrado en su directorio de metadatos, por lo que esas filas no se vuelven a leer: se pierden sin que se produzca ningún error y `count()` es simplemente menor. Basta un fallo normal del proceso para que esto ocurra, sin necesidad de una pérdida de alimentación, ya que el offset se registra en un archivo de metadatos que se renombra en su ubicación definitiva mientras la parte de destino aún se está escribiendo.

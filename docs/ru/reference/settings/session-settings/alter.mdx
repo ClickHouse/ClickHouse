@@ -72,7 +72,7 @@ ALTER TABLE test FREEZE SETTINGS alter_partition_verbose_result = 1;
 Значение по умолчанию в Cloud: `0`.
 
 <Note>
-  `alter_sync` применяется к запросам `ALTER` для таблиц семейства `MergeTree`. Значения `2` и `3` ожидают реплики только для таблиц `ReplicatedMergeTree` и `SharedMergeTree`.
+  `alter_sync` применяется к запросам `ALTER` для таблиц семейства `MergeTree`. Значения `2` и `3` ожидают реплики только для таблиц `ReplicatedMergeTree` и `SharedMergeTree`. Для `SharedMergeTree` операции `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` и `MOVE PARTITION ... TO TABLE` не ожидают другие реплики ни при каком значении. См. раздел [Видимость `ALTER` и мутаций](/ru/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
 </Note>
 
 ## alter_update_mode {#alter_update_mode}

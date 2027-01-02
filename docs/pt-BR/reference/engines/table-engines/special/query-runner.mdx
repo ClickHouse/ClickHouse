@@ -57,9 +57,13 @@ e os resultados das consultas `SELECT` são descartados (a única forma de prese
 O sucesso de cada consulta pode ser verificado na tabela `system.query_log`, onde as consultas iniciadas por
 este motor são marcadas com `is_internal = 1` no servidor iniciador.
 
+As consultas não herdam as configurações da consulta `INSERT` nem de sua sessão: elas usam as
+configurações do usuário com o qual são executadas e as da coluna `settings`. Com `SQL SECURITY INVOKER`, se as consultas DDL estiverem
+proibidas para o `INSERT` (`allow_ddl = 0`), também estarão proibidas para essas consultas.
+
 As consultas enfileiradas são mantidas na memória e não sobrevivem à reinicialização do servidor. No desligamento do servidor
 (ou em um `DROP`/`DETACH` da tabela), as consultas que ainda não tiverem sido iniciadas serão descartadas. Das
-consultas que já estiverem em execução, aquelas enviadas para um cluster são canceladas, enquanto as que estiverem em execução
+consultas que já estiverem em execução, aquelas encaminhadas para um cluster são canceladas, enquanto as que estiverem em execução
 localmente são aguardadas até terminarem.
 
 Quando uma consulta a ser executada é, ela própria, um `INSERT`, seus dados devem estar inline — `INSERT ... VALUES (...)`,

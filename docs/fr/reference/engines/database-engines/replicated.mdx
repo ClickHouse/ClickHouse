@@ -52,6 +52,8 @@ Lors de la création d&#39;une nouvelle réplique de la base de données, cette 
 
 Les requêtes [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/fr/reference/statements/alter/partition) sont autorisées, mais ne sont pas répliquées. Le moteur de base de données ajoutera/récupérera/supprimera uniquement la partition/la partie sur la réplique actuelle. Cependant, si la table elle-même utilise un moteur de table Replicated, les données seront répliquées après l&#39;utilisation de `ATTACH`.
 
+Lorsque la requête est répliquée, l&#39;autre table de [`MOVE PARTITION ... TO TABLE`](/fr/reference/statements/alter/partition#move-partition-to-table) et de [`REPLACE PARTITION ... FROM`](/fr/reference/statements/alter/partition#replace-partition) doit se trouver dans la même base de données : une table d&#39;une autre base de données correspond à une table différente sur chaque réplique, et une telle requête est donc refusée.
+
 Si vous avez seulement besoin de configurer un cluster sans maintenir la réplication des tables, reportez-vous à la fonctionnalité [Cluster Discovery](/fr/guides/oss/deployment-and-scaling/cluster-discovery).
 
 ## Exemple d’utilisation {#usage-example}

@@ -1274,6 +1274,26 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 1
 ```
 
+**Uso de inteiros para acessar tanto arrays JSON quanto objetos JSON**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
+```
+
 ## JSONKey {#JSONKey}
 
 Introduzido em: v20.1.0
@@ -1828,26 +1848,6 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
-**Usando inteiros para acessar arrays JSON e objetos JSON**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## prettyPrintJSON {#prettyPrintJSON}
 
 Introduzido em: v26.4.0
@@ -1863,7 +1863,7 @@ prettyPrintJSON(json [, indent])
 **Argumentos**
 
 * `json` — Uma string JSON válida para formatar. [`String`](/pt-BR/reference/data-types/string)
-* `indent` — Número de espaços por nível de indentação. Padrão: 4. Máx.: 32 [`UInt*`](/pt-BR/reference/data-types/int-uint)
+* `indent` — Número de espaços por nível de recuo. Padrão: 4. Máx.: 32 [`UInt*`](/pt-BR/reference/data-types/int-uint)
 
 **Valor retornado**
 
@@ -1874,21 +1874,26 @@ Uma string JSON formatada de forma legível. [`String`](/pt-BR/reference/data-ty
 **Objeto simples**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n    "a": 1,\n    "b": "hello"\n}
+{
+    "a": 1,
+    "b": "hello"
+}
 ```
 
 **Recuo personalizado**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8);
+SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n        "a": 1\n}
+{
+        "a": 1
+}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

@@ -57,9 +57,9 @@ doc_type: 'guide'
     <Note>
       لمستخدمي Windows: يُعدّ `clickhouse.exe` إصدارًا أصليًا تجريبيًا من ClickHouse لنظام Windows، ولم يكتمل نقله إلى هذا النظام بعد.
       وهو إصدار من الفرع `master`، من دون `clickhousectl`، مخصص لمعالجات x86-64 التي تدعم AVX2. ويعمل على Windows 11 لمعالجات ARM64 عبر المحاكاة.
-      ويتضمن `clickhouse-local` و`clickhouse-client`، لكنه لا يتضمن الخادم، وتنقصه معظم التكاملات.
+      ويتضمن `clickhouse-local` و`clickhouse-client` والخادم، وتنقصه معظم التكاملات.
       راجع [البناء على Linux لنظام Windows](/ar/resources/develop-contribute/build/build-cross-windows#current-state) للاطلاع على حالة النقل.
-      لتشغيل خادم ClickHouse على Windows، استخدم الإصدار الخاص بـ Linux ضمن
+      لتشغيل خادم ClickHouse على Windows في بيئة الإنتاج، استخدم الإصدار الخاص بـ Linux ضمن
       [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
       شغّل `wsl --install`، ثم شغّل `curl https://clickhouse.com/ | sh` في طرفية WSL.
     </Note>
@@ -88,8 +88,8 @@ doc_type: 'guide'
     ./clickhouse server
     ```
 
-    لا يتضمن الإصدار الأصلي لنظام Windows الخادم، لكن يمكنه الاتصال بخادم على جهاز آخر
-    باستخدام `.\clickhouse.exe client --host <host>`.
+    على نظام Windows، يكون الأمر `.\clickhouse.exe server`. يعمل الخادم في نافذة وحدة التحكم إلى أن
+    تضغط على Ctrl+C. أما مع الخيار `--daemon`، فيعمل في الخلفية.
   </Step>
 
   <Step title="ابدأ clickhouse-client" id="start-clickhouse-client">

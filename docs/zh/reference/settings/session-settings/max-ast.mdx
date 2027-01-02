@@ -13,7 +13,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并由 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
 <div id="max_ast_depth">
-  ## max_ast_depth
+  ## max&#95;ast&#95;depth {#max_ast_depth}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
@@ -26,8 +26,10 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
   但查询会失败。
 </Note>
 
+将 SQL 用户自定义函数的调用替换为函数体之后，同样适用此限制。这种替换发生在会存储表达式的查询中，例如 `CREATE TABLE`、`CREATE VIEW`、`ALTER TABLE`、`UPDATE` 和 `DELETE`。替换后，表达式的深度可能远超其在查询文本中的深度。
+
 <div id="max_ast_elements">
-  ## max_ast_elements
+  ## max_ast_elements {#max_ast_elements}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />

@@ -14,6 +14,16 @@ doc_type: 'reference'
 
 يمثل كل صف جزء بيانات واحدًا.
 
+تعتمد بعض أعمدة TTL على امتيازاتك على الجدول:
+
+* تحتوي `move_ttl_info.expression` و`recompression_ttl_info.expression` و`group_by_ttl_info.expression`
+  و`rows_where_ttl_info.expression` على سلاسل فارغة في حال عدم امتلاك امتياز `SHOW COLUMNS`، وهو الامتياز الذي يتطلبه أيضًا كلٌّ من `DESCRIBE`
+  و`SHOW CREATE TABLE`.
+* تكون قيم `min` و`max` لقواعد TTL هذه، وكذلك `delete_ttl_info_min` و`delete_ttl_info_max`، صفرًا في حال عدم امتلاك
+  امتياز `SELECT`، لأنها تُحسب من صفوف الجدول.
+
+قبل الإصدار 27.1، كان امتياز `SHOW TABLES` كافيًا.
+
 ## الأعمدة {#columns}
 
 * `partition` ([String](/ar/reference/data-types/string)) — معرّف القسم (تمثيل نصي مُشتق من تعبير مفتاح تقسيم الجدول).

@@ -11,9 +11,7 @@ integration:
 
 Al replicar datos de PostgreSQL a ClickHouse, es importante conocer las limitaciones y consideraciones especiales de las columnas TOAST (The Oversized-Attribute Storage Technique). Esta guía te ayudará a identificar y manejar correctamente las columnas TOAST en tu proceso de replicación.
 
-<div id="what-are-toast-columns-in-postgresql">
-  ## ¿Qué son las columnas TOAST en PostgreSQL?
-</div>
+## ¿Qué son las columnas TOAST en PostgreSQL? {#what-are-toast-columns-in-postgresql}
 
 TOAST (The Oversized-Attribute Storage Technique) es el mecanismo de PostgreSQL para gestionar valores de campo de gran tamaño. Cuando una fila supera el tamaño máximo de fila (normalmente 2 KB, aunque esto puede variar según la versión de PostgreSQL y la configuración exacta), PostgreSQL mueve automáticamente los valores de campo grandes a una tabla TOAST independiente y almacena solo un puntero en la tabla principal.
 
@@ -23,9 +21,7 @@ Durante la carga inicial (snapshot), todos los valores de las columnas, incluida
 
 Puede obtener más información sobre TOAST y su implementación en PostgreSQL aquí: https://www.postgresql.org/docs/current/storage-toast.html
 
-<div id="identifying-toast-columns-in-a-table">
-  ## Identificar las columnas TOAST de una tabla
-</div>
+## Identificar las columnas TOAST de una tabla {#identifying-toast-columns-in-a-table}
 
 Para identificar si una tabla tiene columnas TOAST, puede usar la siguiente consulta SQL:
 
@@ -41,9 +37,20 @@ WHERE c.relname = 'your_table_name'
 
 Esta consulta devolverá los nombres y los tipos de datos de las columnas que podrían almacenarse mediante TOAST. Sin embargo, es importante tener en cuenta que esta consulta solo identifica las columnas aptas para el almacenamiento TOAST en función de su tipo de datos y de sus atributos de almacenamiento. Para determinar si estas columnas realmente contienen datos almacenados mediante TOAST, deberá considerar si los valores de estas columnas superan el tamaño permitido. El uso real de TOAST para los datos depende del contenido específico almacenado en estas columnas.
 
-<div id="ensuring-proper-handling-of-toast-columns">
-  ## Garantizar el manejo adecuado de las columnas TOAST
-</div>
+### Búsqueda de filas con valores almacenados con TOAST (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+En PostgreSQL 17 y versiones posteriores, `pg_column_toast_chunk_id` indica si un valor concreto está almacenado en la tabla TOAST. La siguiente consulta devuelve hasta 10 filas en las que el valor de una columna está almacenado con TOAST:
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+Reemplace `id` por la clave primaria de la tabla y ejecute la consulta una vez por cada columna que haya devuelto la consulta anterior. Si ningún valor de la columna está almacenado con TOAST, la consulta escanea toda la tabla, por lo que puede ser lenta en tablas grandes.
+
+## Garantizar el manejo adecuado de las columnas TOAST {#ensuring-proper-handling-of-toast-columns}
 
 Para garantizar que las columnas TOAST se gestionen correctamente durante la replicación, debes establecer la `REPLICA IDENTITY` de la tabla en `FULL`. Esto le indica a PostgreSQL que incluya la fila anterior completa en el WAL para las operaciones UPDATE y DELETE, lo que garantiza que todos los valores de las columnas (incluidas las columnas TOAST) estén disponibles para la replicación.
 
@@ -55,9 +62,36 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 Consulta [esta entrada del blog](https://xata.io/blog/replica-identity-full-performance) para conocer las consideraciones de rendimiento al establecer `REPLICA IDENTITY FULL`.
 
-<div id="replication-behavior-when-replica-identity-full-is-not-set">
-  ## Comportamiento de la replicación cuando no se establece `REPLICA IDENTITY FULL`
-</div>
+### Tablas particionadas {#partitioned-tables}
+
+`REPLICA IDENTITY FULL` no se propaga en cascada de una tabla particionada a sus particiones, por lo que debe configurarlo tanto en la tabla como en cada una de sus particiones. El siguiente bloque lo hace para la tabla, todas sus particiones (incluidas las anidadas) y cualquier tabla hija heredada:
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+  Las particiones creadas o adjuntadas después de ejecutar este bloque no heredan `REPLICA IDENTITY FULL`. Configúrelo en el trabajo que crea las particiones o vuelva a ejecutar el bloque después de añadir particiones nuevas.
+
+  Las hipertablas de TimescaleDB son una excepción: basta con un único `ALTER TABLE ... REPLICA IDENTITY FULL` sobre la hipertabla para que se aplique a todos los fragmentos existentes y a los nuevos.
+</Note>
+
+## Comportamiento de la replicación cuando no se establece `REPLICA IDENTITY FULL` {#replication-behavior-when-replica-identity-full-is-not-set}
 
 Si no se establece `REPLICA IDENTITY FULL` para una tabla con columnas TOAST, puede encontrarse con los siguientes problemas al replicar hacia ClickHouse:
 
@@ -71,8 +105,6 @@ Si no se establece `REPLICA IDENTITY FULL` para una tabla con columnas TOAST, pu
 
 Estos comportamientos pueden provocar inconsistencias de datos entre el origen de PostgreSQL y el destino de ClickHouse. Por lo tanto, es fundamental establecer `REPLICA IDENTITY FULL` en las tablas con columnas TOAST para garantizar una replicación de datos precisa y completa.
 
-<div id="conclusion">
-  ## Conclusión
-</div>
+## Conclusión {#conclusion}
 
 Gestionar correctamente las columnas TOAST es esencial para mantener la integridad de los datos al replicarlos de PostgreSQL a ClickHouse. Al identificar las columnas TOAST y establecer la `REPLICA IDENTITY` adecuada, puede asegurarse de que los datos se repliquen de forma precisa y completa.

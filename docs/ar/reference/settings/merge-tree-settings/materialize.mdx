@@ -31,9 +31,15 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "إعداد جديد"}]}]} />
 
-عند تفعيل هذا الإعداد، تنشئ عمليات الدمج الإحصاءات للأجزاء الجديدة وتخزنها.
+عندما يكون هذا الإعداد مفعّلًا، تنشئ عمليات الدمج الإحصاءات لأجزاء البيانات الجديدة وتخزنها.
 وإلا، يمكن إنشاؤها/تخزينها صراحةً باستخدام [MATERIALIZE STATISTICS](/ar/reference/statements/alter/statistics)
-أو [أثناء عمليات INSERT](/ar/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)
+أو [أثناء عمليات INSERT](/ar/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+لا تستخدم عمليات التعديل هذا الإعداد. فعملية التعديل التي تعيد كتابة عمود، مثل `ALTER TABLE ... UPDATE`، تنشئ الإحصاءات
+لهذا العمود، أما العملية التي تعيد كتابة جزء بيانات كامل، مثل `ALTER TABLE ... DELETE` أو تعديل جزء مدمج، فتنشئ
+الإحصاءات لجميع الأعمدة.
+
+انظر أيضًا [exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/ar/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge) للتحكم الدقيق المستوى.
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 

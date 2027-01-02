@@ -72,11 +72,11 @@ rows, err := conn.Query(ctx, "SELECT ...")
 
 ### 协议和连接 {#protocol-and-connection}
 
-| 选项                 | 类型                         | 默认值                                                       | DSN 参数                                                           | 描述                                                                                | 最佳实践                                                                                                                                                                                    | 配置错误时                                                                                       |
-| ------------------ | -------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `Protocol`         | `Protocol` (int)           | `Native`                                                  | 协议方案：`clickhouse://`=Native，`http://`=HTTP                       | 通信协议：`Native` (0) 用于 TCP，`HTTP` (1) 用于 HTTP                                       | `Native` 的性能通常高约 30%，应优先使用。若需要支持 proxy、穿过 firewall (80/443 端口) ，或使用仅 HTTP 支持的压缩 (`gzip`/`br`) ，请使用 `HTTP`。参见 [TCP 与 HTTP](/zh/integrations/language-clients/go/configuration#tcp-vs-http)。 | HTTP 协议方案配 Native 端口 (9000) ：connection refused。`Native` 被 firewall 阻止：发生 timeout。          |
-| `Addr`             | `[]string`                 | `["localhost:9000"]` (Native) `["localhost:8123"]` (HTTP) | URL 中以逗号分隔的主机                                                    | 用于连接和故障转移的 `"host:port"` 地址列表                                                     | 在 production 环境中指定多个地址以实现高可用。正确端口：9000 (`Native`)、8123 (`HTTP`)、9440 (`Native`+`TLS`)、8443 (`HTTP`+`TLS`)。                                                                              | 单个地址：无故障转移。端口错误：`"connection refused"`。空值/nil：默认使用 localhost，在分布式部署中会失败。                    |
-| `ConnOpenStrategy` | `ConnOpenStrategy` (uint8) | `ConnOpenInOrder` (0)                                     | `connection_open_strategy` (`in_order`, `round_robin`, `random`) | 从 `Addr` 中选择 server 的策略。`InOrder` (0)=故障转移，`RoundRobin` (1)=负载均衡，`Random` (2)=随机。 | 主备场景使用 `InOrder`。双活/K8s 场景使用 `RoundRobin`。为避免惊群效应，可使用 `Random`。                                                                                                                         | 在双活场景中使用 `InOrder`：第一台 server 会承受全部负载，其他 server 处于 idle。所有策略在失败时都会尝试所有 server——只影响*优先*尝试哪个。 |
+| 选项                 | 类型                         | 默认值                                                       | DSN 参数                                                                               | 描述                                                                                | 最佳实践                                                                                                                                                                                    | 配置错误时                                                                                       |
+| ------------------ | -------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `Protocol`         | `Protocol` (int)           | `Native`                                                  | 协议方案：`clickhouse://`=Native，`http://`=HTTP，`https://` 配合 `secure=true`=启用 TLS 的 HTTP | 通信协议：`Native` (0) 用于 TCP，`HTTP` (1) 用于 HTTP                                       | `Native` 的性能通常高约 30%，应优先使用。若需要支持 proxy、穿过 firewall (80/443 端口) ，或使用仅 HTTP 支持的压缩 (`gzip`/`br`) ，请使用 `HTTP`。参见 [TCP 与 HTTP](/zh/integrations/language-clients/go/configuration#tcp-vs-http)。 | HTTP 协议方案配 Native 端口 (9000) ：connection refused。`Native` 被 firewall 阻止：发生 timeout。          |
+| `Addr`             | `[]string`                 | `["localhost:9000"]` (Native) `["localhost:8123"]` (HTTP) | URL 中以逗号分隔的主机                                                                        | 用于连接和故障转移的 `"host:port"` 地址列表                                                     | 在生产环境中指定多个地址以实现高可用。正确端口：9000 (`Native`)、8123 (`HTTP`)、9440 (`Native`+`TLS`)、8443 (`HTTP`+`TLS`)。                                                                              | 单个地址：无故障转移。端口错误：`"connection refused"`。空值/nil：默认使用 localhost，在分布式部署中会失败。                    |
+| `ConnOpenStrategy` | `ConnOpenStrategy` (uint8) | `ConnOpenInOrder` (0)                                     | `connection_open_strategy` (`in_order`, `round_robin`, `random`)                     | 从 `Addr` 中选择 服务端 的策略。`InOrder` (0)=故障转移，`RoundRobin` (1)=负载均衡，`Random` (2)=随机。 | 主备场景使用 `InOrder`。双活/K8s 场景使用 `RoundRobin`。为避免惊群效应，可使用 `Random`。                                                                                                                         | 在双活场景中使用 `InOrder`：第一台 服务端 会承受全部负载，其他 服务端 处于 idle。所有策略在失败时都会尝试所有 服务端——只影响*优先*尝试哪个。 |
 
 ***
 
@@ -178,11 +178,11 @@ GetJWT: func(ctx context.Context) (string, error) {
 
 ### TLS {#tls}
 
-| 选项    | 类型            | 默认值         | DSN 参数                            | 描述                                                             | 最佳实践                                                                                                | 配置错误时                                                                                                                                                                                                                                                                              |
-| ----- | ------------- | ----------- | --------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TLS` | `*tls.Config` | `nil` (明文)  | `secure=true`, `skip_verify=true` | TLS/SSL 配置。非 `nil` 时启用 TLS。端口：Native 9000/9440，HTTP 8123/8443。 | 在生产环境和 ClickHouse Cloud 中务必启用 (必需) 。在生产环境中将 `InsecureSkipVerify` 设为 `false`。可通过 `RootCAs` 添加自定义 CA。 | 端口错误：`"connection reset by peer"`。在生产环境中使用 `skip_verify=true`：存在遭受 MITM 攻击的风险。证书已过期：`"x509: certificate has expired"`。主机名错误：`"x509: certificate is valid for X, not Y"`。CA 不受信任：`"x509: certificate signed by unknown authority"`。如果 HTTP DSN 使用了 `secure=true`：请改用 `https://` 协议。 |
+| 选项    | 类型            | 默认值        | DSN 参数                            | 描述                                                             | 最佳实践                                                                                                | 配置错误时                                                                                                                                                                                                                                                                              |
+| ----- | ------------- | ---------- | --------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TLS` | `*tls.Config` | `nil` (明文) | `secure=true`, `skip_verify=true` | TLS/SSL 配置。非 `nil` 时启用 TLS。端口：Native 9000/9440，HTTP 8123/8443。 | 在生产环境和 ClickHouse Cloud 中务必启用 (必需) 。在生产环境中将 `InsecureSkipVerify` 设为 `false`。可通过 `RootCAs` 添加自定义 CA。 | 端口错误：`"connection reset by peer"`。在生产环境中使用 `skip_verify=true`：存在遭受 MITM 攻击的风险。证书已过期：`"x509: certificate has expired"`。主机名错误：`"x509: certificate is valid for X, not Y"`。CA 不受信任：`"x509: certificate signed by unknown authority"`。如果 HTTP DSN 使用了 `secure=true`：请改用 `https://` 协议。 |
 
-代码示例请参见 [TLS](/zh/integrations/language-clients/go/configuration#using-tls)。
+代码示例请参见 [TLS](/zh/integrations/language-clients/go/configuration#using-tls)。启用 TLS 后，Client会提供混合后量子密钥交换算法 `X25519MLKEM768`：详见[后量子 TLS](/zh/integrations/language-clients/go/configuration#post-quantum-tls)。
 
 ***
 
@@ -223,13 +223,13 @@ conn, err := clickhouse.Open(&clickhouse.Options{
   这些选项仅影响 `Protocol: clickhouse.HTTP`。使用 Native 协议时，它们会被静默忽略，并且不会产生任何错误或警告。
 </Warning>
 
-| 选项                    | 类型                                                 | 默认值                   | DSN 参数                     | 说明                                                          | 最佳实践                                                    | 配置错误时                                                                    |
+| 选项                    | 类型                                                 | 默认值                   | DSN 参数                     | 描述                                                          | 最佳实践                                                    | 配置错误时                                                                    |
 | --------------------- | -------------------------------------------------- | --------------------- | -------------------------- | ----------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `HttpHeaders`         | `map[string]string`                                | `nil`                 | —                          | 为每个请求附加额外的 HTTP 请求头                                         | 用于 tracing (`X-Request-ID`) 或认证代理请求头。尽量保持最少。            | 覆盖内部请求头 (`Content-Type`、`Authorization`) ：行为不可预测。                        |
-| `HttpUrlPath`         | `string`                                           | `""`                  | `http_path`                | 追加到请求上的 URL 路径。会自动添加前导 `/`。                                 | 在使用基于路径路由的 reverse proxy 时使用。                           | 路径错误：代理/LB 返回 HTTP 404。                                                  |
-| `HttpMaxConnsPerHost` | `int`                                              | `0` (unlimited)       | —                          | 传输层每个主机的 TCP 连接数 (`http.Transport.MaxConnsPerHost`) 。       | 对大多数应用保留为 0。仅当 server 有严格的连接数限制时再设置。                    | 值过低 (例如 `MaxOpenConns`=50 时设为 10) ：会造成传输层瓶颈，即使 server 负载较低，queries 仍会变慢。 |
+| `HttpHeaders`         | `map[string]string`                                | `nil`                 | —                          | 为每个请求附加额外的 HTTP 请求头                                         | 用于 tracing (`X-Request-ID`) 或认证proxy请求头。尽量保持最少。            | 覆盖内部请求头 (`Content-Type`、`Authorization`) ：行为不可预测。                        |
+| `HttpUrlPath`         | `string`                                           | `""`                  | `http_path`                | 追加到请求上的 URL 路径。会自动添加前导 `/`。                                 | 在使用基于路径路由的 reverse proxy 时使用。                           | 路径错误：proxy/LB 返回 HTTP 404。                                                  |
+| `HttpMaxConnsPerHost` | `int`                                              | `0` (unlimited)       | —                          | 传输层每个主机的 TCP 连接数 (`http.Transport.MaxConnsPerHost`) 。       | 对大多数应用保留为 0。仅当 服务端 有严格的连接数限制时再设置。                    | 值过低 (例如 `MaxOpenConns`=50 时设为 10) ：会造成传输层瓶颈，即使 服务端 负载较低，queries 仍会变慢。 |
 | `HTTPProxyURL`        | `*url.URL`                                         | `nil` (uses env vars) | `http_proxy` (URL-encoded) | 用于转发请求的 HTTP proxy                                          | 如果需要 proxy，请显式设置。它会覆盖 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量。  | 地址错误：`"dial tcp: lookup proxy: no such host"`。proxy 需要认证：HTTP 407。       |
-| `TransportFunc`       | `func(*http.Transport) (http.RoundTripper, error)` | `nil`                 | —                          | 自定义 HTTP transport 工厂。接收默认 transport 以便进行包装。*(自 v2.41.0 起)* | 用于可观测性中间件。不要覆盖 `Proxy`、`DialContext`、`TLSClientConfig`。 | 返回 `nil`：panic。覆盖客户端字段：TLS/proxy 会被静默忽略。阻塞式 RoundTripper：deadlocks。      |
+| `TransportFunc`       | `func(*http.Transport) (http.RoundTripper, error)` | `nil`                 | —                          | 自定义 HTTP transport 工厂。接收默认 transport 以便进行包装。*(自 v2.41.0 起)* | 用于可观测性中间件。不要覆盖 `Proxy`、`DialContext`、`TLSClientConfig`。 | 返回 `nil`：panic。覆盖Client字段：TLS/proxy 会被静默忽略。阻塞式 RoundTripper：deadlocks。      |
 
 <Info>
   **双层 HTTP 连接池**
@@ -248,14 +248,22 @@ TransportFunc: func(t *http.Transport) (http.RoundTripper, error) {
 }
 ```
 
+<Note>
+  **HTTP 重定向会被拒绝**
+
+  无论是在 ClickHouse API 还是在 `database/sql` 中，Client都不会跟随 HTTP 重定向。对于可跟随的重定向响应 (带有 `Location` 请求头的 `301`、`302`、`303`、`307` 和 `308`) ，请求会失败并返回 `clickhouse.ErrHTTPRedirectNotAllowed`。
+
+  请直接配置最终端点。在 DSN 中，URL 路径用于指定数据库，因此请使用 `http_path` 指定 HTTP 路径，并在使用 `https://` 时添加 `secure=true`。在 `Options` 中，请设置 `Addr`、`TLS` 和 `HttpUrlPath`。
+</Note>
+
 ***
 
 ### 高级连接 {#advanced-connection}
 
-| 选项             | 类型                                                     | 默认值                   | DSN 参数 | 描述                                    | 最佳实践                                               | 配置不当时                                                               |
-| -------------- | ------------------------------------------------------ | --------------------- | ------ | ------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------- |
-| `DialContext`  | `func(ctx, addr) (net.Conn, error)`                    | `nil` (标准拨号器)         | —      | 用于 TCP 连接的自定义拨号函数。兼容 Native 和 HTTP。   | 在 99% 的情况下保持为 `nil`。可用于 Unix 套接字、SOCKS 代理和自定义 DNS。 | 不遵循上下文：会导致挂起和资源泄漏。设置了 `TLS` 时：自定义拨号器必须自行处理 TLS。`net.Conn` 无效：会导致崩溃。 |
-| `DialStrategy` | `func(ctx, connID, options, dial) (DialResult, error)` | `DefaultDialStrategy` | —      | 自定义服务器选择和连接策略。会覆盖 `ConnOpenStrategy`。 | 在 99.9% 的情况下使用默认值。仅在需要地理感知路由、加权选择或健康检查时自定义。        | 未尝试所有服务器：即使有健康服务器可用也会失败。内部执行高开销操作：会在每次建立连接时阻塞连接池获取。                 |
+| 选项             | 类型                                                     | 默认值                   | DSN 参数 | 描述                                    | 最佳实践                                               | 配置错误时                                                                                                      |
+| -------------- | ------------------------------------------------------ | --------------------- | ------ | ------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `DialContext`  | `func(ctx, addr) (net.Conn, error)`                    | `nil` (标准拨号器)         | —      | 用于 TCP 连接的自定义拨号函数。兼容 Native 和 HTTP。   | 在 99% 的情况下保持为 `nil`。可用于 Unix 套接字、SOCKS proxy和自定义 DNS。 | 不遵循上下文：会导致挂起和资源泄漏。在 Native 上设置了 `TLS` 时：拨号器必须自行建立 TLS 连接。在 HTTP 上应返回普通连接，由Client负责添加 TLS。`net.Conn` 无效：会导致崩溃。 |
+| `DialStrategy` | `func(ctx, connID, options, dial) (DialResult, error)` | `DefaultDialStrategy` | —      | 自定义服务端选择和连接策略。会覆盖 `ConnOpenStrategy`。 | 在 99.9% 的情况下使用默认值。仅在需要地理感知路由、加权选择或健康检查时自定义。        | 未尝试所有服务端：即使有健康服务端可用也会失败。内部执行高开销操作：会在每次建立连接时阻塞连接池获取。                                                        |
 
 ***
 
@@ -396,28 +404,28 @@ batch, err := conn.PrepareBatch(ctx, "INSERT INTO table",
 
 ### DSN 参数速查 {#dsn-parameters}
 
-| DSN 参数                     | Options 字段               | 示例                                      |
-| -------------------------- | ------------------------ | --------------------------------------- |
-| `username`                 | `Auth.Username`          | `?username=admin`                       |
-| `password`                 | `Auth.Password`          | `?password=secret`                      |
-| `database`                 | `Auth.Database`          | `?database=mydb` 或路径中的 `/mydb`          |
-| `dial_timeout`             | `DialTimeout`            | `?dial_timeout=10s`                     |
-| `read_timeout`             | `ReadTimeout`            | `?read_timeout=5m`                      |
-| `max_open_conns`           | `MaxOpenConns`           | `?max_open_conns=50`                    |
-| `max_idle_conns`           | `MaxIdleConns`           | `?max_idle_conns=20`                    |
-| `conn_max_lifetime`        | `ConnMaxLifetime`        | `?conn_max_lifetime=30m`                |
-| `connection_open_strategy` | `ConnOpenStrategy`       | `?connection_open_strategy=round_robin` |
-| `block_buffer_size`        | `BlockBufferSize`        | `?block_buffer_size=10`                 |
-| `compress`                 | `Compression.Method`     | `?compress=lz4`                         |
-| `compress_level`           | `Compression.Level`      | `?compress_level=6`                     |
-| `max_compression_buffer`   | `MaxCompressionBuffer`   | `?max_compression_buffer=20971520`      |
-| `secure`                   | `TLS`                    | `?secure=true`                          |
-| `skip_verify`              | `TLS.InsecureSkipVerify` | `?skip_verify=true`                     |
-| `debug`                    | `Debug`                  | `?debug=true`                           |
-| `client_info_product`      | `ClientInfo.Products`    | `?client_info_product=myapp/1.0`        |
-| `http_proxy`               | `HTTPProxyURL`           | `?http_proxy=http%3A%2F%2Fproxy%3A8080` |
-| `http_path`                | `HttpUrlPath`            | `?http_path=/clickhouse`                |
-| *(其他任意参数)*                 | `Settings[key]`          | `?max_execution_time=60`                |
+| DSN 参数                     | Options 字段               | 示例                                        |
+| -------------------------- | ------------------------ | ----------------------------------------- |
+| `username`                 | `Auth.Username`          | `?username=admin`                         |
+| `password`                 | `Auth.Password`          | `?password=secret`                        |
+| `database`                 | `Auth.Database`          | `?database=mydb` 或路径中的 `/mydb`            |
+| `dial_timeout`             | `DialTimeout`            | `?dial_timeout=10s`                       |
+| `read_timeout`             | `ReadTimeout`            | `?read_timeout=5m`                        |
+| `max_open_conns`           | `MaxOpenConns`           | `?max_open_conns=50`                      |
+| `max_idle_conns`           | `MaxIdleConns`           | `?max_idle_conns=20`                      |
+| `conn_max_lifetime`        | `ConnMaxLifetime`        | `?conn_max_lifetime=30m`                  |
+| `connection_open_strategy` | `ConnOpenStrategy`       | `?connection_open_strategy=round_robin`   |
+| `block_buffer_size`        | `BlockBufferSize`        | `?block_buffer_size=10`                   |
+| `compress`                 | `Compression.Method`     | `?compress=lz4`                           |
+| `compress_level`           | `Compression.Level`      | `?compress_level=6`                       |
+| `max_compression_buffer`   | `MaxCompressionBuffer`   | `?max_compression_buffer=20971520`        |
+| `secure`                   | `TLS`                    | `?secure=true` (默认为 `false`：明文传输)         |
+| `skip_verify`              | `TLS.InsecureSkipVerify` | `?secure=true&skip_verify=true` (仅限本地测试)  |
+| `debug`                    | `Debug`                  | `?debug=true`                             |
+| `client_info_product`      | `ClientInfo.Products`    | `?client_info_product=myapp/1.0`          |
+| `http_proxy`               | `HTTPProxyURL`           | `?http_proxy=http%3A%2F%2Fproxy%3A8080`   |
+| `http_path`                | `HttpUrlPath`            | `?http_path=/clickhouse`                  |
+| *(其他任意参数)*                 | `Settings[key]`          | `?max_execution_time=60`                  |
 
 ***
 

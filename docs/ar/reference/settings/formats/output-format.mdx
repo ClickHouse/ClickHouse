@@ -670,6 +670,14 @@ SELECT area/period FROM account_orders FORMAT JSON;
 
 كتابة بيانات أعمدة [JSON](/ar/reference/data-types/newjson) و[Dynamic](/ar/reference/data-types/dynamic) بتنسيق مسطّح (جميع الأنواع/المسارات كأعمدة فرعية منفصلة).
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "كتابة كتلة تتضمن أسماء الـcolumns وأنواعها للنتيجة الخالية من الصفوف في تنسيق الإخراج `Native`"}]}]} />
+
+عندما لا تحتوي النتيجة على أي صفوف، تُكتب في تنسيق الإخراج `Native` كتلة واحدة تتضمن أسماء الـcolumns الخاصة بها وأنواعها دون أي صفوف، كي يتمكن القارئ من معرفة بنية النتيجة، كما هو الحال في البروتوكول الأصلي. وإذا كان هذا الإعداد معطّلًا، يكون الإخراج لمثل هذه النتيجة فارغًا.
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -935,7 +943,7 @@ SELECT area/period FROM account_orders FORMAT JSON;
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "auto"},{"label": "تم تغيير الإعداد للسماح أيضًا بالقيمة auto، مع تعطيل تسلسلات الهروب ANSI إذا لم يكن الإخراج على طرفية tty"}]}]} />
 
-استخدم تسلسلات الهروب ANSI في تنسيقات Pretty. 0 - معطّل، 1 - مفعّل، و&#39;auto&#39; - مفعّل إذا كان الإخراج على طرفية.
+استخدم تسلسلات الهروب ANSI في تنسيقات Pretty وفي إخراج `unicode` لصيغة `Chart`. 0 - معطّل، 1 - مفعّل، و&#39;auto&#39; - مفعّل إذا كان الإخراج على طرفية. تتطلب الخرائط الحرارية في صيغة `Chart` طرفية تدعم ألوان 24 بت.
 
 ## output_format_pretty_display_control_characters {#output_format_pretty_display_control_characters}
 
@@ -943,9 +951,18 @@ SELECT area/period FROM account_orders FORMAT JSON;
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "إعداد جديد لعرض محارف التحكم غير القابلة للطباعة على هيئة رموز Unicode \"Control Pictures\" في تنسيقات الإخراج `Vertical` و`Pretty*`."}]}]} />
 
-عند تفعيل هذا الإعداد، تُعرض محارف التحكم غير القابلة للطباعة (NUL وSOH وCR وDEL وغيرها) الواردة في القيم وأسماء الأعمدة ضمن تنسيقات الإخراج `Vertical` و`Pretty*` على هيئة رموز Unicode &quot;Control Pictures&quot; (مثل ␀ و␁ و␍ و␡)، بدلًا من طباعتها كبايتات خام تبتلعها الطرفية عادةً.
+عند تفعيل هذا الإعداد، تعرض تنسيقات الإخراج `Vertical` و`Pretty*` محارف التحكم الواردة في القيم وفي أسماء الأعمدة على هيئة رموز مرئية. أما عند تعطيله، فقد تبتلع الطرفية هذه البايتات الخام أو تفسّرها.
 
-ويُستثنى من ذلك `TAB` ومحرف line feed و`ESC`، إذ تُطبع دائمًا كما هي، لأن الطرفية تفسّرها ولا تبتلعها: فمحرف الجدولة ينقل المؤشر إلى موضع الجدولة التالي، وتبقى القيمة متعددة الأسطر موزّعة على عدة أسطر لتظل سهلة القراءة والنسخ واللصق، وتواصل الطرفية تفسير تسلسلات الهروب ANSI الواردة في البيانات، وهو أمر ضروري للتصورات. أما اسم العمود فيُعدّ استثناءً من هذا الاستثناء: إذ يُعرض على سطر واحد، ولذلك يُستبدل محرف line feed الوارد فيه كأي محرف تحكم آخر.
+* تُعرض محارف التحكم C0 (مثل NUL وSOH وCR و`ESC`) ومحرف DEL على هيئة رموز Unicode &quot;Control Pictures&quot;، مثل ␀ و␁ و␍ و␛ و␡.
+* تُعرض محارف التحكم C1 (من U+0080 إلى U+009F) والبايتات التي لا تمثّل UTF-8 صالحًا على هيئة U+FFFD (�).
+
+وثمة ثلاثة استثناءات:
+
+* يُطبع `TAB` كما هو، إذ ينقل المؤشر إلى موضع الجدولة التالي.
+* يُطبع محرف line feed الوارد في القيمة كما هو، لكي تظل القيمة متعددة الأسطر سهلة القراءة والنسخ واللصق. أما محرف line feed الوارد في اسم العمود فيُستبدل، لأن الاسم يُعرض على سطر واحد.
+* يُطبع تسلسل SGR الكامل (`ESC [`، ثم أرقام أو `;` أو `:`، ثم `m`) كما هو، إذ يقتصر دوره على تعيين ألوان النص ونمطه، وهو ما تعتمد عليه التصورات. أما أي `ESC` آخر فيُستبدل، وتُطبع البايتات التي تليه كنص عادي. وبذلك لا يمكن للبيانات تحريك المؤشر أو مسح الشاشة أو تحويل الطرفية إلى وضع آخر.
+
+منذ الإصدار 26.12، يُستبدل أيضًا `ESC` (إلا ضمن تسلسل SGR) ومحارف التحكم C1 والبايتات التي لا تمثّل UTF-8 صالحًا، بعد أن كانت تُطبع كما هي من قبل.
 
 ## output_format_pretty_display_footer_column_names {#output_format_pretty_display_footer_column_names}
 
@@ -1036,9 +1053,9 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 <SettingsInfoBlock type="String" default_value="UTF-8" />
 
-مجموعة المحارف المستخدمة في طباعة حدود الشبكة. مجموعات المحارف المتاحة: ASCII وUTF-8 (الافتراضي).
+مجموعة المحارف المستخدمة في طباعة حدود الشبكة. مجموعات المحارف المتاحة: ASCII وUTF-8 (الافتراضي). وهي أيضًا مجموعة المحارف المستخدمة في إخراج `unicode` لصيغة [`Chart`](/ar/reference/formats/Chart)، إذ يُرسم المخطط عند اختيار `ASCII` بمحارف ASCII فقط.
 
-في interactive mode، ينتقل `clickhouse-client` تلقائيًا إلى `ASCII` عندما لا تدعم الوحدة الطرفية UTF-8 (كما يتحدد ذلك من خلال متغيرات البيئة `LC_ALL` و`LC_CTYPE` و`LANG`)، ما لم يُحدَّد هذا الإعداد صراحةً.
+في interactive mode، ينتقل `clickhouse-client` تلقائيًا إلى `ASCII` عندما لا تدعم الطرفية UTF-8 (كما يتحدد ذلك من خلال متغيرات البيئة `LC_ALL` و`LC_CTYPE` و`LANG`)، ما لم يُحدَّد هذا الإعداد صراحةً.
 
 ## output_format_pretty_highlight_digit_groups {#output_format_pretty_highlight_digit_groups}
 
@@ -1303,6 +1320,14 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "إعداد جديد لاختيار الإعداد المسبق لضاغط `Vortex` لكل عمود على حدة."}]}]} />
 
 يتجاوز الإعداد المسبق لضغط `Vortex` لأعمدة إخراج top-level منفردة. المفاتيح هي أسماء أعمدة الإخراج مطابقةً تمامًا، بما في ذلك الأسماء المستعارة. القيم المسموح بها هي `default` أو `compact`. أما الأعمدة غير المدرجة في الخريطة فتستخدم الإعداد [output&#95;format&#95;vortex&#95;compression](/ar/reference/settings/formats/output-format#output_format_vortex_compression).
+
+## output_format_vortex_parallel_encoding {#output_format_vortex_parallel_encoding}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لضغط ملفات `Vortex` باستخدام عدة خيوط تنفيذ. في السابق، كان خيط التنفيذ الذي يكتب الملف يتولى ضغط كل شيء."}]}]} />
+
+يضغط بيانات ملف `Vortex` باستخدام ما يصل إلى [max&#95;threads](/ar/reference/settings/session-settings/max-threads#max_threads) من خيوط التنفيذ، بما فيها خيط التنفيذ الذي يكتب الملف. ويكون الملف الناتج مطابقًا بايتًا ببايت للملف الناتج عند تعطيل هذا الإعداد، إذ يُضغط حينها كل شيء على خيط التنفيذ الذي يكتب الملف.
 
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 

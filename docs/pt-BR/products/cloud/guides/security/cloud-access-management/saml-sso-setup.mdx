@@ -19,7 +19,7 @@ Os clientes que habilitam integrações SAML também podem definir a função pa
 
 ## Antes de começar {#before-you-begin}
 
-Você precisará de permissões de administrador no seu IdP, da capacidade de adicionar um registro TXT às configurações de DNS do seu domínio e da função **Admin** na sua organização no ClickHouse Cloud. Recomendamos configurar um **link direto para a sua organização** além da sua conexão SAML para simplificar o processo de login. Cada IdP lida com isso de forma diferente. Continue lendo para saber como fazer isso no seu IdP.
+Você precisará de permissão para criar uma aplicação SAML no seu IdP (ou da ajuda do administrador do seu IdP), da capacidade de adicionar um registro TXT às configurações de DNS do seu domínio e da função **Admin** na sua organização no ClickHouse Cloud. Recomendamos configurar um **link direto para a sua organização** além da sua conexão SAML para simplificar o processo de login. Cada IdP lida com isso de forma diferente. Continue lendo para saber como fazer isso no seu IdP.
 
 ## Como funciona {#how-it-works}
 
@@ -38,21 +38,23 @@ Se o SAML já estiver habilitado e você precisar de acesso de administrador, co
 
 <Steps titleSize="h3">
   <Step title="Acesse as configurações da organização" id="access-organization-settings">
-    Clique no nome da sua organização no canto inferior esquerdo e selecione Detalhes da organização.
+    Abra o menu da organização no canto inferior esquerdo e selecione **Configurações da organização**.
   </Step>
 
   <Step title="Ative o logon único SAML" id="enable-saml-sso">
-    Clique no botão de alternância ao lado de `Enable SAML single sign-on`. Deixe esta tela aberta, pois você precisará consultá-la várias vezes durante o processo de configuração.
+    Em **SAML Single Sign-On (SSO)**, ative **Enable SAML Single Sign-On** para abrir **Configurações de SAML e SCIM**. Na aba **Domain setup**, comece por **Configure your identity provider**. Mantenha este painel aberto enquanto configura o seu IdP.
+
+    Se você já tiver iniciado a configuração, clique em **Continue Setup** para retomá-la.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Iniciar a configuração do SAML](/images/cloud/security/saml-self-serve-1.webp)
+        ![Botão de alternância Enable SAML Single Sign-On nas configurações da organização](/images/cloud/security/saml-self-serve-1.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Crie um aplicativo no seu provedor de identidade" id="create-idp-application">
-    Crie um aplicativo no seu provedor de identidade e copie os valores da tela `Enable SAML single sign-on` para a configuração do seu provedor de identidade. Para mais informações sobre esta etapa, consulte abaixo as instruções do seu provedor de identidade específico.
+    Crie um aplicativo SAML no seu provedor de identidade. Copie a **URL de autenticação única** e o **ID da Entidade do Provedor de Serviços** da etapa **Configure seu provedor de identidade** para a configuração do seu IdP. Configure o mapeamento dos atributos de nome de usuário e e-mail do aplicativo seguindo abaixo as instruções do seu provedor de identidade:
 
     * [Okta](#okta)
     * [Google](#google)
@@ -60,38 +62,38 @@ Se o SAML já estiver habilitado e você precisar de acesso de administrador, co
     * [Duo](#duo)
 
     <Tip>
-      O ClickHouse não oferece suporte a login iniciado pelo provedor de identidade. Para facilitar o acesso dos seus usuários ao ClickHouse Cloud, crie um favorito para eles usando este formato de URL de login: `https://console.clickhouse.cloud/?connection={orgId}`, em que `{orgID}` é o Organization ID na página de detalhes da organização.
+      O ClickHouse não oferece suporte a login iniciado pelo provedor de identidade. Para facilitar o acesso dos seus usuários ao ClickHouse Cloud, crie um favorito para eles usando este formato de URL de login: `https://console.clickhouse.cloud/?connection={orgId}`, em que `{orgID}` é o ID da organização na página **Configurações da organização**.
     </Tip>
 
     <div className="ch-image-lg">
       <Frame>
-        ![Criar aplicativo no provedor de identidade](/images/cloud/security/saml-self-serve-2.webp)
+        ![Configure seu provedor de identidade com a URL de SSO, o ID da entidade e o mapeamento do atributo de e-mail](/images/cloud/security/saml-self-serve-2.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Adicione a URL de metadados à sua configuração SAML" id="add-metadata-url">
-    Obtenha a `Metadata URL` do seu provedor SAML. Volte ao ClickHouse Cloud, clique em `Next: Provide metadata URL` e cole a URL na caixa de texto.
+    Obtenha a URL de metadados no seu provedor de identidade. Volte ao ClickHouse Cloud, clique em **Next: provide metadata URL** e cole a URL no campo **Metadata URL**.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Adicionar URL de metadados](/images/cloud/security/saml-self-serve-3.webp)
+        ![Informe a URL de metadados do provedor de identidade](/images/cloud/security/saml-self-serve-3.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Obtenha o código de verificação do domínio" id="get-domain-verification-code">
-    Clique em `Next: Verify your domains`. Insira seu domínio na caixa de texto e clique em `Check domain`. O sistema gerará um código de verificação aleatório para adicionar a um registro TXT no seu provedor de DNS.
+    Clique em **Next: verify your domains**. Informe o domínio de e-mail que seus usuários usarão para fazer login e clique em **Check domain**. O console exibe o **TXT record name** e o **TXT record value** desse domínio. Use esses valores para criar um registro TXT no seu provedor de DNS.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Adicionar domínio para verificar](/images/cloud/security/saml-self-serve-4.webp)
+        ![Informe um domínio de e-mail e selecione Check domain](/images/cloud/security/saml-self-serve-4.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Verifique seu domínio" id="verify-your-domain">
-    Crie um registro TXT no seu provedor de DNS. Copie `TXT record name` para o campo Nome do registro TXT no seu provedor de DNS. Copie `Value` para o campo Conteúdo no seu provedor de DNS. Clique em `Verify and Finish` para concluir o processo.
+    Crie um registro TXT no seu provedor de DNS. Copie **TXT record name** (`@` no exemplo abaixo) para o campo Nome ou Host no seu provedor de DNS. Copie o **TXT record value** completo, incluindo o prefixo `clickhouse-verification=`, para o campo Valor ou Conteúdo. Use os valores do seu próprio console e, em seguida, clique em **Verify &amp; finish setup**.
 
     <Note>
       Pode levar alguns minutos para que o registro DNS seja atualizado e validado. Você pode sair da página de configuração e voltar mais tarde para concluir o processo sem precisar recomeçar. O valor de verificação é válido por 48 horas a partir do momento em que é gerado pela primeira vez.
@@ -99,13 +101,13 @@ Se o SAML já estiver habilitado e você precisar de acesso de administrador, co
 
     <div className="ch-image-lg">
       <Frame>
-        ![Verifique seu domínio](/images/cloud/security/saml-self-serve-5.webp)
+        ![Detalhes da verificação de domínio com o nome do registro TXT @ e um valor de verificação fictício](/images/cloud/security/saml-self-serve-5.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Atualizar a função padrão e o tempo limite da sessão" id="update-defaults">
-    Quando a configuração do SAML estiver concluída, você poderá definir quais funções padrão serão atribuídas a todos os usuários ao fazer login e também ajustar as configurações de tempo limite da sessão. Para ver uma lista das funções de sistema disponíveis que podem ser atribuídas, consulte [Funções e permissões do Console](/pt-BR/products/cloud/reference/security/console-roles).
+    Quando a configuração do SAML estiver concluída, abra **Função padrão e tempo limite da sessão** em **Configurações de SAML e SCIM** para definir quais funções padrão serão atribuídas aos usuários ao fazer login e ajustar as configurações de tempo limite da sessão. Para ver uma lista das funções de sistema disponíveis que podem ser atribuídas, consulte [Funções e permissões do Console](/pt-BR/products/cloud/reference/security/console-roles).
   </Step>
 
   <Step title="Configure o seu usuário Admin" id="configure-your-admin-user">

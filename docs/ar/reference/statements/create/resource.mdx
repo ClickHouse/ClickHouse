@@ -33,7 +33,7 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 يجب أن تكون أوضاع الوصول الخاصة بالمورد الواحد من نوع واحد فقط: القرص، أو خيوط تنفيذ CPU، أو `QUERY`، أو `MEMORY RESERVATION`. ولا يمكن أن ينتمي أيٌّ من `MASTER THREAD` و`WORKER THREAD` و`QUERY` و`MEMORY RESERVATION` إلى أكثر من مورد واحد. ولا يمكن تغيير نوع المورد باستخدام `CREATE OR REPLACE RESOURCE`، بل يجب حذفه ثم إنشاؤه من جديد.
 
 <Note>
-  `MEMORY RESERVATION` ميزة تجريبية، وقد تتغير واجهة SQL الخاصة بها وسلوكها في الإصدارات المستقبلية.
+  `MEMORY RESERVATION` في مرحلة الإصدار التجريبي، وقد تتغير واجهة SQL الخاصة بها وسلوكها في الإصدارات المستقبلية.
 </Note>
 
 ## التخزين {#storage}

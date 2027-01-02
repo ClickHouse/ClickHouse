@@ -22,9 +22,7 @@ y proporciona correspondencias jerárquicas entre expresiones regulares y atribu
   Consulte [Uso de diccionarios regexp&#95;tree en ClickHouse Cloud](/es/reference/statements/create/dictionary/layouts/regexp-tree#use-regular-expression-tree-dictionary-in-clickhouse-cloud) para obtener más información.
 </Note>
 
-<div id="configuration">
-  ## Configuración
-</div>
+## Configuración {#configuration}
 
 ```sql
 CREATE DICTIONARY regexp_dict
@@ -41,12 +39,12 @@ LIFETIME(0);
 
 Campos de ajuste:
 
-| Ajuste | Descripción                                                                                                                                                    |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PATH` | La ruta absoluta al archivo YAML que contiene el árbol de expresiones regulares. Si se crea mediante DDL, el archivo debe estar en el directorio `user_files`. |
+| Ajuste | Descripción                                                                                                                                                                                                                                              |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PATH` | La ruta absoluta al archivo YAML que contiene el árbol de expresiones regulares. Si se crea mediante DDL, el archivo debe estar en el directorio `user_files`. A partir de la versión 26.12, para crearlo también se necesita el permiso `READ ON FILE`. |
 
 <div id="yaml-file-structure">
-  ## Estructura del archivo YAML
+  ## Estructura del archivo YAML {#yaml-file-structure}
 </div>
 
 El archivo YAML contiene una lista de nodos de un árbol de expresiones regulares. Cada nodo puede tener atributos y nodos hijo, formando una jerarquía:
@@ -76,7 +74,7 @@ Cada nodo tiene la siguiente estructura:
 * **nodos hijo**: Una lista de nodos hijo, cada uno con sus propios atributos y, opcionalmente, más nodos hijo. El nombre de la lista de hijos es arbitrario (p. ej., `versions` arriba). La coincidencia de cadenas se realiza en profundidad: si una cadena coincide con un nodo, también se comprueban sus nodos hijo. Los atributos del nodo coincidente más profundo tienen prioridad y sobrescriben los atributos del nodo padre con el mismo nombre.
 
 <div id="related-pages">
-  ## Páginas relacionadas
+  ## Páginas relacionadas {#related-pages}
 </div>
 
 * [layout del diccionario regexp&#95;tree](/es/reference/statements/create/dictionary/layouts/regexp-tree) — configuración del layout, ejemplos de consultas y modos de coincidencia

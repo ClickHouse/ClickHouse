@@ -43,7 +43,7 @@ keywords: ['Kafka', 'محرك الجدول', 'التدفق', 'الوقت الف�
   </Step>
 
   <Step title="هيّئ ClickHouse" id="2-configure-clickhouse">
-    هذه الخطوة مطلوبة إذا كنت تتصل بـ Kafka آمن. لا يمكن تمرير هذه الإعدادات عبر أوامر SQL DDL، ويجب تهيئتها في ملف ClickHouse ‏config.xml. نفترض أنك تتصل بمثيل مؤمّن باستخدام SASL. وهذه هي أبسط طريقة عند التفاعل مع Confluent Cloud.
+    هذه الخطوة مطلوبة إذا كنت تتصل بـ Kafka آمن. نفترض أنك تتصل بمثيل مؤمّن باستخدام SASL. وهذه هي أبسط طريقة عند التفاعل مع Confluent Cloud.
 
     ```xml
     <clickhouse>
@@ -52,9 +52,12 @@ keywords: ['Kafka', 'محرك الجدول', 'التدفق', 'الوقت الف�
            <sasl_password>password</sasl_password>
            <security_protocol>sasl_ssl</security_protocol>
            <sasl_mechanisms>PLAIN</sasl_mechanisms>
+           <bootstrap_servers>kafka_host:9092</bootstrap_servers>
        </kafka>
     </clickhouse>
     ```
+
+    اعتبارًا من الإصدار 27.1، لا يُستخدم اسم المستخدم وكلمة المرور الخاصان بـ SASL في قسم `<kafka>` إلا مع الوسطاء الذين يحددهم هذا القسم في `<bootstrap_servers>`. ويحل هؤلاء الوسطاء محل قائمة الوسطاء في كل جدول Kafka لا يستخدم مجموعة مسمّاة. ولربط جدول بوسطاء آخرين، استخدم مجموعة مسمّاة. وفي حال عدم وجود `<bootstrap_servers>` ضمن `<kafka>`، يجب على الجدول الذي يحدد وسطاءه بنفسه أن يحدد أيضًا `kafka_sasl_username` و`kafka_sasl_password` في `SETTINGS` الخاصة به.
 
     إما أن تضع المقتطف أعلاه في ملف جديد داخل دليل `conf.d/` لديك أو تدمجه في ملفات التهيئة الحالية. للاطلاع على الإعدادات التي يمكن تهيئتها، انظر [هنا](/ar/reference/engines/table-engines/integrations/kafka#configuration).
 

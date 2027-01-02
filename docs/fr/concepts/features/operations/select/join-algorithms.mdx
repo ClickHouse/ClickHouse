@@ -167,12 +167,12 @@ Le tableau suivant indique, pour chaque valeur de strictness, les types de JOIN 
 | `full_sorting_merge`, `parallel_full_sorting_merge` | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`, `RIGHT` |                 |                 | `INNER`, `LEFT` |
 | `partial_merge`                                     | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`          | `LEFT`          |                 |                 |
 | `inequality`                                        | `INNER`, `LEFT`, `RIGHT`, `FULL` |                          | `LEFT`, `RIGHT` | `LEFT`, `RIGHT` |                 |
-| Repli block nested loop                | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`, `RIGHT` | `LEFT`, `RIGHT` | `LEFT`, `RIGHT` |                 |
+| Repli block nested loop                             | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`, `RIGHT` | `LEFT`, `RIGHT` | `LEFT`, `RIGHT` |                 |
 
 Les règles suivantes s&#39;appliquent également :
 
 * Les JOIN `ANY FULL` sont rejetées avant même la sélection de l&#39;algorithme, quel qu&#39;il soit.
-* Les JOIN `ASOF` ne sont prises en charge que par `hash` et `full_sorting_merge`. `parallel_full_sorting_merge` exécute une JOIN `ASOF` sous la forme d&#39;une JOIN `full_sorting_merge` unique.
+* Les JOIN `ASOF` ne sont prises en charge que par `hash` et `full_sorting_merge`. `parallel_full_sorting_merge` exécute une JOIN `ASOF` sous la forme d&#39;une JOIN `full_sorting_merge`. Depuis la version 27.1, `query_plan_join_shard_by_pk_ranges` divise également une JOIN `ASOF`, uniquement selon ses clés d&#39;égalité.
 * `partial_merge` ne prend en charge les JOIN `RIGHT` et `FULL` qu&#39;avec la strictness `ALL`.
 * Le repli block nested loop ne prend pas en charge les JOIN `ASOF`, `PASTE` ou `ANY FULL`.
 * Seul `hash`, ainsi que son alias `parallel_hash`, prend en charge plusieurs clés de jointure combinées par `OR` dans la clause `ON`. La valeur `auto` exécute ces JOIN avec `hash`.

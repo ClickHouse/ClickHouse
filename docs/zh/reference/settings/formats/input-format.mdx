@@ -463,7 +463,7 @@ Hive Text File 中 map 键值对之间的分隔符
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "忽略不必要的字段，并且不解析它们。启用后，对于格式无效或包含重复字段的 JSON 字符串，可能不会抛出异常"}]}]} />
 
-忽略不必要的字段，并且不解析它们。启用后，对于格式无效或包含重复字段的 JSON 字符串，可能不会抛出异常
+忽略不必要的字段，并且不解析它们。启用后，对于格式无效或包含重复字段的 JSON 字符串，可能不会抛出异常。当 `input_format_skip_unknown_fields` 处于禁用状态时，此设置不生效。
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1071,6 +1071,22 @@ Parquet 读取器 输出的平均块字节数
 
 读取 Parquet 文件时验证页校验和。
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "新增设置：`PCAP` 输入格式所生成的单个块中包含的最大数据包数。"}]}]} />
+
+`PCAP` 输入格式所生成的单个块中包含的最大数据包 (行) 数。
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "新增设置：当 `PCAP` 输入格式所存储的数据包字节数（`raw` 以及复制的 `payload`）达到该值时，停止填充当前块。"}]}]} />
+
+当 `PCAP` 输入格式所存储的数据包字节数达到该值时，即使当前块中的行数少于 `input_format_pcap_max_block_size`，也会停止填充该块。读取 `raw` 列时，计数包含每个数据包的捕获字节数；读取 `payload` 列时，计数包含复制到该列中的载荷字节数。因此，对于包含大数据包的捕获数据，该设置可以限制单个块中的字符串数据量。如果仅读取其他列，则不受字节数限制。0 表示不限制字节数。
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1120,6 +1136,11 @@ Parquet 读取器 输出的平均块字节数
 
 读取文本格式 (CSV、TSV) 时，用于记录错误的文件路径。
 
+在服务器上，该文件必须位于 `user_files` 目录内，相对路径将基于该目录进行解析。
+
+自 26.12 版本起，写入该文件的查询需要 `WRITE ON FILE` 授权，并且在 readonly 模式下会被拒绝
+(即 `readonly` 大于 0，所有 HTTP GET 请求均隐含此条件) ，这一点与 `rename_files_after_processing` 相同。
+
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1129,6 +1150,8 @@ Parquet 读取器 输出的平均块字节数
 启用或禁用跳过输入数据同一行中重复出现的字段。
 
 启用后，如果某个字段在同一行中出现多次，将保留其第一个值并跳过其余匹配项，而不会抛出 `Duplicate field found` 异常。此时，schema 推断会根据该字段的第一个值推断其类型。
+
+当 `input_format_json_ignore_unnecessary_fields` 和 `input_format_skip_unknown_fields` 均处于启用状态 (默认) 时，`JSONEachRow` 在读取完一行的所有列后不会再检查后续字段，因此即使禁用此设置，在此之后重复出现的字段也会被跳过。
 
 支持的格式：
 
@@ -1166,6 +1189,14 @@ Parquet 读取器 输出的平均块字节数
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "`SQLite` 输入格式的新增设置：要读取的表名。"}]}]} />
 
 指定从 SQLite 输入中读取数据的表名。如果为空，则使用 SQLite 数据库中的第一个表。
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "新增设置。`CSV` 和 `TabSeparated` 格式的数据按行分批次解析，速度更快。"}]}]} />
+
+按行分批次解析 `CSV` 和 `TabSeparated` 系列格式的数据：先确定接下来数十行中所有字段的边界，再逐列转换值。这比逐个字段解析更快。解析结果和错误均不受此设置影响。
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

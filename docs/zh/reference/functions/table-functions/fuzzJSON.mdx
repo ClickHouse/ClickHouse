@@ -10,17 +10,13 @@ doc_type: 'reference'
 
 对 JSON 字符串进行随机变异。
 
-<div id="syntax">
-  ## 语法
-</div>
+## 语法 {#syntax}
 
 ```sql
 fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 ```
 
-<div id="arguments">
-  ## 参数
-</div>
+## 参数 {#arguments}
 
 | 参数                                 | 描述                                                                    |
 | ---------------------------------- | --------------------------------------------------------------------- |
@@ -36,18 +32,14 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `max_array_size` (UInt64)          | JSON array 允许的最大大小。                                                   |
 | `max_object_size` (UInt64)         | 单层 JSON object 中允许的最大字段数。                                             |
 | `max_string_value_length` (UInt64) | String 值的最大长度。                                                        |
-| `min_key_length` (UInt64)          | key 的最小长度。应至少为 1。                                                     |
+| `min_key_length` (UInt64)          | key 的最小长度。必须在 [1, 65536] 范围内。                                         |
 | `max_key_length` (UInt64)          | key 的最大长度。如果指定了 `min_key_length`，则该值应大于或等于它。                          |
 
-<div id="returned-value">
-  ## 返回值
-</div>
+## 返回值 {#returned-value}
 
 一个仅包含单列的表对象，其中存储的是经过扰动的 JSON 字符串。
 
-<div id="usage-example">
-  ## 使用示例
-</div>
+## 使用示例 {#usage-example}
 
 ```sql
 CREATE NAMED COLLECTION json_fuzzer AS json_str='{}';

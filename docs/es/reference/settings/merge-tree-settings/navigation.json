@@ -1,5 +1,5 @@
 {
-  "group": "MergeTree tables settings",
+  "group": "Configuración de las tablas MergeTree",
   "root": "es/reference/settings/merge-tree-settings",
   "directory": "none",
   "pages": [

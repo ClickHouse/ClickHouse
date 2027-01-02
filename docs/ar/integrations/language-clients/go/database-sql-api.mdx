@@ -20,6 +20,8 @@ doc_type: 'reference'
 
 يمكن إنشاء الاتصال إما عبر سلسلة DSN بالتنسيق `clickhouse://<host>:<port>?<query_option>=<value>` باستخدام الطريقة `Open`، أو عبر الطريقة `clickhouse.OpenDB`. ولا تُعدّ الطريقة الأخيرة جزءًا من مواصفة `database/sql`، لكنها تُرجع مثيلًا من `sql.DB`. وتوفّر هذه الطريقة وظائف مثل التنميط، والتي لا توجد طريقة واضحة لإتاحتها عبر مواصفة `database/sql`.
 
+تتصل هذه الأمثلة بخادم محلي عبر اتصال بنص صريح غير مشفّر. أما للاتصال بخادم بعيد، فاستخدم TLS، وراجع [TLS](/ar/integrations/language-clients/go/configuration#using-tls).
+
 ```go
 func Connect() error {
         env, err := GetStdTestEnvironment()
@@ -67,14 +69,16 @@ func ConnectDSN() error {
   * `in_order` - يتم اختيار أول خادم متاح وفقًا للترتيب المحدد
 * `debug` - تمكين مخرجات Debug (قيمة منطقية)
 * `compress` - تحديد خوارزمية الضغط - `none` (الافتراضي)، `zstd`، `lz4`، `gzip`، `deflate`، `br`. إذا تم تعيينه إلى `true`، فسيُستخدم `lz4`. لا يدعم الاتصال native سوى `lz4` و`zstd`.
-* `compress_level` - مستوى الضغط (الافتراضي هو `0`). راجع Compression. وهذا خاص بالخوارزمية:
+* `compress_level` - مستوى الضغط (الافتراضي هو `0`). راجع الضغط. وهذا خاص بالخوارزمية:
   * `gzip` - من `-2` (أفضل سرعة) إلى `9` (أفضل ضغط)
   * `deflate` - من `-2` (أفضل سرعة) إلى `9` (أفضل ضغط)
   * `br` - من `0` (أفضل سرعة) إلى `11` (أفضل ضغط)
   * `zstd`، `lz4` - يتم تجاهله
-* `secure` - إنشاء اتصال SSL آمن (الافتراضي هو `false`)
-* `skip_verify` - تخطي التحقق من الشهادة (الافتراضي هو `false`)
-* `block_buffer_size` - يتيح لك التحكم في حجم مخزن block المؤقت. راجع [`BlockBufferSize`](/ar/integrations/language-clients/go/configuration#connection-settings). (الافتراضي هو `2`)
+* `secure` - إنشاء اتصال SSL آمن (الافتراضي هو `false`: نص صريح، بلا تشفير ولا تبادل للمفاتيح). عيّن `secure=true` لأي خادم لا يعمل على جهازك. راجع [TLS](/ar/integrations/language-clients/go/configuration#using-tls).
+* `skip_verify` - تخطي التحقق من الشهادة (الافتراضي هو `false`). يتطلب `secure=true`، وبدونه يتجاهل العميل `skip_verify` ويتصل بنص صريح. للاختبارات المحلية فقط.
+* `block_buffer_size` - يتيح لك التحكم في حجم مخزن الكتلة المؤقت. راجع [`BlockBufferSize`](/ar/integrations/language-clients/go/configuration#connection-settings). (الافتراضي هو `2`)
+
+يتصل هذا المثال بخادم محلي بنص صريح. أما الخادم البعيد، فاستخدم معه TLS: راجع [TLS](/ar/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectSettings() error {
@@ -95,6 +99,8 @@ func ConnectSettings() error {
 ### الاتصال عبر HTTP {#connecting-over-http}
 
 بشكل افتراضي، يتم إنشاء الاتصالات عبر البروتوكول الأصلي. وللمستخدمين الذين يحتاجون إلى HTTP، يمكن تمكين ذلك إما بتعديل `DSN` ليشمل بروتوكول HTTP أو بتحديد `Protocol` في خيارات الاتصال.
+
+تتصل هذه الأمثلة بخادم محلي بنص صريح دون تشفير. أما عند الاتصال بخادم بعيد، فاستخدم TLS؛ راجع [TLS](/ar/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectHTTP() error {

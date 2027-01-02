@@ -7,7 +7,7 @@ keywords: ['asynchronous inserts', 'async_insert', 'insert select', 'async_inser
 doc_type: 'guide'
 ---
 
-[非同期挿入](/optimize/asynchronous-inserts)キューを経由して処理できるのは、通常の `INSERT ... VALUES` だけではありません。`INSERT ... SELECT` も同様に処理できます。このページでは、どのような場合に非同期挿入キューが使われるのか、書き込み側がどのように計上されるのか、そしてクエリがキャンセルまたはタイムアウトした場合にどうなるのかを説明します。
+[非同期挿入](/ja/optimize/asynchronous-inserts)キューを経由して処理できるのは、通常の `INSERT ... VALUES` だけではありません。`INSERT ... SELECT` も同様に処理できます。このページでは、どのような場合に非同期挿入キューが使われるのか、書き込み側がどのように計上されるのか、そしてクエリがキャンセルまたはタイムアウトした場合にどうなるのかを説明します。
 
 ## 適用条件とルーティング {#eligibility-and-routing}
 
@@ -44,8 +44,8 @@ doc_type: 'guide'
 書き込み側の処理は、元の `INSERT ... SELECT` ではなく、flush クエリに帰属します。
 
 * 書き込みに関する `ProfileEvents` (`InsertedRows`、`InsertedBytes`) は flush クエリに計上され、flush クエリには書き込み側の `system.query_log` 行が別途記録されます。元の `INSERT ... SELECT` の行では、これらの `ProfileEvents` の値は `0` になります。flush 自体の書き込み量を確認するには、`system.query_log` および `system.asynchronous_insert_log` にある flush クエリの行を参照してください。
-* `wait_for_async_insert = 1` (デフォルト) の場合、クエリ自身の `written_rows` と `written_bytes` (および HTTP の `X-ClickHouse-Summary` ヘッダー) には、flush クエリ自体の合計ではなく、`SELECT` から受け付けた行数とバイト数が報告されます。flush が失敗した場合は、その場合でもクライアントにエラーとして通知されます。
-* `wait_for_async_insert = 0` の場合、flush の結果が出る前にクエリが返るため、これらの数値は報告されません。
+* `wait_for_async_insert = 1` (デフォルト) の場合、クエリ自身の `written_rows` と `written_bytes` (および HTTP の `X-ClickHouse-Summary` ヘッダー) には、flush クエリ自体の合計ではなく、`SELECT` から受け付けた行数とバイト数が報告されます。サマリーには `async_accepted_rows` と `async_accepted_bytes` も含まれます。flush が失敗した場合は、その場合でもクライアントにエラーとして通知されます。
+* `wait_for_async_insert = 0` の場合、flush の結果が出る前にクエリが返るため、`written_rows` と `written_bytes` は報告されません。`X-ClickHouse-Summary` で報告されるのは、キューに追加されたブロックのサイズを示す `async_accepted_bytes` のみです。
 * `WRITTEN_BYTES` クォータは flush のパス上で一度だけ計上され、flush が失敗してもロールバックされません。
 
 ## キャンセルとタイムアウト {#cancellation-and-timeouts}
@@ -57,6 +57,6 @@ doc_type: 'guide'
 
 ## 判定が確定するタイミング {#when-decisions-are-bound}
 
-非同期ルートを利用できるかどうかは、ブロックがキューに入る前、クエリ開始時に一度だけ判定されます。また、事前のアクセスチェックにより、認可されていない挿入は早い段階で拒否されます。`INSERT ... SELECT` が非同期ルートを通るかどうかは、`async_insert` だけでなく、結果のブロックの形状によっても決まります。
+非同期処理経路を利用できるかどうかは、ブロックがキューに入れられる前のクエリ開始時に一度だけ判定されます。また、事前のアクセスチェックにより、権限のない挿入は早い段階で拒否されます。`INSERT ... SELECT` が非同期処理経路を通るかどうかは、`async_insert` だけでなく、結果のブロックの形状によっても決まります。
 
-一方、宛先のルックアップとバインディングの認可は、[他の非同期挿入](/optimize/asynchronous-inserts)と同様に flush 時に実行されます。そのため、キューに入ってから flush されるまでの間に、宛先へ materialized view がアタッチされたり権限が取り消されたりすると、その変更が flush に反映されます。
+その後、宛先のルックアップとバインドの認可は、[通常の非同期挿入](/ja/optimize/asynchronous-inserts)と同様に flush 時に実行されます。そのため、キュー待ちから flush までの間に宛先へ materialized view がアタッチされたり、権限が取り消されたりした場合、その変更は flush に反映されます。

@@ -39,7 +39,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 数据库会以该数据源的凭证 (可能来自命名集合) 接收这些查询，而字典是在全局上下文中加载的。因此，如果不进行此检查，字典的作者就能使用这些凭证在数据库中执行任意语句。
 
-这些查询由 ClickHouse 解析器进行检查，因此以下查询也会被拒绝：ClickHouse 解析器无法接受的有效查询，以及包含注释、Here 文档、印刷体引号、用引号括起的标记中含有反斜杠、`INTO OUTFILE`、`FORMAT` 或 `SETTINGS` 的查询。禁用此设置后，可以像以前一样加载此类字典，但不会执行检查，也不再受其保护。来自服务器配置的字典不受此检查约束。
+这些查询由 ClickHouse 解析器进行检查，因此以下查询也会被拒绝：ClickHouse 解析器无法接受的有效查询，以及包含注释、Here 文档、印刷体引号、用引号括起的标记中含有反斜杠、`INTO OUTFILE`、`FORMAT` 或 `SETTINGS` 的查询。对于 ODBC 数据源，由于其数据库可能是 SQL Server，以下内容也会被拒绝：方括号、花括号、非 ASCII 的空白字符、未使用 `AS` 的别名，以及表达式之后出现的、不属于 SQL Server 保留的标准 SQL 关键字的单词 (例如 `QUALIFY`、`PREWHERE`、`DIV`、`LIMIT` 或 `FINAL`)，因为 SQL Server 可能会将其解读为多条语句。对 ODBC 查询的这项检查只是尽力而为：它会拒绝已知可能导致查询被以不同方式解读的写法，但并不能保证每种数据库都会将该查询解读为一条语句。禁用此设置后，可以像以前一样加载此类字典，但不会执行检查，也不再受其保护。来自服务器配置的字典不受此检查约束。
 
 ## dictionaries_lazy_load {#dictionaries_lazy_load}
 

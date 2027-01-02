@@ -24,33 +24,15 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
 
   ### Configuration {#setup}
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>clickhouse-jdbc</artifactId>
-          <version>0.9.8</version>
-          <classifier>all</classifier>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation("com.clickhouse:clickhouse-jdbc:0.9.8:all")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation 'com.clickhouse:clickhouse-jdbc:0.9.8:all'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>clickhouse-jdbc</artifactId>
+      <version>0.10.0</version>
+      <classifier>all</classifier>
+  </dependency>
+  ```
 
   Si vous utilisez le pilote JDBC dans une application nécessitant l&#39;ajout d&#39;un jar au classpath, vous devez télécharger le jar depuis :
 
@@ -90,21 +72,27 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   ### Propriétés de connexion {#connection-properties}
 
   Les principaux paramètres de configuration sont définis dans le [client Java](/fr/integrations/language-clients/java/client#client-configuration). Ils doivent être transmis tels quels au driver. Le driver possède également des propriétés qui lui sont propres et qui ne font pas partie de la configuration du client ; elles sont listées ci‑dessous.
+  `Driver#getPropertyInfo` renvoie toutes les propriétés du client et du driver, avec leurs valeurs par défaut et leurs descriptions.
+  Pour une propriété disposant d&#39;un ensemble fixe de valeurs, par exemple `ssl_mode`, `compression.method` et `jdbc_sql_parser`, `DriverPropertyInfo#choices` contient ces valeurs.
+  Les choix de `ssl_mode` incluent également `none`, l&#39;alias du driver pour `TRUST`. Pour les autres propriétés, `choices` vaut `null`.
+  Tous les résultats de `Driver#getPropertyInfo` partagent les mêmes tableaux `choices` ; ne les modifiez donc pas.
 
   **Propriétés du driver** :
 
-  | Propriété                           | Par défaut | Description                                                                                                                                                                                                                                                    |
-  | ----------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `disable_frameworks_detection`      | `true`     | Désactive la détection des frameworks pour le User-Agent                                                                                                                                                                                                       |
-  | `jdbc_ignore_unsupported_values`    | `false`    | Ignore `SQLFeatureNotSupportedException` lorsque cela n’affecte pas le fonctionnement du driver                                                                                                                                                                |
-  | `clickhouse.jdbc.v1`                | `false`    | Utilise l’ancienne implémentation JDBC plutôt que la nouvelle                                                                                                                                                                                                  |
-  | `default_query_settings`            | `null`     | Permet de transmettre les paramètres de requête par défaut lors des opérations de requête                                                                                                                                                                      |
-  | `jdbc_resultset_auto_close`         | `true`     | Ferme automatiquement `ResultSet` à la fermeture de `Statement`                                                                                                                                                                                                |
-  | `beta.row_binary_for_simple_insert` | `false`    | Utilise une implémentation de `PreparedStatement` basée sur l’écriture `RowBinary`. Fonctionne uniquement pour les requêtes `INSERT INTO ... VALUES`.                                                                                                          |
-  | `jdbc_resultset_auto_close`         | `true`     | Ferme automatiquement `ResultSet` à la fermeture de `Statement`                                                                                                                                                                                                |
-  | `jdbc_use_max_result_rows`          | `false`    | Permet d’utiliser la propriété serveur `max_result_rows` pour limiter le nombre de lignes renvoyées par la requête. Lorsqu’elle est activée, cette option remplace le mode de dépassement défini par l’utilisateur. Consultez la JavaDoc pour plus de détails. |
-  | `jdbc_sql_parser`                   | `JAVACC`   | Définit le parseur SQL à utiliser. Choix : `ANTLR4`, `ANTLR4_PARAMS_PARSER`, `JAVACC`.                                                                                                                                                                         |
-  | `remember_last_set_roles`           | `true`     | Mémorise les derniers rôles définis pour la connexion.                                                                                                                                                                                                         |
+  | Propriété                                   | Par défaut | Description                                                                                                                                                                                                                                                                                                                                                |
+  | ------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `disable_frameworks_detection`              | `false`    | Désactive la détection des frameworks pour le User-Agent                                                                                                                                                                                                                                                                                                   |
+  | `jdbc_ignore_unsupported_values`            | `false`    | Ignore `SQLFeatureNotSupportedException` lorsque cela n’affecte pas le fonctionnement du driver                                                                                                                                                                                                                                                            |
+  | `clickhouse.jdbc.v1`                        | `false`    | Utilise l’ancienne implémentation JDBC plutôt que la nouvelle                                                                                                                                                                                                                                                                                              |
+  | `default_query_settings`                    | `null`     | Permet de transmettre les paramètres de requête par défaut lors des opérations de requête                                                                                                                                                                                                                                                                  |
+  | `jdbc_resultset_auto_close`                 | `true`     | Ferme automatiquement `ResultSet` à la fermeture de `Statement`                                                                                                                                                                                                                                                                                            |
+  | `beta.row_binary_for_simple_insert`         | `false`    | Utilise une implémentation de `PreparedStatement` basée sur l’écriture `RowBinary`. Fonctionne uniquement pour les requêtes `INSERT INTO ... VALUES`. Ce mécanisme d’écriture ne convertit pas une `String` en un autre type : voir [Fonctionnement interne de PreparedStatement](#preparedstatement-internals).                                           |
+  | `jdbc_resultset_auto_close`                 | `true`     | Ferme automatiquement `ResultSet` à la fermeture de `Statement`                                                                                                                                                                                                                                                                                            |
+  | `jdbc_use_max_result_rows`                  | `false`    | Permet d’utiliser la propriété serveur `max_result_rows` pour limiter le nombre de lignes renvoyées par la requête. Lorsqu’elle est activée, cette option remplace le mode de dépassement défini par l’utilisateur. Consultez la JavaDoc pour plus de détails.                                                                                             |
+  | `jdbc_sql_parser`                           | `JAVACC`   | Définit le parseur SQL à utiliser. Choix : `ANTLR4`, `ANTLR4_PARAMS_PARSER`, `JAVACC`.                                                                                                                                                                                                                                                                     |
+  | `remember_last_set_roles`                   | `true`     | Mémorise les derniers rôles définis pour la connexion.                                                                                                                                                                                                                                                                                                     |
+  | `jdbc_multi_dimensional_array_element_type` | `true`     | Pour un tableau multidimensionnel, `Array.getBaseTypeName()` et `Array.getBaseType()` renvoient le type d’élément, c’est-à-dire le niveau de tableau suivant. Définissez cette propriété sur `false` pour renvoyer le type non-tableau le plus interne, comme dans les versions antérieures. Voir **Métadonnées du type d’élément du tableau** ci-dessous. |
+  | `jdbc_json_parser_factory`                  | `null`     | Nom entièrement qualifié de la classe `JsonParserFactory` pour les ensembles de résultats `JSONEachRow` (bêta). La classe doit disposer d&#39;un constructeur public sans argument. Voir [Ensembles de résultats JSONEachRow](#jsoneachrow).                                                                                                               |
 
   <Info>
     **Paramètres du serveur**
@@ -138,7 +126,7 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
 
   ```sql
   jdbc:ch:http://localhost:8123/?user=default&password=password&client_name=my-app-01
-  // credentials should be passed in `Properties`. Here it is just for example.
+  // credentials shoud be passed in `Properties`. Here it is just for example.
   ```
 
   Note : inutile d&#39;encoder l&#39;URL JDBC ou les propriétés en URL, elles seront encodées automatiquement.
@@ -148,6 +136,67 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   Nous évitons délibérément d&#39;ajouter des paramètres par défaut aux propriétés de connexion afin d&#39;éviter tout problème avec les profils en lecture seule.
   Cependant, certains utilisateurs doivent transmettre des paramètres de format (par exemple pour lire du JSON en tant que chaîne) et nous recommandons d&#39;utiliser le profil `readonly=2`.
   Pour en savoir plus sur les profils en lecture seule, consultez [cette page](/fr/concepts/features/configuration/settings/constraints-on-settings#read-only).
+
+  ### Attendre la fin d&#39;une requête {#wait-end-of-query}
+
+  Le paramètre HTTP `wait_end_of_query` détermine à quel moment le serveur commence à envoyer une réponse.
+  Le driver ne le définit pas pour les statements de l&#39;application. La valeur par défaut du serveur, `0`, s&#39;applique donc, et le serveur envoie les lignes d&#39;un ensemble de résultats pendant l&#39;exécution de la requête.
+  Avec `wait_end_of_query=1`, le serveur conserve l&#39;intégralité de la réponse et ne l&#39;envoie qu&#39;une fois la requête terminée.
+
+  Pour l&#39;activer sur une connexion, définissez la propriété `clickhouse_setting_wait_end_of_query` sur `1` dans les propriétés de connexion, ou ajoutez `clickhouse_setting_wait_end_of_query=1` à l&#39;URL JDBC :
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.put(ClientConfigProperties.serverSetting("wait_end_of_query"), "1"); // clickhouse_setting_wait_end_of_query
+
+  Connection conn = Driver.connect("jdbc:ch:http://localhost:8123/", properties);
+  ```
+
+  Pour l&#39;activer pour un seul statement, utilisez la méthode `com.clickhouse.jdbc.StatementImpl#getLocalSettings` (voir [Identification des opérations](#operation-identification)) :
+
+  ```java
+  StatementImpl stmt = (StatementImpl) conn.createStatement();
+  stmt.getLocalSettings().waitEndOfQuery(true);
+  ```
+
+  Le driver transmet la propriété via le paramètre d’URL `wait_end_of_query`. Ce paramètre n’est pas un paramètre de configuration : le serveur le lit avant d’analyser la requête. Par conséquent :
+
+  * Un profil `readonly=1` accepte le paramètre. N’utilisez pas le nom du paramètre `http_wait_end_of_query` dans la propriété : un profil `readonly=1` le rejette.
+  * La clause `SETTINGS` d’une requête ne permet pas de l’activer. Le serveur rejette `SETTINGS wait_end_of_query=1` en le considérant comme un paramètre inconnu. `SETTINGS http_wait_end_of_query=1` n’a aucun effet sur la réponse.
+
+  Le paramètre du serveur [`http_wait_end_of_query`](/fr/reference/settings/session-settings#http_wait_end_of_query) fournit la valeur par défaut de ce paramètre. Pour l&#39;activer sur toutes les requêtes HTTP d&#39;un utilisateur, définissez-le dans le settings profile de cet utilisateur.
+
+  | Comportement                                                                                                                                                        | `wait_end_of_query=0` (par défaut)                                                                                                                                                                                                                                        | `wait_end_of_query=1`                                                                                                                                                                                                                                                                |
+  | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | Première ligne d’un ensemble de résultats                                                                                                                           | Disponible dès que le serveur envoie les premières données.                                                                                                                                                                                                               | Disponible uniquement après la fin de la requête.                                                                                                                                                                                                                                    |
+  | Ressources du serveur                                                                                                                                               | Le serveur envoie les données pendant l’exécution de la requête.                                                                                                                                                                                                          | Le serveur conserve la réponse complète. Avec la valeur par défaut `0` de [`http_response_buffer_size`](/fr/reference/settings/session-settings#http_response_buffer_size), il écrit chaque réponse dans un fichier temporaire sur son disque, y compris les réponses de petite taille. |
+  | Nombre de mises à jour renvoyé par `executeUpdate` et `executeBatch`                                                                                                | Inchangé par ce paramètre. Pour un statement sans ensemble de résultats, le serveur envoie le résumé à la fin de l’exécution du statement.                                                                                                                                | Inchangé par ce paramètre.                                                                                                                                                                                                                                                           |
+  | Statistiques d&#39;une requête renvoyant un ensemble de résultats, par exemple les attributs de span `db.response.returned_rows` et `clickhouse.response.read_rows` | Peuvent être incomplètes. Le serveur envoie l&#39;en-tête `X-ClickHouse-Summary` avant les premières lignes. L&#39;en-tête ne contient donc que la progression atteinte à ce stade, et `result_rows` peut valoir `0`.                                                     | Complètes.                                                                                                                                                                                                                                                                           |
+  | Erreur lors d’une requête                                                                                                                                           | Si le serveur a déjà envoyé des lignes, `ResultSet.next()` peut renvoyer des lignes avant de lever l&#39;exception. La dernière de ces lignes peut contenir des valeurs erronées, car le driver interprète une partie du message d&#39;erreur comme des données de ligne. | `executeQuery` lève une `SQLException` avec le code d’erreur du serveur. L’application ne reçoit aucune ligne.                                                                                                                                                                       |
+
+  Recommandations :
+
+  * Conservez la valeur par défaut pour les requêtes qui renvoient de nombreuses lignes. L’application peut traiter les lignes pendant l’exécution de la requête, et le serveur ne conserve pas l’ensemble de résultats.
+  * Utilisez `wait_end_of_query=1` pour les requêtes qui renvoient un petit ensemble de résultats lorsque l’application a besoin de statistiques complètes, ou lorsqu’elle doit recevoir une éventuelle erreur avant de traiter les lignes.
+  * Avec `wait_end_of_query=1`, le driver ne reçoit aucune donnée avant la fin de la requête. Choisissez un délai d’attente du socket supérieur à la durée de la requête la plus longue. Ce délai se définit avec la propriété `socket_timeout` (valeur par défaut : `0`, aucun délai) et se modifie avec `Connection#setNetworkTimeout`.
+
+  ### Sessions et délais d’attente {#sessions}
+
+  La propriété `clickhouse_setting_session_id` (dans les propriétés de connexion ou dans l&#39;URL JDBC) définit une session ClickHouse pour la connexion. Le serveur n&#39;exécute qu&#39;une seule requête à la fois au sein d&#39;une session.
+
+  Après un délai d’attente dépassé sur le socket (propriété `socket_timeout` ou `Connection#setNetworkTimeout`), le serveur poursuit l’exécution de la requête. Une requête qui n’envoie aucune donnée avant de se terminer, par exemple une agrégation, s’exécute jusqu’à son terme. D’ici là, tout statement utilisant le même ID de session échoue avec une `SQLException` portant le code d’erreur `373` (`SESSION_IS_LOCKED`), y compris dans une nouvelle connexion.
+
+  Pour interrompre une requête longue au sein d&#39;une session, utilisez les méthodes suivantes. Par défaut, elles interrompent la requête sur le serveur :
+
+  * `Statement#setQueryTimeout` définit le paramètre du serveur `max_execution_time` : le serveur arrête la requête lorsque la limite est atteinte, et la session est libérée. Avec `async=true`, le driver applique le délai d’attente de la requête uniquement côté client, et la session reste verrouillée, comme après un délai d’attente dépassé sur le socket.
+  * `Statement#cancel()` envoie `KILL QUERY` pour la requête du statement, dans une requête distincte qui n’utilise pas la session. Une fois la requête arrêtée, la session est libérée. Ce `KILL QUERY` ne comporte pas de `SYNC` : `cancel()` peut donc rendre la main avant l’arrêt de la requête, et un statement lancé entre-temps échoue avec `SESSION_IS_LOCKED`.
+
+  Le délai d’attente du socket doit rester supérieur à celui de la requête. Pour libérer la session après un dépassement du délai d’attente du socket :
+
+  * Si aucun code n’a appelé `Connection#setNetworkTimeout` sur la connexion, appelez `Statement#cancel()` sur ce même statement.
+  * Après un appel à `Connection#setNetworkTimeout` avec un executor (un pool de connexions peut également effectuer cet appel), le driver ferme la connexion en cas de délai d’attente dépassé sur le socket. Envoyez ensuite `KILL QUERY ... SYNC` pour l’identifiant de requête (`StatementImpl#getLastQueryId()`) depuis une connexion hors de la session. Si la requête est déjà terminée, les serveurs en version 26.11 et ultérieures renvoient `NOTHING_TO_KILL` (code `785`).
 
   ### Identification du client {#client-identification}
 
@@ -167,10 +216,14 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   Les deux méthodes produiront la valeur `http_user_agent` suivante dans le journal des requêtes :
 
   ```
-  my-app-01/1.0 jdbc-v2/0.9.7 clickhouse-java-v2/0.9.6 (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 jdbc-v2/0.12.0 clickhouse-java-v2/0.12.0 (lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
+  Pour ajouter des paires clé/valeur au groupe de commentaires de l&#39;en-tête, définissez la propriété `client_id_metadata`. Par exemple, avec
+  `client_id_metadata=fv=flink/2.0.0,api=table`, on obtient `(fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)`.
+
   **Note :** Nous recommandons d&#39;utiliser le format `app_name/version` pour la propriété `client_name`, car cela facilite l&#39;identification de l&#39;application dans le journal des requêtes.
+  Utilisez le nom du client pour identifier l&#39;application. Ne définissez pas d&#39;en-tête HTTP `User-Agent` personnalisé à cette fin : il remplace la partie de l&#39;en-tête relative à l&#39;application, y compris `jdbc-v2/<version>`.
 
   ### Identification des opérations {#operation-identification}
 
@@ -233,7 +286,7 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
 
   #### Configuration initiale {#initial-configuration}
 
-  Pour configurer l&#39;authentification JWT initiale dans JDBC, transmettez la propriété `bearer_token` dans les propriétés de connexion ou directement dans l&#39;URL JDBC :
+  Pour configurer l&#39;authentification JWT initiale dans JDBC, transmettez la propriété `bearer_token` dans les propriétés de connexion :
 
   ```java showLineNumbers
   import java.sql.Connection;
@@ -249,11 +302,9 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   }
   ```
 
-  URL équivalente :
-
-  ```plaintext
-  jdbc:ch:https://your-service.clickhouse.cloud:8443?bearer_token=<your_jwt_token>
-  ```
+  <Warning>
+    Le driver lit également `bearer_token` dans l&#39;URL JDBC, mais n&#39;y placez pas de jeton : les applications, les pools de connexions et les outils enregistrent souvent les URL dans les logs et les messages d&#39;erreur. Utilisez une URL `https://` afin que le jeton soit chiffré lors de sa transmission sur le réseau.
+  </Warning>
 
   #### Mise à jour du jeton pendant l’exécution {#updating-token-at-runtime}
 
@@ -322,7 +373,8 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
     * `rs.getByte(1)` peut renvoyer une valeur `Byte` pour la colonne `Int16` si celle-ci tient dans `Byte`.
   * la conversion d&#39;un type plus large vers un type plus étroit n&#39;est pas recommandée en raison du risque de corruption des données.
   * Le type `Bool` se comporte aussi comme un nombre.
-  * Tous les types numériques peuvent également être lus comme `java.lang.String`.
+  * Tous les types numériques peuvent également être lus comme `java.lang.String`. Pour la forme textuelle des valeurs `Float64`, consultez [Valeurs Decimal et Float64 dans les requêtes](#decimal-and-float64-values-in-queries).
+  * Un `BigDecimal` défini avec `PreparedStatement#setBigDecimal` peut perdre en précision dans une condition de requête. Consultez [Valeurs Decimal et Float64 dans les requêtes](#decimal-and-float64-values-in-queries).
   * Le stockage de `Float.MAX_VALUE` de Java en tant que `Float` pose problème (https://github.com/ClickHouse/clickhouse-java/issues/809). Enregistrer la même valeur en tant que `Double` résout le problème.
 
   **Types de chaînes**
@@ -332,8 +384,8 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   | String          | VARCHAR   | java.lang.String |
   | FixedString     | VARCHAR   | java.lang.String |
 
-  * `String` ne peut être lu que sous la forme de `java.lang.String` ou de `byte[]`.
-  * `FixedString` est lu tel quel et sera complété par des zéros jusqu&#39;à atteindre la longueur de la colonne. (Par exemple, `FixedString(10)` pour `'John'` sera lu comme `'John\0\0\0\0\0\0\0\0\0'`.)
+  * `String` ne peut être lu qu&#39;en tant que `java.lang.String` ou `byte[]`.
+  * Les valeurs `FixedString(N)` sont complétées par des octets nuls (`\0`) jusqu&#39;à atteindre `N` octets. `getString(...)`, ainsi que `getObject(...)` lorsqu&#39;il renvoie une `String`, tronquent la valeur après son dernier caractère UTF-8 valide : ils suppriment les caractères `\0` finaux ainsi qu&#39;un éventuel caractère multi-octet incomplet en fin de valeur (décodé en `U+FFFD`). Par exemple, une valeur `FixedString(10)` contenant `'John'` est lue comme `'John'`. `getBytes(...)`, `getBinaryStream(...)` et `getObject(..., byte[].class)` renvoient la totalité des `N` octets.
 
   **Types d&#39;énumération**
 
@@ -390,20 +442,21 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
 
   Les règles générales de correspondance pour les arrays sont :
 
-  | Type ClickHouse                            | `getBaseTypeName()`                                | `getBaseType()`                        |
-  | ------------------------------------------ | -------------------------------------------------- | -------------------------------------- |
-  | `Array(<Type primitif>)`                   | `<Type primitif>`                                  | `<Type primitif JDBC>`                 |
-  | `Array(<Parameterized Type>(<N>))`         | `<Type paramétré>(<N>)`                            | `<Type JDBC du type de base>`          |
-  | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                                 | `<type JDBC du type interne>`          |
-  | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`                           | `<type JDBC du Type interne>`          |
-  | `Array(Array(...(<Type>)))`                | `<Type>` (élément le plus imbriqué)                | `<type JDBC du type le plus imbriqué>` |
-  | `Array(Tuple(...))`                        | `Tuple(...)` (définition complète)                 | `OTHER`                                |
-  | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (définition complète) | `VARCHAR`                              |
+  | Type ClickHouse                            | `getBaseTypeName()`                                | `getBaseType()`               |
+  | ------------------------------------------ | -------------------------------------------------- | ----------------------------- |
+  | `Array(<Type primitif>)`                   | `<Type primitif>`                                  | `<Type primitif JDBC>`        |
+  | `Array(<Parameterized Type>(<N>))`         | `<Type paramétré>(<N>)`                            | `<Type JDBC du type de base>` |
+  | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                                 | `<type JDBC du type interne>` |
+  | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`                           | `<type JDBC du Type interne>` |
+  | `Array(Array(...(<Type>)))`                | `Array(...(<Type>))` (niveau de tableau suivant)   | `ARRAY`                       |
+  | `Array(Tuple(...))`                        | `Tuple(...)` (définition complète)                 | `OTHER`                       |
+  | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (définition complète) | `VARCHAR`                     |
 
   Remarques sur les règles ci-dessus :
 
-  * Les types enveloppes (`Nullable`, `LowCardinality`) sont préservés dans `getBaseTypeName()`, mais `getBaseType()` correspond au code JDBC du type interne.
-  * Les tableaux imbriqués sont aplatis dans les métadonnées : `getBaseTypeName()` renvoie le type de l’élément le plus interne qui n’est pas un tableau, et non l’élément enfant immédiat.
+  * Les types wrapper (`Nullable`, `LowCardinality`) sont conservés dans `getBaseTypeName()`, mais `getBaseType()` renvoie le code JDBC du type interne.
+  * Les tableaux imbriqués ne sont pas aplatis dans les métadonnées : `getBaseTypeName()` renvoie le type enfant immédiat, c&#39;est-à-dire le niveau de tableau suivant, et `getBaseType()` renvoie `ARRAY`. La colonne `VALUE` de `getResultSet()` est du même type ; appelez `getArray()` sur cette colonne pour lire le niveau suivant.
+    Pour retrouver le comportement antérieur, définissez la propriété du driver `jdbc_multi_dimensional_array_element_type=false` : `getBaseTypeName()` et `getBaseType()` renvoient alors, à chaque niveau de tableau, le type non-tableau le plus interne (`Int32` et `INTEGER` pour `Array(Array(Int32))`). Les métadonnées de la colonne `VALUE` de `getResultSet()` indiquent toujours le niveau de tableau suivant et ne sont pas affectées par cette propriété.
   * Les types paramétrés (`FixedString(N)`, définitions complètes de `Enum`/`Tuple`) conservent leurs paramètres dans `getBaseTypeName()`.
 
   **Exemples :**
@@ -430,8 +483,8 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   | Array(Nullable(String))                                                    | Nullable(String)                                                    | VARCHAR         |
   | Array(LowCardinality(String))                                              | LowCardinality(String)                                              | VARCHAR         |
   | Array(LowCardinality(Nullable(String)))                                    | LowCardinality(Nullable(String))                                    | VARCHAR         |
-  | Array(Array(Int32))                                                        | Int32                                                               | INTEGER         |
-  | Array(Array(Array(String)))                                                | String                                                              | VARCHAR         |
+  | Array(Array(Int32))                                                        | Array(Int32)                                                        | ARRAY           |
+  | Array(Array(Array(String)))                                                | Array(Array(String))                                                | ARRAY           |
   | Array(Tuple(name String, val Int32))                                       | Tuple(name String, val Int32)                                       | OTHER           |
   | Array(Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3)) | Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3) | VARCHAR         |
 
@@ -651,25 +704,25 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   | ----------------------- | ---------------- | ------------------------ |
   | UUID                    | OTHER            | java.util.UUID           |
   | IPv4                    | OTHER            | java.net.Inet4Address    |
-  | IPv6                    | OTHER            | java.net.Inet6Address    |
-  | JSON                    | OTHER            | java.lang.String         |
+  | IPv6                    | OTHER            | java.net.InetAddress     |
+  | JSON                    | OTHER            | java.util.Map            |
   | AggregateFunction       | OTHER            | (représentation binaire) |
   | SimpleAggregateFunction | (type encapsulé) | (classe encapsulée)      |
 
   * `UUID` n&#39;est pas un type JDBC standard. Il fait toutefois partie du JDK. Par défaut, la méthode `getObject()` renvoie un `java.util.UUID`.
   * `UUID` peut être lu/écrit sous forme de `String` à l&#39;aide de la méthode `getObject(columnIndex, String.class)`.
-  * `IPv4` et `IPv6` ne sont pas des types JDBC standard. Ils font toutefois partie du JDK. Par défaut, la méthode `getObject()` renvoie un `java.net.Inet4Address` et un `java.net.Inet6Address`.
+  * `IPv4` et `IPv6` ne sont pas des types JDBC standard. Ils font toutefois partie du JDK. Par défaut, la méthode `getObject()` renvoie un `java.net.Inet4Address` et un `java.net.Inet6Address`. Une valeur `IPv6` mappée sur IPv4 (`::ffff:a.b.c.d`) est renvoyée sous forme de `java.net.Inet4Address`. C&#39;est pourquoi `ResultSetMetaData#getColumnClassName` indique `java.net.InetAddress` pour `IPv6`.
   * `IPv4` et `IPv6` peuvent être lus/écrits sous forme de `String` à l&#39;aide de la méthode `getObject(columnIndex, String.class)`.
 
   **Type JSON**
 
-  Le type JSON est mappé sur `Map<String, Object>` par défaut, où les clés sont les clés de l&#39;objet JSON et les valeurs sont les valeurs de l&#39;objet JSON.
+  Par défaut, `getObject()` renvoie une valeur `JSON` sous forme de `Map<String, Object>`. Cette map est plate : chaque clé correspond au path d&#39;une valeur dans l&#39;objet JSON, et un objet imbriqué ne devient pas une map imbriquée. Un tableau d&#39;objets est renvoyé sous forme de `List` de maps plates de ce type.
   Par exemple :
 
   ```json
   {
       "key1": "value1",
-      "key2": ["value2", "value3"]
+      "key2": ["value2", "value3"],
       "key3": {
           "key4": "value4",
           "key5": "value5"
@@ -677,32 +730,33 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   }
   ```
 
-  sera associé à :
+  est renvoyé sous la forme suivante :
 
   ```java
   Map<String, Object> map = new HashMap<>();
   map.put("key1", "value1");
   map.put("key2", Arrays.asList("value2", "value3"));
-  map.put("key3", new HashMap<String, Object>() {{
-      put("key4", "value4");
-      put("key5", "value5");
-  }});
+  map.put("key3.key4", "value4");
+  map.put("key3.key5", "value5");
   ```
 
-  Il existe une option plus pratique pour lire le JSON en tant que String en passant le paramètre serveur `jdbc_read_json_as_string=true` aux propriétés de connexion.
-  Cela permet au driver de retourner les valeurs JSON en tant que String, qui peuvent ensuite être analysées à l&#39;aide de n&#39;importe quelle bibliothèque JSON.
+  Pour lire une valeur `JSON` sous forme de `String`, par exemple pour l&#39;analyser avec une bibliothèque JSON, définissez le paramètre du serveur `output_format_binary_write_json_as_string=1` dans les propriétés de connexion (propriété `clickhouse_setting_output_format_binary_write_json_as_string`).
+  `getString()` et `getObject()` renvoient alors le texte JSON de la valeur, par exemple `{"key1":"value1","key2":["value2","value3"],"key3":{"key4":"value4","key5":"value5"}}`.
+  Définissez-le dans les propriétés de connexion ou dans l&#39;URL, et pas uniquement dans un settings profile ou une clause `SETTINGS` : le driver utilise cette propriété pour lire la colonne et, sans elle, l&#39;ensemble de résultats peut ne contenir aucune ligne ou des valeurs erronées, sans qu&#39;aucune erreur ne soit signalée ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+  Un utilisateur disposant d&#39;un profil `readonly=1` ne peut pas modifier ce paramètre (voir **Readonly Profiles** dans Connection Properties).
+  `ResultSetMetaData#getColumnClassName` indique `java.lang.Object` pour une colonne `JSON`, même avec ce paramètre.
 
   ```java
   Properties properties = new Properties();
   properties.setProperty(
                   ClientConfigProperties.serverSetting(ServerSettings.OUTPUT_FORMAT_BINARY_WRITE_JSON_AS_STRING),
                   "1");
-  try (Connection conn = DriverManager.getConnection(url, properties)) {
-       try (ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
-          while (rs.next()) {
-              String json = rs.getString("json");
-              // ...
-          }
+  try (Connection conn = DriverManager.getConnection(url, properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
+      while (rs.next()) {
+          String json = rs.getString("json");
+          // ...
       }
   }
   ```
@@ -715,6 +769,55 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_64bit_floats"), "0");
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "0");
   ```
+
+  ### Composants internes de PreparedStatement {#preparedstatement-internals}
+
+  La manière dont un `PreparedStatement` transmet les valeurs de ses paramètres dépend du statement et de la propriété de connexion `beta.row_binary_for_simple_insert` :
+
+  * Le driver n&#39;envoie les valeurs au format `RowBinary`, plutôt que dans le texte SQL, que lorsque toutes ces conditions sont remplies :
+    * `beta.row_binary_for_simple_insert` vaut `true` (la valeur par défaut est `false`).
+    * Le statement est un `INSERT INTO ... VALUES` comportant une seule liste `VALUES`, dont chaque valeur est un `?`. Par exemple, `INSERT INTO t VALUES (?, ?)` ou `INSERT INTO t (c1, c2) VALUES (?, ?)`.
+    * La cible est une table que le driver peut identifier dans le statement, et non une fonction de table (`INSERT INTO FUNCTION ...`).
+  * Dans tous les autres cas, le driver insère les valeurs dans le texte SQL côté client, puis envoie ce texte SQL au serveur.
+    Cela concerne chaque `SELECT`, chaque `INSERT INTO ... SELECT` et chaque `INSERT` dont la liste `VALUES` contient un littéral, une fonction ou une expression (`VALUES (1, ?)`, `VALUES (now(), ?)`, `VALUES (? + 1)`), ou qui comporte plusieurs listes `VALUES`.
+
+  La même règle s&#39;applique à `executeBatch()`.
+
+  Les deux approches traitent une valeur `String` différemment :
+
+  * Le writer `RowBinary` connaît les types de colonnes de la table et ne convertit pas une `String` en un autre type. Depuis la version `0.12.0`, il n’accepte une `String` non `null` provenant de `setString()`, `setNString()` et des méthodes `setObject()` que pour une colonne `String`, `FixedString`, `Enum8`, `Enum16`, `JSON`, `Dynamic` ou `Variant` (y compris à l’intérieur de `Nullable`, `LowCardinality` et `SimpleAggregateFunction`). Pour une colonne d’un autre type, y compris une colonne `AggregateFunction`, le setter lève une `SQLException` avec l’état SQL `22000` (une méthode `setObject()` dont le type SQL cible est un type de date ou d’heure vérifie d’abord le type cible et lève sa propre `SQLException`). Liez la valeur à l’aide du setter du type Java correspondant, par exemple `setInt()`, `setLong()`, `setBigDecimal()`, ou `setObject()` avec un `BigInteger` ou un `UUID`.
+  * Dans le texte SQL, le driver ne connaît pas les types de colonnes. Il envoie une `String` sous forme de littéral entre guillemets, et le serveur la convertit dans le type de la colonne selon ses propres règles.
+
+  ### Valeurs Decimal et Float64 dans les requêtes {#decimal-and-float64-values-in-queries}
+
+  Dans le texte SQL ([Composants internes de PreparedStatement](#preparedstatement-internals)), `setBigDecimal()` et `setObject()` écrivent un `BigDecimal` avec `BigDecimal.toString()` et sans guillemets, par exemple `123.45` ou `1E+20`.
+  ClickHouse interprète un nombre sans guillemets comportant une virgule ou un exposant, ou ne tenant pas sur 64 bits, comme un `Float64` (15 à 17 chiffres significatifs).
+  Ainsi, une condition telle que `WHERE col_decimal < ?` peut produire un résultat erroné pour les colonnes `Decimal` de haute précision. Un `?` qui constitue une valeur complète dans `INSERT INTO ... VALUES (?, ?)` conserve la pleine précision.
+
+  Pour conserver la précision, définissez la valeur avec `setString()` et convertissez-la dans le type de la colonne. L&#39;expression conserve son type `Decimal`, y compris dans `SELECT` et dans les opérations arithmétiques :
+
+  ```java
+  public List<BigDecimal> findBelowThreshold(Connection conn, BigDecimal threshold) throws SQLException {
+      String sql = "SELECT col_decimal FROM test_table WHERE col_decimal < CAST(? AS Decimal(38, 10))";
+      List<BigDecimal> results = new ArrayList<>();
+      try (PreparedStatement ps = conn.prepareStatement(sql)) {
+          // toPlainString() prevents scientific notation (for example 1E+20)
+          ps.setString(1, threshold.toPlainString());
+          try (ResultSet rs = ps.executeQuery()) {
+              while (rs.next()) {
+                  results.add(rs.getBigDecimal(1));
+              }
+          }
+      }
+      return results;
+  }
+  ```
+
+  * `toDecimal64(?, S)`, `toDecimal128(?, S)` et `toDecimal256(?, S)` fonctionnent également, mais uniquement avec `setString()`.
+  * Sans CAST, une valeur de type string ne fonctionne que dans une comparaison avec une colonne `Decimal`, comme `WHERE col_decimal < ?`. Dans `? + 1`, `abs(?)` ou `SELECT ?`, la valeur est de type `String`.
+  * Avec client-v2, un [paramètre de requête](/fr/integrations/language-clients/java/client#querystring-sqlquery-mapltstring-object-queryparams-querysettings-settings) typé tel que `{threshold:Decimal(38, 10)}` conserve la pleine précision.
+
+  Appliqué à une colonne `Float64`, `ResultSet#getString` utilise `Double.toString(double)`. Le texte obtenu peut donc différer de celui renvoyé par le serveur, par exemple `1.0E-4` au lieu de `0.0001` et `1.0E7` au lieu de `10000000`.
 
   ### Gestion des dates, des heures et des fuseaux horaires {#handling-dates-times-and-timezones}
 
@@ -767,6 +870,55 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### Fermeture d&#39;un `ResultSet` avant la fin {#closing-a-resultset-before-the-end}
+
+  Si l&#39;application ferme un `ResultSet` avant d&#39;avoir lu toutes les lignes, le driver lit le reste de la réponse et la rejette, afin que le pool puisse réutiliser la connexion HTTP. Il en va de même pour `Statement#close()`. Le serveur n&#39;interrompt pas la requête : il envoie l&#39;ensemble de résultats complet. Par conséquent, pour un ensemble de résultats volumineux, `close()` peut prendre autant de temps que l&#39;exécution complète de la requête.
+
+  Pour faire court :
+
+  * Ajoutez `LIMIT` à la requête lorsque l’application n’a besoin que d’une partie des lignes.
+  * Utilisez `Statement#setMaxRows` avec la propriété de connexion `jdbc_use_max_result_rows=true` : le driver envoie [`max_result_rows`](/fr/reference/settings/session-settings/max-result#max_result_rows) avec `result_overflow_mode = 'break'`. Sans cette propriété, `setMaxRows` limite uniquement les lignes du `ResultSet`, et `close()` lit l’intégralité de l’ensemble de résultats.
+  * Utilisez `Statement#setQueryTimeout(seconds)` : le driver envoie [`max_execution_time`](/fr/reference/settings/session-settings/max-execution#max_execution_time) (non pris en charge avec `async=true`).
+  * Pour arrêter une requête en cours d’exécution, appelez `Statement#cancel()` pendant la fermeture du `ResultSet`. Le driver envoie [`KILL QUERY`](/fr/reference/statements/kill#kill-query) avec l’identifiant de requête, et le serveur arrête la requête :
+
+  ```java
+  try (Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM events")) {
+      while (rs.next()) {
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> cancel = CompletableFuture.runAsync(() -> {
+                  try {
+                      stmt.cancel();
+                  } catch (SQLException e) {
+                      throw new CompletionException(e);
+                  }
+              });
+              rs.close(); // reads the rest of the response until the server stops the query
+              cancel.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  Appelez `cancel()` en même temps que `ResultSet#close()`, et non avant, et laissez le `Statement` ouvert jusqu’au retour de `cancel()` : une fois que `Statement#close()` a commencé, `cancel()` n’a plus aucun effet. Avec `clickhouse_setting_wait_end_of_query=1`, le serveur produit l’ensemble de résultats complet avant d’envoyer la première ligne, et `cancel()` ne raccourcit pas `close()`. Tant que l’application ne lit pas, le serveur attend de pouvoir écrire les données suivantes, et il ne peut arrêter la requête qu’après cette écriture. Un appel à `cancel()` avant `close()` attend alors jusqu’à `http_send_timeout` (30 secondes par défaut), puis `close()` échoue avec une `SQLException`.
+
+  `cancel()` utilise une seconde connexion du pool. `KILL QUERY` n&#39;arrête une requête que sur le serveur qui la reçoit : lorsqu&#39;un répartiteur de charge répartit les connexions entre plusieurs serveurs, définissez la propriété de connexion `jdbc_cluster_name` ; `cancel()` enverra alors `KILL QUERY ON CLUSTER`.
+
+  ### Requêtes avec `WITH TOTALS` {#with-totals}
+
+  Un `ResultSet` ne contient pas la ligne des totaux d&#39;une requête `GROUP BY ... WITH TOTALS`. Un `ResultSet` ne lit qu&#39;un format binaire (`RowBinaryWithNamesAndTypes` par défaut) ou `JSONEachRow` (`format=JSONEachRow` avec `jdbc_json_parser_factory`), et le serveur n&#39;écrit pas la ligne des totaux dans ces formats. Le `ResultSet` ne contient que les lignes des groupes, le driver ne lève aucune erreur et `getMoreResults()` renvoie `false`.
+
+  Une clause `FORMAT` dans la requête SQL ne renvoie pas la ligne des totaux. À partir de la version 26.8, ClickHouse utilise le format du driver plutôt que celui de la clause. La clause ne détermine le format de la réponse que sur les serveurs plus anciens, ou avec `format=` (vide). Dans ce cas, un format qu&#39;un `ResultSet` ne peut pas lire (par exemple `JSON` ou `TabSeparated`) fait échouer `executeQuery()` avec une `SQLException`.
+
+  Pour obtenir les totaux :
+
+  * Remplacez `WITH TOTALS` par `WITH ROLLUP` (une seule clé) ou par `GROUPING SETS ((key1, key2), ())`. L&#39;ensemble de résultats contient alors les totaux dans une ligne ordinaire du `ResultSet` : la ligne de total général. Ses colonnes de clé prennent la valeur par défaut de leur type (par exemple `0`) ; sélectionnez donc `grouping(...)` pour repérer cette ligne : avec les paramètres par défaut, sa valeur est `0` dans les lignes de groupe et différente de `0` dans la ligne de total général.
+  * Vous pouvez aussi récupérer le client avec `conn.unwrap(ConnectionImpl.class).getClient()` et lire la réponse dans un format qui inclut la ligne des totaux.
+
+  La section [Lecture des totaux](/fr/integrations/language-clients/java/client#reading-totals) présente un exemple de chacun, ainsi que les différences entre la ligne du total général et la ligne des totaux (`ORDER BY`, `LIMIT`, `HAVING`).
+
   ## Insert {#insert}
 
   ```java showLineNumbers
@@ -778,6 +930,64 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
       ps.executeBatch(); // stream everything on-hand into ClickHouse
   }
   ```
+
+  ## Ensembles de résultats JSONEachRow {#jsoneachrow}
+
+  <Note>
+    Les ensembles de résultats `JSONEachRow` sont en bêta. Leur comportement est susceptible d&#39;évoluer dans une version ultérieure.
+  </Note>
+
+  Par défaut, le driver lit les résultats au format `RowBinaryWithNamesAndTypes`. Il peut également les lire au format `JSONEachRow`, à l’aide du `JSONEachRowFormatReader` du client (voir [Lecture de JSONEachRow](/fr/integrations/language-clients/java/client#reading-jsoneachrow)). Ce format est notamment utile dans les cas suivants :
+
+  * Votre code utilise uniquement l’API JDBC et récupère, via `getObject(...)`, une colonne `JSON`, `Map`, `Array` ou `Tuple` sous forme d’objets `Map` et `List` de Jackson ou de Gson.
+  * Votre application convertit ces valeurs en ses propres classes à l’aide de son `ObjectMapper` ou de `Gson` (voir [Cas d’utilisation](/fr/integrations/language-clients/java/client#jsoneachrow-use-cases)).
+
+  ### Configuration de JSONEachRow {#jsoneachrow-setup}
+
+  Le driver n&#39;inclut aucune bibliothèque JSON. Il fournit uniquement l&#39;interface `JsonParserFactory` ainsi que les deux fabriques du client, `JacksonJsonParserFactory` et `GsonJsonParserFactory`. Ajoutez à votre application la bibliothèque JSON correspondant à la fabrique choisie :
+
+  * Avec Maven ou Gradle, ajoutez `com.fasterxml.jackson.core:jackson-databind` (qui inclut `jackson-core` et `jackson-annotations`) ou `com.google.code.gson:gson`. Récupérez les lignes de dépendance et la dernière version depuis le dépôt officiel de la bibliothèque : [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) ou [Gson](https://github.com/google/gson). Les versions requises par les fabriques sont indiquées dans la documentation du client (voir [Configuration du lecteur](/fr/integrations/language-clients/java/client#jsoneachrow-setup)).
+  * Lorsque vous ajoutez vous-même le jar du driver au classpath, par exemple dans un outil SQL, vous utilisez généralement le jar `all`. Ce jar (ainsi que l&#39;artefact `clickhouse-jdbc-all`) ne contient aucune classe Jackson ni Gson. Ajoutez les jars `jackson-databind`, `jackson-core` et `jackson-annotations` d&#39;une même version de Jackson, ou le jar `gson`. Jusqu&#39;à la version `0.11.3` incluse, `GsonJsonParserFactory` échoue avec `NoClassDefFoundError` avec le jar `all`, même lorsque Gson est présent dans le classpath : utilisez `JacksonJsonParserFactory`, ou `clickhouse-jdbc` sans le classifier `all`.
+
+  Définissez ensuite deux propriétés de connexion :
+
+  * `jdbc_json_parser_factory` (`DriverProperties.JSON_PARSER_FACTORY`) : le nom complet de la classe d&#39;une `JsonParserFactory` : `com.clickhouse.client.api.data_formats.JacksonJsonParserFactory`, `com.clickhouse.client.api.data_formats.GsonJsonParserFactory`, ou une classe que vous avez écrite vous-même. Une telle classe doit être publique (une classe imbriquée doit être `static`) et disposer d&#39;un constructeur public sans argument. Le driver charge la classe lors de la création de la connexion ; `DriverManager.getConnection(...)` échoue donc si la bibliothèque de la factory ne se trouve pas dans le classpath. Sans cette propriété, la lecture d&#39;un ensemble de résultats `JSONEachRow` échoue avec une `SQLException`.
+  * `format` (`ClientConfigProperties.INPUT_OUTPUT_FORMAT`) : `JSONEachRow`.
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.setProperty(DriverProperties.JSON_PARSER_FACTORY.getKey(), JacksonJsonParserFactory.class.getName());
+  properties.setProperty(ClientConfigProperties.INPUT_OUTPUT_FORMAT.getKey(), "JSONEachRow");
+  // Jackson reads a Decimal number as Double: get Decimal values as strings
+  properties.setProperty(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "1");
+
+  try (Connection conn = DriverManager.getConnection("jdbc:ch:http://localhost:8123/", properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT id, price, payload FROM orders")) {
+      while (rs.next()) {
+          long id = rs.getLong("id");
+          BigDecimal price = rs.getBigDecimal("price");
+          Object payload = rs.getObject("payload"); // Map of the parser
+      }
+  }
+  ```
+
+  ### Valeurs {#jsoneachrow-values}
+
+  Le parseur détermine la classe Java de chaque valeur, comme dans le client (voir [Nombres](/fr/integrations/language-clients/java/client#jsoneachrow-numbers)) :
+
+  * Avec `JacksonJsonParserFactory`, une valeur `Decimal` comportant une partie fractionnaire est un `Double` et peut perdre en précision sans aucune erreur, y compris avec les paramètres du serveur par défaut. Pour obtenir des valeurs exactes, définissez `clickhouse_setting_output_format_json_quote_decimals=1` comme dans le code ci-dessus, utilisez `GsonJsonParserFactory` ou utilisez une factory qui active `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`. Avec `output_format_json_quote_decimals=1`, une valeur `Decimal` est une chaîne de caractères : `getBigDecimal(...)` renvoie la valeur exacte, `getObject(...)` renvoie une `String` et `getDouble(...)` échoue. Ne définissez pas en plus `json_disable_number_quoting`, car ce paramètre remet `output_format_json_quote_decimals` à `0`.
+  * Les versions de ClickHouse antérieures à 25.8 écrivent les entiers 64 bits sous forme de chaînes de caractères. Pour obtenir des nombres, définissez `clickhouse_setting_output_format_json_quote_64bit_integers=0`.
+  * `getObject(...)` convertit chaque valeur dans la classe Java correspondant au type que le driver déduit de la première ligne. `ResultSetMetaData` fournit ce type, et non le type de colonne côté serveur. Une ligne ultérieure peut alors échouer avec une `SQLException` : avec Jackson, une colonne `UInt64` contenant `1` dans la première ligne et `3000000000` dans une ligne ultérieure provoque un échec. Lorsque la première valeur est `null`, les valeurs suivantes sont des chaînes de caractères. Lisez les nombres avec `getBigDecimal(...)` ou `getString(...)`. `getLong(...)` et `getInt(...)` ne vérifient pas la plage de valeurs : `getLong(...)` appliqué à la valeur `UInt64` `18446744073709551615` renvoie `-1`.
+  * Par défaut, le serveur écrit `nan` et `inf` sous forme de `null` JSON. `getObject(...)` renvoie alors `null`, et `getDouble(...)` renvoie `0.0` avec `wasNull()` à `true` (voir [Limites](/fr/integrations/language-clients/java/client#jsoneachrow-limitations)).
+  * Un tableau JSON est une `List` : `getArray(...)` échoue, lisez-le donc avec `getObject(...)`.
+  * Les valeurs de date et d’heure sont des chaînes de caractères : `getTimestamp(...)` échoue, lisez-les donc avec `getString(...)`.
+
+  ### Exemple {#jsoneachrow-example}
+
+  L’exemple [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)) crée une table avec une colonne `JSON` `payload` et y insère des lignes. Il lit ensuite la table quatre fois : avec `JacksonJsonParserFactory`, avec `GsonJsonParserFactory`, puis avec une sous-classe de chacune de ces factories. Les sous-classes modifient les paramètres de la bibliothèque et convertissent `payload` en une classe `Payload`. Comme il s’agit de classes imbriquées, leurs noms complets dans `jdbc_json_parser_factory` prennent la forme `package.Outer$Inner`. Elles sont déclarées `public static` afin que le driver puisse les instancier. L’exemple nécessite JDK 17 ainsi qu’une construction du driver à partir du dépôt (voir « Requirements » dans son README).
 
   ## Observability &amp; Supervision {#jdbc-v2-o11y}
 
@@ -866,6 +1076,8 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   ### Journalisation {#logging}
 
   Le driver utilise [slf4j](https://www.slf4j.org/) pour la journalisation et utilisera la première implémentation disponible sur le `classpath`.
+  Le driver n’écrit jamais de logs wire HTTP. Consultez [Logs wire HTTP](/fr/integrations/java#http-wire-logs).
+  Le driver ne journalise ni le SQL, ni les valeurs de paramètres, ni les identifiants, ni aucune autre donnée applicative, quel que soit le niveau, `TRACE` compris. Le client journalise les identifiants de requêtes et l’adresse du serveur lors des échecs de requêtes. Consultez [Ce que journalisent le client et le driver](/fr/integrations/java#what-the-client-logs) et [Configuration sécurisée de la journalisation](/fr/integrations/java#safe-logging-configuration) pour connaître les journaliseurs et leurs niveaux recommandés.
 
   ### Résolution des délais d’expiration JDBC lors d’insertions volumineuses {#resolving-jdbc-timeout-on-large-inserts}
 
@@ -949,7 +1161,7 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   Exemple :
 
   ```java
-  String url = "jdbc:ch://my-server:8443/default?" +
+  String url = "jdbc:ch:https://my-server:8443/default?" +
               "jdbc_ignore_unsupported_values=true&" +
               "socket_rcvbuf=800000";
 
@@ -957,7 +1169,7 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   properties.setProperty("socket_rcvbuf", "900000");
   try (Connection conn = DriverManager.getConnection(url, properties)) {
       // Connection will use socket_rcvbuf=800000 and jdbc_ignore_unsupported_values=true
-      // Endpoints: my-server:8443 protocol: http (not secure)
+      // Endpoints: my-server:8443 protocol: https
       // Database: default
   }
   ```
@@ -997,7 +1209,7 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   | String          | ✅                     | VARCHAR        | java.lang.String | VARCHAR        | java.lang.String |
   | FixedString     | ✅                     | VARCHAR        | java.lang.String | VARCHAR        | java.lang.String |
 
-  * `FixedString` est lu tel quel dans les deux versions. Par exemple, `FixedString(10)` pour `'John'` sera lu sous la forme `'John\0\0\0\0\0\0\0\0\0'`.
+  * Le texte `FixedString` est traité différemment : V1 le lit tel quel, tandis que dans V2, `getString(...)` et `getObject(...)` (lorsqu&#39;il renvoie un `String`) suppriment le remplissage final `\0` ainsi qu&#39;un éventuel caractère multi-octet incomplet en fin de valeur. Par exemple, `FixedString(10)` pour `'John'` est lu sous la forme `'John\0\0\0\0\0\0'` dans V1 et `'John'` dans V2. Dans V2, `getBytes(...)` renvoie la totalité des `N` octets.
   * Lorsque `PreparedStatement#setBytes` est utilisé, il est converti en `unhex('<hex_string>')`, puis lu en tant que `String`.
   * Les chaînes sont stockées en encodage UTF-8.
 
@@ -1015,7 +1227,7 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
   * `Time` et `Time64` sont pris en charge dans V2 uniquement en tant que nouveaux types.
   * `DateTime` et `DateTime64` sont associés à `java.sql.Timestamp` pour une meilleure compatibilité avec JDBC.
 
-  **Types énumérés**
+  **Types d&#39;énumération**
 
   | Type ClickHouse | Compatible avec la V1 | Type JDBC (V2) | Classe Java (V2) | Type JDBC (V1) | Classe Java (V1) |
   | --------------- | --------------------- | -------------- | ---------------- | -------------- | ---------------- |
@@ -1060,17 +1272,18 @@ import WideTableWrapper from "/snippets/fr/components/WideTableWrapper/WideTable
 
   | Type ClickHouse         | Compatible avec la V1 | Type JDBC (V2)   | Classe Java (V2)         | Type JDBC (V1)     | Classe Java (V1)         |
   | ----------------------- | --------------------- | ---------------- | ------------------------ | ------------------ | ------------------------ |
-  | JSON                    | ❌                     | OTHER            | java.lang.String         | non pris en charge | non pris en charge       |
+  | JSON                    | ❌                     | OTHER            | java.util.Map            | non pris en charge | non pris en charge       |
   | AggregateFunction       | ✅                     | OTHER            | (représentation binaire) | OTHER              | (représentation binaire) |
   | SimpleAggregateFunction | ✅                     | (type encapsulé) | (classe encapsulée)      | (type encapsulé)   | (classe encapsulée)      |
   | UUID                    | ✅                     | OTHER            | java.util.UUID           | VARCHAR            | java.util.UUID           |
   | IPv4                    | ✅                     | OTHER            | java.net.Inet4Address    | VARCHAR            | java.net.Inet4Address    |
-  | IPv6                    | ✅                     | OTHER            | java.net.Inet6Address    | VARCHAR            | java.net.Inet6Address    |
+  | IPv6                    | ❌                     | OTHER            | java.net.InetAddress     | VARCHAR            | java.net.Inet6Address    |
   | Dynamic                 | ❌                     | OTHER            | java.Object              | non pris en charge | non pris en charge       |
   | Variant                 | ❌                     | OTHER            | java.Object              | non pris en charge | non pris en charge       |
 
   * V1 utilise `VARCHAR` pour `UUID`, mais renvoie toujours un objet `java.util.UUID`. V2 corrige cela en associant `UUID` à `OTHER` et renvoie un objet `java.util.UUID`.
   * V1 utilise `VARCHAR` pour `IPv4` et `IPv6`, mais renvoie toujours des objets `java.net.Inet4Address` et `java.net.Inet6Address`. V2 corrige cela en associant `IPv4` et `IPv6` à `OTHER` et renvoie des objets `java.net.Inet4Address` et `java.net.Inet6Address`.
+  * V2 renvoie une valeur `IPv6` mappée sur IPv4 (`::ffff:a.b.c.d`) sous forme de `java.net.Inet4Address`, tandis que V1 la renvoie sous forme de `java.net.Inet6Address`. Utilisez `getObject(columnIndex, Inet6Address.class)` pour obtenir systématiquement un `java.net.Inet6Address`.
   * `Dynamic` et `Variant` sont de nouveaux types dans V2. Ils ne sont pas pris en charge dans V1.
   * `JSON` est basé sur le type `Dynamic`. Il n&#39;est donc pris en charge que dans V2.
   * Les valeurs IPv4 et IPv6 peuvent être lues sous forme de `byte[]` à l&#39;aide de la méthode `getBytes(columnIndex)`. Il est toutefois recommandé d&#39;utiliser les classes prévues pour ces types.

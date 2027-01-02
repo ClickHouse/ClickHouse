@@ -279,13 +279,13 @@ DISTINCT の使用時にハッシュテーブルが使用する、メモリ内�
 
 <SettingsInfoBlock type="Double" default_value="0.5" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "0.5"},{"label": "デフォルトでディスクへの自動退避を有効化。"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "0.5"},{"label": "ディスクへの自動スピルをデフォルトで有効化。"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
 
 `ORDER BY` に使用できる利用可能メモリの比率です。この値に達すると、外部ソートが使用されます。
 
 たとえば `0.6` に設定すると、`ORDER BY` は実行開始時に利用可能メモリ (クエリの `max_memory_usage` および server/user/merges の制限の範囲内) の `60%` まで使用できます。それを超えると、外部ソートの使用が開始されます。`page_cache_min_size` を超える分のユーザー空間のページキャッシュも、利用可能メモリとして扱われます。
 
-なお、`max_bytes_before_external_sort` は引き続き適用されるため、ディスクへの退避が行われるのは、ソート対象のブロックが `max_bytes_before_external_sort` より大きい場合だけです。
+なお、`max_bytes_before_external_sort` は引き続き適用されるため、`min_bytes_before_external_sort` が設定されていない限り、ディスクへの退避が行われるのは、ソート対象のブロックが `max_bytes_before_external_sort` より大きい場合だけです。
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

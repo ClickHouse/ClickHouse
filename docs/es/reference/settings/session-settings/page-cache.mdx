@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/es/components/VersionHistory/VersionHi
 
 Estas configuraciones están disponibles en [system.settings](/es/reference/system-tables/settings) y se generan automáticamente a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="page_cache_block_size">
-  ## page_cache_block_size
-</div>
+## page_cache_block_size {#page_cache_block_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
@@ -27,9 +25,7 @@ Esta configuración se puede ajustar a nivel de consulta, pero las entradas de l
 
 Un valor más alto, como 1 MiB, es adecuado para consultas de alto rendimiento, y un valor más bajo, como 64 KiB, es adecuado para consultas puntuales de baja latencia.
 
-<div id="page_cache_inject_eviction">
-  ## page_cache_inject_eviction
-</div>
+## page_cache_inject_eviction {#page_cache_inject_eviction}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,9 +33,7 @@ Un valor más alto, como 1 MiB, es adecuado para consultas de alto rendimiento, 
 
 La caché de páginas en espacio de usuario a veces invalida algunas páginas de forma aleatoria. Pensado para pruebas.
 
-<div id="page_cache_lookahead_blocks">
-  ## page_cache_lookahead_blocks
-</div>
+## page_cache_lookahead_blocks {#page_cache_lookahead_blocks}
 
 <SettingsInfoBlock type="UInt64" default_value="16" />
 
@@ -49,9 +43,15 @@ Cuando se produce un fallo de la caché de páginas en espacio de usuario, lee d
 
 Un valor más alto es conveniente para consultas de alto rendimiento, mientras que las consultas puntuales de baja latencia funcionan mejor sin lectura anticipada.
 
-<div id="page_cache_max_coalesced_bytes">
-  ## page_cache_max_coalesced_bytes
-</div>
+## page_cache_max_blocks_per_read {#page_cache_max_blocks_per_read}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "El cambio se aplicó mediante backport a la 26.12 y está registrado allí."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "256"},{"label": "Nuevo ajuste. Una lectura secuencial a través de la caché de páginas en espacio de usuario carga varios bloques con una sola lectura o precarga."}]}]} />
+
+Número máximo de bloques consecutivos de la caché de páginas en espacio de usuario que carga una sola lectura o precarga cuando un archivo se lee de forma secuencial. Una lectura inmediatamente posterior a un reposicionamiento carga un bloque, y cada lectura secuencial posterior carga el doble, hasta alcanzar este número y sin superar el tamaño del búfer de lectura. Con 0 o 1, cada lectura o precarga carga un solo bloque.
+
+## page_cache_max_coalesced_bytes {#page_cache_max_coalesced_bytes}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
 

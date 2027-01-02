@@ -1274,6 +1274,26 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 1
 ```
 
+**Использование целых чисел для доступа как к JSON-массивам, так и к объектам JSON**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
+```
+
 ## JSONKey {#JSONKey}
 
 Добавленный в: v20.1.0
@@ -1808,7 +1828,7 @@ isValidJSON(json)
 
 **Аргументы**
 
-* `json` — строка JSON, которую нужно проверить [`String`](/ru/reference/data-types/string)
+* `json` — JSON-строка, которую нужно проверить [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
@@ -1826,26 +1846,6 @@ SELECT isValidJSON('not JSON') = 0;
 ```response title=Response
 1
 1
-```
-
-**Доступ к JSON-массивам и объектам JSON с помощью целых чисел**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
 ```
 
 ## prettyPrintJSON {#prettyPrintJSON}
@@ -1874,21 +1874,26 @@ JSON-строка с форматированием для удобства чт
 **Простой объект**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n    "a": 1,\n    "b": "hello"\n}
+{
+    "a": 1,
+    "b": "hello"
+}
 ```
 
 **Настраиваемый отступ**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8);
+SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n        "a": 1\n}
+{
+        "a": 1
+}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

@@ -42,14 +42,14 @@ ClickHouse 版本、运行本地 ClickHouse 和 Postgres 服务器、执行查�
     ```
 
     <Accordion title="其他安装方法">
-      | 工具                         | 命令                              |
-      | -------------------------- | ------------------------------- |
-      | npm                        | `npm install -g clickhousectl`  |
-      | uv                         | `uv tool install clickhousectl` |
-      | pipx                       | `pipx install clickhousectl`    |
-      | pip                        | `pip install clickhousectl`     |
-      | cargo-binstall             | `cargo binstall clickhousectl`  |
-      | Cargo，从源码构建 (Rust 1.94.1+) | `cargo install clickhousectl`   |
+      | 工具                         | 命令                                                   |
+      | -------------------------- | ---------------------------------------------------- |
+      | npm                        | `npm install -g clickhousectl` 或 `npx clickhousectl` |
+      | uv                         | `uv tool install clickhousectl`                      |
+      | pipx                       | `pipx install clickhousectl`                         |
+      | pip                        | `pip install clickhousectl`                          |
+      | cargo-binstall             | `cargo binstall clickhousectl`                       |
+      | Cargo，从源码构建 (Rust 1.94.1+) | `cargo install clickhousectl`                        |
 
       只有安装脚本和 npm 会创建 `chctl` 别名。
     </Accordion>
@@ -61,8 +61,8 @@ ClickHouse 版本、运行本地 ClickHouse 和 Postgres 服务器、执行查�
     clickhousectl update
     ```
 
-    `update` 会替换通过安装脚本、直接下载或 Cargo 安装的版本。对于通过 npm、uv、
-    pipx 和 pip 安装的版本，它不会直接更新，而是输出需要运行的软件包管理器命令。
+    `update` 会替换通过安装脚本、直接下载或 Cargo 安装的版本，并根据该发行版的 `SHA256SUMS` 校验下载的归档文件。对于通过 npm、uv、pipx 和 pip
+    安装的版本，它不会直接更新，而是输出需要运行的软件包管理器命令。
   </Step>
 
   <Step title="安装 ClickHouse" id="cli-install-clickhouse">
@@ -203,13 +203,17 @@ ClickHouse 版本、运行本地 ClickHouse 和 Postgres 服务器、执行查�
   clickhousectl local postgres client
   ```
 
-* **连接到 ClickHouse Cloud。** 注册新账户，或登录现有账户。
-  通过浏览器登录仅具有只读权限；如需创建或修改 Cloud 资源，则需要使用
-  API key，运行 `clickhousectl cloud auth login --interactive` 时会提示您输入。
+* **连接到 ClickHouse Cloud。** 注册新账户，或登录现有账户，
+  然后选择一个组织 (所有 Cloud 命令都需要指定 `--org` 或预先固定的组织) 。
+  通过浏览器登录仅具有只读权限；如需执行写入操作或运行仅支持 API key 的命令 (例如 `cloud clickstack`) ，
+  请使用 `clickhousectl cloud access request --purpose "..."` 申请一个限定作用范围的短期密钥，
+  或使用 `clickhousectl cloud auth login --interactive` 保存现有的 API key。
 
   ```bash
   clickhousectl cloud auth signup
   clickhousectl cloud auth login
+  clickhousectl cloud org list
+  clickhousectl cloud use --org <ID_OR_NAME>
   ```
 
 * **进一步了解命令行客户端。** 请参阅 [clickhousectl 参考文档](/zh/concepts/features/interfaces/cli)，

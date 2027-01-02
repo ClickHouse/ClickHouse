@@ -61,13 +61,14 @@ SET enable_time_series_table = 1;
 | `/prometheus/api/v1/query`               | PromQL 即时查询     |
 | `/prometheus/api/v1/query_range`         | PromQL 范围查询     |
 | `/prometheus/api/v1/format_query`        | PromQL 表达式格式化   |
+| `/prometheus/api/v1/features`            | PromQL 能力发现     |
 | `/prometheus/api/v1/series`              | 数据系列元数据         |
 | `/prometheus/api/v1/labels`              | 标签名称            |
 | `/prometheus/api/v1/label/<name>/values` | 标签值             |
-| `/prometheus/api/v1/metadata`            | 指标族元数据         |
+| `/prometheus/api/v1/metadata`            | 指标族元数据          |
 | `/prometheus/api/v1/federate`            | 最新 samples 的联邦  |
 
-该示例未在处理器中指定 `database` 和 `table`。因此，每个请求都必须提供 `table` 查询参数 (`/format_query` 除外，它仅解析给定的 PromQL 表达式，无需指定表) 。请求还可以提供 `database`，或使用限定表名 (如 `prometheus.metrics`) ，也可以省略数据库，此时将使用 `default`。这样，一个处理器即可服务多个 `TimeSeries` 表。
+该示例未在处理器中指定 `database` 和 `table`。因此，每个请求都必须提供 `table` 查询参数 (`/format_query` 和 `/features` 除外，它们无需指定表) 。请求还可以提供 `database`，或使用限定表名 (如 `prometheus.metrics`) ，也可以省略数据库，此时将使用 `default`。这样，一个处理器即可服务多个 `TimeSeries` 表。
 
 如需让所有请求都使用同一张固定的表，请在处理器中进行配置：
 
@@ -221,7 +222,7 @@ Grafana 会将 `/api/v1/query` 或 `/api/v1/query_range` 追加到此基准 URL 
 设置 `httpMethod: POST` 后，Grafana 会通过请求体发送查询参数。ClickHouse 会同时读取请求体和 URL 查询字符串，因此 `customQueryParameters` 依然生效。由于 URL 有长度限制，PromQL 表达式较长时请使用 `POST`。
 
 <Note>
-  目前仅实现了以下端点：查询端点 `/api/v1/query`、`/api/v1/query_range` 和 `/api/v1/format_query`；元数据端点 `/api/v1/series`、`/api/v1/labels`、`/api/v1/label/<name>/values` 和 `/api/v1/metadata`；以及[联邦](#federation)端点 `/api/v1/federate`。`/api/v1/series` 要求至少提供一个 `match[]` 数据系列选择器，支持可选参数 `start`、`end` 和 `limit`，并返回各选择器所匹配数据系列的并集。`/api/v1/labels` 接受相同的参数 (其中 `match[]` 为可选) ，返回所匹配数据系列的已排序标签名称 (未提供选择器时，则返回所有数据系列的标签名称) 。`/api/v1/label/<name>/values` 接受与 `/api/v1/labels` 相同的参数，返回单个标签的已排序值；若标签名称包含 `[a-zA-Z0-9_]` 以外的字符，`<name>` 可使用 Prometheus 的 `U__...` 转义形式。这些端点涵盖了 Grafana Prometheus 数据源在标签浏览、模板变量和查询构建器自动补全中所需的全部功能。
+  目前仅实现了以下端点：查询端点 `/api/v1/query`、`/api/v1/query_range` 和 `/api/v1/format_query`；元数据端点 `/api/v1/series`、`/api/v1/labels`、`/api/v1/label/<name>/values` 和 `/api/v1/metadata`；[联邦](#federation)端点 `/api/v1/federate`；以及能力端点 `/api/v1/features`。`/api/v1/series` 要求至少提供一个 `match[]` 数据系列选择器，支持可选参数 `start`、`end` 和 `limit`，并返回各选择器所匹配数据系列的并集。`/api/v1/labels` 接受相同的参数 (其中 `match[]` 为可选) ，返回所匹配数据系列的已排序标签名称 (未提供选择器时，则返回所有数据系列的标签名称) 。`/api/v1/label/<name>/values` 接受与 `/api/v1/labels` 相同的参数，返回单个标签的已排序值；若标签名称包含 `[a-zA-Z0-9_]` 以外的字符，`<name>` 可使用 Prometheus 的 `U__...` 转义形式。这些端点涵盖了 Grafana Prometheus 数据源在标签浏览、模板变量和查询构建器自动补全中所需的全部功能。
 </Note>
 
 ### SQL 入口点 {#sql-entry-points}

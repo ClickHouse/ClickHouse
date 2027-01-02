@@ -41,7 +41,12 @@ SELECT * FROM t_null
 └───┴──────┘
 ```
 
-どの `Pretty` フォーマットでも、行はエスケープされません。代わりに、値およびカラム名に含まれる印字不可能な制御文字 (C0 制御文字 `0x00`-`0x1F` および `DEL` `0x7F`) は、デフォルトで対応する Unicode の &quot;Control Pictures&quot; (`U+2400`-`U+2421`) として表示されます。これにより、制御文字が目に見える形で表示され、テーブルのレイアウトが崩れるのを防ぎます。たとえば、NUL は `␀` と表示されます。
+どの `Pretty` フォーマットでも、行はエスケープされません。代わりに、デフォルトでは、値およびカラム名に含まれる制御文字は目に見える記号として表示されます。これにより、テーブルのレイアウトが崩れたり、端末の制御が乗っ取られたりするのを防ぎます。
+
+* C0 制御文字 `0x00`-`0x1F` および `DEL` `0x7F` は、対応する Unicode の &quot;Control Pictures&quot; (`U+2400`-`U+2421`) として表示されます。
+* C1 制御文字 (`U+0080`-`U+009F`) および有効なUTF-8ではないバイトは、`U+FFFD` (`�`) として表示されます。
+
+たとえば、NUL は `␀` と表示されます。
 
 ```sql title="Query"
 SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
@@ -53,7 +58,13 @@ SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
 └───────────────────────────────┘
 ```
 
-`TAB`、改行、`ESC` は例外で、常にそのまま出力されます。端末はこれらを読み飛ばさずに解釈するためです。タブは次のタブストップまで位置を進め、ANSI エスケープシーケンスを使えばデータに視覚表現を持たせることができます。改行も通常どおり行を改めます。[`output_format_pretty_multiline_fields`](/ja/reference/settings/formats#output_format_pretty_multiline_fields) が有効な場合はテーブルのセル内で改行され、それ以外の場合はそのまま出力されます。ただし、カラム名はこの例外のさらに例外です。ヘッダーとフッターは 1 行で表示されるため、名前に含まれる改行は他の制御文字と同様に置き換えられます。
+例外は 3 つあります。
+
+* `TAB` はそのまま出力され、次のタブストップまで位置を進めます。
+* 改行は行を改めます。[`output_format_pretty_multiline_fields`](/ja/reference/settings/formats#output_format_pretty_multiline_fields) が有効な場合はテーブルのセル内で改行され、それ以外の場合はそのまま出力されます。ただし、ヘッダーとフッターは 1 行で表示されるため、カラム名に含まれる改行は置換されます。
+* 完全な SGR シーケンス (`ESC [`、続いて数字の桁、`;` または `:`、最後に `m`) はそのまま出力されます。SGR シーケンスはテキストの色とスタイルを設定するだけなので、これを使えばデータに視覚表現を持たせることができます。それ以外の `ESC` は `␛` と表示され、その後に続くバイトはテキストとして出力されます。
+
+バージョン 26.12 以降は、`ESC` (SGR シーケンス内のものを除く)、C1 制御文字、および有効なUTF-8 ではないバイトも置換されます。それ以前のバージョンでは、これらはそのまま出力されていました。
 
 制御文字を置き換えずにそのまま出力するには、[`output_format_pretty_display_control_characters`](/ja/reference/settings/formats#output_format_pretty_display_control_characters) を無効にします。
 

@@ -48,6 +48,8 @@ Dictionaryキーの型は [UInt64](/ja/reference/data-types/int-uint) です。
 
 <br />
 
+クエリで Dictionary を作成する場合、`PATH` は `user_files` ディレクトリ内に指定する必要があります。また、バージョン 26.12 以降では、ユーザーに `WRITE ON FILE` 権限も必要です。これは、Dictionary が `PATH` のディレクトリを作成し、ファイル `PATH.bin` を置き換えるためです。
+
 ## complex_key_ssd_cache {#complex_key_ssd_cache}
 
 このストレージタイプは、複合[キー](/ja/reference/statements/create/dictionary/attributes#composite-key)で使用します。`ssd_cache` と似ています。

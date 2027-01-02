@@ -293,7 +293,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 على سبيل المثال، إذا ضُبطت على `0.6`، فسيسمح `ORDER BY` باستخدام `60%` من الذاكرة المتاحة (في حدود قيمة `max_memory_usage` الخاصة بالاستعلام وحدود الخادم/المستخدم/عمليات الدمج) في بداية التنفيذ، وبعد ذلك سيبدأ باستخدام الفرز الخارجي. وتُحتسب ذاكرة التخزين المؤقت للصفحات في فضاء المستخدم التي تتجاوز `page_cache_min_size` ضمن الذاكرة المتاحة.
 
-لاحظ أن `max_bytes_before_external_sort` يظل معمولًا به، ولن يتم الترحيل إلى القرص إلا إذا كانت كتلة الفرز أكبر من `max_bytes_before_external_sort`.
+لاحظ أن `max_bytes_before_external_sort` يظل معمولًا به، ولن يتم الترحيل إلى القرص إلا إذا كانت كتلة الفرز أكبر من `max_bytes_before_external_sort`، ما لم يكن `min_bytes_before_external_sort` مضبوطًا.
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

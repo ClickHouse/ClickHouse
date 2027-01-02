@@ -52,10 +52,14 @@ La colonne `query` est obligatoire, les autres colonnes étant facultatives.
 ## Détails {#details}
 
 La table autorise uniquement les requêtes INSERT.
-Les requêtes sont exécutées en mode « fire and forget » : en cas d&#39;exception, aucune nouvelle tentative n&#39;est effectuée,
+Les requêtes sont exécutées en mode « fire and forget » : en cas d&#39;exception, aucune nouvelle tentative n&#39;est effectuée,
 et les résultats des requêtes SELECT sont ignorés (la seule façon de conserver les résultats est `INSERT SELECT`).
 Le succès de chaque requête peut être vérifié dans la table `system.query_log`, où les requêtes initiées par
 ce moteur sont marquées avec `is_internal = 1` sur le serveur initiateur.
+
+Les requêtes n&#39;héritent pas des paramètres de la requête `INSERT` ni de sa session : elles s&#39;exécutent avec les
+paramètres de l&#39;utilisateur dont elles prennent l&#39;identité, ainsi qu&#39;avec ceux de la colonne `settings`. Avec `SQL SECURITY INVOKER`, si les requêtes DDL sont
+interdites pour l&#39;`INSERT` (`allow_ddl = 0`), elles le sont également pour ces requêtes.
 
 Les requêtes en file d&#39;attente sont conservées en mémoire et ne survivent pas à un redémarrage du serveur. Lors de l&#39;arrêt du serveur
 (ou d&#39;un `DROP`/`DETACH` de la table), les requêtes qui n&#39;ont pas encore démarré sont ignorées. Parmi les

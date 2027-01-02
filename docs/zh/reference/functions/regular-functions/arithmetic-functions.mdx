@@ -882,15 +882,15 @@ SELECT kqlBinAt(toDateTime64('2026-08-01 12:34:56', 7, 'UTC'), toIntervalHour(1)
 kqlDateTimeBinAt(value, binSize, fixedPoint)
 ```
 
-**Arguments**
+**参数**
 
-* `value` — 需要取整的日期时间。 - `binSize` — 时间跨度 分桶大小。 - `fixedPoint` — 日期时间固定点。
+* `value` — 需要取整的日期时间：`DateTime64` 或 `DateTime` 类型。 - `binSize` — 时间跨度 分桶大小。 - `fixedPoint` — 日期时间固定点。
 
-**Returned value**
+**返回值**
 
 取整后的日期时间。
 
-**Examples**
+**示例**
 
 ## kqlDivide {#kqlDivide}
 

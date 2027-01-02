@@ -17,19 +17,21 @@ doc_type: 'reference'
 
 ## 설명 {#description}
 
-`Native` 형식의 전체 공식 명세는 [여기](/ko/resources/develop-contribute/native-protocol/format)에서 확인할 수 있으며, 이를 전달하는 TCP wire 프로토콜인 `Native` 프로토콜의 보완 명세는 [여기](/ko/resources/develop-contribute/native-protocol/protocol)에서 확인할 수 있습니다.
+`Native` 포맷의 전체 공식 명세는 [여기](/ko/resources/develop-contribute/native-protocol/format)에서 확인할 수 있으며, 이를 전달하는 TCP wire 프로토콜인 `Native` 프로토콜의 보완 명세는 [여기](/ko/resources/develop-contribute/native-protocol/protocol)에서 확인할 수 있습니다.
 
 <Note>
   두 명세는 모두 ClickHouse 소스 코드를 바탕으로 LLM이 생성했습니다. 코드는 여전히 가장 중요한 기준입니다. 명세와 코드가 일치하지 않으면 코드가 올바릅니다.
 </Note>
 
-`Native` 형식은 컬럼을 행으로 변환하지 않는 진정한 &quot;열 지향&quot; 포맷이므로
+`Native` 포맷은 컬럼을 행으로 변환하지 않는 진정한 &quot;열 지향&quot; 포맷이므로
 ClickHouse에서 가장 효율적인 포맷입니다.
 
-이 포맷에서는 데이터가 바이너리 형식으로 [블록](/ko/resources/develop-contribute/introduction/architecture#block) 단위로 기록되고 읽힙니다.
+이 포맷에서는 데이터가 바이너리 포맷으로 [블록](/ko/resources/develop-contribute/introduction/architecture#block) 단위로 기록되고 읽힙니다.
 각 블록에는 행 수, 컬럼 수, 컬럼명과 타입, 그리고 블록 내 각 컬럼 데이터의 일부가 차례대로 기록됩니다.
 
 이 포맷은 서버 간 상호작용을 위한 네이티브 인터페이스, command-line client 사용, 그리고 C++ 클라이언트에서 사용됩니다.
+
+개별 값에 해당 컬럼의 `DEFAULT`가 적용되는 데이터를 삽입하려면 [`NativeWithDefaults`](/ko/reference/formats/NativeWithDefaults) 포맷을 사용하세요.
 
 <Tip>
   이 포맷을 사용하면 ClickHouse DBMS에서만 읽을 수 있는 덤프를 빠르게 생성할 수 있습니다.

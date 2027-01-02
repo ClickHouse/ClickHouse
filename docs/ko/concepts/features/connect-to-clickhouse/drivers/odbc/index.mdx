@@ -63,6 +63,54 @@ $reader.Close()
 $conn.Close()
 ```
 
+## Linux에 설치하기 {#installation-on-linux}
+
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)의
+각 릴리스에는 x86&#95;64 Linux용으로 미리 빌드된 드라이버인 `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`이 포함되어 있습니다. 이 드라이버는
+[unixODBC](https://www.unixodbc.org/) 드라이버 관리자를 통해 사용하므로 먼저 unixODBC를 설치하십시오. 예를 들어 Debian 및 Ubuntu에서는
+`sudo apt install unixodbc` 명령으로 설치할 수 있습니다.
+
+아카이브를 다운로드한 후 드라이버를 원하는 위치(예: `/opt/clickhouse-odbc`)에 압축 해제하십시오.
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+아카이브에는 ANSI 드라이버 `lib/libclickhouseodbc.so`, 유니코드 드라이버 `lib/libclickhouseodbcw.so`와 함께
+`share/doc/clickhouse-odbc/config`에 있는 예제 설정 파일이 포함되어 있습니다.
+
+`/etc/odbcinst.ini`에 다음 내용을 추가하여 드라이버를 등록하십시오.
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+그런 다음 `~/.odbc.ini`에 데이터 소스를 정의하고 URL, 사용자, 비밀번호를 설정하십시오.
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+드라이버를 테스트하려면 unixODBC에 포함된 `isql` 도구로 쿼리를 실행하십시오. 다음과 같이 ClickHouse 서버
+버전(server version)이 표시되어야 합니다:
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## 구성 매개변수 {#configuration-parameters}
 
 아래 매개변수는 ClickHouse ODBC
@@ -101,6 +149,61 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## 양자 내성(Post-quantum) TLS {#post-quantum-tls}
+
+드라이버에는 TLS 키 교환 관련 설정이 없습니다. 드라이버가 제안하는 키 교환 그룹은 드라이버의 TLS 라이브러리가 결정하며,
+서버는 그중 하나를 선택합니다. 양자 내성 키 교환은 TLS 1.3을 사용하는 HTTPS 연결에서만 가능합니다.
+기본 구성을 사용하는 ClickHouse 25.11 이상 버전과 25.8.23 이상의 25.8 LTS 릴리스는 클라이언트가 하이브리드
+그룹 `X25519MLKEM768`을 제안하면 이 그룹을 선택합니다. 프록시나 로드 밸런서가 TLS를 종료하는 경우, 드라이버는 ClickHouse가 아닌
+해당 구성 요소와 그룹을 협상합니다. 서버 측 설정과 서버 엔드포인트가 협상하는 그룹을 확인하는 방법은
+[ClickHouse는 양자 내성 암호화를 사용합니까?](/ko/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)를
+참조하십시오.
+
+* **Linux:** 드라이버는 정적으로 링크된 자체 OpenSSL을 포함하므로 시스템의 OpenSSL 버전과는 관계가
+  없습니다. 버전 1.6.0부터는 OpenSSL 3.5가 포함됩니다. 이전 버전에는 포스트 양자(post-quantum) 그룹이 없는 구버전 OpenSSL이
+  포함되어 있습니다. `OPENSSL_CONF` 환경 변수가 설정되어 있으면 드라이버는 해당 변수가 가리키는 OpenSSL 설정 파일을
+  읽습니다. 설정되어 있지 않으면 드라이버는 `/etc/ssl/openssl.cnf`를 읽습니다. 이 파일에 `Groups` 설정이 없으면 드라이버는
+  `X25519MLKEM768`을 가장 먼저 제시합니다. 서버가 기존(classical) 그룹은 지원하지만 `X25519MLKEM768`은 지원하지 않으면
+  드라이버는 해당 기존 그룹을 사용합니다. 하이브리드 그룹 중에서는 기본적으로 `X25519MLKEM768`만 제시합니다. 서버가 다른 하이브리드 그룹(예: `SecP256r1MLKEM768` 또는 `SecP384r1MLKEM1024`)만
+  지원하면 TLS 핸드셰이크가
+  실패합니다.
+
+  `Groups` 설정은 드라이버가 제시하는 그룹을 대체합니다. 이 설정은 Linux 배포판의 파일에 지정되어 있을 수도 있습니다. 예를
+  들어 Rocky Linux 9.9에서는 기본 암호화 정책이 기존 그룹만 설정합니다.
+  [요구하는 방법](/ko/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)의
+  파일에서 이 설정을 넣을 위치를 확인할 수 있습니다. `Groups` 설정에서 `DEFAULT`는 `Groups` 설정이 없을 때 드라이버가
+  제시하는 그룹 목록을 의미합니다. `Groups = DEFAULT`로 지정하면 드라이버는 `X25519MLKEM768`과 기본 기존 그룹을 제시합니다.
+  그룹을 추가하려면 `DEFAULT` 뒤에 추가하십시오. 예를 들어 `SecP384r1MLKEM1024`만 지원하는 서버에 연결하려면
+  `Groups = DEFAULT:SecP384r1MLKEM1024`로 설정하십시오. 기본 구성의 ClickHouse 서버와 포스트 양자 키 교환을 하려면
+  `DEFAULT`가 없는 목록에 `X25519MLKEM768`이 포함되어야 합니다. 기존 그룹만 지원하는 서버에도 연결하려면 목록에 기존 그룹
+  중 하나(예: `X25519`, `P-256` 또는 `P-384`)도 포함되어야 합니다. 목록이 `X25519MLKEM768:X25519`이면 TLS 1.3을 지원하면서
+  `P-256` 또는 `P-384`만 지원하는 서버는 연결을 거부합니다. `Groups` 설정에 번들된 OpenSSL이 인식하지 못하는 그룹이 지정되어
+  있으면 드라이버는 오류 없이 해당 설정을 무시하고 기본 그룹을 제시합니다. 따라서 &quot;요구하는 방법&quot;의 파일에서
+  그룹 이름의 철자가 틀리면 드라이버가 기존 그룹으로 연결될 수 있습니다.
+
+  `OPENSSL_CONF`가
+  [요구하는 방법](/ko/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)의
+  파일을 가리키면 드라이버는 `X25519MLKEM768` 외의 그룹은 제시하지 않습니다. 이 경우 TLS 1.3은 지원하지만
+  `X25519MLKEM768`은 지원하지 않는 서버에 연결하면 SQLSTATE `HY000` 및 `TLS connect error: ... handshake failure`
+  메시지와 함께 실패합니다. 드라이버는 파일의 `MinProtocol` 줄을 무시하므로 TLS 1.2도 허용합니다. 따라서 TLS 1.2만 지원하는
+  서버와는 포스트 양자 방식이 아닌 RSA 또는 DHE 키 교환으로 연결될 수 있습니다. `OPENSSL_CONF`는 드라이버뿐 아니라
+  애플리케이션 내 다른 OpenSSL 라이브러리에도 적용됩니다.
+
+  기본적으로 `SQLConnect`와 `SQLDriverConnect`는 서버에 연결을 열지 않습니다. TLS 오류는 쿼리를 전송하는 첫 번째
+  호출에서 반환됩니다. 예를 들면 `SQLExecDirect`, `SQLExecute`, `SQLPrepare` 이후의 `SQLNumResultCols`,
+  `SQLTables`, `SQLColumns`, 그리고 `SQL_DBMS_VER`을 지정한 `SQLGetInfo`가 있습니다. DSN 또는 연결 문자열(Connection String)에서
+  `VerifyConnectionEarly=on`을 설정하면 `SQLConnect` 또는 `SQLDriverConnect`에서 오류가 반환됩니다.
+* **macOS:** 드라이버는 macOS의 TLS 스택이 아니라 Linux와 동일한 번들 OpenSSL을 사용합니다. 따라서 Linux에 대한 설명이
+  동일하게 적용됩니다.
+* **Windows:** 드라이버는 Windows의 TLS 스택(Schannel)을 사용하므로 그룹은 Windows 구성에 따라 결정됩니다.
+  Schannel은 Microsoft가 명시한 Windows 11 및 Windows Server 2025 Insider Preview 빌드부터 하이브리드 그룹을
+  지원합니다. `X25519MLKEM768`의 Windows 이름은 `x25519_mlkem768`입니다. 하이브리드 그룹은 TLS 1.3에서만 동작하며,
+  기본적으로 비활성화되어 있습니다. 해당 머신의 관리자가 그룹 정책(Group Policy) 또는 TLS
+  PowerShell cmdlet으로 활성화해야 합니다.
+  [Windows의 TLS 지원 그룹](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)을 참조하십시오.
+  목록에서 기존(classical) 그룹을 제거하지 마십시오. Windows는 목록에 있는 그룹만 사용하므로, 하이브리드
+  그룹을 지원하지 않는 서버와 연결하려면 기존 그룹이 필요합니다.
 
 ## Microsoft Power BI 통합 {#powerbi-integration}
 

@@ -174,7 +174,7 @@ ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
 ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM table1
 ```
 
-ينسخ هذا الاستعلام تقسيم البيانات من `table1` إلى `table2` ويستبدل التقسيم الموجود في `table2`. هذه العملية ذرية.
+ينسخ هذا الاستعلام قسم البيانات من `table1` إلى `table2` ويستبدل التقسيم الموجود في `table2`. هذه العملية ذرية.
 
 لاحظ ما يلي:
 
@@ -187,8 +187,12 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 * يجب أن تكون للجدولين البنية نفسها.
 * يجب أن يكون للجدولين مفتاح التقسيم نفسه، ومفتاح ORDER BY نفسه، والمفتاح الأساسي نفسه.
 * يجب أن تكون للجدولين سياسة التخزين نفسها.
-* إذا كان جزء بيانات المصدر ذا دقة فهرسة غير تكيفية، فيجب أن يكون للجدولين القيمة نفسها لـ `index_granularity`: إذ لا يخزّن مثل هذا الجزء أعداد الصفوف لكل علامة، لذا تُستخدم قيمة جدول الوجهة لتفسير علاماته.
-* يجب أن يتضمن جدول الوجهة جميع الفهارس والإسقاطات الموجودة في الجدول المصدر. إذا كان الإعداد `enforce_index_structure_match_on_partition_manipulation` مُمكّنًا في جدول الوجهة، فيجب أن تكون الفهارس والإسقاطات متطابقة. وإلا، يمكن أن يشتمل جدول الوجهة على مجموعة فائقة من فهارس الجدول المصدر وإسقاطاته.
+* إذا كان جزء بيانات المصدر ذا دقة فهرسة غير تكيفية، فيجب أن يكون للجدولين القيمة نفسها لـ `index_granularity`: إذ لا يخزّن مثل جزء البيانات هذا أعداد الصفوف لكل علامة، لذا تُستخدم قيمة جدول الوجهة لتفسير علاماته.
+* يجب أن يتضمن جدول الوجهة جميع الفهارس والإسقاطات الموجودة في الجدول المصدر. إذا كان الإعداد `enforce_index_structure_match_on_partition_manipulation` مفعّلًا في جدول الوجهة، فيجب أن تكون الفهارس والإسقاطات متطابقة. وإلا، يمكن أن يشتمل جدول الوجهة على مجموعة فائقة من فهارس الجدول المصدر وإسقاطاته.
+
+<Note>
+  في `SharedMergeTree`، لا تنتظر العمليات `REPLACE PARTITION` و`ATTACH PARTITION ... FROM` و`MOVE PARTITION ... TO TABLE` النسخ المتماثلة الأخرى، أيًّا كانت قيمة [`alter_sync`](/ar/reference/settings/session-settings/alter#alter_sync). لذا قد لا تُظهر القراءة من نسخة متماثلة أخرى فور تنفيذ العبارة أجزاءَ البيانات الجديدة. راجع [إمكانية رؤية `ALTER` والتعديلات](/ar/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
+</Note>
 
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 

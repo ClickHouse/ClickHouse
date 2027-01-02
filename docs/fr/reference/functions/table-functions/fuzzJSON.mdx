@@ -10,17 +10,13 @@ doc_type: 'reference'
 
 Modifie une chaîne JSON de manière aléatoire.
 
-<div id="syntax">
-  ## Syntaxe
-</div>
+## Syntaxe {#syntax}
 
 ```sql
 fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 ```
 
-<div id="arguments">
-  ## Arguments
-</div>
+## Arguments {#arguments}
 
 | Argument                           | Description                                                                                                                        |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -30,24 +26,20 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `random_seed` (UInt64)             | Graine aléatoire définie manuellement pour produire des résultats stables.                                                         |
 | `reuse_output` (boolean)           | Réutilise la sortie d&#39;un processus de fuzzing comme entrée pour le fuzzer suivant.                                             |
 | `malform_output` (boolean)         | Génère une chaîne qui ne peut pas être interprétée comme un objet JSON.                                                            |
-| `max_output_length` (UInt64)       | Longueur maximale autorisée de la chaîne JSON générée ou altérée.                                                                  |
+| `max_output_length` (UInt64)       | Longueur maximale autorisée de la chaîne JSON générée ou perturbée.                                                                  |
 | `probability` (Float64)            | La probabilité d&#39;appliquer le fuzzing à un champ JSON (une paire clé-valeur). Doit être comprise dans l&#39;intervalle [0, 1]. |
 | `max_nesting_level` (UInt64)       | La profondeur maximale autorisée des structures imbriquées dans les données JSON.                                                  |
 | `max_array_size` (UInt64)          | La taille maximale autorisée d&#39;un tableau JSON.                                                                                |
 | `max_object_size` (UInt64)         | Le nombre maximal autorisé de champs à un même niveau d&#39;un objet JSON.                                                         |
 | `max_string_value_length` (UInt64) | La longueur maximale d&#39;une valeur de type String.                                                                              |
-| `min_key_length` (UInt64)          | La longueur minimale de la clé. Elle doit être d&#39;au moins 1.                                                                   |
+| `min_key_length` (UInt64)          | La longueur minimale de la clé. Doit être comprise dans l&#39;intervalle [1, 65536].                                               |
 | `max_key_length` (UInt64)          | La longueur maximale de la clé. Elle doit être supérieure ou égale à `min_key_length`, si celui-ci est spécifié.                   |
 
-<div id="returned-value">
-  ## Valeur de retour
-</div>
+## Valeur de retour {#returned-value}
 
 Un objet de type table avec une seule colonne contenant des chaînes JSON perturbées.
 
-<div id="usage-example">
-  ## Exemple d’utilisation
-</div>
+## Exemple d’utilisation {#usage-example}
 
 ```sql
 CREATE NAMED COLLECTION json_fuzzer AS json_str='{}';

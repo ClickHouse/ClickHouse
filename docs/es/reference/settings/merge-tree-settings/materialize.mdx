@@ -29,11 +29,17 @@ Véase también [exclude&#95;materialize&#95;skip&#95;indexes&#95;on&#95;merge](
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "Nueva SETTING"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "Nueva configuración"}]}]} />
 
 Si está habilitada, las fusiones crearán y almacenarán estadísticas para las partes nuevas.
 De lo contrario, se pueden crear/almacenar mediante [MATERIALIZE STATISTICS](/es/reference/statements/alter/statistics)
-o [durante INSERTs](/es/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)
+o [durante INSERTs](/es/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+Las mutaciones no usan este parámetro de configuración. Una mutación que reescribe una columna, como `ALTER TABLE ... UPDATE`, crea estadísticas
+para ella, y una que reescribe una parte completa, como `ALTER TABLE ... DELETE` o una mutación de una parte compacta, crea
+estadísticas para todas las columnas.
+
+Véase también [exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/es/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge) para un control de granularidad más fina.
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 

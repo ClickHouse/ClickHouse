@@ -50,9 +50,7 @@ FROM table
 |> AGGREGATE count() AS c GROUP BY y
 ```
 
-<div id="final-modifier">
-  ## FINAL 수정자
-</div>
+## FINAL 수정자 {#final-modifier}
 
 `FINAL`을 지정하면 ClickHouse는 결과를 반환하기 전에 데이터를 완전히 머지합니다. 또한 해당 테이블 엔진에서 머지 중 수행되는 모든 데이터 변환도 적용합니다.
 
@@ -64,11 +62,11 @@ FROM table
 * `CollapsingMergeTree`
 * `VersionedCollapsingMergeTree`
 
+버전 27.1부터는 뷰(view)에 지정한 `FINAL`이 [final](/ko/reference/settings/session-settings/other#final) 설정과 마찬가지로 해당 뷰의 쿼리가 읽는 테이블에 적용됩니다. 이전 버전에서는 뷰가 하나의 `Distributed` 테이블을 단순히 `SELECT`하는 경우를 제외하고는 이를 무시했습니다.
+
 `FINAL`이 포함된 `SELECT` 쿼리는 병렬로 실행됩니다. [max&#95;final&#95;threads](/ko/reference/settings/session-settings/max#max_final_threads) 설정은 사용되는 스레드 수를 제한합니다.
 
-<div id="drawbacks">
-  ### 단점
-</div>
+### 단점 {#drawbacks}
 
 `FINAL`을 사용하는 쿼리는 `FINAL`을 사용하지 않는 유사한 쿼리보다 실행 속도가 다소 느립니다. 이유는 다음과 같습니다.
 
@@ -81,9 +79,7 @@ FROM table
 
 `FINAL`은 세션 또는 사용자 프로필을 사용해 쿼리의 모든 테이블에 [FINAL](/ko/reference/settings/session-settings/other#final) 설정으로 자동 적용할 수 있습니다.
 
-<div id="example-usage">
-  ### 사용 예시
-</div>
+### 사용 예시 {#example-usage}
 
 `FINAL` 키워드 사용
 
@@ -104,9 +100,7 @@ SET final = 1;
 SELECT x, y FROM mytable WHERE x > 1;
 ```
 
-<div id="aliases-and-final">
-  ### 별칭과 FINAL
-</div>
+### 별칭과 FINAL {#aliases-and-final}
 
 테이블에 별칭이 있으면 `FINAL`은 별칭 뒤에 옵니다. 이는 테이블에 보통 별칭을 지정하는 [`JOIN`](/ko/reference/statements/select/join) 쿼리에서 가장 뚜렷하게 나타납니다.
 
@@ -118,9 +112,7 @@ INNER JOIN table2 AS t2 FINAL ON t1.id = t2.id;
 
 `FINAL`은 테이블 참조의 수정자이므로 전체 `table [AS alias]` 표현식 뒤에 와야 합니다. 이를 alias 앞에 배치하면(`FROM table1 FINAL AS t1`) 구문 오류가 발생합니다.
 
-<div id="implementation-details">
-  ## 구현 세부 사항
-</div>
+## 구현 세부 사항 {#implementation-details}
 
 `FROM` 절이 생략되면 `system.one` 테이블에서 데이터를 읽습니다.
 `system.one` 테이블에는 정확히 1개의 행만 있습니다(이 테이블은 다른 DBMS의 DUAL 테이블과 같은 용도로 사용됩니다).

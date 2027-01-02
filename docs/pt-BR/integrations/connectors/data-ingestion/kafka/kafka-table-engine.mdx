@@ -43,7 +43,7 @@ Para persistir esses dados a partir de uma leitura do motor de tabela, precisamo
   </Step>
 
   <Step title="Configure o ClickHouse" id="2-configure-clickhouse">
-    Esta etapa é necessária se você estiver se conectando a um Kafka com segurança habilitada. Essas configurações não podem ser passadas por comandos SQL DDL e devem ser configuradas no config.xml do ClickHouse. Presumimos que você esteja se conectando a uma instância protegida por SASL. Este é o método mais simples ao interagir com a Confluent Cloud.
+    Esta etapa é necessária se você estiver se conectando a um Kafka com segurança habilitada. Presumimos que você esteja se conectando a uma instância protegida por SASL. Este é o método mais simples ao interagir com a Confluent Cloud.
 
     ```xml
     <clickhouse>
@@ -52,9 +52,12 @@ Para persistir esses dados a partir de uma leitura do motor de tabela, precisamo
            <sasl_password>password</sasl_password>
            <security_protocol>sasl_ssl</security_protocol>
            <sasl_mechanisms>PLAIN</sasl_mechanisms>
+           <bootstrap_servers>kafka_host:9092</bootstrap_servers>
        </kafka>
     </clickhouse>
     ```
+
+    A partir da versão 27.1, o nome de usuário e a senha SASL da seção `<kafka>` são usados apenas com os brokers que essa seção define em `<bootstrap_servers>`. Esses brokers substituem a lista de brokers de toda tabela Kafka que não use uma coleção nomeada. Para conectar uma tabela a outros brokers, use uma coleção nomeada. Sem `<bootstrap_servers>` em `<kafka>`, uma tabela que defina seus próprios brokers também deve definir `kafka_sasl_username` e `kafka_sasl_password` em sua cláusula `SETTINGS`.
 
     Coloque o trecho acima em um novo arquivo no diretório `conf.d/` ou mescle-o aos arquivos de configuração existentes. Para as configurações que podem ser definidas, consulte [aqui](/pt-BR/reference/engines/table-engines/integrations/kafka#configuration).
 

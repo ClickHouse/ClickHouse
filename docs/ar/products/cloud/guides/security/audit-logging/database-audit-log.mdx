@@ -7,62 +7,124 @@ doc_type: 'guide'
 keywords: ['تسجيل التدقيق', 'سجلات قاعدة البيانات', 'الامتثال', 'الأمان', 'المراقبة']
 ---
 
-يوفّر ClickHouse سجلات تدقيق قاعدة البيانات افتراضيًا. وتركّز هذه الصفحة على السجلات ذات الصلة بالأمان. ولمزيد من المعلومات حول البيانات التي يسجّلها النظام، راجع وثائق [جداول النظام](/ar/reference/system-tables/overview).
+يوفّر ClickHouse سجلات تدقيق قاعدة البيانات افتراضيًا. وتركّز هذه الصفحة على السجلات المتعلقة بالأمان. ولمزيد من المعلومات حول البيانات التي يسجّلها النظام، راجع وثائق [جداول النظام](/ar/reference/system-tables/overview).
 
 <Tip>
   **الاحتفاظ بالسجلات**
 
-  تُسجَّل المعلومات مباشرةً في جداول النظام، ويُحتفَظ بها افتراضيًا لمدة تصل إلى 30 يومًا. وقد تطول هذه المدة أو تقصر، بحسب وتيرة عمليات الدمج في النظام. ويمكن للعملاء اتخاذ تدابير إضافية للاحتفاظ بالسجلات لمدة أطول أو تصديرها إلى نظام إدارة معلومات وأحداث الأمان (SIEM) للتخزين طويل الأمد. التفاصيل أدناه.
+  تُسجَّل المعلومات مباشرةً في جداول النظام، ويُحتفَظ بها افتراضيًا لمدة تصل إلى 30 يومًا. ولا تعود البيانات الأقدم من فترة الاحتفاظ متاحة في الخدمة، لذا إذا كنت تحقق في حادثة ما، فبادر إلى [تصدير النافذة الزمنية ذات الصلة](#exporting-logs) في أقرب وقت ممكن. ويمكن للعملاء اتخاذ تدابير إضافية للاحتفاظ بالسجلات لمدة أطول أو تصديرها إلى نظام إدارة معلومات وأحداث الأمان (SIEM) للتخزين طويل الأمد. التفاصيل أدناه.
 </Tip>
 
-<div id="security-relevant-logs">
-  ## السجلات ذات الصلة بالأمان
-</div>
+## الاستعلام عن السجل الكامل لجداول السجلات {#querying-full-log-history}
 
-يسجّل ClickHouse أحداث قاعدة البيانات المرتبطة بالأمان بشكل أساسي في سجلات الجلسات وسجلات الاستعلامات.
+إن جداول سجلات النظام مثل `system.query_log` و`system.session_log` خاصة بكل نسخة متماثلة على حدة. كما تؤدي الترقيات وتغييرات مخطط قاعدة البيانات إلى إعادة تسمية الجدول الحالي بإضافة لاحقة رقمية، مثل `query_log_1`، ثم إنشاء جدول جديد. لذلك فإن الاستعلام عن `system.query_log` وحده لا يُعيد سوى البيانات الموجودة على النسخة المتماثلة التي أنت متصل بها، والمكتوبة منذ آخر إعادة تسمية، وقد لا تتجاوز هذه البيانات يومًا واحدًا.
 
-يسجّل [system.session&#95;log](/ar/reference/system-tables/session_log) محاولات تسجيل الدخول الناجحة والفاشلة، بالإضافة إلى موقع محاولة المصادقة. ويمكن استخدام هذه المعلومات لاكتشاف هجمات حشو بيانات الاعتماد أو هجمات القوة الغاشمة ضد مثيل ClickHouse.
-
-استعلام نموذجي يوضح حالات فشل تسجيل الدخول
+للبحث في كامل السجل المحتفظ به، اجمع بين [`clusterAllReplicas`](/ar/reference/functions/table-functions/cluster) ودالة الجدول [`merge`](/ar/reference/functions/table-functions/merge). على سبيل المثال، لمعرفة المدى الزمني الذي يغطيه سجل الاستعلامات لديك:
 
 ```sql
-select event_time
-    ,type
-    ,user
-    ,auth_type
-    ,client_address 
-FROM clusterAllReplicas('default',system.session_log) 
-WHERE type='LoginFailure' 
+SELECT min(event_time) AS oldest, max(event_time) AS newest
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+```
+
+عند البحث ضمن نافذة زمنية محددة، طبّق عامل تصفية على `event_date` إلى جانب أي شروط أخرى. يتيح عامل التصفية هذا لـ ClickHouse تخطي البيانات الواقعة خارج النافذة، ما يحافظ على سرعة الاستعلامات عبر إصدارات الجدول المتعددة.
+
+يضم العنقود `default` النسخ المتماثلة للخدمة المتصل بها حاليًا. وإذا كانت الخدمة جزءًا من [مستودع](/ar/products/cloud/features/infrastructure/warehouses#changes-in-behavior)، فاستخدم `all_groups.default` بدلًا من ذلك لتشمل جميع الخدمات في المستودع. لمزيد من التفاصيل، راجع [الاستعلام عبر العُقد والإصدارات](/ar/reference/system-tables/overview#querying-across-nodes-and-versions).
+
+## السجلات المتعلقة بالأمان {#security-relevant-logs}
+
+يسجّل ClickHouse أحداث قاعدة البيانات المتعلقة بالأمان بشكل أساسي في سجلات الجلسات وسجلات الاستعلامات. تستخدم نماذج الاستعلامات أدناه تواريخ نائبة، وعنوان IP نائبًا هو `203.0.113.10`، ومستخدمًا نائبًا هو `compromised_account`. استبدلها بالقيم المستخلصة من التحقيق الذي تجريه.
+
+يسجّل الجدول [system.session&#95;log](/ar/reference/system-tables/session_log) محاولات تسجيل الدخول الناجحة والفاشلة، إضافةً إلى الموقع الذي صدرت منه محاولة المصادقة. ويمكن الاستفادة من هذه المعلومات في رصد هجمات حشو بيانات الاعتماد أو هجمات القوة الغاشمة التي تستهدف مثيل ClickHouse.
+
+نموذج استعلام يعرض محاولات تسجيل الدخول الفاشلة
+
+```sql
+SELECT event_time, type, user, auth_type, client_address AS ip, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND type = 'LoginFailure'
+ORDER BY event_time DESC
 LIMIT 100
 ```
 
-يسجل [system.query&#95;log](/ar/reference/system-tables/query_log) نشاط الاستعلامات المنفَّذة على مثيل ClickHouse. ويمكن أن تكون هذه المعلومات مفيدة في تحديد الاستعلامات التي نفذها مهاجم.
-
-مثال على استعلام للبحث عن أنشطة المستخدم &quot;compromised&#95;account&quot;
+استعلام نموذجي يعرض عمليات تسجيل الدخول وتسجيل الخروج والمحاولات الفاشلة من عنوان IP محدد
 
 ```sql
-SELECT event_time
-    ,address
-    ,initial_user
-    ,initial_address
-    ,forwarded_for
-    ,query 
-FROM clusterAllReplicas('default', system.query_log) 
-WHERE user=’compromised_account’
+SELECT event_time, type, user, interface, client_address AS ip,
+       client_port, client_name, auth_type, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND client_address = toIPv6('203.0.113.10')
+ORDER BY event_time
 ```
 
-<div id="reatining-log-data-within-services">
-  ## الاحتفاظ ببيانات السجلات داخل الخدمات
-</div>
+يسجّل [system.query&#95;log](/ar/reference/system-tables/query_log) نشاط الاستعلامات المنفَّذة في مثيل ClickHouse. ويمكن أن تساعد هذه المعلومات في تحديد الاستعلامات التي نفّذتها الجهة المهاجِمة، وقواعد البيانات والجداول التي وصلت إليها، وحجم البيانات التي قرأتها.
+
+مثال على استعلام للبحث عن أنشطة المستخدم `compromised_account`
+
+```sql
+SELECT event_time, type, address AS ip, client_name, query_kind,
+       databases, tables, read_rows, result_rows, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+ORDER BY event_time
+```
+
+استعلام نموذجي يلخّص النشاط لكل عنوان IP ولكل مستخدم
+
+```sql
+SELECT address AS ip, user,
+       min(event_time) AS first_seen, max(event_time) AS last_seen,
+       count() AS queries,
+       sum(ProfileEvents['NetworkSendBytes']) AS bytes_sent,
+       sum(ProfileEvents['NetworkReceiveBytes']) AS bytes_received,
+       groupUniqArray(http_user_agent) AS user_agents,
+       groupUniqArray(client_name) AS clients
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND is_initial_query
+  AND type != 'QueryStart'
+GROUP BY ip, user
+ORDER BY bytes_sent DESC
+```
+
+قد تتضمن النتائج نشاطًا صادرًا عن مستخدمين داخليين تديرهم ClickHouse Cloud لتشغيل الخدمة، كمستخدمي المراقبة وجمع المقاييس ووحدة تحكم ClickHouse Cloud. يتصل هؤلاء المستخدمون عبر الشبكة الداخلية لـ ClickHouse Cloud، ولذلك يظهر عنوانهم عنوانًا داخليًا لا عنوان IP عامًا.
+
+مثال على استعلام لسرد عمليات الكتابة وتغييرات مخطط قاعدة البيانات وتغييرات الوصول التي أجراها المستخدم `compromised_account`
+
+```sql
+SELECT event_time, type, address AS ip, query_kind, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+  AND query_kind IN ('Insert', 'Create', 'Alter', 'Drop', 'Rename', 'Delete', 'Update', 'Grant', 'Revoke', 'Backup')
+ORDER BY event_time
+```
+
+## الاحتفاظ ببيانات السجلات داخل الخدمات {#reatining-log-data-within-services}
 
 يمكن للعملاء الذين يحتاجون إلى فترة احتفاظ أطول أو متانة أكبر للسجلات استخدام العروض المادية لتحقيق هذه الأهداف. ولمزيد من المعلومات عن العروض المادية، وماهيتها، وفوائدها، وكيفية تنفيذها، راجع فيديوهاتنا ووثائقنا حول [العروض المادية](/ar/concepts/features/materialized-views/index).
 
-<div id="exporting-logs">
-  ## تصدير السجلات
-</div>
+## تصدير السجلات {#exporting-logs}
 
 يمكن كتابة سجلات النظام أو تصديرها إلى وجهة تخزين باستخدام تنسيقات متعددة متوافقة مع أنظمة SIEM. لمزيد من المعلومات، راجع وثائق [دوال الجداول](/ar/reference/functions/table-functions/index) الخاصة بنا. وأكثر الأساليب شيوعًا هي:
 
 * [الكتابة إلى S3](/ar/reference/functions/table-functions/s3)
 * [الكتابة إلى GCS](/ar/reference/functions/table-functions/gcs)
 * [الكتابة إلى Azure Blob Storage](/ar/reference/functions/table-functions/azureBlobStorage)
+
+على سبيل المثال، لتصدير بيانات سجل الاستعلامات لأسبوع واحد من جميع النسخ المتماثلة وجميع إصدارات الجداول إلى حاوية S3 بتنسيق Parquet:
+
+```sql
+INSERT INTO FUNCTION s3(
+    'https://<bucket>.s3.amazonaws.com/audit/query_log_2025-11-01_2025-11-07.parquet',
+    '<aws_access_key_id>', '<aws_secret_access_key>', 'Parquet')
+SELECT *
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+```

@@ -61,13 +61,14 @@ Configure um handler roteado por prefixo na porta HTTP principal do ClickHouse:
 | `/prometheus/api/v1/query`               | Consultas PromQL instantâneas        |
 | `/prometheus/api/v1/query_range`         | Consultas PromQL por intervalo       |
 | `/prometheus/api/v1/format_query`        | Formatação de expressões PromQL      |
+| `/prometheus/api/v1/features`            | Descoberta de capabilities do PromQL     |
 | `/prometheus/api/v1/series`              | Metadados de séries                  |
 | `/prometheus/api/v1/labels`              | Nomes de labels                      |
 | `/prometheus/api/v1/label/<name>/values` | Valores de labels                    |
 | `/prometheus/api/v1/metadata`            | Metadados de famílias de métricas    |
 | `/prometheus/api/v1/federate`            | Federação das amostras mais recentes |
 
-O exemplo omite `database` e `table` no handler. Cada requisição deve informar o parâmetro de consulta `table` (exceto `/format_query`, que apenas analisa a expressão PromQL fornecida e não precisa de uma tabela). A requisição também pode informar `database`, usar um nome de tabela qualificado, como `prometheus.metrics`, ou omitir o banco de dados para usar `default`. Assim, um único handler pode atender a várias tabelas `TimeSeries`.
+O exemplo omite `database` e `table` no handler. Cada requisição deve informar o parâmetro de consulta `table` (exceto `/format_query` e `/features`, que não precisam de uma tabela). A requisição também pode informar `database`, usar um nome de tabela qualificado, como `prometheus.metrics`, ou omitir o banco de dados para usar `default`. Assim, um único handler pode atender a várias tabelas `TimeSeries`.
 
 Para usar uma tabela fixa em todas as requisições, configure-a no handler:
 
@@ -221,7 +222,7 @@ O Grafana acrescenta `/api/v1/query` ou `/api/v1/query_range` a essa URL base e 
 Com `httpMethod: POST`, o Grafana envia os parâmetros de consulta no corpo da requisição. Como o ClickHouse lê tanto o corpo da requisição quanto a string de consulta da URL, `customQueryParameters` continua sendo aplicado. Use `POST` para expressões PromQL longas, já que URLs têm limite de comprimento.
 
 <Note>
-  Apenas os endpoints de consulta `/api/v1/query`, `/api/v1/query_range` e `/api/v1/format_query`, os endpoints de metadados `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values` e `/api/v1/metadata`, e o endpoint de [federação](#federation) `/api/v1/federate` estão implementados. `/api/v1/series` exige pelo menos um seletor de séries `match[]`, aceita os parâmetros opcionais `start`, `end` e `limit` e retorna a união das séries correspondentes a cada seletor. `/api/v1/labels` aceita os mesmos parâmetros, sendo `match[]` opcional, e retorna os nomes de label ordenados das séries correspondentes (ou de todas as séries, quando nenhum seletor é informado). `/api/v1/label/<name>/values` aceita os mesmos parâmetros que `/api/v1/labels` e retorna os valores ordenados de um label; `<name>` pode, opcionalmente, usar o escape `U__...` do Prometheus para nomes de label que contenham caracteres fora de `[a-zA-Z0-9_]`. Esses endpoints cobrem o que uma fonte de dados Prometheus do Grafana usa para navegação de labels, variáveis de template e preenchimento automático no construtor de consultas.
+  Apenas os endpoints de consulta `/api/v1/query`, `/api/v1/query_range` e `/api/v1/format_query`, os endpoints de metadados `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values` e `/api/v1/metadata`, o endpoint de [federação](#federation) `/api/v1/federate` e o endpoint de capabilities `/api/v1/features` estão implementados. `/api/v1/series` exige pelo menos um seletor de séries `match[]`, aceita os parâmetros opcionais `start`, `end` e `limit` e retorna a união das séries correspondentes a cada seletor. `/api/v1/labels` aceita os mesmos parâmetros, sendo `match[]` opcional, e retorna os nomes de label ordenados das séries correspondentes (ou de todas as séries, quando nenhum seletor é informado). `/api/v1/label/<name>/values` aceita os mesmos parâmetros que `/api/v1/labels` e retorna os valores ordenados de um label; `<name>` pode, opcionalmente, usar o escape `U__...` do Prometheus para nomes de label que contenham caracteres fora de `[a-zA-Z0-9_]`. Esses endpoints cobrem o que uma fonte de dados Prometheus do Grafana usa para navegação de labels, variáveis de template e preenchimento automático no construtor de consultas.
 </Note>
 
 ### Pontos de entrada SQL {#sql-entry-points}

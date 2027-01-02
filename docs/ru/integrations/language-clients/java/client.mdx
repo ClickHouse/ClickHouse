@@ -21,35 +21,16 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   ## Setup {#setup}
 
   * Maven Central (веб-страница проекта): https://mvnrepository.com/artifact/com.clickhouse/client-v2
-  * Ночные сборки (ссылка на репозиторий): https://central.sonatype.com/repository/maven-snapshots/
 
   <br />
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>client-v2</artifactId>
-          <version>0.9.8</version>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation("com.clickhouse:client-v2:0.9.8")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation 'com.clickhouse:client-v2:0.9.8'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>client-v2</artifactId>
+      <version>0.10.0</version>
+  </dependency>
+  ```
 
   <br />
 
@@ -108,7 +89,7 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
     Пожалуйста, используйте такие инструменты, как [openssl](https://docs.openssl.org/master/man1/openssl/), чтобы проверить сертификаты и ключи:
 
-    * проверить целостность ключа: `openssl rsa -in [key-file.key] -check -noout`
+    * проверить целостность ключа: `openssl pkey -in [key-file.key] -check -noout`
     * проверить, что сертификат клиента содержит CN, соответствующий пользователю:
       * получить CN из сертификата пользователя — `openssl x509 -noout -subject -in [user.cert]`
       * убедиться, что в базе данных задано то же значение: `select name, auth_type, auth_params from system.users where auth_type = 'ssl_certificate'` (запрос выведет `auth_params` с чем-то вроде ` {"common_names":["some_user"]}`)
@@ -154,16 +135,16 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
   <Tabs>
     <Tab title="Соединение и конечные точки">
-      | Метод                                                                   | Аргументы                                                                                                | Описание                                                                                                        | По умолчанию | Ключ                        |
-      | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------ | --------------------------- |
-      | `addEndpoint(String endpoint)`                                          | `endpoint` - адрес сервера в формате URL                                                                 | Добавляет конечную точку сервера в список доступных серверов. Сейчас поддерживается только одна конечная точка. | `none`       | `none`                      |
-      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - протокол соединения<br />`host` - IP-адрес или имя хоста<br />`secure` - использовать HTTPS | Добавляет конечную точку сервера в список доступных серверов. Сейчас поддерживается только одна конечная точка. | `none`       | `none`                      |
-      | `enableConnectionPool(boolean enable)`                                  | `enable` - флаг включения/отключения                                                                     | Определяет, включен ли пул соединений                                                                           | `true`       | `connection_pool_enabled`   |
-      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - количество соединений                                                                 | Задает, сколько соединений клиент может открыть для каждой конечной точки сервера.                              | `10`         | `max_open_connections`      |
-      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - значение тайм-аута<br />`unit` - единица времени                                             | Задает TTL соединения, по истечении которого оно считается неактивным                                           | `-1`         | `connection_ttl`            |
-      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - значение тайм-аута<br />`unit` - единица времени                                             | Задает тайм-аут Keep-Alive для HTTP-соединения. Установите `0`, чтобы отключить Keep-Alive.                     | -            | `http_keep_alive_timeout`   |
-      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` или `FIFO`                                                                           | Выбирает стратегию, которую должен использовать пул соединений                                                  | `FIFO`       | `connection_reuse_strategy` |
-      | `setDefaultDatabase(String database)`                                   | `database` - имя базы данных                                                                             | Задает базу данных по умолчанию.                                                                                | `default`    | `database`                  |
+      | Метод                                                                   | Аргументы                                                                                                | Описание                                                                                                                                                                                                                                                        | По умолчанию | Ключ                        |
+      | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | --------------------------- |
+      | `addEndpoint(String endpoint)`                                          | `endpoint` - адрес сервера в формате URL                                                                 | Добавляет конечную точку сервера в список доступных серверов. Можно добавить несколько конечных точек: если запрос завершился ошибкой, допускающей повторную попытку, эта конечная точка помещается в карантин на 30 с, а запрос перенаправляется на следующую. | `none`       | `none`                      |
+      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - протокол соединения<br />`host` - IP-адрес или имя хоста<br />`secure` - использовать HTTPS | Добавляет конечную точку сервера в список доступных серверов. Можно добавить несколько конечных точек: если запрос завершился ошибкой, допускающей повторную попытку, эта конечная точка помещается в карантин на 30 с, а запрос перенаправляется на следующую. | `none`       | `none`                      |
+      | `enableConnectionPool(boolean enable)`                                  | `enable` - флаг включения/отключения                                                                     | Определяет, включен ли пул соединений                                                                                                                                                                                                                           | `true`       | `connection_pool_enabled`   |
+      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - количество соединений                                                                 | Задает, сколько соединений клиент может открыть для каждой конечной точки сервера.                                                                                                                                                                              | `10`         | `max_open_connections`      |
+      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - значение тайм-аута<br />`unit` - единица времени                                             | Задает TTL соединения, по истечении которого оно считается неактивным                                                                                                                                                                                           | `-1`         | `connection_ttl`            |
+      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - значение тайм-аута<br />`unit` - единица времени                                             | Задает тайм-аут Keep-Alive для HTTP-соединения. Установите `0`, чтобы отключить Keep-Alive.                                                                                                                                                                     | -            | `http_keep_alive_timeout`   |
+      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` или `FIFO`                                                                           | Выбирает стратегию, которую должен использовать пул соединений                                                                                                                                                                                                  | `FIFO`       | `connection_reuse_strategy` |
+      | `setDefaultDatabase(String database)`                                   | `database` - имя базы данных                                                                             | Задает базу данных по умолчанию.                                                                                                                                                                                                                                | `default`    | `database`                  |
     </Tab>
 
     <Tab title="Аутентификация">
@@ -178,14 +159,14 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="Тайм-ауты и повторные попытки">
-      | Метод                                                        | Аргументы                                                        | Описание                                                                                        | По умолчанию                                                 | Ключ                         |
-      | ------------------------------------------------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------- |
-      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - значение тайм-аута<br />`unit` - единица времени     | Устанавливает тайм-аут установления любого исходящего соединения.                               | -                                                            | `connection_timeout`         |
-      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - значение тайм-аута<br />`unit` - единица времени     | Устанавливает тайм-аут запроса соединения. Применяется только при получении соединения из пула. | `10000`                                                      | `connection_request_timeout` |
-      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - значение тайм-аута<br />`unit` - единица времени     | Устанавливает тайм-аут сокета, влияющий на операции чтения и записи                             | `0`                                                          | `socket_timeout`             |
-      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - значение тайм-аута<br />`timeUnit` - единица времени | Устанавливает максимальный тайм-аут выполнения запросов                                         | `0`                                                          | `max_execution_time`         |
-      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - константы перечисления `ClientFaultCause`             | Задаёт типы сбоев, для которых возможно восстановление или повторная попытка.                   | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` | `client_retry_on_failures`   |
-      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - количество повторных попыток                      | Устанавливает максимальное число повторных попыток для сбоев, заданных в `retryOnFailures`      | `3`                                                          | `retry`                      |
+      | Метод                                                        | Аргументы                                                        | Описание                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | По умолчанию                                                                   | Ключ                         |
+      | ------------------------------------------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------- |
+      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - значение тайм-аута<br />`unit` - единица времени     | Устанавливает тайм-аут установления любого исходящего соединения.                                                                                                                                                                                                                                                                                                                                                                                                         | -                                                                              | `connection_timeout`         |
+      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - значение тайм-аута<br />`unit` - единица времени     | Устанавливает тайм-аут запроса соединения. Применяется только при получении соединения из пула.                                                                                                                                                                                                                                                                                                                                                                           | `10000`                                                                        | `connection_request_timeout` |
+      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - значение тайм-аута<br />`unit` - единица времени     | Устанавливает тайм-аут сокета, влияющий на операции чтения и записи                                                                                                                                                                                                                                                                                                                                                                                                       | `0`                                                                            | `socket_timeout`             |
+      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - значение тайм-аута<br />`timeUnit` - единица времени | Устанавливает максимальный тайм-аут выполнения запросов                                                                                                                                                                                                                                                                                                                                                                                                                   | `0`                                                                            | `max_execution_time`         |
+      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - константы перечисления `ClientFaultCause`             | Задаёт типы сбоев, для которых возможно восстановление или повторная попытка. `ClientFaultCause.None` отключает повторные попытки. После `NoHttpResponse` и некоторых других сбоев сервер мог уже выполнить запрос, поэтому при повторной попытке оператор записи может выполниться дважды. Чтобы отключить повторные попытки для отдельной операции, задайте в её настройках для `client_retry_on_failures` значение `Collections.singletonList(ClientFaultCause.None)`. | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` `ServerRetryable` | `client_retry_on_failures`   |
+      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - количество повторных попыток                      | Устанавливает максимальное число повторных попыток для сбоев, заданных в `retryOnFailures`. Если конечных точек несколько, максимум равен большему из двух значений: этого значения и количества конечных точек минус 1. См. [Повторные попытки и входные потоки](#insert-stream-retries).                                                                                                                                                                                | `3`                                                                            | `retry`                      |
     </Tab>
 
     <Tab title="Параметры сокета">
@@ -199,26 +180,30 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="Сжатие">
-      | Метод                                     | Аргументы                                 | Описание                                                                                                                          | По умолчанию | Ключ                                       |
-      | ----------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------ | ------------------------------------------ |
-      | `compressServerResponse(boolean enabled)` | `enabled` - флаг для включения/отключения | Задает, должен ли сервер сжимать свои ответы.                                                                                     | `true`       | `compress`                                 |
-      | `compressClientRequest(boolean enabled)`  | `enabled` - флаг для включения/отключения | Задает, должен ли клиент сжимать свои запросы.                                                                                    | `false`      | `decompress`                               |
-      | `useHttpCompression(boolean enabled)`     | `enabled` - флаг для включения/отключения | Задает, следует ли использовать HTTP-сжатие при обмене данными между клиентом и сервером, если включены соответствующие параметры | -            | -                                          |
-      | `appCompressedData(boolean enabled)`      | `enabled` - флаг для включения/отключения | Сообщает клиенту, что сжатием будет управлять приложение.                                                                         | `false`      | `app_compressed_data`                      |
-      | `setLZ4UncompressedBufferSize(int size)`  | `size` - размер в байтах                  | Задает размер буфера, в который будет поступать несжатая часть потока данных.                                                     | `65536`      | `compression.lz4.uncompressed_buffer_size` |
-      | `disableNativeCompression`                | `disable` - флаг для отключения           | Отключает нативное сжатие. Если задано значение true, нативное сжатие будет отключено.                                            | `false`      | `disable_native_compression`               |
+      | Метод                                     | Аргументы                                                                        | Описание                                                                                                                          | По умолчанию | Ключ                                       |
+      | ----------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------ | ------------------------------------------ |
+      | `compressServerResponse(boolean enabled)` | `enabled` - флаг для включения/отключения                                        | Задает, должен ли сервер сжимать свои ответы.                                                                                     | `true`       | `compress`                                 |
+      | `compressClientRequest(boolean enabled)`  | `enabled` - флаг для включения/отключения                                        | Задает, должен ли клиент сжимать свои запросы.                                                                                    | `false`      | `decompress`                               |
+      | `useHttpCompression(boolean enabled)`     | `enabled` - флаг для включения/отключения                                        | Задает, следует ли использовать HTTP-сжатие при обмене данными между клиентом и сервером, если включены соответствующие параметры | -            | -                                          |
+      | `appCompressedData(boolean enabled)`      | `enabled` - флаг для включения/отключения                                        | Сообщает клиенту, что сжатием будет управлять приложение.                                                                         | `false`      | `app_compressed_data`                      |
+      | `setLZ4UncompressedBufferSize(int size)`  | `size` - размер в байтах                                                         | Задает размер буфера, в который будет поступать несжатая часть потока данных.                                                     | `65536`      | `compression.lz4.uncompressed_buffer_size` |
+      | `setMaxCompressionBlockSize(int size)`    | `size` - размер в байтах (от `1048576` до `1073741824`, т. е. от 1 МиБ до 1 ГиБ) | Задает максимально допустимый размер несжатого блока при чтении нативных сжатых блоков ответа.                                    | `67108864`   | `compression.max_block_size`               |
+      | `disableNativeCompression`                | `disable` - флаг для отключения                                                  | Отключает нативное сжатие. Если задано значение true, нативное сжатие будет отключено.                                            | `false`      | `disable_native_compression`               |
     </Tab>
 
     <Tab title="SSL/Безопасность">
-      | Метод                                       | Аргументы                                 | Описание                                                                                                                  | По умолчанию | Ключ                 |
-      | ------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------ | -------------------- |
-      | `setSSLTrustStore(String path)`             | `path` - путь к файлу в локальной системе | Задает путь к SSL truststore, которое клиент будет использовать для проверки хоста сервера.                               | -            | `trust_store`        |
-      | `setSSLTrustStorePassword(String password)` | `password` - секретное значение           | Задает пароль для разблокировки SSL truststore, указанного в `setSSLTrustStore`.                                          | -            | `key_store_password` |
-      | `setSSLTrustStoreType(String type)`         | `type` - имя типа truststore              | Задает тип truststore, указанного в `setSSLTrustStore`.                                                                   | -            | `key_store_type`     |
-      | `setRootCertificate(String path)`           | `path` - путь к файлу в локальной системе | Задает путь к корневому сертификату (CA), который клиент будет использовать для проверки хоста сервера.                   | -            | `sslrootcert`        |
-      | `setClientCertificate(String path)`         | `path` - путь к файлу в локальной системе | Задает путь к сертификату клиента, который будет использоваться при установлении SSL‑соединения и для SSL-аутентификации. | -            | `sslcert`            |
-      | `setClientKey(String path)`                 | `path` - путь к файлу в локальной системе | Задает путь к закрытому ключу клиента, который будет использоваться для шифрования SSL‑соединения с сервером.             | -            | `ssl_key`            |
-      | `sslSocketSNI(String sni)`                  | `sni` - строка имени сервера              | Задает имя сервера, которое будет использоваться для SNI (Server Name Indication) в SSL/TLS‑соединении.                   | -            | `ssl_socket_sni`     |
+      | Метод                                        | Аргументы                                                    | Описание                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | По умолчанию | Ключ                 |
+      | -------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | -------------------- |
+      | `setSSLTrustStore(String path)`              | `path` — путь к файлу в локальной системе                    | Задаёт хранилище доверенных сертификатов SSL, которое клиент использует для проверки хоста сервера. Заменяет `setRootCertificate`. Нельзя задавать вместе с `setClientCertificate`: чтобы использовать оба, задайте собственный `SSLContext` с помощью `setSSLContext`.                                                                                                                                                                                                                                                                                                                                                                                   | -            | `trust_store`        |
+      | `setSSLTrustStorePassword(String password)`  | `password` — секретное значение                              | Задаёт пароль для разблокировки хранилища доверенных сертификатов SSL, указанного в `setSSLTrustStore`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | -            | `key_store_password` |
+      | `setSSLTrustStoreType(String type)`          | `type` — имя типа хранилища доверенных сертификатов          | Задаёт тип хранилища доверенных сертификатов, указанного в `setSSLTrustStore`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | -            | `key_store_type`     |
+      | `setRootCertificate(String path)`            | `path` — путь к файлу в локальной системе или содержимое PEM | Задаёт корневой (CA) сертификат, который клиент использует для проверки хоста сервера.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | -            | `sslrootcert`        |
+      | `setClientCertificate(String path)`          | `path` — путь к файлу в локальной системе или содержимое PEM | Задаёт клиентский сертификат. Клиент использует его для взаимного TLS и SSL-аутентификации.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | -            | `sslcert`            |
+      | `setClientKey(String path)`                  | `path` — путь к файлу в локальной системе или содержимое PEM | Задаёт закрытый ключ клиентского сертификата (`setClientCertificate`). Клиент использует его для взаимного TLS и SSL-аутентификации. Ключ должен быть незашифрованным RSA-ключом в формате PKCS#8 PEM (`BEGIN PRIVATE KEY`).                                                                                                                                                                                                                                                                                                                                                                                                                              | -            | `ssl_key`            |
+      | `sslSocketSNI(String sni)`                   | `sni` — строка с именем сервера                              | Задаёт имя сервера для SNI (Server Name Indication) в SSL/TLS‑соединении. Если оно задано, клиент также передаёт это имя в заголовке `Host` и не проверяет имя хоста в сертификате сервера — даже при `SSLMode.STRICT`. Цепочку сертификатов клиент по-прежнему проверяет, кроме режима `SSLMode.TRUST`.                                                                                                                                                                                                                                                                                                                                                  | -            | `ssl_socket_sni`     |
+      | `setSSLMode(SSLMode sslMode)`                | `sslMode` — `STRICT`, `VERIFY_CA`, `TRUST` или `DISABLED`    | Определяет, как клиент проверяет сервер при защищённых соединениях. `STRICT` проверяет цепочку сертификатов и имя хоста. `VERIFY_CA` проверяет только цепочку сертификатов. `TRUST` принимает любой сертификат сервера: используйте его только для тестирования. `DISABLED` зарезервирован и не работает с конечными точками `https://`.                                                                                                                                                                                                                                                                                                                  | `STRICT`     | `ssl_mode`           |
+      | `setSSLCipherSuites(String... cipherSuites)` | `cipherSuites` — имена наборов шифров JSSE                   | Задаёт наборы шифров TLS, которые может использовать клиент, например `TLS_AES_256_GCM_SHA384`. Если параметр не задан, клиент использует наборы шифров транспорта по умолчанию. Наборы шифров не определяют группу обмена ключами: её выбирает JVM.                                                                                                                                                                                                                                                                                                                                                                                                      | -            | `ssl_cipher_suites`  |
+      | `setSSLContext(SSLContext sslContext)`       | `sslContext` — настроенный `javax.net.ssl.SSLContext`        | Задаёт `SSLContext`, который клиент использует как есть. Нельзя задавать вместе с параметрами хранилища доверенных сертификатов (`trust_store`, `key_store_type`, `key_store_password`), CA‑сертификата, клиентского сертификата или клиентского ключа. В этом случае `ssl_mode` управляет только проверкой имени хоста. `ssl_socket_sni` и `ssl_cipher_suites` по-прежнему действуют: `ssl_socket_sni` также отключает проверку имени хоста — даже при `SSLMode.STRICT`. В клиенте задавайте его только этим методом: вызов `setOption("ssl_context", ...)` отклоняется. В JDBC передайте объект в `Properties` соединения с помощью `Properties.put()`. | -            | `ssl_context`        |
     </Tab>
 
     <Tab title="Прокси">
@@ -255,19 +240,20 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="Продвинутый">
-      | Метод                                                                     | Аргументы                                                                  | Описание                                                                                                                                                                 | По умолчанию | Ключ                         |
-      | ------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ | ---------------------------- |
-      | `setOption(String key, String value)`                                     | `key` - ключ параметра конфигурации<br />`value` - значение параметра      | Устанавливает исходное значение параметров клиента. Полезно при чтении конфигурации из файлов свойств.                                                                   | -            | -                            |
-      | `useAsyncRequests(boolean async)`                                         | `async` - флаг включения/отключения                                        | Определяет, должен ли клиент выполнять запрос в отдельном потоке. По умолчанию отключено, поскольку приложение лучше знает, как организовать многопоточные задачи.       | `false`      | `async`                      |
-      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - экземпляр сервиса-исполнителя                          | Задает сервис-исполнитель для задач операций.                                                                                                                            | `none`       | `none`                       |
-      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - `Supplier<String>`, генерирующий Query id                     | Устанавливает пользовательский генератор Query id, который используется, если идентификатор запроса не указан в настройках операции (`InsertSettings`, `QuerySettings`). | -            | -                            |
-      | `setClientNetworkBufferSize(int size)`                                    | `size` - размер в байтах                                                   | Задает размер буфера в памяти приложения, который используется для копирования данных между сокетом и приложением.                                                       | `300000`     | `client_network_buffer_size` |
-      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - флаг включения/отключения                                        | Если параметр включен, reader будет использовать предварительно выделенные буферы для преобразования чисел. Это снижает нагрузку на GC при работе с числовыми данными.   | -            | -                            |
-      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - реализация стратегии сопоставления                            | Устанавливает пользовательскую стратегию сопоставления полей класса DTO и столбцов DB при регистрации DTO.                                                               | `none`       | `none`                       |
-      | `setClientName(String clientName)`                                        | `clientName` - строка с именем приложения                                  | Задает дополнительную информацию о вызывающем приложении. Она будет передаваться в заголовке `User-Agent`.                                                               | -            | `client_name`                |
-      | `registerClientMetrics(Object registry, String name)`                     | `registry` - экземпляр registry Micrometer<br />`name` - имя группы метрик | Регистрирует сенсоры в registry Micrometer (https://micrometer.io/).                                                                                                     | -            | -                            |
-      | `setServerVersion(String version)`                                        | `version` - строка версии сервера                                          | Задает версию сервера, чтобы избежать ее автоматического определения.                                                                                                    | -            | `server_version`             |
-      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - map подсказок типа                                     | Задает сопоставление подсказок типа для типов ClickHouse. Например, чтобы многомерные массивы были представлены как контейнеры Java.                                     | -            | `type_hint_mapping`          |
+      | Метод                                                                     | Аргументы                                                                      | Описание                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | По умолчанию | Ключ                         |
+      | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------------------- |
+      | `setOption(String key, String value)`                                     | `key` - ключ параметра конфигурации<br />`value` - значение параметра          | Устанавливает исходное значение параметров клиента. Полезно при чтении конфигурации из файлов свойств.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | -            | -                            |
+      | `useAsyncRequests(boolean async)`                                         | `async` - флаг включения/отключения                                            | Определяет, должен ли клиент выполнять запрос в отдельном потоке. По умолчанию отключено, поскольку приложение лучше знает, как организовать многопоточные задачи.                                                                                                                                                                                                                                                                                                                                                                                                          | `false`      | `async`                      |
+      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - экземпляр сервиса-исполнителя                              | Задает сервис-исполнитель для задач операций.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `none`       | `none`                       |
+      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - `Supplier<String>`, генерирующий Query id                         | Устанавливает пользовательский генератор Query id, который используется, если идентификатор запроса не указан в настройках операции (`InsertSettings`, `QuerySettings`).                                                                                                                                                                                                                                                                                                                                                                                                    | -            | -                            |
+      | `setClientNetworkBufferSize(int size)`                                    | `size` - размер в байтах                                                       | Задает размер буфера в памяти приложения, который используется для копирования данных между сокетом и приложением.                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `300000`     | `client_network_buffer_size` |
+      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - флаг включения/отключения                                            | Если параметр включен, reader будет использовать предварительно выделенные буферы для преобразования чисел. Это снижает нагрузку на GC при работе с числовыми данными.                                                                                                                                                                                                                                                                                                                                                                                                      | -            | -                            |
+      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - реализация стратегии сопоставления                                | Устанавливает пользовательскую стратегию сопоставления полей класса DTO и столбцов DB при регистрации DTO.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `none`       | `none`                       |
+      | `setClientName(String clientName)`                                        | `clientName` - строка с именем приложения                                      | Задает имя клиента, которое идентифицирует приложение. Оно передается в качестве первой части заголовка `User-Agent`. Используйте этот метод вместо явной установки заголовка `User-Agent`. Не изменяет метаданные клиента.                                                                                                                                                                                                                                                                                                                                                 | -            | `client_name`                |
+      | `setClientName(String clientName, Map<String, String> metadata)`          | `clientName` - строка с именем приложения<br />`metadata` - пары ключ/значение | Задает имя клиента и его метаданные. Метаданные добавляются в группу комментариев заголовка `User-Agent` в порядке обхода map, а за ними следуют записи `lv`, `os`, `arch` и `hc`, если map не задает эти ключи. Ключи и значения должны состоять из печатаемых символов ASCII; ключ не должен содержать пробелов и символов `:;(),=`, а значение — символов `;()`. В виде свойства значение записывается как `key1=value1,key2=value2` (символы `,` и `\` в значении экранируются с помощью `\`). Действует только на уровне клиента: из настроек операции не считывается. | -            | `client_id_metadata`         |
+      | `registerClientMetrics(Object registry, String name)`                     | `registry` - экземпляр registry Micrometer<br />`name` - имя группы метрик     | Регистрирует сенсоры в registry Micrometer (https://micrometer.io/).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | -            | -                            |
+      | `setServerVersion(String version)`                                        | `version` - строка версии сервера                                              | Задает версию сервера, чтобы избежать ее автоматического определения.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | -            | `server_version`             |
+      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - map подсказок типа                                         | Задает сопоставление подсказок типа для типов ClickHouse. Например, чтобы многомерные массивы были представлены как контейнеры Java.                                                                                                                                                                                                                                                                                                                                                                                                                                        | -            | `type_hint_mapping`          |
     </Tab>
   </Tabs>
 
@@ -278,22 +264,37 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   В журнале запросов есть два поля, по которым можно определить приложение, из которого был отправлен запрос: `client_name` и `http_user_agent`. Нативный TCP-протокол использует
   `client_name` для идентификации приложения. HTTP-протокол использует `http_user_agent` для идентификации приложения. В билдере клиента есть метод `setClientName`, который задаёт корректные значения
   для обоих протоколов.
-  Поле `http_user_agent` задаётся в соответствии с общепринятым форматом заголовка `User-Agent`: `application-name[/version] [(operating-system; architecture; ...)]`.
-  Этот набор значений повторяется для каждого уровня: приложение, клиентская библиотека, HTTP-клиентская библиотека. Значение, заданное методом `setClientName`, идёт первым в списке.
+  Поле `http_user_agent` задаётся в соответствии со стандартным форматом клиента ClickHouse: `<application>/<version> clickhouse-java-v2/<version> (<key>:<value>; ...; lv:java/<java version>; os:<operating system>; arch:<CPU architecture>; hc:ahc_<Apache HttpClient version>)`.
+  Значение, заданное методом `setClientName`, идёт первым. Пары ключ/значение, заданные через `setClientName(String, Map)`, добавляются в группу комментария, затем добавляются `lv`, `os`, `arch` и `hc`, если эти ключи не заданы в парах.
 
   Например:
 
   ```java showLineNumbers
-  client.setClientName("my-app-01/1.0");
+  import com.clickhouse.client.api.Client;
+
+  import java.util.LinkedHashMap;
+  import java.util.Map;
+
+  public Client createClientWithMetadata() {
+      Map<String, String> metadata = new LinkedHashMap<>();
+      metadata.put("fv", "flink/2.0.0");
+      metadata.put("api", "table");
+
+      return new Client.Builder()
+              // ...
+              .setClientName("my-app-01/1.0", metadata)
+              .build();
+  }
   ```
 
   приведёт к следующему значению `http_user_agent`:
 
   ```
-  my-app-01/1.0 clickhouse-java-v2/0.9.6-SNAPSHOT (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 clickhouse-java-v2/0.12.0 (fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
-  Приложение может задать собственный HTTP-заголовок `User-Agent` для идентификации. При этом строка `clickhouse-java-v2/0.9.6-SNAPSHOT` будет добавлена в конец заголовка.
+  Для идентификации приложения используйте `setClientName`. Не задавайте для этого заголовок `User-Agent`: пользовательский заголовок `User-Agent` заменяет
+  имя клиента, а клиент всё равно добавляет в конец заголовка свою часть `clickhouse-java-v2/0.12.0 (...)`.
 
   ### Идентификация операции {#operation-identification}
 
@@ -312,6 +313,32 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   QuerySettings querySettings = new QuerySettings();
   querySettings.logComment("some-comment");
   ```
+
+  ### Сеансы {#sessions}
+
+  [HTTP-сеанс](/ru/concepts/features/connect-to-clickhouse/protocols/http) ClickHouse сохраняет настройки, заданные через `SET`, и временные таблицы выполняемых в нём запросов. `Client.Builder#setSessionId` задаёт идентификатор сеанса для всех операций клиента, а `QuerySettings#setSessionId` — для отдельной операции. В рамках одного сеанса сервер выполняет запросы строго по одному. Запрос, запущенный во время выполнения другого запроса того же сеанса, завершается ошибкой `ServerException` с кодом `373` (`SESSION_IS_LOCKED`).
+
+  Тайм-аут сокета (`Client.Builder#setSocketTimeout`, `Client#setNetworkTimeout`, `QuerySettings#setNetworkTimeout`) и `Client#cancelTransportRequest` прерывают запрос только на стороне клиента. Сервер продолжает выполнять запрос, пока тот не завершится или пока не произойдёт ошибка при отправке данных в закрытое соединение. Поэтому запрос, который не отправляет данные до своего завершения (например, aggregation), выполняется до конца. До тех пор любой запрос в этом сеансе завершается ошибкой `SESSION_IS_LOCKED`.
+
+  При `Client.Builder#useAsyncRequests(true)` тайм-аут для возвращаемого `CompletableFuture` не останавливает запрос: и HTTP-запрос, и SQL-запрос продолжают выполняться, а сеанс остаётся заблокированным до завершения запроса. Именно таким является тайм-аут `Client.Builder#setExecutionTimeout` (например, в `queryAll`).
+
+  Сервер применяет настройку `cancel_http_readonly_queries_on_client_close` только к запросам с `readonly` &gt; 0. Клиент отправляет запросы методом `POST`, поэтому при значении по умолчанию `readonly=0` эта настройка не действует.
+
+  Чтобы освободить сеанс, остановите запрос на сервере командой `KILL QUERY ... SYNC`. Отправьте её в рамках операции без сеанса (`QuerySettings#clearSession`): `KILL QUERY` внутри сеанса тоже завершится ошибкой `SESSION_IS_LOCKED`. Запрос должен иметь идентификатор, известный приложению (`QuerySettings#setQueryId`):
+
+  ```java showLineNumbers
+  QuerySettings noSession = new QuerySettings().clearSession();
+  try (QueryResponse response = client.query("KILL QUERY WHERE query_id = {id:String} SYNC",
+          Collections.singletonMap("id", queryId), noSession).get()) {
+      // the server stopped the query: the session is free
+  }
+  ```
+
+  * С `SYNC` команда `KILL QUERY` ожидает, пока запрос не остановится. Без него следующий запрос сеанса всё ещё может завершиться ошибкой.
+  * Если запрос уже завершился, серверы версии 26.11 и новее возвращают `NOTHING_TO_KILL` (код `785`). См. настройку `kill_throw_if_noop` в разделе [KILL](/ru/reference/statements/kill).
+  * `KILL QUERY` останавливает запросы только на том сервере, который получил эту команду. При работе через load balancer используйте `KILL QUERY ON CLUSTER <cluster>`, указав кластер, в который входит сервер сеанса. Для `ON CLUSTER` требуется распределённый DDL; в этом случае `NOTHING_TO_KILL` не возвращается.
+
+  Можно также задать на сервере ограничение по времени, которое меньше тайм-аута сокета: `QuerySettings#setMaxExecutionTime` (в секундах). По достижении этого лимита сервер прерывает запрос с ошибкой `TIMEOUT_EXCEEDED` (код `159`), и сеанс освобождается.
 
   ### Настройки сервера {#server-settings}
 
@@ -531,6 +558,83 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   | [Markdown](/ru/reference/formats/Markdown)                                                                          |   -  |  raw  |
   | [Form](/ru/reference/formats/Form)                                                                                  |  raw |   -   |
 
+  ## Типы данных {#data-types}
+
+  Типы данных базы данных сопоставляются с типами Java компонентом чтения или записи и, как правило, подчиняются схожим правилам во всех форматах (хотя пользовательские или специфичные для конкретного формата компоненты чтения и записи могут использовать иные сопоставления).
+
+  **Сопоставление типов ClickHouse / Java**
+
+  В таблице ниже приведены типичные сопоставления между типами базы данных ClickHouse и типами Java. Преобразование зависит от формата
+  данных и от реализации считывателя и записывающей стороны. В таблице ниже перечислены преобразования, поддерживаемые при использовании двоичных форматов ClickHouse,
+  таких как `RowBinary` и `Native`.
+
+  Интерфейс чтения: `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatReader`
+  Интерфейс записи: `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatWriter`
+
+  | Тип ClickHouse                       | Тип Java (считыватель)                                        | Тип Java (записывающая сторона)                                                     |
+  | ------------------------------------ | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+  | `Bool`                               | `boolean`                                                     | `boolean`                                                                           |
+  | `Int8`                               | `byte`, `short`, `int`, `long`                                | `byte`, `short`, `int`, `long`                                                      |
+  | `UInt8`                              | `short`, `int`, `long`                                        | `byte`, `short`, `int`, `long`                                                      |
+  | `Int16`                              | `short`, `int`, `long`                                        | `short`, `int`, `long`                                                              |
+  | `UInt16`                             | `int`, `long`                                                 | `short`, `int`, `long`                                                              |
+  | `Int32`                              | `int`, `long`                                                 | `int`, `long`                                                                       |
+  | `UInt32`                             | `long`                                                        | `int`, `long`                                                                       |
+  | `Int64`                              | `long`, `BigInteger`                                          | `long`, `BigInteger`                                                                |
+  | `UInt64`                             | `BigInteger`, `long`                                          | `long`, `BigInteger`                                                                |
+  | `Int128`, `UInt128`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                |
+  | `Int256`, `UInt256`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                |
+  | `BFloat16`                           | `float`, `double`                                             | `float`                                                                             |
+  | `Float32`                            | `float`, `double`                                             | `float`, `double`                                                                   |
+  | `Float64`                            | `double`                                                      | `float`, `double`                                                                   |
+  | `Decimal`, `Decimal32`..`Decimal256` | `BigDecimal`                                                  | `BigDecimal`, `String`                                                              |
+  | `String`, `FixedString`              | `String`, `byte[]`                                            | `String`, `byte[]`                                                                  |
+  | `Date`                               | `LocalDate`                                                   | `LocalDate`                                                                         |
+  | `Date32`                             | `LocalDate`                                                   | `LocalDate`                                                                         |
+  | `DateTime`, `DateTime32`             | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp` |
+  | `DateTime64`                         | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp` |
+  | `Time`, `Time64`                     | `LocalTime`, `LocalDateTime`, `Duration`, `TemporalAmount`    | `int` (`Time`), `long`, `BigInteger`, `Instant` (`Time64`)                          |
+  | `Interval*`                          | `TemporalAmount` (`Period` / `Duration`), `Duration`          | `Period` (интервалы дат), `Duration` (интервалы времени/дней)                       |
+  | `Enum8`, `Enum16`                    | `String`, `byte` (`Enum8`), `short` (`Enum16`), `int`         | `String`, `byte`, `short`, `int`                                                    |
+  | `UUID`                               | `UUID`, `String`                                              | `UUID`, `String`                                                                    |
+  | `IPv4`, `IPv6`                       | `Inet4Address`, `Inet6Address`, `String`                      | `Inet4Address` (`IPv4`), `Inet6Address` (`IPv6`)                                    |
+  | `Nullable(T)`                        | `T` или `null`                                                | `T` или `null`                                                                      |
+  | `LowCardinality(T)`                  | `T`                                                           | `T`                                                                                 |
+  | `Array(T)`                           | `List<T>`, примитивный `T[]`, `String[]`, `Object[]`          | `List<T>`, `T[]`                                                                    |
+  | `Tuple`                              | `Object[]`, `List<?>` (POJO)                                  | `Object[]`, `List<?>`                                                               |
+  | `Map(K, V)`                          | `Map<K, V>`                                                   | `Map<K, V>`                                                                         |
+  | `Nested`                             | `List<Object[]>`, `Object[]`                                  | `List<Object[]>`, `Object[][]`                                                      |
+  | `Point`                              | `double[]`                                                    | `double[]`                                                                          |
+  | `Ring`, `LineString`, `MultiPoint`   | `double[][]`                                                  | `double[][]`                                                                        |
+  | `Polygon`, `MultiLineString`         | `double[][][]`                                                | `double[][][]`                                                                      |
+  | `MultiPolygon`                       | `double[][][][]`                                              | `double[][][][]`                                                                    |
+  | `Geometry`                           | `double[]` … `double[][][][]`                                 | `double[]` … `double[][][][]`                                                       |
+  | `QBit(T, N)`                         | `float[]`, `double[]`, `List<T>`                              | `float[]`, `double[]`, `List<T>` (длина `N`)                                        |
+  | `Variant`, `Dynamic`                 | `Object` (значение, разрешённое во время выполнения)          | `Object` (поддерживаемые скалярные типы, массивы и Map)                             |
+  | `JSON`                               | `Map<String, Object>`, `String`                               | `String`                                                                            |
+  | `SimpleAggregateFunction(f, T)`      | `T`                                                           | `T`                                                                                 |
+
+  **Примечания:**
+
+  * **Знаковые и беззнаковые целые числа:** при чтении беззнаковые типы (`UInt8`, `UInt16`, `UInt32`) расширяются до следующего по размеру знакового примитивного типа Java (`short`, `int`, `long`), чтобы значения, превышающие максимум знакового типа, не вызывали переполнения; для `UInt64`, `Int128`, `UInt128`, `Int256` и `UInt256` используется `BigInteger`. Геттеры более узких типов (например, `getByte` для `UInt8 > 127` или `getLong` для `UInt64 > Long.MAX_VALUE`) генерируют исключение `ArithmeticException`.
+  * **Двоичные строки (`String`, `FixedString`):** по умолчанию при чтении строки декодируются как `String` в кодировке UTF-8. Чтобы считывать необработанные двоичные данные через `getByteArray(...)` (или поля POJO типа `byte[]`) без перекодирования в UTF-8, включите `Client.Builder#binaryStringSupport(true)` (или параметр `binary_string_support` для отдельного запроса).
+  * **Даты (`Date`, `Date32`):** используйте `java.time.LocalDate` (календарная дата, не зависящая от часового пояса). Обратите внимание, что модуль записи `RowBinary` не поддерживает `java.sql.Date`.
+  * **Временные метки (`DateTime`, `DateTime64`):** **Отдавайте предпочтение `ZonedDateTime`, `OffsetDateTime` или `Instant`**, а не `LocalDateTime`. ClickHouse хранит `DateTime` / `DateTime64` в UTC как значения, отсчитываемые от начала отсчёта времени (Unix epoch). Поскольку `LocalDateTime` не содержит смещения часового пояса, его использование легко может привести к путанице с часовыми поясами:
+    * При **записи** значение `LocalDateTime` интерпретируется в часовом поясе, объявленном для столбца (например, `DateTime('Asia/Tokyo')`), или в **`UTC`**, если у столбца не задан параметр часового пояса, — *а не* в часовом поясе JVM по умолчанию.
+    * При **чтении** считыватель декодирует временную метку в `ZonedDateTime` с использованием часового пояса столбца (или настроенного часового пояса клиента), а `getLocalDateTime(...)` просто отбрасывает информацию о поясе (`toLocalDateTime()`), поэтому результат может не совпадать с локальным временем приложения.
+    * Использование `Instant` или `ZonedDateTime` / `OffsetDateTime` гарантирует однозначность точного момента времени независимо от часовых поясов клиента, сервера и столбца.
+  * **Допустимость NULL:** при чтении значения `NULL` через примитивный геттер (`getInt`, `getLong`, `getDouble`, `getBoolean`, `getEnum8` и т. д.) или в примитивное поле POJO выбрасывается `NullValueException`. Предварительно проверяйте `hasValue(...)` или используйте упакованные/объектные типы.
+  * **`LowCardinality(T)`:** клиент рассматривает его как прозрачный модификатор хранения. Столбец `LowCardinality(T)` (или `LowCardinality(Nullable(T))`) разворачивается до базового типа `T` и подчиняется точно тем же правилам преобразования в типы Java как при чтении, так и при записи.
+  * **Контейнеры (`Array`, `Tuple`, `Map`, `Nested`):** `getList(...)` читает любой `Array` как `List<T>`, геттеры примитивных массивов (`getIntArray`, `getDoubleArray` и т. д.) читают одномерные примитивные массивы, а `getObjectArray(...)` читает любой одномерный или многомерный массив как `Object[]`. `Tuple` читается через `getTuple(...)` как `Object[]` (а при записи и в сопоставлении POJO принимает `Object[]` или `List<?>`).
+  * **Перечисления:** `Enum8` и `Enum16` можно читать и записывать по метке (`String`) или по числовому значению (`getEnum8`/`getEnum16`/`getInteger`).
+  * **Десятичные числа:** `Decimal` и `Decimal32`/`64`/`128`/`256` сопоставляются с `BigDecimal`, что позволяет сохранить масштаб и точность.
+  * **`JSON`** (в форматах `RowBinary`; для `Native` см. [#3526](https://github.com/ClickHouse/clickhouse-java/issues/3526)): по умолчанию считыватель возвращает значение `JSON` в виде `Map<String, Object>`. Чтобы получить JSON в виде текста типа `String`, задайте настройку сервера `output_format_binary_write_json_as_string=1` на уровне клиента (`Client.Builder#serverSetting`) или операции (`QuerySettings#serverSetting`).
+    * Считыватель берёт структуру значений `JSON` (в том числе в `Array(JSON)`) только из этой настройки клиента или операции. Сервер же может получить другое значение из секции `SETTINGS`, из оператора `SET` в сеансе либо из настроек пользователя, его ролей или его профиля настроек. В этом случае сервер записывает данные в структуре, которую считыватель не ожидает: результат может не содержать строк или содержать неверные значения без какой-либо ошибки, либо чтение завершается сбоем, например с ошибкой `Failed to read value for column <name>` ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+    * Если эта настройка задана в настройках пользователя, его ролей или его профиля, задайте то же значение на клиенте или для операции. Не изменяйте эту настройку в секции `SETTINGS` или с помощью `SET`.
+    * Пользователь с `readonly=1` может передавать только то значение, которое задано в его настройках. Любое другое значение приводит к ошибке `Cannot modify 'output_format_binary_write_json_as_string' setting in readonly mode`. Чтобы читать данные в другой структуре, измените значение в настройках пользователя, его ролей или его профиля и задайте то же значение на клиенте. Также можно разрешить пользователю изменять только эту настройку с помощью ограничения `changeable_in_readonly`, например `SETTINGS readonly = 1, output_format_binary_write_json_as_string CHANGEABLE_IN_READONLY` в `CREATE USER` или `CREATE SETTINGS PROFILE`. Для этого ограничения в конфигурации сервера должен быть включён параметр `access_control_improvements.settings_constraints_replace_previous`; в конфигурации по умолчанию он включён (см. [Ограничения на настройки](/ru/concepts/features/configuration/settings/constraints-on-settings)). Не назначайте пользователю `readonly=2`: такой пользователь может изменять любую настройку, кроме `readonly`, в том числе ограничения, заданные его профилем, например `max_execution_time` и `max_memory_usage`.
+
+  При программном чтении или записи данных для обеспечения переносимости отдавайте предпочтение указанному выше каноническому типу Java.
+
   ## API вставки {#insert-api}
 
   ### insert(String tableName, InputStream data, ClickHouseFormat format) {#insertstring-tablename-inputstream-data-clickhouseformat-format}
@@ -573,6 +677,25 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   }
 
   ```
+
+  #### Повторные попытки и входные потоки {#insert-stream-retries}
+
+  Перед каждой повторной попыткой (см. `retryOnFailures` и `setMaxRetries` в разделе [Конфигурация клиента](#client-configuration)) клиент вызывает `reset()` у `InputStream`. Сам клиент `mark()` не вызывает, поэтому приложение должно заранее установить метку в начале данных. Если вызов `reset()` завершается ошибкой, вставка прерывается с исключением `ClientException: Failed to reset stream before next attempt`.
+
+  | Поток                                                                                | Повторная попытка                                                                     |
+  | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+  | `ByteArrayInputStream`                                                               | Работает. Метка находится в начале данных, пока приложение не установит другую метку. |
+  | `BufferedInputStream` без метки                                                      | Не работает: `IOException: Resetting to invalid mark`.                                |
+  | `BufferedInputStream` после `mark(readlimit)`                                        | Работает, если объём данных не превышает `readlimit`.                                 |
+  | Поток, для которого `markSupported()` возвращает `false`, например `FileInputStream` | Завершается ошибкой: `IOException: mark/reset not supported`.                         |
+
+  ```java
+  BufferedInputStream data = new BufferedInputStream(source);
+  data.mark(Integer.MAX_VALUE); // keep all data for a retry
+  client.insert(TABLE_NAME, data, ClickHouseFormat.CSV).get();
+  ```
+
+  Для потока, который нельзя сбросить, используйте метод `insert` с `DataStreamWriter` (клиент повторно вызывает `onOutput` при каждой повторной попытке) или отключите повторные попытки с помощью `retryOnFailures(ClientFaultCause.None)`.
 
   ### insert(String tableName, List&lt;?&gt; data, InsertSettings settings) {#insertstring-tablename-listlt-data-insertsettings-settings}
 
@@ -797,27 +920,48 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### killQuery(String queryId) {#killquerystring-queryid}
+
+  Останавливает запрос на сервере: отправляет [`KILL QUERY`](/ru/reference/statements/kill#kill-query) `WHERE query_id = '<queryId>'`. Клиент отправляет эту команду без идентификатора сеанса (см. [Сеансы](#sessions)): если отправить её в сеансе самого запроса, сервер отклонит её с ошибкой `SESSION_IS_LOCKED`. `KILL QUERY` получает случайный идентификатор запроса и выполняется в вызывающем потоке (в том числе при асинхронных операциях) через соединение из пула. Метод возвращает управление после завершения `KILL QUERY`. Он не ожидает остановки запроса (без `SYNC`) и не сообщает, был ли запрос найден. Если запрос не выполняется (уже завершился или ещё не начался), метод не генерирует исключение: он игнорирует ошибку `NOTHING_TO_KILL`, которую возвращает ClickHouse версии 26.11 и выше (настройка [`kill_throw_if_noop`](/ru/reference/settings/session-settings/other#kill_throw_if_noop)).
+
+  **Сигнатуры**
+
+  ```java
+  void killQuery(String queryId)
+  void killQuery(String queryId, String clusterName)
+  ```
+
+  **Параметры**
+
+  `queryId` — ID запроса, который нужно остановить, например `QueryResponse#getQueryId()`.
+
+  `clusterName` — имя кластера или `null`. Если указано имя кластера, клиент отправляет `KILL QUERY ON CLUSTER <clusterName>`: каждый сервер кластера получает `KILL QUERY`, и сервер, на котором выполняется запрос, останавливает его. Используйте этот параметр, если соединения клиента могут попадать на разные серверы кластера, например через load balancer или в ClickHouse Cloud (кластер `default`): `KILL QUERY` останавливает запрос только на том сервере, который его получил. Сервер выполняет `ON CLUSTER` как распределённый DDL-запрос: для этого требуются Keeper и привилегии `CLUSTER` и `KILL QUERY`, а метод возвращает управление после того, как серверы кластера выполнят `KILL QUERY`. Если они не выполнят его в течение [`distributed_ddl_task_timeout`](/ru/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout), сервер возвращает ошибку (при значении `distributed_ddl_output_mode` по умолчанию — код `159`, `TIMEOUT_EXCEEDED`), а серверы выполняют `KILL QUERY` позже.
+
+  **Примеры**
+
+  См. [Закрытие ответа до его завершения](#closing-a-response-before-the-end).
+
   ### QuerySettings {#querysettings}
 
   Параметры конфигурации для операций с запросами.
 
   **Методы конфигурации**
 
-  | Метод                                             | Описание                                                                                                                                             |
-  | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `setQueryId(String queryId)`                      | Устанавливает Query id, который будет присвоен операции.                                                                                             |
-  | `setFormat(ClickHouseFormat format)`              | Задает формат ответа. Полный список см. в `RowBinaryWithNamesAndTypes`.                                                                              |
-  | `setMaxExecutionTime(Integer maxExecutionTime)`   | Устанавливает время выполнения операции на сервере. Не влияет на тайм-аут чтения.                                                                    |
-  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | Указывает серверу дождаться завершения запроса перед отправкой ответа.                                                                               |
-  | `setUseServerTimeZone(Boolean useServerTimeZone)` | Часовой пояс сервера (см. конфигурацию клиента) будет использоваться для разбора типов date/time в результате операции. По умолчанию — `false`.      |
-  | `setUseTimeZone(String timeZone)`                 | Просит сервер использовать `timeZone` для преобразования времени. См. [session&#95;timezone](/ru/reference/settings/session-settings#session_timezone). |
-  | `serverSetting(String name, String value)`        | Устанавливает отдельные настройки сервера для операции.                                                                                              |
-  | `serverSetting(String name, Collection values)`   | Устанавливает отдельные настройки сервера с несколькими значениями для операции. Элементы коллекции должны иметь тип `String`.                       |
-  | `httpHeader(String key, String value)`            | Задаёт пользовательский HTTP-заголовок для запроса.                                                                                                  |
-  | `httpHeader(String key, Collection values)`       | Задаёт пользовательский HTTP-заголовок с несколькими значениями.                                                                                     |
-  | `httpHeaders(Map headers)`                        | Задаёт несколько пользовательских HTTP-заголовков.                                                                                                   |
-  | `setDBRoles(Collection dbRoles)`                  | Задает роли БД, которые будут установлены перед выполнением операции. Элементы коллекции должны быть строковыми значениями `String`.                 |
-  | `setOption(String option, Object value)`          | Задаёт параметр конфигурации в исходном формате. Это не настройка сервера.                                                                           |
+  | Метод                                             | Описание                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+  | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `setQueryId(String queryId)`                      | Устанавливает Query id, который будет присвоен операции.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+  | `setFormat(ClickHouseFormat format)`              | Задает формат ответа. Полный список см. в `RowBinaryWithNamesAndTypes`.                                                                                                                                                                                                                                                                                                                                                                                                                                |
+  | `setMaxExecutionTime(Integer maxExecutionTime)`   | Устанавливает время выполнения операции на сервере. Не влияет на тайм-аут чтения.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | Устанавливает HTTP-параметр `wait_end_of_query`. При значении `true` сервер отправляет ответ только после завершения запроса. В этом случае серверные метрики в ответе будут полными, однако первая строка станет доступна только после завершения запроса. Методы `Client#queryRecords` и методы `Client#queryAll`, возвращающие `List<GenericRecord>`, всегда устанавливают для него значение `true`. См. [Ожидание завершения запроса](/ru/integrations/language-clients/java/jdbc#wait-end-of-query). |
+  | `setUseServerTimeZone(Boolean useServerTimeZone)` | Часовой пояс сервера (см. конфигурацию клиента) будет использоваться для разбора типов date/time в результате операции. По умолчанию — `false`.                                                                                                                                                                                                                                                                                                                                                        |
+  | `setUseTimeZone(String timeZone)`                 | Просит сервер использовать `timeZone` для преобразования времени. См. [session&#95;timezone](/ru/reference/settings/session-settings#session_timezone).                                                                                                                                                                                                                                                                                                                                                   |
+  | `serverSetting(String name, String value)`        | Устанавливает отдельные настройки сервера для операции.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+  | `serverSetting(String name, Collection values)`   | Устанавливает отдельные настройки сервера с несколькими значениями для операции. Элементы коллекции должны иметь тип `String`.                                                                                                                                                                                                                                                                                                                                                                         |
+  | `httpHeader(String key, String value)`            | Задаёт пользовательский HTTP-заголовок для запроса.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+  | `httpHeader(String key, Collection values)`       | Задаёт пользовательский HTTP-заголовок с несколькими значениями.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+  | `httpHeaders(Map headers)`                        | Задаёт несколько пользовательских HTTP-заголовков.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+  | `setDBRoles(Collection dbRoles)`                  | Задает роли БД, которые будут установлены перед выполнением операции. Элементы коллекции должны быть строковыми значениями `String`.                                                                                                                                                                                                                                                                                                                                                                   |
+  | `setOption(String option, Object value)`          | Задаёт параметр конфигурации в исходном формате. Это не настройка сервера.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
   ### QueryResponse {#queryresponse}
 
@@ -835,10 +979,46 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   | `String getQueryId()`           | Возвращает Query id, назначенный операции приложением (через настройки операции) или сервером.    |
   | `TimeZone getTimeZone()`        | Возвращает часовой пояс, который следует использовать для обработки типов Date/DateTime в ответе. |
 
+  #### Закрытие ответа до его завершения {#closing-a-response-before-the-end}
+
+  Если приложение закрывает `QueryResponse`, не прочитав все строки, клиент дочитывает оставшуюся часть ответа и отбрасывает её, чтобы пул мог повторно использовать HTTP-соединение. То же относится к вызову `close()` для считывателя или для `InputStream` ответа, а также к вызову `close()` для `Records`. Сервер не прерывает запрос и отправляет результат целиком. Поэтому при большом объёме результата `close()` может выполняться столько же времени, сколько весь запрос.
+
+  Если коротко:
+
+  * Добавьте `LIMIT` в запрос, если приложению нужна только часть строк.
+  * Задайте ограничение на сервере: [`max_result_rows`](/ru/reference/settings/session-settings/max-result#max_result_rows) вместе с [`result_overflow_mode`](/ru/reference/settings/session-settings/other#result_overflow_mode) `'break'` (при значении по умолчанию `'throw'` запрос завершается с ошибкой, как только результат достигает лимита) или `QuerySettings#setMaxExecutionTime(seconds)`.
+  * Чтобы остановить выполняющийся запрос, вызовите [`killQuery`](#killquerystring-queryid) с идентификатором этого запроса, пока ответ закрывается. Сервер остановит запрос, а `close()` прочитает только те данные, которые сервер успел отправить до остановки:
+
+  ```java
+  try (QueryResponse response = client.query(sql).get()) {
+      ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+      while (reader.hasNext()) {
+          reader.next();
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId()));
+              response.close(); // reads the rest of the response until the server stops the query
+              kill.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  Вызывайте `killQuery` одновременно с `close()`, а не перед ним. Пока приложение не читает данные, сервер ждёт, когда сможет записать следующую порцию данных, и остановить запрос может только после этой записи. Поэтому `killQuery`, вызванный до `close()`, ожидает до `http_send_timeout` (по умолчанию 30 секунд), после чего `close()` завершается с ошибкой. `killQuery` использует второе соединение из пула: если все соединения пула могут оказаться заняты, вызывайте `killQuery` через второй экземпляр `Client`.
+
+  `KILL QUERY` останавливает запрос только на том сервере, который его получил. Если соединения клиента могут направляться на разные серверы кластера (например, через load balancer или в ClickHouse Cloud с кластером `default`), укажите имя кластера. В этом случае клиент отправляет `KILL QUERY ON CLUSTER`, и запрос останавливает тот сервер кластера, на котором он выполняется:
+
+  ```java
+  CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId(), "my_cluster"));
+  ```
+
+  При использовании `wait_end_of_query` (`QuerySettings#waitEndOfQuery`, а также всегда для `queryRecords`) сервер формирует полный результат, прежде чем отправить первую строку. В этом случае `KILL QUERY` не останавливает передачу результата, а `killQuery` не сокращает время выполнения `close()`: используйте `LIMIT` или ограничение на стороне сервера.
+
   ### Примеры {#examples}
 
   * Пример кода доступен в [репозитории](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2)
-  * Справочник по Spring Service [реализации](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service)
+  * Справочник по Spring Service [реализации](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service)
 
   ## Общий API {#common-api}
 
@@ -911,7 +1091,8 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   Полный код примеров хранится в репозитории в [папке](https://github.com/ClickHouse/clickhouse-java/tree/main/examples) &#39;example&#96;:
 
   * [client-v2](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2) — основной набор примеров.
-  * [demo-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service) — пример использования клиента в приложении Spring Boot.
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) — пример чтения результатов в формате `JSONEachRow` с помощью Jackson и Gson (см. [Чтение JSONEachRow](#reading-jsoneachrow)).
+  * [demo-spring-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service) — пример использования клиента и драйвера JDBC в приложении Spring Boot с поддержкой обсервабилити.
   * [demo-kotlin-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-kotlin-service) — пример использования клиента в приложении на Ktor (Kotlin).
 
   ## Чтение данных {#reading-data}
@@ -925,6 +1106,119 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     (данные не загружаются в память) и `GenericRecord` для доступа к данным.
 
   **Примечание:** стриминговый подход требует быстрого чтения данных, иначе может возникнуть тайм-аут записи на сервере, так как данные считываются напрямую из сетевого потока.
+
+  ### Чтение JSONEachRow {#reading-jsoneachrow}
+
+  <Note>
+    Считыватель `JSONEachRow` находится в стадии бета-версии. Его API и поведение могут измениться в одном из следующих релизов.
+  </Note>
+
+  `JSONEachRowFormatReader` считывает ответ в формате [`JSONEachRow`](/ru/reference/formats/JSON/JSONEachRow) построчно. Он предоставляет те же аксессоры, что и `ClickHouseBinaryFormatReader`, поскольку оба класса реализуют `ClickHouseFormatReader`.
+
+  Клиент не содержит библиотеки JSON. Он предоставляет лишь интерфейс к библиотеке JSON: `JsonParserFactory` создаёт `JsonParser`, а синтаксический анализатор считывает ответ с помощью этой библиотеки. В клиенте есть две фабрики: `JacksonJsonParserFactory` для Jackson и `GsonJsonParserFactory` для Gson. Ваше приложение либо подключает Jackson или Gson в качестве зависимости (см. [Настройка считывателя](#jsoneachrow-setup)), либо реализует `JsonParserFactory` для другой библиотеки.
+
+  #### Сценарии использования {#jsoneachrow-use-cases}
+
+  * **Чтение значений `JSON` как объектов JSON-библиотеки.** `readValue(...)` возвращает значение столбца типа `JSON`, `Map`, `Array` или `Tuple` в виде объектов `Map` и `List`, созданных самой библиотекой. Коду, который уже работает с этими объектами, не нужно повторно разбирать строку.
+  * **Преобразование значений в классы вашего приложения.** Расширьте фабрику, чтобы передать библиотеке конфигурацию вашего приложения (модули и возможности Jackson, адаптеры типов и политику обработки чисел Gson). Затем преобразуйте значение средствами той же библиотеки, например `mapper.convertValue(payload, Payload.class)` (Jackson) или `gson.fromJson(gson.toJsonTree(payload), Payload.class)` (Gson). В [примерах](#jsoneachrow-examples) так делается со столбцом `JSON`.
+  * **Использование JSON-библиотеки, которая уже есть в вашем приложении.** Клиент не добавляет в classpath вторую JSON-библиотеку.
+  * **Чтение значений `JSON` через JDBC.** Если задать свойства соединения `jdbc_json_parser_factory` и `format=JSONEachRow`, метод `ResultSet.getObject(...)` возвращает значение столбца `JSON` в виде `Map` библиотеки (см. [Наборы результатов JSONEachRow](/ru/integrations/language-clients/java/jdbc#jsoneachrow)).
+
+  Если вам нужны типы столбцов на стороне сервера или аксессор, который не поддерживается считывателем `JSONEachRow` (см. [Ограничения](#jsoneachrow-limitations)), используйте двоичный формат и `client.newBinaryFormatReader(response)`.
+
+  #### Настройка считывателя {#jsoneachrow-setup}
+
+  Добавьте в приложение JSON-библиотеку, которую использует ваша фабрика. `client-v2` объявляет Jackson и Gson как зависимости с областью `provided`, поэтому через клиент они в вашу сборку не попадают. Без этой библиотеки конструктор фабрики завершается с ошибкой `NoClassDefFoundError`.
+
+  Скопируйте строки зависимостей для Maven или Gradle и номер последней версии из официального репозитория библиотеки:
+
+  * `JacksonJsonParserFactory`: [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) (`com.fasterxml.jackson.core:jackson-databind`). Требуется версия 2.11 или более поздняя из ветки 2.x. С Jackson 3 (`tools.jackson.core`) не работает, поскольку в Jackson 3 используются другие имена пакетов.
+  * `GsonJsonParserFactory`: [Gson](https://github.com/google/gson) (`com.google.code.gson:gson`). Требуется версия 2.8.9 или более поздняя.
+
+  Затем задайте формат `JSONEachRow` в настройках запроса и для каждого ответа передавайте считывателю синтаксический анализатор, созданный фабрикой. Считыватель и фабрики находятся в пакете `com.clickhouse.client.api.data_formats`, а `ClickHouseFormat` — в `com.clickhouse.data`.
+
+  ```java
+  JsonParserFactory parserFactory = new GsonJsonParserFactory();
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSONEachRow);
+
+  try (QueryResponse response = client.query("SELECT id, price, payload FROM orders", settings).get();
+       JSONEachRowFormatReader reader = new JSONEachRowFormatReader(
+               parserFactory.createJsonParser(response.getInputStream()))) {
+      while (reader.next() != null) {
+          long id = reader.getLong("id");
+          BigDecimal price = reader.getBigDecimal("price");
+          Map<String, Object> payload = reader.readValue("payload"); // JSON column
+      }
+  }
+  ```
+
+  Задавайте формат в настройках: `QuerySettings#setFormat(ClickHouseFormat.JSONEachRow)` или через параметр клиента `format`. В ClickHouse 26.8+ заголовок формата, передаваемый клиентом, имеет приоритет над предложением `FORMAT` в SQL. Поэтому одной лишь секции `FORMAT JSONEachRow` недостаточно: сервер вернёт ответ в формате `RowBinaryWithNamesAndTypes`, и считыватель завершится с ошибкой. `client.newBinaryFormatReader(response)` не принимает ответ в формате `JSONEachRow` и выбрасывает `IllegalArgumentException`.
+
+  Чтобы использовать другую JSON-библиотеку, реализуйте интерфейс `JsonParserFactory`:
+
+  * `createJsonParser(InputStream)` возвращает `JsonParser` для одного ответа.
+  * Метод `nextRow()` синтаксического анализатора возвращает следующую строку в виде `Map<String, Object>` или `null` по достижении конца потока.
+  * Map сохраняет ключи в том порядке, в котором они следуют в объекте JSON (например, `LinkedHashMap`). Считыватель определяет порядок столбцов по ключам первой строки.
+  * JSON-массив представляется как `java.util.List`, объект JSON — как `Map`, а число JSON — как `Number`. Аксессоры считывателя ожидают именно эти классы.
+  * `JsonParser` реализует `AutoCloseable`. Метод `close()` считывателя вызывает `close()` синтаксического анализатора.
+
+  #### Обязанности {#jsoneachrow-responsibilities}
+
+  Считыватель не разбирает JSON. Работа распределяется следующим образом:
+
+  * **Поток разбирает библиотека JSON.** Фабрика создаёт по одному синтаксическому анализатору на каждый ответ, и синтаксический анализатор читает строки по одной.
+  * **Синтаксический анализатор определяет Java-класс каждого значения**, например `Integer`, `Double` или `BigDecimal`. Считыватель его не изменяет. Чтобы изменить класс, расширьте фабрику и переопределите `createMapper()` (Jackson) или `customize(GsonBuilder)` (Gson).
+  * **Настройки сервера определяют, будет ли число представлено как число JSON или как строка** (см. [Числа](#jsoneachrow-numbers)).
+  * **Считыватель предоставляет строки и аксессоры.** Он читает только `JSONEachRow`. Имена столбцов он берёт из ключей первой строки, а минимальную схему — из Java-классов значений первой строки. Схема не содержит серверных типов столбцов. Столбец, первое значение которого равно `null`, получает тип `String`.
+
+  #### Примеры {#jsoneachrow-examples}
+
+  В репозитории есть два примера, которые можно запустить. Каждый пример создаёт таблицу со столбцом `payload` типа `JSON` и вставляет в неё строки. Затем таблица читается четыре раза: с помощью `JacksonJsonParserFactory`, с помощью `GsonJsonParserFactory` и с помощью подкласса каждой из этих фабрик. Подклассы изменяют настройки библиотеки и преобразуют `payload` в класс `Payload`. Для запуска примеров требуются JDK 17 и сборка клиента из репозитория (см. раздел «Requirements» в README каждого примера).
+
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) ([`ClientV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/client-v2-json-processors/src/main/java/com/clickhouse/examples/client_v2/json_processors/ClientV2JsonProcessorsExample.java)): клиент с использованием `QuerySettings#setFormat` и `JSONEachRowFormatReader`.
+  * [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)): драйвер JDBC с использованием свойств соединения `jdbc_json_parser_factory` и `format`.
+
+  Описание архитектуры считывателя приведено в [client-v2-json-support.md](https://github.com/ClickHouse/clickhouse-java/blob/main/docs/client-v2-json-support.md).
+
+  #### Числа {#jsoneachrow-numbers}
+
+  Java-класс числа определяется фабрикой синтаксического анализатора и значением JSON, а не типом столбца:
+
+  | Значение JSON                                        | `JacksonJsonParserFactory`                                                          | `GsonJsonParserFactory` |
+  | ---------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------- |
+  | Целое число, например `5` или `18446744073709551615` | `Integer`, `Long` или `BigInteger`: наименьший класс, в который помещается значение | `BigDecimal`            |
+  | Число с дробной частью или порядком, например `0.1`  | `Double`                                                                            | `BigDecimal`            |
+  | Строка, например `"18446744073709551615"`            | `String`                                                                            | `String`                |
+
+  Сервер удаляет конечные нули у значения `Decimal` ([`output_format_decimal_trailing_zeros`](/ru/reference/settings/formats/output-format#output_format_decimal_trailing_zeros) имеет значение `0`), поэтому `1.00` передаётся как целое число JSON `1`.
+
+  **Значения `Decimal` при использовании Jackson.** По умолчанию сервер записывает значения `Decimal` как числа JSON (настройка [`output_format_json_quote_decimals`](/ru/reference/settings/formats/output-format#output_format_json_quote_decimals) равна `0`). `JacksonJsonParserFactory` преобразует каждое значение с дробной частью в `Double`. Значение, содержащее более 15 значащих цифр, может потерять точность, причём без какой-либо ошибки: `toDecimal128('12345678901234567890.12', 2)` превращается в `1.2345678901234567E19`. `getBigDecimal(...)` не может восстановить потерянные цифры. Чтобы получать точные значения, выполните одно из следующих действий:
+
+  * Используйте `GsonJsonParserFactory`. Эта фабрика считывает все числа как `BigDecimal`.
+  * Задайте настройку сервера `output_format_json_quote_decimals=1`. В этом случае сервер выводит значения `Decimal` в виде строк, а `getBigDecimal(...)` возвращает точное значение. Вызов `getDouble(...)` для такого столбца завершается ошибкой `ClassCastException`. Не задавайте вместе с ней `json_disable_number_quoting`, поскольку эта настройка устанавливает `output_format_json_quote_decimals=0`.
+  * Расширьте `JacksonJsonParserFactory` и включите `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`. Тогда любое число с дробной частью будет иметь тип `BigDecimal`, в том числе в столбцах `Float32` и `Float64`.
+
+  ```java
+  public class BigDecimalJacksonParserFactory extends JacksonJsonParserFactory {
+      @Override
+      protected ObjectMapper createMapper() {
+          return new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+      }
+  }
+  ```
+
+  **64-битные целые числа.** ClickHouse 25.8 и более поздние версии по умолчанию записывают `Int64`, `UInt64` и более крупные целые числа как числа JSON ([`output_format_json_quote_64bit_integers`](/ru/reference/settings/formats/output-format#output_format_json_quote_64bit_integers) равна `0`). Более ранние версии записывают их как строки, и тогда `getLong(...)` завершается ошибкой `ClassCastException`. Для этих версий задайте настройку сервера `output_format_json_quote_64bit_integers=0`. Её также задаёт параметр клиента `json_disable_number_quoting` (типа `Boolean`: `settings.setOption(ClientConfigProperties.JSON_DISABLE_NUMBER_QUOTING.getKey(), true)`). Для запроса `JSONEachRow` этот параметр передаёт `output_format_json_quote_64bit_integers=0`, `output_format_json_quote_64bit_floats=0` и `output_format_json_quote_decimals=0`. Он действует, только если формат задан в настройках (`setFormat` или параметр `format`), а не только предложением `FORMAT` в SQL.
+
+  **Пользовательская фабрика Gson.** `GsonJsonParserFactory` задаёт `ToNumberPolicy.BIG_DECIMAL` в методе `customize(GsonBuilder)`. Переопределение `customize` заменяет эту политику; чтобы сохранить её, сначала вызовите `super.customize(builder)`. Если переопределение не задаёт политику для чисел, Gson применяет свою политику по умолчанию, которая преобразует каждое число в `Double`: так, значение `Int64` `9007199254740993` превращается в `9.007199254740992E15`.
+
+  #### Ограничения {#jsoneachrow-limitations}
+
+  * Значения даты и времени передаются как JSON-строки. `getLocalDate(...)` разбирает значение `Date`. `getLocalDateTime(...)` не может разобрать текстовое представление значения `DateTime` или `DateTime64` (по умолчанию `2026-12-06 01:02:03`), а `getOffsetDateTime(...)` может разобрать его только при `date_time_output_format=iso`. Считывайте такие значения с помощью `getString(...)` и разбирайте их на стороне приложения.
+  * `getByte(...)`, `getShort(...)`, `getInteger(...)` и `getLong(...)` не проверяют диапазон: `getLong(...)` для значения `UInt64` `18446744073709551615` возвращает `-1`, а для значения `Decimal` `1.5` — `1`. Считывайте значения `UInt64` с помощью `getBigInteger(...)`, а значения `Decimal` — с помощью `getBigDecimal(...)` либо используйте `getString(...)`.
+  * Следующие аксессоры генерируют исключение `UnsupportedOperationException`: `getInstant`, `getZonedDateTime`, `getDuration`, `getTemporalAmount`, `getInet4Address`, `getInet6Address`, `getGeoPoint`, `getGeoRing`, `getGeoPolygon`, `getGeoMultiPolygon` и `getClickHouseBitmap`.
+  * JSON-массив представлен объектом `List` синтаксического анализатора. `getList(...)` возвращает его как есть, `getTuple(...)` — как `Object[]`, а типизированные аксессоры массивов (`getIntArray(...)`, `getStringArray(...)`, ...) преобразуют его элементы. Объект JSON представлен как `Map`: считывайте его с помощью `readValue(...)`. Именованный `Tuple` по умолчанию передаётся как объект JSON, поэтому `getTuple(...)` для него завершается ошибкой.
+  * Значение `Enum` передаётся как его имя (`String`), поэтому `getEnum8(...)` и `getEnum16(...)` завершаются ошибкой. Используйте `getString(...)`.
+  * По умолчанию сервер записывает `nan`, `inf` и `-inf` как JSON `null` (настройка [`output_format_json_quote_denormals`](/ru/reference/settings/formats/output-format#output_format_json_quote_denormals) равна `0`), поэтому считыватель не может отличить их от `NULL`. При `output_format_json_quote_denormals=1` они передаются как строки `nan`, `inf` и `-inf`.
 
   ### Чтение массивов {#reading-arrays}
 
@@ -977,6 +1271,48 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  ### Чтение итогов запросов с `WITH TOTALS` {#reading-totals}
+
+  Сервер записывает строку итогов запроса `GROUP BY ... WITH TOTALS` только в некоторых форматах (см. [модификатор WITH TOTALS](/ru/reference/statements/select/group-by#with-totals-modifier)). Во многих форматах она не поддерживается — например, в форматах `RowBinary`, `Native` и `JSONEachRow`. Если в формате нет строки итогов, результат содержит только строки групп, а клиент не вызывает исключение.
+
+  | Способ чтения                                                                                                                                | Строка итогов                                                                                                                                                                                                                                        |
+  | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `ClickHouseBinaryFormatReader` (форматы `RowBinary`, `Native`), `queryAll()` и `queryRecords()`                                              | Недоступна                                                                                                                                                                                                                                           |
+  | `JSONEachRowFormatReader` с форматом `JSONEachRow`                                                                                           | Недоступна                                                                                                                                                                                                                                           |
+  | `JSONEachRowFormatReader` с форматом `JSONEachRowWithProgress`                                                                               | Не поддерживается. Считыватель возвращает каждую строку потока как строку результата, в том числе строки, которые не являются строками данных (например, `progress`, а начиная с ClickHouse 25.1 — `totals`), и берёт схему из первой строки потока. |
+  | `QueryResponse#getInputStream()` с форматами `JSON`, `JSONCompact`, `JSONEachRowWithProgress` (ClickHouse 25.1+), `TabSeparated*` или `CSV*` | Доступна. Приложение разбирает поток.                                                                                                                                                                                                                |
+
+  Задайте формат с помощью `QuerySettings#setFormat()`. В ClickHouse 26.8+ предложение `FORMAT` в SQL-запросе игнорируется, если клиент передаёт формат в заголовке запроса (см. [API запросов](#query-api)).
+
+  В этом примере поле `totals` из ответа в формате `JSON` считывается с помощью Jackson (в приложение добавлена зависимость `jackson-databind`):
+
+  ```java
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSON);
+  String sql = "SELECT greater, sum(number) AS s FROM (SELECT number, number > 5 AS greater FROM numbers(10)) " +
+          "GROUP BY greater WITH TOTALS ORDER BY greater";
+  try (QueryResponse response = client.query(sql, settings).get()) {
+      JsonNode result = new ObjectMapper().readTree(response.getInputStream());
+      JsonNode rows = result.get("data");     // the group rows
+      JsonNode totals = result.get("totals"); // the totals row
+  }
+  ```
+
+  `readTree()` хранит весь ответ в памяти. Чтобы получать большой результат в потоковом режиме, разбирайте поток в приложении построчно. В форматах `TabSeparated*` и `CSV*` строка итогов идёт после пустой строки. В формате `JSONEachRowWithProgress` (ClickHouse 25.1+) строка `{"totals": {...}}` идёт после строк `{"row": {...}}`.
+
+  Чтобы читать итоги любым считывателем, замените `WITH TOTALS` на `WITH ROLLUP` (для одного ключа) или на `GROUPING SETS ((key1, key2), ())`. Тогда итоги попадают в результат в виде обычной строки — строки общего итога. Столбцы ключа в ней содержат значение по умолчанию для своего типа (например, `0`), которое может совпадать и с реальным значением ключа. Чтобы найти эту строку, добавьте в выборку `grouping(...)`: при настройках по умолчанию её значение равно `0` в строках групп и отлично от `0` в строке общего итога.
+
+  ```sql
+  SELECT greater, sum(number) AS s, grouping(greater) AS is_total
+  FROM (SELECT number, number > 5 AS greater FROM numbers(10))
+  GROUP BY greater WITH ROLLUP
+  ORDER BY is_total, greater
+  ```
+
+  Строка общего итога ведёт себя иначе, чем строка итогов:
+
+  * `ORDER BY` сортирует строку общего итога вместе со строками групп, а `LIMIT` может её отбросить. Чтобы она оказалась в конце, сначала отсортируйте результат по `grouping(...)`.
+  * `HAVING` применяется к строке общего итога, и эта строка включает все группы. При значении [`totals_mode`](/ru/reference/settings/session-settings/totals#totals_mode) по умолчанию строка итогов включает только группы, удовлетворяющие условию `HAVING`.
 
   ## Обсервабилити и мониторинг {#v2-o11y}
 
@@ -1041,6 +1377,33 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### Оптимизация {#v2-optimization}
+
+  #### Режимы сжатия и поддерживаемые алгоритмы {#v2-compression}
+
+  Клиент поддерживает два механизма сжатия на уровне формата передачи данных, а также режим сквозной передачи на уровне приложения:
+
+  | Режим                                                                                           | Принцип работы при передаче по сети                                                                                                                                                       | Поддерживаемые алгоритмы                                                                                                                                                | Чтение (Сервер → Клиент)                                                                                                                                              | Запись (Клиент → Сервер)                                                                                                                                                       |
+  | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | **Нативное сжатие блоков ClickHouse** *(по умолчанию, если `useHttpCompression` равно `false`)* | Использует нативный формат блоков ClickHouse с 25-байтовыми кадрами и контрольными суммами `CityHash128`; включается параметрами запроса `compress=1` (чтение) и `decompress=1` (запись). | `LZ4`, `ZSTD` ([`CompressionMethod`](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/CompressionMethod.java)) | **Включено по умолчанию** (`compress=true`). Автоматически распаковывает блоки `LZ4` (`0x82`) и `ZSTD` (`0x90`), возвращаемые сервером.                               | **Отключено по умолчанию** (`decompress=false`). Если включено, блоки по умолчанию сжимаются с помощью `ZSTD` (можно переключить на `LZ4` с помощью `compressionMethod(...)`). |
+  | **HTTP-сжатие** *(`useHttpCompression(true)`)*                                                  | Использует стандартные HTTP-заголовки (`Accept-Encoding` для чтения, `Content-Encoding` для записи) и параметр запроса `enable_http_compression=1`.                                       | `lz4` *(по умолчанию)*, `zstd`, `gzip`, `deflate`                                                                                                                       | По умолчанию отправляет `Accept-Encoding: lz4`; значение можно переопределить для отдельного клиента или запроса с помощью `httpHeader("Accept-Encoding", "<algo>")`. | По умолчанию отправляет `Content-Encoding: lz4`; переопределить можно для всего клиента или для отдельной вставки с помощью `httpHeader("Content-Encoding", "<algo>")`.        |
+  | **Данные, сжатые приложением** *(`appCompressedData`)*                                          | Передаёт предварительно сжатые полезные нагрузки потоком напрямую на сервер с `enable_http_compression=1` и `Content-Encoding: <algo>` без повторного сжатия на клиенте.                  | `gzip`, `lz4`, `zstd`, `deflate`, `br`, `xz`, `bz2`, `snappy` *(любой формат, поддерживаемый сервером ClickHouse)*                                                      | Неприменимо                                                                                                                                                           | Включается через `InsertSettings.appCompressedData(true, "<algo>")`.                                                                                                           |
+
+  #### Справочник по свойствам конфигурации {#configuration-properties-reference}
+
+  Настройки сжатия можно задать глобально в `Client.Builder` или переопределить для отдельной операции с помощью `QuerySettings` и `InsertSettings`:
+
+  | Ключ свойства (`ClientConfigProperties`)                                             | Метод `Client.Builder`                 | На уровне операции (`QuerySettings` / `InsertSettings`)                                                          | По умолчанию             | Применяется к       | Описание                                                                                                                                                                        |
+  | ------------------------------------------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `compress` (`COMPRESS_SERVER_RESPONSE`)                                              | `compressServerResponse(boolean)`      | `QuerySettings.setOption("compress", boolean)`                                                                   | `true`                   | Чтение              | Запрашивает у сервера сжатие ответов на запросы.                                                                                                                                |
+  | `decompress` (`COMPRESS_CLIENT_REQUEST`)                                             | `compressClientRequest(boolean)`       | `InsertSettings.compressClientRequest(boolean)`                                                                  | `false`                  | Запись              | Сжимает полезные нагрузки клиентских запросов перед отправкой на сервер.                                                                                                        |
+  | `compression.method` (`COMPRESSION_METHOD`)                                          | `compressionMethod(CompressionMethod)` | `InsertSettings.setOption("compression.method", CompressionMethod)`                                              | `CompressionMethod.ZSTD` | Запись (Native)     | Задаёт алгоритм `LZ4` или `ZSTD` для нативного сжатия блоков в клиентских запросах.                                                                                             |
+  | `client.use_http_compression` (`USE_HTTP_COMPRESSION`)                               | `useHttpCompression(boolean)`          | `InsertSettings.useHttpCompression(boolean)` / `QuerySettings.setOption("client.use_http_compression", boolean)` | `false`                  | Чтение &amp; запись | Заменяет нативное блочное сжатие ClickHouse стандартным сжатием на основе HTTP-заголовков (`enable_http_compression=1`).                                                        |
+  | `app_compressed_data` (`APP_COMPRESSED_DATA`)                                        | `appCompressedData(boolean)`           | `InsertSettings.appCompressedData(boolean, String)`                                                              | `false`                  | Запись              | Указывает, что поток вставки уже сжат приложением; задаёт `useHttpCompression(true)` и заголовок `Content-Encoding`.                                                            |
+  | `compression.lz4.uncompressed_buffer_size` (`COMPRESSION_LZ4_UNCOMPRESSED_BUF_SIZE`) | `setLZ4UncompressedBufferSize(int)`    | `setOption("compression.lz4.uncompressed_buffer_size", int)`                                                     | `65536` (64 КБ)          | Чтение &amp; запись | Размер буфера несжатого блока (в байтах) для нативного сжатия и декомпрессии блоков.                                                                                            |
+  | `compression.max_block_size` (`COMPRESSION_MAX_BLOCK_SIZE`)                          | `setMaxCompressionBlockSize(int)`      | `QuerySettings.setOption("compression.max_block_size", int)`                                                     | `67108864` (64 МиБ)      | Чтение (Native)     | Максимальный размер несжатого блока в байтах (от 1 МиБ до 1 ГиБ), допустимый при чтении сжатых блоков ответа в формате Native.                                                  |
+  | `disable_native_compression` (`DISABLE_NATIVE_COMPRESSION`)                          | `disableNativeCompression(boolean)`    | Только client-level                                                                                              | `false`                  | Чтение &amp; запись | Отключает JNI/нативные привязки `lz4-java` (`LZ4Factory.fastestInstance()`) и переходит к резервному варианту — реализации на чистой Java (`LZ4Factory.fastestJavaInstance()`). |
+
   ### Отправляемые метрики {#v2-o11y-metrics}
 
   #### Операционные метрики {#operational-metrics}
@@ -1097,6 +1460,8 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  Метрики сервера берутся из заголовка ответа `X-ClickHouse-Summary`. Если запрос возвращает результирующий набор, сервер отправляет этот заголовок до первых строк. Поэтому значения отражают ход выполнения только до этого момента. Чтобы получить полные значения, задайте `QuerySettings#waitEndOfQuery(true)`. `Client#queryRecords` задаёт этот параметр, поэтому метрики возвращаемого им объекта `Records` полные.
 
   ### Регистрируемые спаны {#v2-o11y-spans}
 
@@ -1205,22 +1570,22 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="SSL и безопасность">
-      | Конфигурация V1                                        | Метод Builder                             | Комментарии                                                          |
-      | ------------------------------------------------------ | ----------------------------------------- | -------------------------------------------------------------------- |
-      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                                                      |
-      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                                                      |
-      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                                                      |
-      | `ClickHouseClientOption#SSL`                           | ✗                                         | См. `Client.Builder#addEndpoint`                                     |
-      | `ClickHouseClientOption#SSL_MODE`                      | ✗                                         |                                                                      |
-      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | SSL-аутентификация должна быть включена через `useSSLAuthentication` |
-      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                                                      |
-      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                                                      |
-      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                                                      |
-      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                                                      |
-      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                                                      |
-      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                                                      |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                                                      |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | См. `Client.Builder#sslSocketSNI` для настройки SNI                  |
+      | Конфигурация V1                                        | Метод Builder                             | Комментарии                                                           |
+      | ------------------------------------------------------ | ----------------------------------------- | --------------------------------------------------------------------- |
+      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                                                       |
+      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                                                       |
+      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                                                       |
+      | `ClickHouseClientOption#SSL`                           | ✗                                         | См. `Client.Builder#addEndpoint`                                      |
+      | `ClickHouseClientOption#SSL_MODE`                      | `Client.Builder#setSSLMode`               | Значения в V2: `STRICT`, `VERIFY_CA`, `TRUST`, `DISABLED`             |
+      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | CA‑сертификат, с помощью которого клиент проверяет сертификат сервера |
+      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                                                       |
+      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                                                       |
+      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                                                       |
+      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                                                       |
+      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                                                       |
+      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                                                       |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                                                       |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | См. `Client.Builder#sslSocketSNI` для настройки SNI                   |
     </Tab>
 
     <Tab title="Параметры сокета">
@@ -1258,16 +1623,16 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="Тайм-ауты и повторные попытки">
-      | Конфигурация V1                                 | Метод построителя V2                 | Комментарии                 |
-      | ----------------------------------------------- | ------------------------------------ | --------------------------- |
-      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                             |
-      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | См. также `retryOnFailures` |
-      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                             |
-      | `ClickHouseClientOption#FAILOVER`               | ✗                                    |                             |
-      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                             |
-      | `ClickHouseClientOption#SESSION_ID`             | ✗                                    |                             |
-      | `ClickHouseClientOption#SESSION_CHECK`          | ✗                                    |                             |
-      | `ClickHouseClientOption#SESSION_TIMEOUT`        | ✗                                    |                             |
+      | Конфигурация V1                                 | Метод построителя V2                 | Комментарии                                                                                                                             |
+      | ----------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                                                                                                                                         |
+      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | См. также `retryOnFailures`                                                                                                             |
+      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                                                                                                                                         |
+      | `ClickHouseClientOption#FAILOVER`               | ✓                                    | Это не метод построителя: клиент V2 по умолчанию выполняет переключение при отказе между конечными точками, переданными в `addEndpoint` |
+      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                                                                                                                                         |
+      | `ClickHouseClientOption#SESSION_ID`             | `Client.Builder#setSessionId`        |                                                                                                                                         |
+      | `ClickHouseClientOption#SESSION_CHECK`          | `Client.Builder#setSessionCheck`     |                                                                                                                                         |
+      | `ClickHouseClientOption#SESSION_TIMEOUT`        | `Client.Builder#setSessionTimeout`   |                                                                                                                                         |
     </Tab>
 
     <Tab title="Часовой пояс">
@@ -1327,7 +1692,7 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
       | `ClickHouseClientOption#MAX_RESULT_ROWS`                         | ✗                   | Настройка на стороне сервера                                                                                 |
       | `ClickHouseClientOption#RESULT_OVERFLOW_MODE`                    | ✗                   | Настройка на стороне сервера                                                                                 |
       | `ClickHouseHttpOption#RECEIVE_QUERY_PROGRESS`                    | ✗                   | Настройка на стороне сервера                                                                                 |
-      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                   | Настройка на стороне сервера                                                                                 |
+      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                   | Параметр HTTP. См. `QuerySettings#waitEndOfQuery`                                                            |
       | `ClickHouseHttpOption#REMEMBER_LAST_SET_ROLES`                   | `Client#setDBRoles` | Теперь настраивается во время выполнения. См. также `QuerySettings#setDBRoles` и `InsertSettings#setDBRoles` |
     </Tab>
 
@@ -1347,26 +1712,26 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="Разное">
-      | Конфигурация V1                                                                  | Метод построителя V2              | Комментарии                                |
-      | -------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------ |
-      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | Вопрос поддержки сеансов будет пересмотрен |
-      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |                                            |
-      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |                                            |
-      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |                                            |
-      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |                                            |
-      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |                                            |
-      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |                                            |
-      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | Используйте имя клиента                    |
-      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |                                            |
-      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |                                            |
-      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |                                            |
-      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |                                            |
-      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |                                            |
-      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |                                            |
-      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |                                            |
-      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |                                            |
-      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |                                            |
-      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |                                            |
+      | Конфигурация V1                                                                  | Метод построителя V2              | Комментарии                                                                                 |
+      | -------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------- |
+      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | Автоматический сеанс не создаётся; задайте его явно с помощью `Client.Builder#setSessionId` |
+      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |                                                                                             |
+      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |                                                                                             |
+      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |                                                                                             |
+      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |                                                                                             |
+      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |                                                                                             |
+      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | Используйте имя клиента                                                                     |
+      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |                                                                                             |
+      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |                                                                                             |
     </Tab>
   </Tabs>
 
@@ -1599,26 +1964,26 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   <Tabs>
     <Tab title="Maven">
       ```xml
-      <!-- https://mvnrepository.com/artifact/org.lz4/lz4-java -->
+      <!-- https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java -->
       <dependency>
-          <groupId>org.lz4</groupId>
+          <groupId>at.yawk.lz4</groupId>
           <artifactId>lz4-java</artifactId>
-          <version>1.8.0</version>
+          <version>1.12.1</version>
       </dependency>
       ```
     </Tab>
 
     <Tab title="Gradle (Kotlin)">
       ```kotlin
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation("org.lz4:lz4-java:1.8.0")
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation("at.yawk.lz4:lz4-java:1.12.1")
       ```
     </Tab>
 
     <Tab title="Gradle">
       ```groovy
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation 'org.lz4:lz4-java:1.8.0'
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation 'at.yawk.lz4:lz4-java:1.12.1'
       ```
     </Tab>
   </Tabs>
@@ -1754,11 +2119,11 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
   Java-клиент предоставляет параметры конфигурации для настройки поведения failover и retry при сбоях запросов:
 
-  | Свойство                           | По умолчанию | Описание                                                                                                                                                                                                                                                                                                                           |
-  | ---------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | failover                           | `0`          | Максимальное число переключений при отказе для одного запроса. Нулевое или отрицательное значение означает, что переключение при отказе отключено. При переключении при отказе неудавшийся запрос отправляется на другой узел (в соответствии с политикой балансировки нагрузки), чтобы восстановить работоспособность после сбоя. |
-  | retry                              | `0`          | Максимальное количество повторных попыток для запроса. Нулевое или отрицательное значение означает, что повторные попытки не выполняются. Повторная попытка отправляет запрос на тот же узел и выполняется только в том случае, если ClickHouse server возвращает код ошибки `NETWORK_ERROR`                                       |
-  | repeat&#95;on&#95;session&#95;lock | `true`       | Следует ли повторять выполнение, пока сеанс заблокирован, до истечения тайм-аута (согласно `session_timeout` или `connect_timeout`). Неудачный запрос повторяется, если ClickHouse server возвращает код ошибки `SESSION_IS_LOCKED`                                                                                                |
+  | Свойство                           | По умолчанию | Описание                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+  | ---------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | failover                           | `0`          | Максимальное число переключений при отказе для одного запроса. Нулевое или отрицательное значение означает, что переключение при отказе отключено. При переключении при отказе неудавшийся запрос отправляется на другой узел (в соответствии с политикой балансировки нагрузки), чтобы восстановить работоспособность после сбоя.                                                                                                                                                                                                                                                                                                                                                                          |
+  | retry                              | `0`          | Максимальное количество повторных попыток для запроса. Нулевое или отрицательное значение означает, что повторные попытки не выполняются. Повторная попытка отправляет запрос на тот же узел и выполняется только в том случае, если ClickHouse server возвращает код ошибки `NETWORK_ERROR`                                                                                                                                                                                                                                                                                                                                                                                                                |
+  | repeat&#95;on&#95;session&#95;lock | `true`       | Следует ли повторять выполнение, пока сеанс заблокирован, до истечения тайм-аута (согласно `session_timeout` или `connect_timeout`). Неудачный запрос повторяется, если ClickHouse server возвращает код ошибки `SESSION_IS_LOCKED`. По истечении `socket_timeout` сервер продолжает выполнять запрос, и сеанс остаётся заблокированным до его завершения. Если `session_timeout` равен `0` (по умолчанию) или меньше, клиент повторяет попытки не дольше `connect_timeout` (по умолчанию `5000` мс). Если запрос выполняется дольше, следующий запрос завершится ошибкой `SESSION_IS_LOCKED`. Чтобы освободить сеанс, отправьте `KILL QUERY ... SYNC` с идентификатором запроса в запросе без `session_id` |
 
   ### Добавление пользовательских HTTP-заголовков {#v1-adding-custom-http-headers}
 

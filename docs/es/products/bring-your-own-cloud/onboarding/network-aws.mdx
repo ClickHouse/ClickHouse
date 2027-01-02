@@ -32,25 +32,25 @@ Para crear o eliminar el peering de VPC para ClickHouse BYOC, siga estos pasos:
 <Steps>
   <Step title="Crear una conexión de peering" id="step-1-create-a-peering-connection">
     1. Vaya al VPC Dashboard de la cuenta de ClickHouse BYOC.
-    2. Seleccione Peering Connections.
-    3. Haga clic en Create Peering Connection
+    2. Seleccione Conexiones de emparejamiento.
+    3. Haga clic en Create Conexión de emparejamiento
     4. Establezca VPC Requester como el ID de la VPC de ClickHouse.
     5. Establezca VPC Accepter como el ID de la VPC de destino. (Seleccione otra cuenta si corresponde)
-    6. Haga clic en Create Peering Connection.
+    6. Haga clic en Create Conexión de emparejamiento.
 
     <div className="ch-image-lg">
       <Frame>
-        ![BYOC Crear conexión de peering](/images/cloud/reference/byoc-vpcpeering-1.webp)
+        ![BYOC Crear conexión de emparejamiento](/images/cloud/reference/byoc-vpcpeering-1.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Aceptar la solicitud de conexión de peering" id="step-2-accept-the-peering-connection-request">
-    Vaya a la cuenta de peering; en la página (VPC -&gt; Peering connections -&gt; Actions -&gt; Accept request), el cliente puede aprobar esta solicitud de peering de VPC.
+    Vaya a la cuenta de peering; en la página (VPC -&gt; Conexiones de emparejamiento -&gt; Actions -&gt; Accept request), el cliente puede aprobar esta solicitud de peering de VPC.
 
     <div className="ch-image-lg">
       <Frame>
-        ![BYOC Aceptar conexión de peering](/images/cloud/reference/byoc-vpcpeering-2.webp)
+        ![BYOC Aceptar conexión de emparejamiento](/images/cloud/reference/byoc-vpcpeering-2.webp)
       </Frame>
     </div>
   </Step>
@@ -58,16 +58,16 @@ Para crear o eliminar el peering de VPC para ClickHouse BYOC, siga estos pasos:
   <Step title="Agregar el destino a las tablas de enrutamiento de la VPC de ClickHouse" id="step-3-add-destination-to-clickhouse-vpc-route-tables">
     En la cuenta de ClickHouse BYOC,
 
-    1. Seleccione Route Tables en el VPC Dashboard.
+    1. Seleccione Tablas de enrutamiento en el VPC Dashboard.
     2. Busque el ID de la VPC de ClickHouse. Edite cada tabla de enrutamiento asociada a las subredes privadas.
     3. Haga clic en el botón Edit en la pestaña Routes.
     4. Haga clic en Add another route.
     5. Introduzca el rango CIDR de la VPC de destino en Destination.
-    6. Seleccione “Peering Connection” y el ID de la conexión de peering en Target.
+    6. Seleccione “Conexión de emparejamiento” y el ID de la conexión de emparejamiento en Target.
 
     <div className="ch-image-lg">
       <Frame>
-        ![BYOC Agregar tabla de rutas](/images/cloud/reference/byoc-vpcpeering-3.webp)
+        ![BYOC Agregar tabla de enrutamiento](/images/cloud/reference/byoc-vpcpeering-3.webp)
       </Frame>
     </div>
   </Step>
@@ -75,16 +75,16 @@ Para crear o eliminar el peering de VPC para ClickHouse BYOC, siga estos pasos:
   <Step title="Agregar el destino a las tablas de enrutamiento de la VPC de destino" id="step-4-add-destination-to-the-target-vpc-route-tables">
     En la cuenta de AWS de peering,
 
-    1. Seleccione Route Tables en el VPC Dashboard.
+    1. Seleccione Tablas de enrutamiento en el VPC Dashboard.
     2. Busque el ID de la VPC de destino.
     3. Haga clic en el botón Edit en la pestaña Routes.
     4. Haga clic en Add another route.
     5. Introduzca el rango CIDR de la VPC de ClickHouse en Destination.
-    6. Seleccione “Peering Connection” y el ID de la conexión de peering en Target.
+    6. Seleccione “Conexión de emparejamiento” y el ID de la conexión de emparejamiento en Target.
 
     <div className="ch-image-lg">
       <Frame>
-        ![BYOC Agregar tabla de rutas](/images/cloud/reference/byoc-vpcpeering-4.webp)
+        ![BYOC Agregar tabla de enrutamiento](/images/cloud/reference/byoc-vpcpeering-4.webp)
       </Frame>
     </div>
   </Step>
@@ -103,7 +103,7 @@ Para acceder a ClickHouse de forma privada, se aprovisionan un balanceador de ca
 * **Endpoint público**: `h5ju65kv87.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 * **Endpoint privado**: `h5ju65kv87-private.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 
-Opcionalmente, después de verificar que el peering funciona, puede solicitar la eliminación del balanceador de carga público de ClickHouse BYOC.
+Opcionalmente, después de verificar que el peering funciona, puede deshabilitar el **Balanceador de carga público** de su infraestructura BYOC en la consola de ClickHouse Cloud. Consulte [Balanceadores de carga](/es/products/bring-your-own-cloud/configuration/configurations#load-balancers).
 
 <div id="setup-privatelink">
   ## Configurar PrivateLink {#setup-privatelink}

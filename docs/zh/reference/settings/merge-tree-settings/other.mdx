@@ -434,6 +434,8 @@ JSON 数据类型的序列化版本。用于兼容性。
 
 JSON 数据类型中类型化共享数据的序列化版本。类型化共享数据是一种存储结构，它将一个数据分片中所有声明为 `SHARED` 的类型化路径集中存储在固定数量的文件中，而不是为每个路径分别使用一组文件。
 
+适用于宽格式数据分片，以及未单独存储 `SHARED` 路径的紧凑数据部件 (参见 `max_shared_typed_paths_to_store_separately_in_compact_parts`) 。
+
 可选值：
 
 * `v1` - 在每个粒度内按路径顺序存储各个 `SHARED` 路径的数据，并在标记 stream 中记录每个路径数据的起始位置，因此读取部分路径时只需解码这些路径。
@@ -633,7 +635,7 @@ below the threshold)` 成比例增长。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于在 parts 中存储上一次生存时间 (TTL) 合并的时间，使 `merge_with_ttl_timeout` 在重启后依然有效。"}]}]} />
 
-将上一次删除型生存时间 (TTL) 合并和上一次重新压缩型生存时间 (TTL) 合并的时间存储在 parts 的
+将上一次删除型生存时间 (TTL) 合并、`GROUP BY` 生存时间 (TTL) 合并和重新压缩型生存时间 (TTL) 合并的时间存储在 parts 的
 `ttl.txt` 文件中，并以此为起点计算 `merge_with_ttl_timeout` 和 `merge_with_recompression_ttl_timeout`。
 若不启用此设置，该时间仅保存在内存中：服务器重启后，每个包含已过期行的分区都会立即执行一次生存时间 (TTL) 合并；
 同时，`ReplicatedMergeTree` 表的每个副本都会以自身分配的生存时间 (TTL) 合并为起点计算超时。
@@ -854,7 +856,8 @@ ClickHouse 在执行任何 ATTACH 或 CREATE 表操作时，都会扫描所有�
 
 启用时 (默认) ，名称中带点且共享相同前缀的 Array 列 (例如 n.a 和 n.b)
 会被视为 Nested 结构的一部分：它们在磁盘上共享同一个偏移文件 (例如 n.size0) ，
-并且在 INSERT 时会校验它们的数组大小是否相同。
+并且在 INSERT 时会校验它们的数组大小是否相同。由于 n.size0 用于表示共享的数组大小，
+因此这种情况下任何 Array 列都不能命名为 n.size0。
 禁用时，每个 Array 列都会拥有各自独立的偏移文件，带点名称不再具有特殊
 语义，而且标量列可以与共享相同前缀、名称中带点的 Array 列共存
 (例如 n UInt32 与 n.a Array(String) 同时存在) 。此设置在创建表后不可更改。
@@ -934,6 +937,23 @@ tmp&#95; 目录会保留多少秒。不要调低此值，
 可选值：
 
 * 任意正整数。
+
+## ttl_group_by_only_fully_expired_parts {#ttl_group_by_only_fully_expired_parts}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置：仅当某个 part 的所有行都已针对表级 `TTL` 的 `GROUP BY` 规则过期时，才对该 part 应用一次该规则。"}]}]} />
+
+控制何时启动后台合并，以应用表级 `TTL` 的 `GROUP BY` 规则。
+
+禁用时 (默认) ，只要某个 part 中有部分行针对某条规则已过期，该 part 就会被合并；此后只要它仍同时包含已过期和未过期的行，每隔 `merge_with_ttl_timeout` 就会再次合并。每次合并都会重写整个 part。
+若启用了 `ttl_only_drop_parts`，则仅当 part 中的行针对 `TTL` 的每条规则都已过期时，该 part 才会被合并。
+
+启用时，仅当 part 的所有行针对某条规则都已过期时，该 part 才会被合并，因此每条规则只会重写一次。各条规则相互独立：即使 `TTL` 的其他规则对该 part 尚未到期，该 part 也会被合并。
+`TTL` 为 0 的行永不过期，因此不会等待这类行：只要 part 中其余所有行针对该规则都已过期，该 part 即会被合并。
+启用 `ttl_only_drop_parts` 时同样会启动这些合并；此类合并本来就会重写该 part，因此也会一并移除其中已过期的行。
+
+该设置仅决定何时启动合并：因其他原因启动的合并仍会对已过期的行应用 `GROUP BY` 规则。
 
 ## ttl_only_drop_parts {#ttl_only_drop_parts}
 

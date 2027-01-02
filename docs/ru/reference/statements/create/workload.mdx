@@ -26,7 +26,7 @@ CREATE [OR REPLACE] WORKLOAD [IF NOT EXISTS] name [ON CLUSTER cluster] [IN paren
 Рабочие нагрузки и ресурсы находятся в отдельных пространствах имён, поэтому рабочая нагрузка и ресурс могут иметь одинаковое имя. Запрос выполняется в рабочей нагрузке, заданной его настройкой [`workload`](/ru/reference/settings/session-settings/other#workload), см. [Разметка рабочих нагрузок](/ru/concepts/features/configuration/server-config/workload-scheduling#workload-markup).
 
 <Note>
-  Планирование резервирования памяти является экспериментальной возможностью. Это относится к ресурсу `MEMORY RESERVATION` и к настройкам рабочей нагрузки `max_memory`, `max_memory_ratio`, `max_memory_before_spill` и `max_memory_to_spill_ratio`. См. [Резервирование памяти](/ru/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
+  Планирование резервирования памяти находится в статусе бета. Это относится к ресурсу `MEMORY RESERVATION` и к настройкам рабочей нагрузки `max_memory`, `max_memory_ratio`, `max_memory_before_spill` и `max_memory_to_spill_ratio`. См. [Резервирование памяти](/ru/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
 </Note>
 
 ## Хранилище {#storage}

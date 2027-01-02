@@ -16,10 +16,10 @@ ClickHouse CLI(`clickhousectl`, 별칭 `chctl`)를 사용하면 터미널, 스�
 * **서비스:** ClickHouse Cloud 서비스를 생성, 확장, 시작 및 중지하고, 삭제 방지를 설정하며, 연결 설정을 `.env` 파일에 기록하고, 쿼리 API 또는 대화형 `clickhouse client` 세션을 통해 해당 서비스에서 SQL을 실행합니다.
 * **[Managed Postgres](/ko/products/managed-postgres/overview):** Postgres 서비스, 읽기 복제본(Read Replicas), 특정 시점 복원을 생성하고 구성을 변경합니다.
 * **[ClickPipes](/ko/integrations/clickpipes/home):** 객체 스토리지, Kafka, Kinesis, Pub/Sub, Postgres, MySQL, MongoDB, BigQuery에서 데이터를 수집합니다.
-* **[ClickStack](/ko/clickstack/overview):** [자체 관리형 ClickHouse Observability](/ko/clickstack/self-configured/deployment/managed) 서비스의 소스, 대시보드, 알림, 웹훅, 저장된 검색 및 역할을 관리합니다.
+* **[ClickStack](/ko/clickstack/overview):** [자체 관리형 ClickHouse Observability](/ko/clickstack/self-configured/deployment/managed) 서비스의 소스, 대시보드, 알림, 웹훅, 저장된 검색, 역할 및 앱(Beta)을 관리합니다.
 * **사용자 정의 함수:** 실행형 UDF를 로컬에서 테스트한 후 Cloud 서비스에 배포합니다.
 * **백업:** 백업 목록을 조회하고, 백업 일정을 변경하며, 백업을 새 서비스로 복원합니다.
-* **조직 액세스:** 조직, 구성원, 초대, API 키 및 활동 로그를 관리합니다.
+* **조직 액세스:** 조직, 구성원, 초대, API 키, 범위가 제한된 단기 API 키(`cloud access`) 및 활동 로그를 관리합니다.
 
 서비스 관련 명령은 `clickhousectl cloud clickhouse`(줄여서 `cloud ch`) 아래에 있습니다. 각 명령의 플래그와 필요한 API Key 권한을 확인하려면 `clickhousectl cloud <command> --help`를 실행하십시오.
 
@@ -33,43 +33,51 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 ## 인증 {#authentication}
 
-브라우저 OAuth 로그인은 읽기 전용입니다. 리소스를 생성하거나 변경하려면 해당 작업을 허용하는 역할이 부여된 [API Key](/ko/products/cloud/features/admin-features/api/openapi)가 필요합니다.
+브라우저 기반 OAuth 로그인은 **읽기 전용**입니다. 또한 일부 API Key 전용 라우트(예: `cloud clickstack`)는 읽기 작업에도 API Key가 필요합니다(OAuth로 실행하면 요청을 보내기 전에 종료 코드 `4`로 종료됩니다). 리소스를 생성하거나 변경하려면 적절한 역할이 부여된 [API Key](/ko/products/cloud/features/admin-features/api/openapi)가 필요합니다.
 
 ```bash
 # Read-only: OAuth device flow in your browser
 clickhousectl cloud auth login
 
-# Read and write: prompts for the API key and secret, keeping the secret out of shell history
-clickhousectl cloud auth login --interactive
+# List organizations, then pin one for this project
+clickhousectl cloud org list
+clickhousectl cloud use --org <ID_OR_NAME>
 
-# Alternative for scripts
-clickhousectl cloud auth login --api-key <key> --api-secret <secret>
+# Read and write: request a short-lived, browser-approved scoped API key
+clickhousectl cloud access request --purpose "Create analytics service"
+
+# Or save an existing API key without placing its secret in shell history
+clickhousectl cloud auth login --interactive
 ```
 
-로그인하면 자격 증명을 검증한 후 아이덴티티를 출력합니다. 언제든지 `clickhousectl cloud auth whoami`로 확인할 수 있습니다. 여러 조직에 속해 있다면 Cloud 명령어에 `--org-id <org-id>`(또는 `--org-name <name>`)를 추가하십시오. CI 환경에서는 로그인하는 대신 `CLICKHOUSE_CLOUD_API_KEY`와 `CLICKHOUSE_CLOUD_API_SECRET`을 설정하십시오. 자격 증명 우선순위와 로그아웃 방법은 [인증](/ko/concepts/features/interfaces/cli#authentication)을 참조하십시오.
+조직 범위의 모든 Cloud 명령에는 조직을 지정해야 합니다. 명령에 `--org <ID_OR_NAME>`(UUID 또는 정확한 이름)을 전달하거나, `clickhousectl cloud use --org <ID_OR_NAME>`으로 프로젝트에 사용할 조직을 고정하십시오. 자격 증명으로 조회할 수 있는 조직이 하나뿐이더라도 CLI는 조직을 자동으로 감지하지 않습니다. `cloud use --clickhouse <ID_OR_NAME>` 또는 `--postgres <ID_OR_NAME>`으로 서비스를 고정할 수도 있습니다(단, `delete`, `stop`, `reset-password`처럼 데이터를 삭제하거나 서비스를 중단시키는 명령에는 여전히 서비스 플래그를 명시적으로 지정해야 합니다).
+
+CI에서는 로그인하는 대신 `CLICKHOUSE_CLOUD_API_KEY`와 `CLICKHOUSE_CLOUD_API_SECRET`을 환경 변수로 설정하십시오(로컬에서는 git에서 무시되는 `.env` 파일을 사용할 수 있습니다). 현재 활성화된 자격 증명은 `clickhousectl cloud auth status` 또는 `clickhousectl cloud auth whoami`로 언제든지 확인할 수 있습니다. 자격 증명 우선순위와 로그아웃에 대한 자세한 내용은 [인증](/ko/concepts/features/interfaces/cli#authentication)을 참조하십시오.
 
 ## 예시 {#examples}
+
+아래 예시는 `clickhousectl cloud use --org <ID_OR_NAME>`로 조직을 고정했다고 가정합니다(고정하지 않았다면 `--org <ID_OR_NAME>`을 지정하십시오). `--clickhouse`, `--postgres` 등의 셀렉터 플래그에는 Resource ID와 정확한 리소스 이름 중 하나를 지정할 수 있습니다.
 
 ### 서비스 생성 및 쿼리 실행 {#create-and-query-a-service}
 
 ```bash
-# Create a service. The initial password is shown only once, so --dotenv
-# writes it and the connection settings to .env.local.
+# Create a service and wait until it is running. The initial password is shown
+# only once, so --dotenv writes it and the connection settings to .env.local.
 # Omitting --ip-allow allows all addresses (0.0.0.0/0).
 clickhousectl cloud clickhouse create --name analytics \
   --provider aws --region us-east-1 \
   --ip-allow '203.0.113.10/32=Office' \
-  --dotenv .env.local
+  --dotenv .env.local \
+  --wait
 
-# Look up the service ID, then run SQL over the Query API
-CH_ID=$(clickhousectl cloud clickhouse get --name analytics --json | jq -r .id)
-clickhousectl cloud clickhouse query "$CH_ID" --query "SELECT version()"
+# Run SQL over the Query API
+clickhousectl cloud clickhouse query --clickhouse analytics --query "SELECT version()"
 
 # Open an interactive clickhouse client session
-clickhousectl cloud clickhouse client "$CH_ID"
+clickhousectl cloud clickhouse client --clickhouse analytics
 ```
 
-생성 명령은 서비스가 실행 상태가 되기 전에 반환됩니다. `state`가 `running`이 될 때까지 `clickhousectl cloud clickhouse get "$CH_ID"`를 폴링하십시오. 기존 서비스에서는 `clickhousectl cloud clickhouse dotenv "$CH_ID" --local`을 실행하면 동일한 설정이 비밀번호 없이 `.env.local`에 기록됩니다. 운영 환경 서비스를 보호하려면 `clickhouse update "$CH_ID" --deletion-protection true`로 삭제 보호를 활성화하십시오. 이후에는 `--deletion-protection false`로 설정할 때까지 `clickhouse delete`가 해당 서비스의 삭제를 거부합니다.
+`--wait`를 지정하면 `state`가 `running`이 될 때까지 대기합니다(`--wait-timeout`으로 제한되며 기본값은 600초). `--wait`를 생략하면 생성 명령은 요청이 수락되는 즉시 반환되며, `state`가 `running`이 될 때까지 `clickhousectl cloud clickhouse get --clickhouse analytics`를 폴링할 수 있습니다. 기존 서비스에서는 `clickhousectl cloud clickhouse dotenv --clickhouse analytics --local`을 실행하면 동일한 설정이 비밀번호 없이 `.env.local`에 기록됩니다. 운영 환경 서비스를 보호하려면 `clickhousectl cloud clickhouse update --clickhouse analytics --deletion-protection true`로 삭제 보호를 활성화하십시오. 이후에는 `--deletion-protection false`로 설정할 때까지 `cloud clickhouse delete`가 해당 서비스의 삭제를 거부합니다.
 
 API Key를 사용하면 `clickhouse query`는 키가 아직 바인드되지 않은 경우 서비스의 Query API 엔드포인트에 해당 키를 추가하며, 필요하면 엔드포인트도 생성합니다. 새 키는 생성되지 않습니다. 이 동작 대신 오류로 종료되게 하려면 `--no-auto-enable`을 지정하십시오. 읽기 전용 키는 스스로를 바인드할 수 없으므로, 쓰기 액세스 권한이 있는 키로 한 번 바인드해 두십시오. OAuth를 사용하면 `clickhouse query`는 읽기 전용 `SELECT` SQL 문만 실행합니다. 쿼리 API는 약 30초가 지나면 시간 초과되며 요청당 SQL 문 하나만 실행하므로, 오래 걸리는 쿼리, 스크립트, 대량 적재(bulk loads)에는 `cloud clickhouse client`를 사용하십시오. 이 명령은 네이티브 TLS로 `clickhouse client`를 실행하고, 서비스 비밀번호 없이 브라우저를 통해 Cloud 사용자로 로그인합니다. 이를 사용하려면 로컬에 ClickHouse 25.12 이상이 설치되어 있어야 하며(`clickhousectl local install latest`), 브라우저에서 직접 로그인을 진행할 사람이 있어야 합니다.
 
@@ -78,35 +86,35 @@ API Key를 사용하면 `clickhouse query`는 키가 아직 바인드되지 않�
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18 \
-  --ip-allow '203.0.113.10/32:5432=Office'
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
+  --ip-allow '203.0.113.10/32:5432=Office' --wait
+clickhousectl cloud postgres get --postgres app-db
+clickhousectl cloud postgres certs get --postgres app-db --output ca.pem
 ```
 
-비밀번호와 연결 문자열(Connection String)은 `create` 실행 시에만 반환되므로 반드시 따로 저장하십시오. `--ip-allow`를 생략하면 5432 및 6432 포트가 모든 주소에 개방됩니다. `state`가 `running`이 될 때까지 기다린 후 CA 인증서를 사용하여 `psql`로 연결하십시오.
+비밀번호와 연결 문자열(Connection String)은 `create` 실행 시에만 반환되므로 반드시 따로 저장하십시오(human 모드에서는 `--wait`가 시작되기 전에 출력됩니다). `--ip-allow`를 생략하면 5432 및 6432 포트가 모든 주소에 개방됩니다. `state`가 `running`이 되면 CA 인증서를 사용하여 `psql`로 연결하십시오.
 
 ### ClickPipes, ClickStack 및 백업 확인 {#inspect-clickpipes-clickstack-and-backups}
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID"
-clickhousectl cloud clickstack source list <clickstack-service-id>
-clickhousectl cloud backup list "$CH_ID"
+clickhousectl cloud clickpipe list --clickhouse analytics
+clickhousectl cloud backup list --clickhouse analytics
+clickhousectl cloud clickstack source list --clickhouse <clickstack-id-or-name>
 ```
 
-이러한 읽기 명령어는 OAuth로 사용할 수 있습니다. ClickPipe를 생성하거나 ClickStack 리소스를 변경하려면 API Key가 필요합니다. 자세한 내용은 아래 리포지토리 가이드를 참조하십시오.
+`cloud clickpipe list` 및 `cloud backup list`는 OAuth로 사용할 수 있지만, ClickPipes를 생성하거나 변경하려면 API Key가 필요합니다. ClickStack API는 OAuth를 지원하지 않으므로 `source list`와 같은 읽기 명령을 포함한 모든 `cloud clickstack` 명령에는 API Key가 필요합니다(OAuth를 사용하면 CLI는 요청을 보내기 전에 종료 코드 `4`로 종료됩니다). 자세한 내용은 아래 리포지토리 가이드를 참조하십시오.
 
 ### 사용자 정의 함수(user-defined function) 배포 {#deploy-a-user-defined-function}
 
 ```bash
 # Uploads clickhouse/udfs/my_udf/, waits for the build, then attaches that version to the service
-clickhousectl cloud udf deploy my_udf --service "$CH_ID"
+clickhousectl cloud udf deploy --udf my_udf --clickhouse analytics
 ```
 
-먼저 `clickhousectl local udf deploy my_udf`를 사용하여 로컬 서버에서 함수를 테스트하세요.
+`cloud udf deploy`는 빌드, 필요한 경우 서비스 깨우기, 배포가 모두 `--wait-timeout`(기본값 600초) 이내에 완료될 때까지 항상 대기합니다. 먼저 `clickhousectl local udf deploy my_udf`를 사용하여 로컬 서버에서 함수를 테스트하세요.
 
 ## JSON 출력과 코딩 에이전트 {#json-output}
 
-Cloud 명령어는 `--json` 옵션을 지원하며, CLI는 코딩 에이전트를 감지하면 자동으로 JSON 출력을 사용합니다. 이때 `cloud clickhouse query`의 기본 포맷은 `JSONEachRow`가 되므로, 출력을 파싱하는 스크립트에서는 `--format TabSeparated`와 같이 `--format`을 명시적으로 지정하십시오. 자세한 내용은 [JSON 출력](/ko/concepts/features/interfaces/cli#json-output) 및 [종료 코드](/ko/concepts/features/interfaces/cli#exit-codes)를 참조하십시오. ClickHouse agent skills는 `clickhousectl skills`로 설치할 수 있습니다.
+Cloud 명령어는 `--json`을 지원하며, CLI는 코딩 에이전트를 감지하면 자동으로 JSON 출력을 사용합니다(`CLICKHOUSECTL_AUTO_JSON=0`으로 비활성화할 수 있습니다). 이때 `cloud clickhouse query`의 기본 출력 포맷은 `JSONEachRow`가 되므로, 출력을 파싱하는 스크립트에서는 `--format TabSeparated`와 같이 `--format`을 명시해야 합니다. 비동기 명령어는 `--wait`(최대 대기 시간은 `--wait-timeout`으로 제한)를 지원합니다. `--wait`를 생략하는 경우에는 `--json` 출력에 반환된 `next` 명령을 폴링하면 됩니다. 코딩 에이전트는 수명이 긴 시크릿을 직접 다루는 대신 `clickhousectl cloud access request --purpose "..."`를 사용하여 브라우저에서 승인하는 단기 쓰기(write) 키를 요청할 수 있습니다. 자세한 내용은 [JSON 출력](/ko/concepts/features/interfaces/cli#json-output) 및 [종료 코드](/ko/concepts/features/interfaces/cli#exit-codes)를 참조하십시오. 공식 ClickHouse agent skills는 `clickhousectl skills`로 설치할 수 있습니다.
 
 ## 더 알아보기 {#learn-more}
 

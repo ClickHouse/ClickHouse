@@ -49,15 +49,77 @@ ClickPipes 反向专用终结点可配置为使用以下任一种 AWS PrivateLin
 
 资源配置可指定特定主机或 RDS 集群 ARN。
 
-对于从 RDS 集群摄取数据的 Postgres CDC (变更数据捕获) ，这是首选方案。
+对于从 RDS 集群摄取数据的 Postgres 变更数据捕获 ，这是首选方案。
 
 要为 VPC 资源设置 PrivateLink：
 
-1. 创建资源网关
-2. 创建资源配置
-3. 创建资源共享
+1. 配置安全组
+2. 创建资源网关
+3. 创建资源配置
+4. 创建资源共享
 
 <Steps>
+  <Step title="配置安全组" id="configure-security-groups">
+    来自 ClickPipes 的流量经过两跳到达您的数据库：ClickPipes → resource gateway → 数据库。
+    resource gateway 会从其自身的网络接口向您的数据库建立新连接，因此在数据库看来，源 IP 地址是 resource gateway 的 IP 地址，而非 ClickPipes 的 IP 地址。
+    该连接需经过两个安全组的检查，且两者都必须放行：
+
+    | 安全组                  | 方向 | 协议和端口           | 目标端或来源                                          |
+    | -------------------- | -- | --------------- | ----------------------------------------------- |
+    | resource gateway 安全组 | 出站 | TCP `<DB_PORT>` | 数据库安全组，或数据库子网 CIDR                              |
+    | 数据库安全组               | 入站 | TCP `<DB_PORT>` | resource gateway 安全组，或 resource gateway 子网 CIDR |
+
+    `<DB_PORT>` 是数据库监听的端口，例如 Postgres 为 `5432`，MySQL 为 `3306`，MongoDB 为 `27017`。
+    安全组是有状态的，因此无需为返回流量配置规则。
+
+    <Note>
+      resource gateway 的安全组仅控制从 resource gateway 到您的资源的出站流量。ClickPipes 不需要在该安全组上配置入站规则。
+      新建的安全组默认允许所有出站流量。如果保留该规则，resource gateway 已经可以访问您的数据库；如需加以限制，请将其替换为上述出站规则。
+      更多信息，请参阅 [AWS 文档](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups)。
+    </Note>
+
+    您可以通过 [AWS 控制台](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html)或使用以下命令配置安全组。
+
+    为 resource gateway 创建安全组：
+
+    ```bash
+    aws ec2 create-security-group \
+        --vpc-id <VPC_ID> \
+        --group-name <RESOURCE_GATEWAY_SG_NAME> \
+        --description "ClickPipes resource gateway"
+    ```
+
+    输出中将包含一个安全组 ID，下一步会用到它。
+
+    允许从资源网关到您的数据库的出站流量：
+
+    ```bash
+    aws ec2 authorize-security-group-egress \
+        --group-id <RESOURCE_GATEWAY_SG_ID> \
+        --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
+    ```
+
+    允许来自资源网关的入站流量访问您的数据库：
+
+    ```bash
+    aws ec2 authorize-security-group-ingress \
+        --group-id <DB_SG_ID> \
+        --protocol tcp \
+        --port <DB_PORT> \
+        --source-group <RESOURCE_GATEWAY_SG_ID>
+    ```
+
+    <Note>
+      如果您的资源网关或数据库子网使用了自定义网络访问控制列表 (ACL) ，这些 ACL 也必须放行此流量。
+      网络 ACL 是无状态的，因此需要在数据库子网上允许入站 TCP `<DB_PORT>`，同时允许出站 TCP `1024-65535`，以放行返回流量。
+    </Note>
+
+    <Tip>
+      如果使用 VPC 资源的 ClickPipe 失败并报错 `dial error: timeout`，请同时检查这两个安全组。
+      仅在资源网关安全组上放行 `<DB_PORT>` 是不够的：数据库安全组还必须允许来自资源网关的入站流量。
+    </Tip>
+  </Step>
+
   <Step title="创建资源网关" id="create-resource-gateway">
     资源网关是接收发往 VPC 中指定资源流量的入口。
 
@@ -69,13 +131,13 @@ ClickPipes 反向专用终结点可配置为使用以下任一种 AWS PrivateLin
       如果不满足此要求，Reverse Private Endpoint 将进入失败状态。
     </Note>
 
-    您可以通过 [AWS 控制台](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html)或使用以下命令创建资源网关：
+    您可以通过 [AWS 控制台](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html)或使用以下命令创建资源网关，并指定[上一步](#configure-security-groups)中创建的资源网关安全组：
 
     ```bash
     aws vpc-lattice create-resource-gateway \
         --vpc-identifier <VPC_ID> \
         --subnet-ids <SUBNET_IDS> \
-        --security-group-ids <SG_IDs> \
+        --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
         --name <RESOURCE_GATEWAY_NAME>
     ```
 
@@ -154,8 +216,8 @@ ClickPipes 反向专用终结点可配置为使用以下任一种 AWS PrivateLin
     现在，您可以使用 VPC 资源[创建具有反向专用端点的 ClickPipe](#creating-clickpipe)。您需要：
 
     * 将 `VPC endpoint type` 设置为 `VPC Resource`。
-    * 将 `Resource configuration ID` 设置为步骤 2 中创建的资源配置的 ID。
-    * 将 `Resource share ARN` 设置为步骤 3 中创建的资源共享的 ARN。
+    * 将 `Resource configuration ID` 设置为步骤 3 中创建的资源配置的 ID。
+    * 将 `Resource share ARN` 设置为步骤 4 中创建的资源共享的 ARN。
 
     有关通过 VPC 资源使用 PrivateLink 的更多信息，请参阅 [AWS 文档](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)。
   </Step>
@@ -183,6 +245,10 @@ ClickPipes 反向专用终结点可配置为使用以下任一种 AWS PrivateLin
 这种方式需要在数据源前部署 NLB (Network Load Balancer) ，
 并将 VPC endpoint service 配置为使用该 NLB。
 
+<Note>
+  部分 managed service 会自动为您创建 VPC endpoint service，因此您无需自行设置 NLB 或端点服务。如使用 MongoDB Atlas，请参阅 [MongoDB ClickPipes 的 AWS PrivateLink 设置指南](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas)进行操作。
+</Note>
+
 VPC endpoint service 可以[配置私有 DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html)，使其能够在 ClickPipes VPC 中访问。
 AWS PrivateLink 托管的私有 DNS 并不总是可行：
 
@@ -194,7 +260,7 @@ AWS PrivateLink 托管的私有 DNS 并不总是可行：
 
 * 任何需要私有 DNS 支持的本地部署 Kafka 环境
 * [Confluent Cloud 私有连接](/zh/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes)
-* [Postgres CDC 的跨区域连接](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
+* [Postgres 变更数据捕获的跨区域连接](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
 * [MSK 集群的跨区域连接](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
 有关详细信息，请参阅[入门](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html)指南。
@@ -331,6 +397,8 @@ PrivateLink 服务已提供私有 DNS 名称，则无需使用自定义名称。
    或[自定义私有 DNS 名称](#custom-private-dns)。
    DNS name 不是完整的网络地址。
    请根据数据源添加端口。
+
+   如果 Postgres、MySQL 或 MongoDB 数据源的证书中不包含此 DNS name，请在该 ClickPipe 的 TLS 设置中配置 `TLS Host` ([Postgres](/zh/integrations/clickpipes/postgres#optional-changing-tls-settings)、[MySQL](/zh/integrations/clickpipes/mysql#optional-changing-tls-settings)、[MongoDB](/zh/integrations/clickpipes/mongodb#optional-changing-tls-settings)) 。
 
    可在 AWS 控制台中获取 MSK connection string。
 

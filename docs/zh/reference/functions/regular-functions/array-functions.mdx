@@ -16,25 +16,24 @@ doc_type: 'reference'
 
 ## array {#array}
 
-Introduced in: v1.1.0
+引入版本： v1.1.0
 
 根据函数参数创建数组。
 
-这些参数应为常量，且其类型应具有相同的共同超类型。
-必须至少传入一个参数，否则无法确定要创建哪种类型的数组。
-这意味着你不能使用此函数创建空数组。若要创建空数组，请使用 `emptyArray*` 函数。
+参数可以是常量或列。如果它们的类型没有共同超类型，则在 `use_variant_as_common_type` 已启用时 (默认情况) ，结果为 `Variant` 类型的数组，否则会抛出异常。
+不带参数时，返回类型为 `Array(Nothing)` 的空数组。若要创建其他类型的空数组，请使用 `emptyArray*` 函数。
 
 `[ ]` 运算符可实现相同功能。
 
-**Syntax**
+**语法**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **参数**
 
-* `x1` — 任意类型 T 的常量值。如果只提供这一个参数，数组的类型将为 T。- `[, x2, ..., xN]` — 另外 N 个与 `x1` 具有相同共同超类型的常量值
+* `x1` — 任意类型 T 的值。如果只提供这一个参数，数组的类型将为 `Array(T)`。- `[, x2, ..., xN]` — 另外 N 个与 `x1` 具有相同共同超类型的值
 
 **返回值**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**错误用法**
+**没有共同超类型的参数**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -765,7 +764,7 @@ SELECT dotProduct((1::UInt16, 2::UInt8, 3::Float32),(4::Int16, 5::Float32, 6::UI
 
 * [`Map`](/zh/reference/data-types/map)：`m['key']` 返回 `key` 对应存储的值，当该键不存在时返回值类型的默认值。
 * [`QBit`](/zh/reference/data-types/qbit)：`q[n]` 以 QBit 元素类型的全精度重建第 n 个向量元素，只会读取包含该元素的 stride group 的位平面。
-* [`JSON`](/zh/reference/data-types/newjson) 或 `Nullable(JSON)`：`json['key']` 返回存储在路径 `key` 下的值，其中 `key` 必须是常量字符串，其行为与 dot syntax `json.key` 完全一致。对于 `Nullable(JSON)`，结果遵循与 `json.key` 相同的 Nullable 规则：可以表示 `NULL` 的路径 (`Dynamic`，或可包装为 `Nullable` 的带类型路径) 对外层 `NULL` 行返回 `NULL`，而诸如 `Array` 或 `Map` 这类不可为 Nullable 的带类型路径则在这些行保留其默认值。键也可以是常量 `Nullable(String)`；`NULL` 键会返回 `NULL`。嵌套访问可以串联：`json['a']['b']`。
+* [`JSON`](/zh/reference/data-types/newjson) 或 `Nullable(JSON)`：`json['key']` 返回[组合子列](/zh/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key` 的值，而不是字面量子列 `json.key` 的值。例如，对于 `{"a" : {"b" : 1}}`，`json['a']` 返回 `{"b":1}`，而 `json.a` 返回 `NULL`。键必须是常量字符串。对于 `Nullable(JSON)`，结果遵循与 `json.key` 相同的 Nullable 规则。可以表示 `NULL` 的路径 (`Dynamic`，或可包装为 `Nullable` 的带类型路径) 对外层 `NULL` 行返回 `NULL`。诸如 `Array` 或 `Map` 这类不可为 Nullable 的带类型路径则在这些行保留其默认值。键也可以是常量 `Nullable(String)`；`NULL` 键会返回 `NULL`。嵌套访问可以串联：`json['a']['b']`。
 
 **语法**
 
@@ -779,7 +778,7 @@ arrayElement(arr, n)
 
 **返回值**
 
-当 `n` 为标量时，返回类型为 `T` 的元素。当 `n` 为数组时，如果索引元素可以为 Nullable 且 `T` 可包装为 `Nullable`，则返回 `Array(Nullable(T))`；否则返回 `Array(T)`。对于 `Map`，返回类型为 `V` 的值；对于 `JSON`，返回存储在该路径下的值。[`Any`](/zh/reference/data-types/index) 或 [`Array(T)`](/zh/reference/data-types/array) 或 [`Array(Nullable(T))`](/zh/reference/data-types/array)
+当 `n` 为标量时，返回类型为 `T` 的元素。当 `n` 为数组时，如果索引元素可以为 Nullable 且 `T` 可包装为 `Nullable`，则返回 `Array(Nullable(T))`；否则返回 `Array(T)`。对于 `Map`，返回类型为 `V` 的值；对于 `JSON`，返回该路径对应组合子列的值。[`Any`](/zh/reference/data-types/index) 或 [`Array(T)`](/zh/reference/data-types/array) 或 [`Array(Nullable(T))`](/zh/reference/data-types/array)
 
 **示例**
 
@@ -1226,8 +1225,8 @@ SELECT arrayEnumerateUniqRanked(1, [1, 2, 1], 1);
 **示例 2**
 
 ```sql title=Query
--- with clear_depth=1 and max_array_depth=1, the result of arrayEnumerateUniqRanked
--- is identical to that which arrayEnumerateUniqwould give for the same array.
+-- With clear_depth=1 and max_array_depth=2, the elements of a two-dimensional array
+-- are enumerated together, across all of its rows.
 
 SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 ```
@@ -1243,7 +1242,7 @@ SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 -- for each element of the multidimensional array, what its position is among elements
 -- of the same value. For the first row of the passed array, [1, 2, 3], the corresponding
 -- result is [1, 1, 1], indicating that this is the first time 1, 2 and 3 are encountered.
--- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 3],
+-- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 2],
 -- indicating that 2 is encountered for a second and third time, and 1 is encountered
 -- for the second time. Likewise, for the third row of the provided array [3] the
 -- corresponding result is [2] indicating that 3 is encountered for the second time.
@@ -2106,10 +2105,10 @@ SELECT arrayLast(x, y -> x=y, ['a', 'b', 'c'], ['a', 'b', 'c'])
 c
 ```
 
-**无匹配项**
+**无匹配**
 
 ```sql title=Query
-SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
+SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
 ```
 
 ```response title=Response
@@ -2517,9 +2516,11 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 
 ## arrayNormalizedGini {#arrayNormalizedGini}
 
-自 v25.1.0 起引入
+引入版本： v25.1.0
 
 计算归一化 Gini 系数。
+
+如果某个预测值为 `NaN`，则结果的第一个和第三个元素为 `NaN`；如果某个标签为 `NaN`，则三个元素均为 `NaN`。
 
 **语法**
 
@@ -2534,7 +2535,7 @@ arrayNormalizedGini(predicted, label)
 
 **返回值**
 
-一个 Tuple，其中包含预测值的 Gini 系数、归一化值的 Gini 系数，以及归一化 Gini 系数 (= 前两个 Gini 系数的比值) [`Tuple(Float64, Float64, Float64)`](/zh/reference/data-types/tuple)
+一个元组，其中包含预测值的 Gini 系数、归一化值的 Gini 系数，以及归一化 Gini 系数 (= 前两个 Gini 系数的比值) [`Tuple(Float64, Float64, Float64)`](/zh/reference/data-types/tuple)
 
 **示例**
 

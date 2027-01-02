@@ -178,6 +178,16 @@ Número máximo de chaves em uma única atualização coalescida de máscara de 
 também respeita `max_rows_in_set` nas configurações das consultas em segundo plano. Valores menores
 que 2 desativam a coalescência.
 
+## max_shared_typed_paths_to_store_separately_in_compact_parts {#max_shared_typed_paths_to_store_separately_in_compact_parts}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "Nova configuração. Partes compactas armazenam separadamente até 256 caminhos tipados SHARED de JSON; 0 mantém o layout anterior, que versões mais antigas conseguem ler"}]}]} />
+
+Em partes compactas, os caminhos tipados declarados como `SHARED` em um Tipo JSON são armazenados como caminhos tipados comuns, cada um em seus próprios subfluxos, desde que o tipo tenha no máximo essa quantidade deles; caso contrário, são armazenados juntos, como em partes no formato wide. Uma parte compacta tem um único arquivo de dados, portanto subfluxos separados não geram arquivos adicionais, mas cada subfluxo acrescenta marcas e uma entrada à lista de subfluxos da parte. Com isso, uma leitura restrita descomprime apenas os caminhos de que precisa.
+
+`0` - os caminhos `SHARED` são sempre armazenados juntos. Partes que os armazenam separadamente não podem ser lidas por versões anteriores à 26.12.
+
 ## max_table_size_bytes_compressed {#max_table_size_bytes_compressed}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

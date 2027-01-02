@@ -11,9 +11,7 @@ integration:
 
 При репликации данных из PostgreSQL в ClickHouse важно понимать ограничения и особенности, связанные с TOAST-столбцами (The Oversized-Attribute Storage Technique). Это руководство поможет вам определить TOAST-столбцы и правильно обрабатывать их в процессе репликации.
 
-<div id="what-are-toast-columns-in-postgresql">
-  ## Что такое TOAST-столбцы в PostgreSQL?
-</div>
+## Что такое TOAST-столбцы в PostgreSQL? {#what-are-toast-columns-in-postgresql}
 
 TOAST (The Oversized-Attribute Storage Technique) — это механизм PostgreSQL для работы с большими значениями полей. Когда строка превышает максимальный размер строки (обычно 2 КБ, хотя это зависит от версии PostgreSQL и конкретных настроек), PostgreSQL автоматически перемещает большие значения полей в отдельную TOAST-таблицу, сохраняя в основной таблице только указатель.
 
@@ -23,9 +21,7 @@ TOAST (The Oversized-Attribute Storage Technique) — это механизм Po
 
 Подробнее о TOAST и его реализации в PostgreSQL можно прочитать здесь: https://www.postgresql.org/docs/current/storage-toast.html
 
-<div id="identifying-toast-columns-in-a-table">
-  ## Определение TOAST-столбцов в таблице
-</div>
+## Определение TOAST-столбцов в таблице {#identifying-toast-columns-in-a-table}
 
 Чтобы определить, есть ли в таблице TOAST-столбцы, можно использовать следующий SQL-запрос:
 
@@ -41,9 +37,20 @@ WHERE c.relname = 'your_table_name'
 
 Этот запрос вернёт имена и типы данных столбцов, которые потенциально могут храниться в TOAST. Однако важно отметить, что этот запрос лишь определяет столбцы, пригодные для хранения в TOAST на основе их типа данных и атрибутов хранения. Чтобы определить, действительно ли эти столбцы содержат данные, помещённые в TOAST, нужно учитывать, превышают ли значения в этих столбцах допустимый размер. Фактическое помещение данных в TOAST зависит от конкретного содержимого, хранящегося в этих столбцах.
 
-<div id="ensuring-proper-handling-of-toast-columns">
-  ## Обеспечение корректной обработки TOAST-столбцов
-</div>
+### Поиск строк со значениями, вынесенными в TOAST (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+В PostgreSQL 17 и более поздних версиях функция `pg_column_toast_chunk_id` позволяет определить, хранится ли конкретное значение в TOAST-таблице. Следующий запрос возвращает до 10 строк, в которых значение столбца вынесено в TOAST:
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+Замените `id` на первичный ключ таблицы и выполните запрос по одному разу для каждого столбца, возвращённого предыдущим запросом. Если ни одно значение в столбце не было вынесено в TOAST, запрос сканирует всю таблицу, поэтому на больших таблицах он может выполняться медленно.
+
+## Обеспечение корректной обработки TOAST-столбцов {#ensuring-proper-handling-of-toast-columns}
 
 Чтобы TOAST-столбцы корректно обрабатывались при репликации, следует установить для таблицы параметр `REPLICA IDENTITY` в значение `FULL`. Это указывает PostgreSQL включать в WAL полную предыдущую строку для операций UPDATE и DELETE, чтобы все значения столбцов (включая TOAST-столбцы) были доступны для репликации.
 
@@ -55,9 +62,36 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 См. [эту статью в блоге](https://xata.io/blog/replica-identity-full-performance), где рассматриваются особенности производительности при использовании `REPLICA IDENTITY FULL`.
 
-<div id="replication-behavior-when-replica-identity-full-is-not-set">
-  ## Поведение репликации, если `REPLICA IDENTITY FULL` не установлен
-</div>
+### Партиционированные таблицы {#partitioned-tables}
+
+`REPLICA IDENTITY FULL` не распространяется каскадно с партиционированной таблицы на её партиции, поэтому этот параметр нужно задать как для самой таблицы, так и для каждой из её партиций. Следующий блок задаёт его для таблицы, всех её партиций (включая вложенные) и всех наследуемых дочерних таблиц:
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+  Партиции, созданные или подключённые после выполнения этого блока кода, не наследуют `REPLICA IDENTITY FULL`. Задайте этот параметр в задаче, которая создаёт партиции, или повторно выполните блок после добавления новых партиций.
+
+  Исключение составляют гипертаблицы TimescaleDB: одна команда `ALTER TABLE ... REPLICA IDENTITY FULL` для гипертаблицы применяется как ко всем существующим фрагментам, так и к новым.
+</Note>
+
+## Поведение репликации, если `REPLICA IDENTITY FULL` не установлен {#replication-behavior-when-replica-identity-full-is-not-set}
 
 Если для таблицы с TOAST-столбцами не установлен `REPLICA IDENTITY FULL`, при репликации в ClickHouse могут возникнуть следующие проблемы:
 
@@ -71,8 +105,6 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 Такое поведение может привести к расхождениям в данных между исходной базой PostgreSQL и пунктом назначения ClickHouse. Поэтому для таблиц с TOAST-столбцами крайне важно устанавливать `REPLICA IDENTITY FULL`, чтобы обеспечить точную и полную репликацию данных.
 
-<div id="conclusion">
-  ## Заключение
-</div>
+## Заключение {#conclusion}
 
 Корректная обработка TOAST-столбцов крайне важна для сохранения целостности данных при репликации из PostgreSQL в ClickHouse. Определив TOAST-столбцы и задав соответствующий `REPLICA IDENTITY`, вы сможете обеспечить точную и полную репликацию данных.

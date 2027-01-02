@@ -58,16 +58,17 @@ ClickHouse의 기본 HTTP 포트에 접두사 기반으로 라우팅되는 핸�
 | ---------------------------------------- | ----------------------- |
 | `/prometheus/api/v1/write`               | Prometheus remote write |
 | `/prometheus/api/v1/read`                | Prometheus remote read  |
-| `/prometheus/api/v1/query`               | 인스턴트 PromQL 쿼리   |
+| `/prometheus/api/v1/query`               | 인스턴트 PromQL 쿼리          |
 | `/prometheus/api/v1/query_range`         | 시간 범위 PromQL 쿼리         |
 | `/prometheus/api/v1/format_query`        | PromQL 표현식 서식 지정        |
+| `/prometheus/api/v1/features`            | PromQL 케이퍼빌리티 조회         |
 | `/prometheus/api/v1/series`              | 시계열 메타데이터               |
 | `/prometheus/api/v1/labels`              | 레이블 이름                  |
 | `/prometheus/api/v1/label/<name>/values` | 레이블 값                   |
 | `/prometheus/api/v1/metadata`            | 메트릭 그룹 메타데이터            |
-| `/prometheus/api/v1/federate`            | 최신 표본(sample) 페더레이션             |
+| `/prometheus/api/v1/federate`            | 최신 표본(sample) 페더레이션     |
 
-이 예시에서는 핸들러에 `database`와 `table`을 지정하지 않습니다. 따라서 각 요청에서 `table` 쿼리 매개변수(query parameter)를 지정해야 합니다(단, `/format_query`는 주어진 PromQL 표현식을 파싱하기만 하므로 테이블이 필요하지 않습니다). 요청에서 `database`를 함께 지정하거나, `prometheus.metrics`처럼 데이터베이스 이름을 포함한 테이블 이름(table name)을 사용할 수도 있으며, 데이터베이스를 생략하면 `default`가 사용됩니다. 이렇게 하면 하나의 핸들러로 여러 `TimeSeries` 테이블을 처리할 수 있습니다.
+이 예시에서는 핸들러에 `database`와 `table`을 지정하지 않습니다. 따라서 각 요청에서 `table` 쿼리 매개변수(query parameter)를 지정해야 합니다(단, `/format_query`와 `/features`는 테이블이 필요하지 않습니다). 요청에서 `database`를 함께 지정하거나, `prometheus.metrics`처럼 데이터베이스 이름을 포함한 테이블 이름(table name)을 사용할 수도 있으며, 데이터베이스를 생략하면 `default`가 사용됩니다. 이렇게 하면 하나의 핸들러로 여러 `TimeSeries` 테이블을 처리할 수 있습니다.
 
 모든 요청에 하나의 고정된 테이블을 사용하려면 핸들러에서 다음과 같이 구성하십시오:
 
@@ -221,7 +222,7 @@ Grafana는 이 기준 URL 끝에 `/api/v1/query` 또는 `/api/v1/query_range`를
 `httpMethod: POST`를 사용하면 Grafana는 쿼리 매개변수를 요청 body에 담아 전송합니다. ClickHouse는 요청 body와 URL 쿼리 문자열을 모두 읽으므로 이 경우에도 `customQueryParameters`가 적용됩니다. URL에는 길이 제한이 있으므로 긴 PromQL 표현식에는 `POST`를 사용하십시오.
 
 <Note>
-  구현된 엔드포인트는 쿼리 엔드포인트인 `/api/v1/query`, `/api/v1/query_range`, `/api/v1/format_query`, 메타데이터 엔드포인트인 `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values`, `/api/v1/metadata`, 그리고 [페더레이션](#federation) 엔드포인트인 `/api/v1/federate`뿐입니다. `/api/v1/series`에는 `match[]` 시계열 셀렉터가 최소 1개 필요하며, 선택 사항인 `start`, `end`, `limit` 매개변수를 지원하고, 각 셀렉터와 일치하는 시계열의 유니온(union)을 반환합니다. `/api/v1/labels`는 동일한 매개변수를 받되 `match[]`는 선택 사항이며, 일치하는 시계열의 레이블 이름을 정렬하여 반환합니다(셀렉터를 지정하지 않으면 모든 시계열이 대상입니다). `/api/v1/label/<name>/values`는 `/api/v1/labels`와 동일한 매개변수를 받으며, 특정 레이블 하나의 값을 정렬하여 반환합니다. 이때 `[a-zA-Z0-9_]` 이외의 문자가 포함된 레이블 이름은 `<name>`에 Prometheus의 `U__...` 이스케이프 처리를 적용하여 지정할 수도 있습니다. 이 엔드포인트들은 Grafana Prometheus 데이터 소스가 레이블 탐색, 템플릿 변수, 쿼리 빌더 자동 완성에 사용하는 기능을 모두 지원합니다.
+  구현된 엔드포인트는 쿼리 엔드포인트인 `/api/v1/query`, `/api/v1/query_range`, `/api/v1/format_query`, 메타데이터 엔드포인트인 `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values`, `/api/v1/metadata`, [페더레이션](#federation) 엔드포인트인 `/api/v1/federate`, 그리고 케이퍼빌리티 엔드포인트인 `/api/v1/features`뿐입니다. `/api/v1/series`에는 `match[]` 시계열 셀렉터가 최소 1개 필요하며, 선택 사항인 `start`, `end`, `limit` 매개변수를 지원하고, 각 셀렉터와 일치하는 시계열의 유니온(union)을 반환합니다. `/api/v1/labels`는 동일한 매개변수를 받되 `match[]`는 선택 사항이며, 일치하는 시계열의 레이블 이름을 정렬하여 반환합니다(셀렉터를 지정하지 않으면 모든 시계열이 대상입니다). `/api/v1/label/<name>/values`는 `/api/v1/labels`와 동일한 매개변수를 받으며, 특정 레이블 하나의 값을 정렬하여 반환합니다. 이때 `[a-zA-Z0-9_]` 이외의 문자가 포함된 레이블 이름은 `<name>`에 Prometheus의 `U__...` 이스케이프 처리를 적용하여 지정할 수도 있습니다. 이 엔드포인트들은 Grafana Prometheus 데이터 소스가 레이블 탐색, 템플릿 변수, 쿼리 빌더 자동 완성에 사용하는 기능을 모두 지원합니다.
 </Note>
 
 ### SQL 진입점 {#sql-entry-points}

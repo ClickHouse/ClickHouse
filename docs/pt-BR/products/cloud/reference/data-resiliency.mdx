@@ -76,8 +76,7 @@ As restaurações geralmente são mais lentas que o backup equivalente, especial
 Como a duração depende muito dos seus dados, schema e configuração de backup, recomendamos fortemente testar uma restauração com seus próprios dados antes de se basear em qualquer tempo-alvo de recuperação.
 
 <Note>
-  Atualmente, NÃO há suporte para failover automático entre 2 instâncias do ClickHouse Cloud, seja na mesma região ou em regiões diferentes.
-  Atualmente, NÃO há sincronização automática de dados entre diferentes serviços do ClickHouse Cloud na mesma região ou em regiões diferentes, ou seja, replicação Active-Active
+  Os serviços padrão do ClickHouse Cloud não oferecem suporte a failover automático entre dois serviços, seja na mesma região ou em regiões diferentes, nem à sincronização de dados Active-Active. A [replicação cross-region](/pt-BR/products/cloud/features/infrastructure/cross-region-replication) está em prévia privada na AWS: ela replica de forma síncrona um serviço elegível para uma segunda região e oferece suporte a failover manual.
 </Note>
 
 <div id="recovery-process">
@@ -117,6 +116,8 @@ Lembre-se de que haverá cobrança por transferência de dados entre regiões.
 
 Se a região primária ficar indisponível, o backup em outra região poderá ser restaurado em um novo serviço em uma região diferente.
 
+Para serviços AWS elegíveis cujos objetivos de recuperação não possam ser atendidos por backup e restauração, a [replicação cross-region](/pt-BR/products/cloud/features/infrastructure/cross-region-replication) oferece replicação síncrona ativo-passivo para uma segunda região, com suporte a failover manual.
+
 Depois que o backup for restaurado em outro serviço, você precisará garantir que todas as configurações de DNS, balanceador de carga ou connection string sejam atualizadas para apontar para o novo serviço.
 Isso pode envolver:
 
@@ -124,7 +125,7 @@ Isso pode envolver:
 * Reiniciar os serviços da aplicação para estabelecer novas conexões
 
 <Note>
-  No momento, backup / restore para um bucket externo não é compatível com serviços que utilizam [Transparent Data Encryption (TDE)](/pt-BR/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
+  No momento, backup / restauração para um bucket externo não é compatível com serviços que utilizam [Transparent Data Encryption (TDE)](/pt-BR/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
 </Note>
 
 <div id="additional-options">
@@ -142,3 +143,4 @@ Essa opção tem um custo mais alto por natureza, pois envolve operar vários se
 
 Com esta opção, você utilizaria a replicação nativa de armazenamento de objetos do provedor de serviços em nuvem para copiar os dados.
 Por exemplo, com BYOB, você pode exportar o backup para um bucket que pertence a você na região primária e fazer com que ele seja replicado para outra região usando a [replicação entre regiões da AWS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html).
+Isso protege os objetos de backup exportados, mas não replica o serviço do ClickHouse Cloud em execução. Para serviços AWS elegíveis, consulte [replicação cross-region](/pt-BR/products/cloud/features/infrastructure/cross-region-replication) para saber mais sobre a replicação síncrona dos dados do serviço.

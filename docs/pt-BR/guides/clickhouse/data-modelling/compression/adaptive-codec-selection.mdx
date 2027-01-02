@@ -1,0 +1,276 @@
+---
+slug: /data-compression/adaptive-codec-selection
+title: 'Seleção adaptativa de codecs'
+sidebarTitle: 'Seleção adaptativa de codecs'
+description: 'Como o ClickHouse escolhe sozinho um codec de compressão para cada bloco de uma coluna'
+keywords: ['compressão', 'codec', 'adaptativo', 'T64', 'ALP']
+doc_type: 'guide'
+---
+
+A partir do ClickHouse 26.12, a seleção adaptativa de codecs (ACS) vem habilitada por padrão (controlada por [`enable_adaptive_codec_selection`](/pt-BR/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection)). O ClickHouse seleciona automaticamente um codec de compressão para cada bloco de coluna, sem exigir nenhuma alteração nas suas tabelas.
+
+Codecs leves e sensíveis ao tipo, como `T64` e `ALP`, podem reduzir várias vezes o tamanho das colunas certas. Escolhê-los manualmente exige conhecer seus dados de antemão, e um único codec estático muitas vezes deixa de ser a melhor opção à medida que os dados evoluem. A seleção adaptativa de codecs testa esses codecs nos seus dados, bloco a bloco. Estes são os principais benefícios:
+
+* As colunas ficam menores quando um codec leve ajuda e permanecem como estão quando ele não ajuda. A [tabela torres de telefonia celular abaixo](#worked-example) fica 15.7% menor.
+* As consultas costumam ficar mais rápidas. Um bloco menor significa menos dados para ler, e os codecs leves geralmente são mais baratos de decodificar do que os padrões `LZ4` ou `ZSTD`.
+* Os inserts continuam tão rápidos quanto antes.
+* Você pode desativá-la a qualquer momento, e todos os dados continuam legíveis.
+
+## Veja na prática {#see-it-work}
+
+Crie uma tabela sem nenhuma cláusula `CODEC`, faça o insert de dois lotes e execute a mesclagem entre eles:
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
+
+OPTIMIZE TABLE adaptive;
+```
+
+A função de tabela [`mergeTreeCodecBlockCounts`](/pt-BR/reference/functions/table-functions/mergeTreeCodecBlockCounts) mostra qual codec é usado pelos blocos de cada coluna. Ela não retorna contagens para partes `Compact` e, por isso, a tabela define `min_bytes_for_wide_part = 0`: assim, as partes pequenas também são gravadas no formato `Wide`. O ACS em si funciona nos dois formatos.
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':123}   │
+2. │ user_id │ {'NONE':245}       │
+   └─────────┴────────────────────┘
+```
+
+`codec_block_counts` é um map que associa cada codec ao número de blocos comprimidos gravados com ele. Uma chave com vários nomes, como `'T64, LZ4'`, representa uma cadeia de codecs aplicados nessa ordem. Assim, `{'T64, LZ4':123}` significa que todos os 123 blocos de `time` foram codificados com `T64` e depois comprimidos com `LZ4`, e `{'NONE':245}` significa que todos os 245 blocos de `user_id` estão armazenados sem compressão.
+
+Como `time` cresce de forma constante, apenas alguns bits variam dentro de um bloco. O `T64` armazena somente esses bits, e o `LZ4`, codec padrão para uma parte tão pequena, os comprime ainda mais. Combinados, eles superam o `LZ4` usado isoladamente em todos os blocos. Já `user_id` contém hashes que nenhum codec consegue reduzir, por isso seus blocos são armazenados em formato bruto.
+
+## Como funciona {#how-it-works}
+
+O ACS se aplica a colunas que usam o codec padrão: colunas sem cláusula `CODEC` ou com `CODEC(Default)`. Uma coluna com qualquer codec explícito, como `CODEC(ZSTD(3))` ou `CODEC(Delta, Default)`, é ignorada.
+
+Para cada bloco de uma coluna desse tipo, o ClickHouse testa até três codecs e fica com o menor resultado:
+
+1. O codec padrão da tabela, como `LZ4` ou `ZSTD(3)`.
+2. O codec leve correspondente ao tipo da coluna.
+3. O codec leve seguido do codec padrão.
+
+Um bloco que nenhum deles consegue reduzir é armazenado em bruto, o que aparece como `NONE`.
+
+O codec leve depende do tipo da coluna:
+
+| Tipo da coluna                                                                   | Codec leve                                                                               |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Inteiros de até 64 bits, enums, datas e horas, `Decimal32`, `Decimal64` e `IPv4` | `T64`                                                                                    |
+| `Float32` e `Float64`                                                            | `ALP`                                                                                    |
+| Outros tipos, como `String`                                                      | Nenhum. Apenas o codec padrão é testado. O fallback para `NONE` também se aplica a eles. |
+
+A [referência de `CODEC`](/pt-BR/reference/statements/create/table/codec#specialized-codecs) lista `T64` e `ALP` entre os codecs especializados.
+
+Para manter as mesclagens rápidas, nem todo bloco é testado com todos os codecs. A cada sequência de [`adaptive_codec_selection_period`](/pt-BR/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocos (8 por padrão), um bloco é amostrado e o codec vencedor é reaproveitado para os demais. Um bloco em que o vencedor deixa de ter bom desempenho também é amostrado. Com o período definido como 1, todo bloco é testado com todos os codecs. Assim, cada bloco obtém o menor resultado, mas as mesclagens demoram mais.
+
+<Tip>
+  O ACS é executado durante mesclagens e mutações, quando os dados já são reescritos de qualquer forma. Portanto, ele não deixa os inserts mais lentos.
+</Tip>
+
+Os inserts sempre gravam com o codec padrão. Por isso, uma parte recém-inserida mostra apenas o codec padrão. Seus blocos recebem codecs próprios quando a parte é mesclada. [`OPTIMIZE TABLE`](/pt-BR/reference/statements/optimize) inicia uma mesclagem imediatamente, como no exemplo acima.
+
+Cada bloco registra o codec com que foi gravado, portanto a leitura não exige nenhuma configuração.
+
+Codecs que o ACS não testa, como `Delta`, ainda precisam ser definidos manualmente. Consulte [Escolhendo o codec de compressão de coluna adequado](/pt-BR/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec).
+
+## Observabilidade {#observability}
+
+Para ver o ACS em ação, insira um terceiro lote na tabela criada acima. Ele permanece como uma parte separada até a próxima mesclagem:
+
+```sql
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
+```
+
+[`mergeTreeCodecBlockCounts`](/pt-BR/reference/functions/table-functions/mergeTreeCodecBlockCounts) mostra os codecs e o tamanho de cada coluna em todas as partes:
+
+```sql
+SELECT part_name, column, codec_block_counts,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+ORDER BY part_name, column;
+```
+
+```text
+   ┌─part_name─┬─column──┬─codec_block_counts─┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴────────────────────┴─────────────────┴───────────────────┘
+```
+
+A parte mesclada `all_1_2_1` tem seus próprios codecs. Já a nova parte `all_3_3_0` ainda usa o `LZ4` padrão em todos os blocos. Na parte mesclada, dois milhões de valores de `time` ocupam 392 KiB. Na nova parte, um milhão deles ocupa 3.83 MiB, até que uma mesclagem os reescreva.
+
+### Limitações de `mergeTreeCodecBlockCounts` {#limitations-of-mergetreecodecblockcounts}
+
+Estas são limitações da função de tabela [`mergeTreeCodecBlockCounts`](/pt-BR/reference/functions/table-functions/mergeTreeCodecBlockCounts), e não do ACS em si:
+
+* Ela retorna uma linha para cada stream de uma coluna em cada parte. Uma coluna `Nullable` ou `String` tem mais de um stream. Para obter uma linha por coluna, agrupe por `column` e use `sumMap(codec_block_counts)`.
+* Ela identifica os codecs pela família, sem argumentos como o nível; assim, `ZSTD(3)` aparece como `ZSTD`. Em versões anteriores à 27.1, aparece como `ZSTD(1)`.
+* Ela não retorna contagens para partes `Compact`.
+* Ela não lista projeções, embora o ACS também funcione dentro delas. Os tamanhos das colunas das projeções estão em [`system.projection_parts_columns`](/pt-BR/reference/system-tables/projection_parts_columns) (apenas para partes `Wide`).
+* Selecionar `codec_block_counts` exige a leitura dos arquivos de dados, por isso pode demorar em tabelas grandes.
+
+## Exemplo prático: Torres de telefonia celular {#worked-example}
+
+Este exemplo usa o conjunto de dados [torres de telefonia celular](/pt-BR/get-started/sample-datasets/cell-towers), com 43 milhões de linhas de inteiros, datas e coordenadas. Carregue a tabela a partir do arquivo público:
+
+```sql
+CREATE TABLE cell_towers
+(
+    radio Enum8('' = 0, 'CDMA' = 1, 'GSM' = 2, 'LTE' = 3, 'NR' = 4, 'UMTS' = 5),
+    mcc UInt16,
+    net UInt16,
+    area UInt16,
+    cell UInt64,
+    unit Int16,
+    lon Float64,
+    lat Float64,
+    range UInt32,
+    samples UInt32,
+    changeable UInt8,
+    created DateTime,
+    updated DateTime,
+    averageSignal UInt8
+)
+ENGINE = MergeTree
+ORDER BY (radio, mcc, net, created);
+
+INSERT INTO cell_towers SELECT * FROM s3('https://datasets-documentation.s3.amazonaws.com/cell_towers/cell_towers.csv.xz', NOSIGN, 'CSVWithNames');
+```
+
+Para ver a contribuição do ACS, crie uma cópia com o ACS desativado. Em seguida, mescle as duas tabelas em uma única parte cada, para que todos os blocos tenham passado por uma mesclagem:
+
+```sql
+CREATE TABLE cell_towers_off AS cell_towers SETTINGS enable_adaptive_codec_selection = 0;
+INSERT INTO cell_towers_off SELECT * FROM cell_towers;
+
+OPTIMIZE TABLE cell_towers FINAL;
+OPTIMIZE TABLE cell_towers_off FINAL;
+```
+
+Compare o tamanho das duas tabelas:
+
+```sql
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = currentDatabase() AND name IN ('cell_towers', 'cell_towers_off')
+ORDER BY name;
+```
+
+```text
+   ┌─name────────────┬─size───────┐
+1. │ cell_towers     │ 696.74 MiB │
+2. │ cell_towers_off │ 826.07 MiB │
+   └─────────────────┴────────────┘
+```
+
+Com o ACS, a tabela fica 15.7% menor. A maior parte dessa redução vem de quatro colunas:
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+ORDER BY name, table;
+```
+
+```text
+   ┌─name────┬─table───────────┬─compressed_size─┐
+1. │ created │ cell_towers     │ 54.73 MiB       │
+2. │ created │ cell_towers_off │ 70.20 MiB       │
+3. │ lat     │ cell_towers     │ 164.29 MiB      │
+4. │ lat     │ cell_towers_off │ 210.36 MiB      │
+5. │ lon     │ cell_towers     │ 169.26 MiB      │
+6. │ lon     │ cell_towers_off │ 214.56 MiB      │
+7. │ samples │ cell_towers     │ 21.88 MiB       │
+8. │ samples │ cell_towers_off │ 31.16 MiB       │
+   └─────────┴─────────────────┴─────────────────┘
+```
+
+A coluna `samples` ficou 30% menor. `created`, `lat` e `lon` ficaram, cada uma, cerca de 20% menores. `mergeTreeCodecBlockCounts` mostra o que foi escolhido para elas. A função exibe `ZSTD(3)` como `ZSTD`, conforme indicado em [suas limitações](#limitations-of-mergetreecodecblockcounts).
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'cell_towers')
+WHERE column IN ('lat', 'lon', 'created', 'samples')
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts───────────────────────┐
+1. │ created │ {'T64, ZSTD':2131,'ZSTD':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD':2230,'ZSTD':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD':2146,'ZSTD':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD':2627,'ZSTD':14}     │
+   └─────────┴──────────────────────────────────────────┘
+```
+
+* `samples` contém contagens pequenas e `created` faz parte da chave de ordenação. Os valores dentro de um bloco precisam de poucos bits, e é exatamente isso que o `T64` armazena.
+* O `ALP` armazena como inteiro um float que, na verdade, é um número decimal. Ele vence nos blocos de `lat` e `lon`, nos quais quase todas as coordenadas têm seis dígitos decimais ou menos.
+* Ao longo de `lat`, o codec escolhido muda mais de mil vezes. Nenhum codec definido para a coluna inteira conseguiria acompanhar os dados dessa forma:
+
+<Frame>
+  ![O codec de cada bloco comprimido da coluna lat, com os blocos cujo codec não é o menor destacados em preto](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
+</Frame>
+
+Cada quadrado é um bloco comprimido, lido da esquerda para a direita e de cima para baixo. O ACS amostra um bloco a cada oito, portanto nem sempre grava o menor resultado. Os 447 blocos pretos, 8.5% da coluna, são aqueles em que um período de 1 teria feito uma escolha diferente. Eles deixam `lat` 1.4% maior do que poderia ser. Considerando todas as colunas, a amostragem deixa a tabela inteira 1.2% maior do que com um período de 1. O padrão obtém 94% da economia possível, e um período de 1 garante o restante. Em contrapartida, a mesclagem desta tabela passa a levar cerca de uma vez e meia o tempo.
+
+## Perguntas frequentes {#faq}
+
+### Isso deixa os inserts mais lentos? {#does-it-slow-down-inserts}
+
+Não. Os inserts são gravados com o codec padrão. O ACS só é executado depois, durante as mesclagens e mutações.
+
+### Isso altera os resultados da consulta? {#does-it-change-query-results}
+
+Não. Os dados lidos são os mesmos e, muitas vezes, a leitura é até mais rápida.
+
+### O que acontece se eu desativá-lo? {#what-happens-if-i-turn-it-off}
+
+Todos os dados continuam legíveis. Os blocos mantêm o codec com o qual foram gravados até que uma mesclagem ou mutação posterior os reescreva com o codec padrão. Para desativá-lo em uma tabela:
+
+```sql
+ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
+```
+
+### Como faço para deixar uma coluna de fora? {#how-do-i-keep-one-column-out-of-it}
+
+Defina um codec explícito para a coluna, por exemplo `CODEC(LZ4)`. Colunas com codec explícito nunca são alteradas.
+
+### Qual é o codec padrão usado pelo ACS? {#what-is-the-default-codec}
+
+Por padrão, é `LZ4` para partes menores que 100 MiB e `ZSTD(3)` para as maiores. Você pode alterá-lo para uma tabela específica com a configuração [`default_compression_codec`](/pt-BR/reference/settings/merge-tree-settings/other#default_compression_codec) ou para todo o servidor na seção de configuração [`compression`](/pt-BR/reference/settings/server-settings/settings/other#compression).
+
+### Funciona com `TTL ... RECOMPRESS`? {#does-it-work-with-ttl-recompress}
+
+Sim. Uma regra [`RECOMPRESS CODEC(...)`](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) com um codec explícito, como `ZSTD(17)`, tem precedência. As partes reescritas pela regra usam exatamente esse codec. Com `RECOMPRESS CODEC(Default)`, o ACS continua valendo.
+
+### Funciona com codecs de criptografia? {#does-it-work-with-encryption-codecs}
+
+Não. Quando o codec padrão da tabela inclui um codec de criptografia, como `AES_128_GCM_SIV`, o ClickHouse ignora o ACS e, assim, todos os blocos permanecem criptografados.
+
+### Isso pode deixar uma consulta mais lenta? {#can-it-make-a-query-slower}
+
+Raramente. A maioria das colunas fica, ao mesmo tempo, menor e mais rápida de ler. Dados que nenhum codec consegue comprimir são armazenados em formato bruto, que é a forma mais rápida de leitura. A única exceção é uma coluna quase incompressível, em que um codec leve economiza apenas alguns pontos percentuais. Nesse caso, a leitura inclui uma etapa de decodificação que uma cópia simples não exigiria. Se o desempenho de uma consulta sobre essa coluna importar mais do que esses poucos pontos percentuais, defina `CODEC(NONE)` para a coluna.
+
+## Conteúdo relacionado {#related-content}
+
+* [Referência de `CODEC`](/pt-BR/reference/statements/create/table/codec#adaptive-codec-selection)
+* Configurações [`enable_adaptive_codec_selection`](/pt-BR/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) e [`adaptive_codec_selection_period`](/pt-BR/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)
+* Função de tabela [`mergeTreeCodecBlockCounts`](/pt-BR/reference/functions/table-functions/mergeTreeCodecBlockCounts)

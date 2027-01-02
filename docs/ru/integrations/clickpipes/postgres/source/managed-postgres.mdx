@@ -24,11 +24,11 @@ integration:
 
 Если вам удобнее начать со стороны пункта назначения, откройте свой сервис ClickHouse, перейдите в раздел **Data Sources** и выберите **ClickHouse Managed Postgres** в списке источников. Далее укажите сведения о подключении к вашему инстансу Postgres — так же, как и для любого другого источника Postgres.
 
-### Сведения о подключении {#connection-details}
+### Сведения о соединении {#connection-details}
 
-Откройте свой сервис ClickHouse Managed Postgres и нажмите **Connect**, чтобы посмотреть хост, порт, базу данных, пользователя и пароль. Используйте прямое подключение к Postgres, а не переключатель **via PgBouncer**: ClickPipes не поддерживает репликацию через PgBouncer или любой другой пул соединений. Подробнее см. в разделе [Connection](/ru/products/managed-postgres/connection).
+Откройте свой сервис ClickHouse Managed Postgres и нажмите **Connect**, чтобы посмотреть хост, порт, базу данных, пользователя и пароль. Используйте прямое соединение с Postgres, а не переключатель **via PgBouncer**: ClickPipes не поддерживает репликацию через PgBouncer или любой другой пул соединений. Подробнее см. в разделе [Connection](/ru/products/managed-postgres/connection).
 
-В [clickhousectl](/ru/concepts/features/interfaces/cli) команда `clickhousectl cloud postgres get <postgres-id>` выводит имя хоста и имя пользователя. Пароль она не возвращает: он показывается лишь один раз — при выполнении `cloud postgres create`, а задать новый пароль можно командой `clickhousectl cloud postgres reset-password <postgres-id> --generate`.
+В [clickhousectl](/ru/concepts/features/interfaces/cli) команда `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` выводит имя хоста и имя пользователя. Пароль она не возвращает: он показывается лишь один раз — при выполнении `cloud postgres create`, а задать новый пароль можно командой `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate`.
 
 ### Создание пользователя с разрешениями {#creating-a-user-with-permissions}
 
@@ -82,10 +82,10 @@ SHOW wal_level; -- should be logical
 
 ### Сетевой доступ {#network-access}
 
-ClickHouse Managed Postgres по умолчанию принимает подключения от ClickPipes. Если для вашего сервиса Postgres настроены [IP-фильтры](/ru/products/managed-postgres/security#ip-whitelisting), добавьте в список разрешённых [статические IP-адреса ClickPipes](/ru/integrations/clickpipes/networking/static-ips) для региона вашего **сервиса ClickHouse**. В clickhousectl добавьте для каждого адреса отдельное правило на прямом порту Postgres, а затем выполните `clickhousectl cloud postgres get <postgres-id>`, чтобы проверить результат:
+ClickHouse Managed Postgres по умолчанию принимает соединения от ClickPipes. Если для вашего сервиса Postgres настроены [IP-фильтры](/ru/products/managed-postgres/security#ip-whitelisting), добавьте в список разрешённых [статические IP-адреса ClickPipes](/ru/integrations/clickpipes/networking/static-ips) для региона вашего **сервиса ClickHouse**. В clickhousectl добавьте для каждого адреса отдельное правило на прямом порту Postgres, а затем выполните `clickhousectl cloud postgres get --postgres <ID_OR_NAME>`, чтобы проверить результат:
 
 ```bash
-clickhousectl cloud postgres update <postgres-id> \
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --add-ip-allow '<clickpipes-ip>:5432=clickpipes'
 ```
 
@@ -100,19 +100,20 @@ clickhousectl cloud postgres update <postgres-id> \
 
 ## Вариант 3: создание пайпа с помощью clickhousectl {#clickhousectl}
 
-[clickhousectl](/ru/concepts/features/interfaces/cli) позволяет создать такой же пайп из командной строки. Сначала настройте пользователя и публикацию `clickpipes`, как описано в [варианте 2](#clickpipes-source). Если вместо этого вы используете стандартного пользователя `postgres`, не указывайте `--publication-name` — CLI сам создаст публикацию для сопоставленных таблиц. Для создания пайпа требуется [ключ API](/ru/products/cloud/features/admin-features/api/openapi): вход через OAuth даёт доступ только для чтения.
+[clickhousectl](/ru/concepts/features/interfaces/cli) позволяет создать такой же пайп из командной строки. Сначала настройте пользователя и публикацию `clickpipes`, как описано в [варианте 2](#clickpipes-source). Если вместо этого вы используете стандартного пользователя `postgres`, не указывайте `--publication-name` — CLI сам создаст публикацию для сопоставленных таблиц. Для создания пайпа требуется [ключ API](/ru/products/cloud/features/admin-features/api/openapi): запросите краткосрочный ключ с ограниченной областью действия командой `clickhousectl cloud access request --purpose "Create Postgres ClickPipe"` или настройте ключ API, так как вход через OAuth даёт доступ только для чтения. Для команд Cloud также нужно указать организацию: закрепите её за проектом командой `clickhousectl cloud use --org <org-id-or-name>` (узнать свою организацию можно командой `clickhousectl cloud org list`) или передавайте `--org <org-id-or-name>` в каждой команде.
 
-Узнайте имя хоста, затем сохраните набор CA инстанса:
+Закрепите организацию, узнайте имя хоста и сохраните набор CA инстанса:
 
 ```bash
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
+clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud postgres get --postgres <postgres-id-or-name>
+clickhousectl cloud postgres certs get --postgres <postgres-id-or-name> --output pg-ca.pem
 ```
 
 Создайте пайп в целевом сервисе ClickHouse, передав набор CA через параметр `--ca-certificate`:
 
 ```bash
-clickhousectl cloud clickpipe create postgres <clickhouse-service-id> \
+clickhousectl cloud clickpipe create postgres --clickhouse <clickhouse-id-or-name> \
   --name events-sync \
   --host <postgres-hostname> \
   --pg-database postgres \

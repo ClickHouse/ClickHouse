@@ -1,0 +1,338 @@
+---
+slug: /clickstack/observability/features/apps/sdk
+title: '应用 SDK 与运行时'
+sidebarTitle: 'SDK 与运行时'
+description: 'ClickHouse Observability 应用代码编写参考文档：涵盖应用契约、可用模块、@hdx/app SDK、查询限制及沙箱限制。'
+doc_type: 'reference'
+keywords: ['ClickStack', '可观测性', '应用', 'SDK', '@hdx/app', 'useQuery', 'React', 'TSX', '沙箱', 'Terraform']
+---
+
+import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge />
+
+本页介绍应用代码可使用的接口。无论是阅读或审查应用代码，还是自行编写应用 (例如[使用 Terraform 管理应用](/zh/clickstack/observability/features/apps/overview#manage-apps-with-terraform)时) ，都可以参考本页。本页介绍的是运行时版本 1，在应用的 About 页面上显示为 **Runtime v1**。
+
+## 应用结构 {#app-structure}
+
+应用由单个 TSX 文件 `App.tsx` 构成，该文件以默认导出的方式导出一个 React 组件。ClickStack 会在文件保存时对其进行编译，并在沙箱中渲染该组件。该文件只能导入[运行时提供的模块](#available-modules)。
+
+```tsx
+import { Stack, Title, Text } from '@mantine/core';
+import { useQuery } from '@hdx/app';
+
+export default function App() {
+  const { data, loading, error } = useQuery<{ total: number }>(
+    `SELECT count() AS total
+     FROM otel_logs
+     WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+       AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})`,
+    { sourceId: 'your-log-source-id', title: 'Total log events' },
+  );
+  if (loading) return <Text>Loading…</Text>;
+  if (error) return <Text c="red">{error}</Text>;
+  return (
+    <Stack p="md">
+      <Title order={3}>Log events</Title>
+      <Text size="xl">{data[0]?.total}</Text>
+    </Stack>
+  );
+}
+```
+
+如果文件没有默认导出，会报错失败：&quot;The app must `export default` a React component&quot;。如果导入了运行时未提供的模块，则会在保存应用时或 `terraform plan` 对其进行验证时失败。
+
+## 可用模块 {#available-modules}
+
+| 模块                                                                                                                                                                                          | 主版本 | 说明                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | -------------------------------------------------------- |
+| `react`                                                                                                                                                                                     | 19  |                                                          |
+| `react-dom`                                                                                                                                                                                 | 19  | 仅提供 `createPortal` 和 `flushSync`，不支持 `react-dom/client`。 |
+| `@mantine/core`, `@mantine/hooks`                                                                                                                                                           | 9   | 主题会跟随 ClickStack 的浅色或深色模式。                               |
+| `recharts`                                                                                                                                                                                  | 3   |                                                          |
+| `dayjs`                                                                                                                                                                                     | 1   |                                                          |
+| `@tabler/icons-react`                                                                                                                                                                       | 3   | 仅包含一组固定图标，详见下方列表。其他图标将渲染为占位符圆点。                          |
+| `d3`                                                                                                                                                                                        |     | 整合了下方列出的 `d3-*` 软件包。                                     |
+| `d3-array`, `d3-axis`, `d3-brush`, `d3-color`, `d3-drag`, `d3-force`, `d3-format`, `d3-hierarchy`, `d3-interpolate`, `d3-scale-chromatic`, `d3-selection`, `d3-shape`, `d3-time`, `d3-zoom` | 3   | 不支持其他 D3 软件包，例如 `d3-geo` 和 `d3-sankey`。                  |
+| `d3-scale`, `d3-time-format`                                                                                                                                                                | 4   |                                                          |
+| `@hdx/app`                                                                                                                                                                                  |     | [应用 SDK](#hdx-app-sdk)。                                  |
+
+<Accordion title="可用图标">
+  `IconActivity`, `IconAlertCircle`, `IconAlertTriangle`, `IconArrowDown`, `IconArrowLeft`, `IconArrowRight`, `IconArrowUp`, `IconBell`, `IconBolt`, `IconBug`, `IconChartBar`, `IconChartLine`, `IconChartPie`, `IconCheck`, `IconChevronDown`, `IconChevronLeft`, `IconChevronRight`, `IconChevronUp`, `IconCircleCheck`, `IconCircleX`, `IconClock`, `IconCloud`, `IconCode`, `IconCpu`, `IconCreditCard`, `IconDatabase`, `IconDots`, `IconExternalLink`, `IconEye`, `IconFileText`, `IconFilter`, `IconFlame`, `IconGauge`, `IconHeartbeat`, `IconHourglass`, `IconInfoCircle`, `IconLink`, `IconList`, `IconMail`, `IconMapPin`, `IconMaximize`, `IconNetwork`, `IconPackage`, `IconPlayerPause`, `IconPlayerPlay`, `IconPoint`, `IconRefresh`, `IconRocket`, `IconRoute`, `IconSearch`, `IconServer`, `IconSettings`, `IconShoppingCart`, `IconStack2`, `IconStar`, `IconTable`, `IconTarget`, `IconTerminal`, `IconTimeline`, `IconTrendingDown`, `IconTrendingUp`, `IconTruck`, `IconUser`, `IconUsers`, `IconWorld`, `IconX`
+</Accordion>
+
+## @hdx/app SDK {#hdx-app-sdk}
+
+`@hdx/app` 负责将应用连接到 ClickStack：它可以执行查询、读取和设置时间范围、列出数据源，以及打开 ClickStack 视图。
+
+### 类型 {#types}
+
+```ts
+// Every query targets exactly one of sourceId or connectionId.
+type QueryTarget =
+  | { sourceId: string; connectionId?: never }
+  | { connectionId: string; sourceId?: never };
+
+type QueryOptions = QueryTarget & {
+  title?: string; // a string literal; listed with the query on the About page
+  params?: Record<string, string | number | boolean | string[] | number[]>;
+  maxRows?: number; // default 5000, at most 10000
+};
+
+type Row = Record<string, unknown>;
+
+type QueryResult<T = Row> = {
+  rows: T[];
+  columns: { name: string; type: string }[]; // ClickHouse name and type
+  truncated: boolean; // true when the result reached maxRows
+};
+
+type UseQueryResult<T = Row> = {
+  data: T[];
+  columns: { name: string; type: string }[];
+  loading: boolean;
+  error: string | null;
+  truncated: boolean;
+  refetch(): void;
+};
+
+type TimeInput = Date | number; // a Date or epoch milliseconds
+
+type OpenOptions = {
+  sourceId: string;
+  where?: string; // up to 20,000 characters
+  whereLanguage?: 'sql' | 'lucene'; // default 'sql'
+  start?: TimeInput; // defaults to the app's time range
+  end?: TimeInput;
+  title?: string; // up to 300 characters
+};
+
+type Source = {
+  id: string;
+  name: string;
+  kind: 'log' | 'trace' | 'session' | 'metric';
+  connection: string; // usable as connectionId
+  from: { databaseName: string; tableName: string };
+  timestampValueExpression: string;
+  serviceNameExpression?: string;
+  bodyExpression?: string;
+  traceIdExpression?: string;
+  durationExpression?: string;
+  // ...other *Expression fields, which are SQL expressions on the table
+  traceSourceId?: string;
+  logSourceId?: string | null;
+  durationPrecision?: number;
+  metricTables?: Record<string, string | undefined>;
+  filterSettings?: {
+    databaseName: string;
+    tableName: string;
+    columns: { name: string; label: string; valueExpression?: string; allowAll?: boolean }[];
+  };
+};
+```
+
+`Source` 的字段与[可观测性 API](/zh/clickstack/observability/api-reference) 所返回的 source 相同。
+
+### useQuery {#usequery}
+
+```ts
+function useQuery<T = Row>(
+  sql: string,
+  options: QueryOptions & { enabled?: boolean },
+): UseQueryResult<T>;
+```
+
+一个 React 钩子，用于针对某个 source 或连接运行 ClickHouse SQL 查询。
+
+* 当 `sql`、`options` 或时间范围发生变化时，它会重新运行，并取消已被后续运行取代的旧运行。
+* 相同的查询 (SQL、params 和时间范围均相同) 会缓存 20 秒。`refetch` 会绕过缓存，重新运行查询。
+* 当 `enabled` 为 `false` 时，不会执行任何运行，`data`、`columns` 和 `truncated` 保留上一次的值 (首次运行前为空) 。
+* `T` 用于描述行的形态，但不会根据 SQL 进行校验。
+* 当 `truncated` 为 `true` 时，表示结果已达到 `maxRows` 上限，可能有行缺失。请进一步聚合，或缩小查询范围。
+
+```tsx
+const [service] = useUrlState('service', 'checkout');
+const latency = useQuery<{ ts: string; p99: number }>(
+  `SELECT toStartOfInterval(Timestamp, INTERVAL {intervalSeconds:Int64} SECOND) AS ts,
+          quantile(0.99)(Duration) AS p99
+   FROM otel_traces
+   WHERE ServiceName = {service:String}
+     AND Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+     AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+   GROUP BY ts ORDER BY ts`,
+  { sourceId: TRACES_SOURCE_ID, params: { service }, title: 'p99 latency' },
+);
+```
+
+### query {#query}
+
+```ts
+function query<T = Row>(sql: string, options: QueryOptions): Promise<QueryResult<T>>;
+```
+
+针对当前时间范围执行一次查询，例如在事件处理器中调用。查询失败时，它会以一个 `Error` 拒绝 (reject) ，该错误的 `sql` 属性中保存了执行失败的查询。
+
+### 查询参数 {#query-parameters}
+
+ClickStack 会为每个查询添加以下参数，用于表示当前时间范围：
+
+| 参数                              | 值                              |
+| ------------------------------- | ------------------------------ |
+| `{startDateMilliseconds:Int64}` | 范围的起始时间，以自 Unix 纪元起的毫秒数表示。     |
+| `{endDateMilliseconds:Int64}`   | 范围的结束时间，以自 Unix 纪元起的毫秒数表示。     |
+| `{intervalSeconds:Int64}`       | ClickStack 根据该范围自动确定的桶大小，单位为秒。 |
+| `{intervalMilliseconds:Int64}`  | 同一桶大小，单位为毫秒。                   |
+
+在每个查询中使用这些参数对 source 的时间戳列进行过滤，使应用与时间选择器保持同步：
+
+```sql
+WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+  AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+```
+
+在 `params` 中传入上述任一名称都会报错。请在 `params` 中传入自定义的值，并以[查询参数](/zh/reference/syntax#defining-and-using-query-parameters)的形式引用，例如 `{service:String}`。请使用参数传值，不要将值直接拼接到 SQL 字符串中。
+
+### useTimeRange 和 setTimeRange {#usetimerange}
+
+```ts
+function useTimeRange(): {
+  start: Date;
+  end: Date;
+  startMs: number;
+  endMs: number;
+  intervalSeconds: number;
+  intervalMilliseconds: number;
+  setTimeRange(start: TimeInput, end: TimeInput): void;
+};
+
+function setTimeRange(start: TimeInput, end: TimeInput): void;
+```
+
+`useTimeRange` 返回应用当前的时间范围和桶大小，并在用户调整时间选择器时随之更新。`setTimeRange` 用于修改时间选择器，例如缩放到图表上选中的某个范围。
+
+### useColorScheme {#usecolorscheme}
+
+```ts
+function useColorScheme(): 'dark' | 'light';
+```
+
+返回 ClickStack 当前的配色方案。适用于 Mantine 主题未覆盖的颜色，例如图表的数据系列。
+
+### useSources {#usesources}
+
+```ts
+function useSources(): Source[];
+```
+
+返回该团队的数据源，供需要让用户从中选择数据源的应用使用。结果不包括已禁用的数据源和 PromQL 数据源。
+
+### openEvents、openTrace 和 openSearch {#drill-downs}
+
+```ts
+function openEvents(opts: OpenOptions): void;
+function openTrace(opts: { traceId: string; sourceId: string; timestamp?: TimeInput }): void;
+function openSearch(opts: OpenOptions): void;
+```
+
+这些方法会打开 ClickStack 自带的视图，因此应用无需自行构建详情视图。
+
+* `openEvents` 会在覆盖于应用之上的抽屉面板中，打开指定 source、过滤器和时间窗口对应的事件列表。点击任意一行即可打开完整的事件弹出面板。
+* `openTrace` 会在抽屉面板中打开链路追踪瀑布图。`sourceId` 必须是链路追踪数据源。
+* `openSearch` 会在用户确认过滤条件后，在新选项卡中打开**搜索**页面。
+
+使用 `whereLanguage: 'sql'` (默认值) 时，`where` 是基于该 source 各列编写的 ClickHouse SQL 布尔表达式；请使用 [`sqlString`](#sqlstring) 为值加上引号。使用 `'lucene'` 时，`where` 采用 ClickStack 搜索语法，例如 `service:"api" level:error`。
+
+如果 ClickStack 拒绝了某次调用 (例如 `sourceId` 未知) ，该调用会作为[应用错误](#errors)上报。
+
+```tsx
+<Button
+  onClick={() =>
+    openEvents({
+      sourceId: LOGS_SOURCE_ID,
+      where: `ServiceName = ${sqlString(row.ServiceName)} AND SeverityText = 'error'`,
+      title: `Errors in ${row.ServiceName}`,
+    })
+  }
+>
+  Show errors
+</Button>
+```
+
+### useUrlState {#useurlstate}
+
+```ts
+type UrlStateValue = string | number | boolean | string[];
+// The type a default stands for, e.g. string for 'overview', so any string can be set.
+type UrlStateType<T extends UrlStateValue> = T extends string
+  ? string
+  : T extends number
+    ? number
+    : T extends boolean
+      ? boolean
+      : string[];
+type UrlStateSetter<T> = (value: T | null | ((prev: T) => T | null)) => void;
+
+function useUrlState<T extends UrlStateValue>(
+  key: string,
+  defaultValue: T,
+): [UrlStateType<T>, UrlStateSetter<UrlStateType<T>>];
+```
+
+用法与 `React.useState` 相同，但会将值以 `app_<key>` 参数的形式存储在页面 URL 中。这样，用户复制链接或重新加载页面时，所选选项卡、过滤器等状态都会得以保留。
+
+* `defaultValue` 决定值的类型 (字符串、数值、布尔类型或字符串数组) ，且仅在首次渲染时读取。当 URL 中该键没有值，或其值无法解析为该类型时，返回此默认值。
+* setter 接受一个值或一个更新函数。设置为 `null` 会移除该参数。
+* 键必须以字母开头，其后最多可跟 39 个字母、数字或下划线。
+* 每个应用最多可使用 20 个键，每个键最多 100 个值，总计约 2,000 个字符。超出限制的写入操作会抛出异常。
+* 写入操作会替换当前的浏览器历史记录条目，而不会新增条目。
+
+### sqlString {#sqlstring}
+
+```ts
+function sqlString(value: unknown): string;
+```
+
+将值引用为 ClickHouse SQL 字符串字面量，用于传给 `openEvents` 和 `openSearch` 的 `where` 过滤器。在查询中请改用 `params`。
+
+### 剪贴板 {#clipboard}
+
+`navigator.clipboard.writeText` 可在应用中使用。它仅接受文本，长度上限为 1,000,000 个字符，且会拒绝不可见字符或控制字符。ClickStack 会显示一条通知，其中附有所复制文本的预览。不支持从剪贴板读取内容，也不支持 `navigator.clipboard.write`。
+
+## 查询 {#queries}
+
+应用查询在查看者的浏览器中以查看者的身份运行：它们使用的是查看者的 ClickHouse 凭证和数据访问权限，而非应用构建者的访问权限。
+
+* 每个查询只能指定以下其中一项作为目标：`sourceId` (团队中的某个数据源) ，或 `connectionId` (团队中的某个连接) 。无法查询 PromQL 数据源。
+* 查询为只读 (`readonly = 1`) 。写入或更改数据的语句，以及访问其他系统的表函数，都会执行失败。
+* 每个查询最多可运行 60 秒 (`max_execution_time`) 。
+* 一个查询最多返回 `maxRows` 行：默认为 5,000 行，上限为 10,000 行。超出的行会被丢弃，并设置 `truncated`。
+* 64 位整数以 JSON 数值形式返回，而非字符串。
+* SQL 最长可达 100,000 个字符。
+* 查询遇到临时性网络错误时会重试一次，遇到其他错误则不会重试。
+* 每个失败的查询都会连同其 SQL 一起作为[应用错误](#errors)上报。
+
+**About this app** 页面会列出代码中的所有 `useQuery` 和 `query` 调用，及其 `title`、行号和数据源。这些信息会在保存代码时从代码中读取。请以字符串字面量的形式传入 `title`，以便能够读取。对于在运行时构建的 SQL，页面将显示“在运行时构建”，而不是完整查询。
+
+## 沙箱与限制 {#sandbox}
+
+ClickStack 会将每个应用渲染在嵌套的 iframe 中，这些 iframe 设置了 `sandbox="allow-scripts"` 并启用了严格的内容安全策略 (CSP)。应用以不透明源 (opaque origin) 运行，与 ClickStack 及其他应用相互隔离。因此，应用代码无法：
+
+* 发起网络请求：不能使用 `fetch`、`XMLHttpRequest`、WebSockets 或 `EventSource`。所有数据均通过 `@hdx/app` 获取。
+* 加载外部脚本、样式表、图片或字体。图片和字体只能以 `data:` 或 `blob:` URL 的形式使用。
+* 使用 Cookie、`localStorage`、`sessionStorage` 或 IndexedDB。如需持久化状态，请使用 [`useUrlState`](#useurlstate)。
+* 使用 `eval` 或 `new Function`，或启动 Web Worker。
+* 打开窗口或选项卡、进行页面导航或嵌入框架。请改用[下钻函数](#drill-downs)。
+* 提交表单：`<form>` 提交会被拦截，因此 `onSubmit` 永远不会触发。请改为处理 `onClick` 或 `onKeyDown` 事件。
+* 使用 WebRTC，运行时会将其移除。
+
+此外，应用也无法写入数据、发送通知、读取仪表盘或保存的搜索，也无法调用 AI 模型。
+
+## 错误 {#errors}
+
+如果应用出现故障，ClickStack 会在该应用的位置显示以下提示之一：
+
+* **This app failed to load**：代码在加载时抛出了错误，或者没有默认导出。
+* **This app crashed while rendering**：组件在渲染过程中抛出了错误。
+* **The app runtime failed to load** 或 **The app runtime doesn&#39;t match this app**：沙箱运行时未能启动，或者与保存该应用时所用的版本不匹配。这类问题并非由应用代码引起。
+
+运行时错误、渲染错误和失败的查询都会汇总到构建器面板的 **The app reported errors** 下，点击 **Ask the builder to fix it** 即可将这些错误发送给构建器。此外，也应在应用的 UI 中展示查询错误，可以使用 `useQuery` 返回的 `error`，或 `query` 返回的 rejection。无需自行记录或上报这些错误。

@@ -1,0 +1,338 @@
+---
+slug: /clickstack/observability/features/apps/sdk
+title: 'حزمة SDK للتطبيقات وبيئة التشغيل'
+sidebarTitle: 'SDK وبيئة التشغيل'
+description: 'مرجع لكتابة شيفرة تطبيقات ClickHouse Observability: عقد التطبيق، والوحدات المتاحة، وحزمة SDK ‏@hdx/app، وحدود الاستعلامات، وقيود البيئة المعزولة.'
+doc_type: 'reference'
+keywords: ['ClickStack', 'observability', 'apps', 'SDK', '@hdx/app', 'useQuery', 'React', 'TSX', 'sandbox', 'Terraform']
+---
+
+import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge />
+
+تصف هذه الصفحة الواجهة المتاحة لشيفرة التطبيقات. ويمكنك الاستعانة بها لقراءة شيفرة تطبيق ما أو مراجعتها، أو لكتابة شيفرتك بنفسك، كما هو الحال عند [إدارة التطبيقات باستخدام Terraform](/ar/clickstack/observability/features/apps/overview#manage-apps-with-terraform). وتتناول الصفحة الإصدار 1 من بيئة التشغيل، الذي يظهر باسم **Runtime v1** في صفحة About الخاصة بالتطبيق.
+
+## بنية التطبيق {#app-structure}
+
+التطبيق عبارة عن ملف TSX واحد هو `App.tsx`، يُصدِّر مكوّن React تصديرًا افتراضيًا. يُصرِّف ClickStack هذا الملف عند حفظه، ثم يُصيِّر المكوّن داخل بيئة معزولة. ولا يمكن للملف استيراد سوى [الوحدات التي توفرها بيئة التشغيل](#available-modules).
+
+```tsx
+import { Stack, Title, Text } from '@mantine/core';
+import { useQuery } from '@hdx/app';
+
+export default function App() {
+  const { data, loading, error } = useQuery<{ total: number }>(
+    `SELECT count() AS total
+     FROM otel_logs
+     WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+       AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})`,
+    { sourceId: 'your-log-source-id', title: 'Total log events' },
+  );
+  if (loading) return <Text>Loading…</Text>;
+  if (error) return <Text c="red">{error}</Text>;
+  return (
+    <Stack p="md">
+      <Title order={3}>Log events</Title>
+      <Text size="xl">{data[0]?.total}</Text>
+    </Stack>
+  );
+}
+```
+
+يفشل الملف الذي لا يتضمّن تصديرًا افتراضيًا ويعرض رسالة الخطأ &quot;The app must `export default` a React component&quot;. أمّا استيراد وحدة لا توفّرها بيئة التشغيل، فيفشل عند حفظ التطبيق أو عندما يتحقق `terraform plan` من صحته.
+
+## الوحدات المتاحة {#available-modules}
+
+| الوحدة                                                                                                                                                                                      | الإصدار الرئيسي | ملاحظات                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------- |
+| `react`                                                                                                                                                                                     | 19              |                                                                                                    |
+| `react-dom`                                                                                                                                                                                 | 19              | `createPortal` و`flushSync` فقط، أما `react-dom/client` فغير متاح.                                 |
+| `@mantine/core`, `@mantine/hooks`                                                                                                                                                           | 9               | يتبع النسق الوضعَ الفاتح أو الداكن المعتمد في ClickStack.                                          |
+| `recharts`                                                                                                                                                                                  | 3               |                                                                                                    |
+| `dayjs`                                                                                                                                                                                     | 1               |                                                                                                    |
+| `@tabler/icons-react`                                                                                                                                                                       | 3               | مجموعة ثابتة من الأيقونات مدرجة أدناه، وتُصيَّر أي أيقونة أخرى على هيئة نقطة بوصفها عنصرًا نائبًا. |
+| `d3`                                                                                                                                                                                        |                 | يجمع حزم `d3-*` المدرجة أدناه.                                                                     |
+| `d3-array`, `d3-axis`, `d3-brush`, `d3-color`, `d3-drag`, `d3-force`, `d3-format`, `d3-hierarchy`, `d3-interpolate`, `d3-scale-chromatic`, `d3-selection`, `d3-shape`, `d3-time`, `d3-zoom` | 3               | حزم D3 الأخرى، مثل `d3-geo` و`d3-sankey`، غير متاحة.                                               |
+| `d3-scale`, `d3-time-format`                                                                                                                                                                | 4               |                                                                                                    |
+| `@hdx/app`                                                                                                                                                                                  |                 | [حزمة SDK الخاصة بالتطبيق](#hdx-app-sdk).                                                          |
+
+<Accordion title="الأيقونات المتاحة">
+  `IconActivity`, `IconAlertCircle`, `IconAlertTriangle`, `IconArrowDown`, `IconArrowLeft`, `IconArrowRight`, `IconArrowUp`, `IconBell`, `IconBolt`, `IconBug`, `IconChartBar`, `IconChartLine`, `IconChartPie`, `IconCheck`, `IconChevronDown`, `IconChevronLeft`, `IconChevronRight`, `IconChevronUp`, `IconCircleCheck`, `IconCircleX`, `IconClock`, `IconCloud`, `IconCode`, `IconCpu`, `IconCreditCard`, `IconDatabase`, `IconDots`, `IconExternalLink`, `IconEye`, `IconFileText`, `IconFilter`, `IconFlame`, `IconGauge`, `IconHeartbeat`, `IconHourglass`, `IconInfoCircle`, `IconLink`, `IconList`, `IconMail`, `IconMapPin`, `IconMaximize`, `IconNetwork`, `IconPackage`, `IconPlayerPause`, `IconPlayerPlay`, `IconPoint`, `IconRefresh`, `IconRocket`, `IconRoute`, `IconSearch`, `IconServer`, `IconSettings`, `IconShoppingCart`, `IconStack2`, `IconStar`, `IconTable`, `IconTarget`, `IconTerminal`, `IconTimeline`, `IconTrendingDown`, `IconTrendingUp`, `IconTruck`, `IconUser`, `IconUsers`, `IconWorld`, `IconX`
+</Accordion>
+
+## حزمة SDK ‏@hdx/app {#hdx-app-sdk}
+
+تربط `@hdx/app` التطبيق بـ ClickStack: إذ تنفّذ الاستعلامات، وتقرأ النطاق الزمني وتضبطه، وتستعرض المصادر، وتفتح طرق العرض في ClickStack.
+
+### الأنواع {#types}
+
+```ts
+// Every query targets exactly one of sourceId or connectionId.
+type QueryTarget =
+  | { sourceId: string; connectionId?: never }
+  | { connectionId: string; sourceId?: never };
+
+type QueryOptions = QueryTarget & {
+  title?: string; // a string literal; listed with the query on the About page
+  params?: Record<string, string | number | boolean | string[] | number[]>;
+  maxRows?: number; // default 5000, at most 10000
+};
+
+type Row = Record<string, unknown>;
+
+type QueryResult<T = Row> = {
+  rows: T[];
+  columns: { name: string; type: string }[]; // ClickHouse name and type
+  truncated: boolean; // true when the result reached maxRows
+};
+
+type UseQueryResult<T = Row> = {
+  data: T[];
+  columns: { name: string; type: string }[];
+  loading: boolean;
+  error: string | null;
+  truncated: boolean;
+  refetch(): void;
+};
+
+type TimeInput = Date | number; // a Date or epoch milliseconds
+
+type OpenOptions = {
+  sourceId: string;
+  where?: string; // up to 20,000 characters
+  whereLanguage?: 'sql' | 'lucene'; // default 'sql'
+  start?: TimeInput; // defaults to the app's time range
+  end?: TimeInput;
+  title?: string; // up to 300 characters
+};
+
+type Source = {
+  id: string;
+  name: string;
+  kind: 'log' | 'trace' | 'session' | 'metric';
+  connection: string; // usable as connectionId
+  from: { databaseName: string; tableName: string };
+  timestampValueExpression: string;
+  serviceNameExpression?: string;
+  bodyExpression?: string;
+  traceIdExpression?: string;
+  durationExpression?: string;
+  // ...other *Expression fields, which are SQL expressions on the table
+  traceSourceId?: string;
+  logSourceId?: string | null;
+  durationPrecision?: number;
+  metricTables?: Record<string, string | undefined>;
+  filterSettings?: {
+    databaseName: string;
+    tableName: string;
+    columns: { name: string; label: string; valueExpression?: string; allowAll?: boolean }[];
+  };
+};
+```
+
+يتضمّن `Source` الحقول نفسها الموجودة في المصدر الذي تُرجعه [واجهة برمجة تطبيقات إمكانية المراقبة](/ar/clickstack/observability/api-reference).
+
+### useQuery {#usequery}
+
+```ts
+function useQuery<T = Row>(
+  sql: string,
+  options: QueryOptions & { enabled?: boolean },
+): UseQueryResult<T>;
+```
+
+خطاف React يُشغّل استعلام ClickHouse SQL على مصدر أو اتصال.
+
+* يُعاد تشغيله عند تغيّر `sql` أو `options` أو النطاق الزمني، ويُلغي أي تشغيل سابق حلّ محلّه تشغيل أحدث.
+* تُخزَّن نتائج الاستعلامات المتطابقة (أي ذات SQL وparams والنطاق الزمني نفسها) مؤقتًا لمدة 20 ثانية. أما `refetch` فتُعيد تشغيل الاستعلام متجاوزةً ذاكرة التخزين المؤقت.
+* ما دامت قيمة `enabled` هي `false`، فلن يُشغَّل أي شيء، وتحتفظ `data` و`columns` و`truncated` بآخر قيمها (وتكون فارغة قبل التشغيل الأول).
+* يصف `T` شكل الصف، ولا يُتحقَّق من مطابقته لـ SQL.
+* عندما تكون قيمة `truncated` هي `true`، فهذا يعني أن النتيجة بلغت الحد `maxRows` وقد تكون بعض الصفوف مفقودة. في هذه الحالة، زِد من التجميع أو ضيّق نطاق الاستعلام.
+
+```tsx
+const [service] = useUrlState('service', 'checkout');
+const latency = useQuery<{ ts: string; p99: number }>(
+  `SELECT toStartOfInterval(Timestamp, INTERVAL {intervalSeconds:Int64} SECOND) AS ts,
+          quantile(0.99)(Duration) AS p99
+   FROM otel_traces
+   WHERE ServiceName = {service:String}
+     AND Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+     AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+   GROUP BY ts ORDER BY ts`,
+  { sourceId: TRACES_SOURCE_ID, params: { service }, title: 'p99 latency' },
+);
+```
+
+### query {#query}
+
+```ts
+function query<T = Row>(sql: string, options: QueryOptions): Promise<QueryResult<T>>;
+```
+
+ينفّذ استعلامًا مرة واحدة على النطاق الزمني الحالي، كأن يكون ذلك داخل معالج أحداث مثلًا. وعند الفشل، يُرفَض الوعد بكائن `Error` تحتوي خاصيته `sql` على الاستعلام الذي فشل.
+
+### معلمات الاستعلام {#query-parameters}
+
+يضيف ClickStack هذه المعلمات إلى كل استعلام وفقًا للنطاق الزمني الحالي:
+
+| المعلمة                         | القيمة                                                               |
+| ------------------------------- | -------------------------------------------------------------------- |
+| `{startDateMilliseconds:Int64}` | بداية النطاق، بوحدة مللي ثانية منذ حقبة Unix.                        |
+| `{endDateMilliseconds:Int64}`   | نهاية النطاق، بوحدة مللي ثانية منذ حقبة Unix.                        |
+| `{intervalSeconds:Int64}`       | حجم الحاوية الزمنية الذي يحدده ClickStack تلقائيًا للنطاق، بالثواني. |
+| `{intervalMilliseconds:Int64}`  | حجم الحاوية الزمنية نفسه، بالمللي ثانية.                             |
+
+استخدم هذه المعلمات لتصفية كل استعلام حسب عمود الطابع الزمني في المصدر، كي يتبع التطبيق أداة اختيار الوقت:
+
+```sql
+WHERE Timestamp >= fromUnixTimestamp64Milli({startDateMilliseconds:Int64})
+  AND Timestamp < fromUnixTimestamp64Milli({endDateMilliseconds:Int64})
+```
+
+يُعدّ تمرير أيٍّ من هذه الأسماء في `params` خطأً (error). مرِّر قيمك الخاصة في `params` وأشِر إليها بوصفها [معلمات استعلام](/ar/reference/syntax#defining-and-using-query-parameters)، مثل `{service:String}`. استخدم المعلمات بدلاً من تضمين القيم مباشرةً في نص SQL.
+
+### useTimeRange و setTimeRange {#usetimerange}
+
+```ts
+function useTimeRange(): {
+  start: Date;
+  end: Date;
+  startMs: number;
+  endMs: number;
+  intervalSeconds: number;
+  intervalMilliseconds: number;
+  setTimeRange(start: TimeInput, end: TimeInput): void;
+};
+
+function setTimeRange(start: TimeInput, end: TimeInput): void;
+```
+
+تُعيد `useTimeRange` النطاق الزمني الحالي للتطبيق وحجم الحاوية الزمنية، وتتحدّث قيمتها كلما غيّر المستخدم أداة اختيار الوقت. أما `setTimeRange` فتغيّر قيمة أداة اختيار الوقت، كأن تُستخدم مثلًا لتكبير العرض على نطاق محدَّد في مخطط.
+
+### useColorScheme {#usecolorscheme}
+
+```ts
+function useColorScheme(): 'dark' | 'light';
+```
+
+يُعيد نظام الألوان الحالي في ClickStack. استخدمه للألوان التي لا يشملها نسق Mantine، مثل سلاسل بيانات المخططات.
+
+### useSources {#usesources}
+
+```ts
+function useSources(): Source[];
+```
+
+يُعيد مصادر الفريق، وهو مخصّص للتطبيقات التي تتيح للمستخدم اختيار أحدها. ولا يتضمّن ذلك المصادر المعطّلة ولا مصادر PromQL.
+
+### openEvents و openTrace و openSearch {#drill-downs}
+
+```ts
+function openEvents(opts: OpenOptions): void;
+function openTrace(opts: { traceId: string; sourceId: string; timestamp?: TimeInput }): void;
+function openSearch(opts: OpenOptions): void;
+```
+
+تفتح هذه الدوال طرق العرض الخاصة بـ ClickStack نفسها، فلا تحتاج التطبيقات إلى إنشاء طرق عرض التفاصيل بنفسها.
+
+* تفتح `openEvents` قائمة الأحداث لمصدر وعامل تصفية ونافذة زمنية محددة في لوحة جانبية منزلقة فوق التطبيق. ويؤدي النقر على أي صف إلى فتح اللوحة المنبثقة الجانبية الكاملة للحدث.
+* تفتح `openTrace` مخطط التتبّع الشلالي في لوحة جانبية منزلقة. ويجب أن يكون `sourceId` مصدر تتبّع.
+* تفتح `openSearch` صفحة **بحث** في علامة تبويب جديدة، بعد أن يؤكد المستخدم عامل التصفية.
+
+عند استخدام `whereLanguage: 'sql'` (القيمة الافتراضية)، يكون `where` تعبيرًا منطقيًا بلغة ClickHouse SQL على أعمدة المصدر، مع وضع القيم بين علامات اقتباس باستخدام [`sqlString`](#sqlstring). أما عند استخدام `'lucene'`، فيعتمد `where` صيغة البحث في ClickStack، مثل `service:"api" level:error`.
+
+إذا رفض ClickStack استدعاءً ما، بسبب `sourceId` غير معروف مثلًا، فسيُبلَّغ عنه بوصفه [خطأً في التطبيق](#errors).
+
+```tsx
+<Button
+  onClick={() =>
+    openEvents({
+      sourceId: LOGS_SOURCE_ID,
+      where: `ServiceName = ${sqlString(row.ServiceName)} AND SeverityText = 'error'`,
+      title: `Errors in ${row.ServiceName}`,
+    })
+  }
+>
+  Show errors
+</Button>
+```
+
+### useUrlState {#useurlstate}
+
+```ts
+type UrlStateValue = string | number | boolean | string[];
+// The type a default stands for, e.g. string for 'overview', so any string can be set.
+type UrlStateType<T extends UrlStateValue> = T extends string
+  ? string
+  : T extends number
+    ? number
+    : T extends boolean
+      ? boolean
+      : string[];
+type UrlStateSetter<T> = (value: T | null | ((prev: T) => T | null)) => void;
+
+function useUrlState<T extends UrlStateValue>(
+  key: string,
+  defaultValue: T,
+): [UrlStateType<T>, UrlStateSetter<UrlStateType<T>>];
+```
+
+يعمل مثل `React.useState`، لكنه يخزّن القيمة في عنوان URL الخاص بالصفحة على هيئة المَعلمة `app_<key>`. وبذلك تبقى الحالة محفوظة، كعلامة التبويب أو عامل التصفية المحدد، عندما ينسخ المستخدم الرابط أو يعيد تحميل الصفحة.
+
+* تحدد `defaultValue` النوع (string أو رقم أو قيمة منطقية أو مصفوفة string)، ولا تُقرأ إلا عند التصيير الأول. وتُعاد هذه القيمة ما دام عنوان URL لا يتضمن قيمة للمفتاح، أو يتضمن قيمة يتعذّر تحليلها على أنها من ذلك النوع.
+* تقبل دالة الضبط قيمةً أو دالةَ تحديث. ويؤدي تعيين `null` إلى إزالة المَعلمة.
+* تبدأ المفاتيح بحرف، يليه ما يصل إلى 39 حرفًا أو رقمًا أو شرطة سفلية.
+* يمكن للتطبيق استخدام ما يصل إلى 20 مفتاحًا، و100 قيمة لكل مفتاح، ونحو 2,000 محرف إجمالًا. وتؤدي عمليات الكتابة التي تتجاوز ذلك إلى رفع استثناء.
+* تستبدل عمليات الكتابة الإدخال الحالي في سجل المتصفح بدلًا من إضافة إدخال جديد.
+
+### sqlString {#sqlstring}
+
+```ts
+function sqlString(value: unknown): string;
+```
+
+يُحيط قيمةً بعلامتي اقتباس لتصبح قيمة حرفية من نوع string في ClickHouse SQL، وذلك لاستخدامها في عوامل تصفية `where` المُمرَّرة إلى `openEvents` و`openSearch`. أما في الاستعلامات، فاستخدم `params` بدلاً من ذلك.
+
+### الحافظة {#clipboard}
+
+تعمل الدالة `navigator.clipboard.writeText` داخل التطبيقات. وهي لا تقبل سوى النصوص، بحد أقصى 1,000,000 محرف، وترفض المحارف غير المرئية ومحارف التحكم. ويعرض ClickStack إشعارًا يتضمن معاينة للنص المنسوخ. أما القراءة من الحافظة و`navigator.clipboard.write` فغير متاحتين.
+
+## الاستعلامات {#queries}
+
+تُنفَّذ استعلامات التطبيق في متصفح المشاهد وبهويته: فهي تستخدم بيانات اعتماد ClickHouse الخاصة بالمشاهد وصلاحيات وصوله إلى البيانات، لا صلاحيات الشخص الذي أنشأ التطبيق.
+
+* يستهدف كل استعلام واحدًا فقط من اثنين: `sourceId`، وهو مصدر في الفريق، أو `connectionId`، وهو اتصال في الفريق. لا يمكن الاستعلام عن مصادر PromQL.
+* الاستعلامات للقراءة فقط (`readonly = 1`)، لذا تفشل العبارات التي تكتب البيانات أو تغيّرها، وكذلك دوال الجداول التي تصل إلى أنظمة أخرى.
+* لا يمكن أن تتجاوز مدة تشغيل أي استعلام 60 ثانية (`max_execution_time`).
+* يُعيد الاستعلام عددًا من الصفوف لا يتجاوز `maxRows`: وهو 5,000 افتراضيًا، و10,000 كحد أقصى. تُحذف الصفوف الزائدة ويُضبط `truncated`.
+* تُعاد الأعداد الصحيحة ذات 64 بت كأرقام JSON، لا كسلاسل نصية.
+* يمكن أن يصل طول شيفرة SQL إلى 100,000 محرف.
+* تُعاد محاولة الاستعلام مرة واحدة بعد حدوث خطأ مؤقت في الشبكة، ولا تُعاد محاولته عند حدوث أخطاء أخرى.
+* يُبلَّغ عن كل استعلام فاشل باعتباره [خطأً في التطبيق](#errors) مع شيفرة SQL الخاصة به.
+
+تسرد صفحة **About this app** كل استدعاء لـ `useQuery` و`query` في الشيفرة، مع `title` الخاص به ورقم السطر والمصدر. تُستخرج هذه المعلومات من الشيفرة عند حفظها. مرّر `title` كقيمة حرفية نصية ليتسنى قراءته. أما شيفرة SQL التي تُبنى في وقت التشغيل، فيُعرض بدلًا من الاستعلام الكامل أنها مبنية في وقت التشغيل.
+
+## البيئة المعزولة والقيود {#sandbox}
+
+يُصيِّر ClickStack كل تطبيق داخل عناصر iframe متداخلة بعضها في بعض، مع `sandbox="allow-scripts"` وسياسة أمان محتوى (Content Security Policy) صارمة. ويعمل التطبيق بأصل معتم (opaque origin)، بمعزل عن ClickStack وعن التطبيقات الأخرى. ونتيجةً لذلك، لا يمكن لشيفرة التطبيق:
+
+* إجراء طلبات الشبكة: فلا يمكن استخدام `fetch` أو `XMLHttpRequest` أو WebSockets أو `EventSource`. وتصل جميع البيانات عبر `@hdx/app`.
+* تحميل نصوص برمجية أو أوراق أنماط أو صور أو خطوط خارجية. ولا تعمل الصور والخطوط إلا بوصفها عناوين URL من نوع `data:` أو `blob:`.
+* استخدام ملفات تعريف الارتباط أو `localStorage` أو `sessionStorage` أو IndexedDB. استخدم [`useUrlState`](#useurlstate) للحالة التي ينبغي حفظها بشكل دائم.
+* استخدام `eval` أو `new Function`، أو تشغيل عمّال الويب (web workers).
+* فتح نوافذ أو علامات تبويب، أو الانتقال بالصفحة إلى عنوان آخر، أو تضمين إطارات. استخدم [دوال التعمّق](#drill-downs) بدلًا من ذلك.
+* إرسال النماذج: إذ تُحظر عمليات إرسال `<form>`، ولذلك لا ينطلق `onSubmit` أبدًا. عالِج `onClick` أو `onKeyDown` بدلًا من ذلك.
+* استخدام WebRTC، إذ تزيله بيئة التشغيل.
+
+كذلك لا يمكن للتطبيقات كتابة البيانات أو إرسال الإشعارات أو قراءة لوحات المعلومات أو عمليات البحث المحفوظة أو استدعاء نماذج الذكاء الاصطناعي.
+
+## الأخطاء {#errors}
+
+إذا تعطّل أحد التطبيقات، يعرض ClickStack إحدى الرسائل التالية مكان التطبيق:
+
+* **This app failed to load**: ألقت الشيفرة خطأً أثناء تحميلها، أو أنها لا تتضمن تصديرًا افتراضيًا (default export).
+* **This app crashed while rendering**: ألقى المكوّن خطأً أثناء التصيير.
+* **The app runtime failed to load** أو **The app runtime doesn&#39;t match this app**: تعذّر بدء بيئة التشغيل المعزولة، أو أنها لا تطابق الإصدار الذي حُفظ به التطبيق. ولا تنتج هذه الأخطاء عن شيفرة التطبيق.
+
+تُجمَع أخطاء بيئة التشغيل وأخطاء التصيير والاستعلامات الفاشلة ضمن **The app reported errors** في لوحة المنشئ، ومن هناك يرسلها الخيار **Ask the builder to fix it** إلى المنشئ. اعرض أخطاء الاستعلامات في واجهة UI الخاصة بالتطبيق أيضًا، باستخدام `error` من `useQuery` أو حالة الرفض (rejection) الصادرة عن `query`. ولا حاجة إلى تسجيلها أو الإبلاغ عنها بنفسك.

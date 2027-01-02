@@ -715,6 +715,19 @@ spark.sql.catalog.clickhouse.option.ssl_mode   NONE
   </Tab>
 </Tabs>
 
+### Consistencia de lectura {#read-consistency}
+
+Una lectura no es una única instantánea de un momento específico. Cada tarea de Spark ejecuta su propia consulta y cada consulta ve los datos existentes en el momento en que se inicia esa tarea. Las filas insertadas mientras se ejecuta una lectura pueden devolverse o no.
+
+Para leer hasta un instante fijo en el tiempo, aplique un filtro sobre una columna de insert-time, por ejemplo `inserted_at DateTime DEFAULT now()`:
+
+```scala
+spark.table("clickhouse.default.example_table")
+  .where("inserted_at <= timestamp'2026-12-16 12:00:00'")
+```
+
+Se hace pushdown del filtro a cada tarea, por lo que todas las tareas usan el mismo punto de corte. El punto de corte se aplica a la marca de tiempo de la fila, no al momento en que se hizo commit de su inserción: una inserción cuyo commit se produce después de iniciada la lectura puede contener igualmente filas con marcas de tiempo anteriores al punto de corte.
+
 ## Escribir datos {#write-data}
 
 <Warning>

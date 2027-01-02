@@ -16,9 +16,9 @@ doc_type: 'reference'
 * 创建、配置、扩缩容、备份和查询 ClickHouse Cloud 服务
 * 创建、监控、配置和恢复 [ClickHouse Managed Postgres](/zh/products/managed-postgres/overview) 服务
 * 创建并运维从对象存储、Kafka、Kinesis、Pub/Sub、Postgres、MySQL、MongoDB 和 BigQuery 摄取数据的 ClickPipes
-* 在 [Self-managed ClickHouse Observability](/zh/clickstack/self-configured/deployment/managed) 服务上管理数据源、仪表盘、告警、Webhook、保存的搜索和角色
+* 在 [Self-managed ClickHouse Observability](/zh/clickstack/self-configured/deployment/managed) 服务上管理数据源、仪表盘、告警、Webhook、保存的搜索、角色和应用 (Beta)
 * 在本地开发可执行用户定义函数，并将其部署到 ClickHouse Cloud
-* 管理组织成员、邀请、API 密钥和角色
+* 申请短期有效、经浏览器批准的限定作用域的 API 密钥 (`cloud access`) ，以及管理组织成员、邀请、API 密钥和角色
 * 将官方 ClickHouse agent skills 安装到编程智能体中
 
 本页仅展示具有代表性的示例。所有命令和标志均以 `clickhousectl <command> --help` 为准。大多数命令的帮助信息末尾都附有 `CONTEXT FOR AGENTS` 块；对于 Cloud 命令，该块还会列出所需的 API key 权限。如需具体任务的操作步骤，请参阅各节中的指南链接。如需了解面向 Cloud 的概览，请参阅 [ClickHouse 命令行客户端](/zh/products/cloud/features/cli)。
@@ -35,16 +35,16 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 也可以通过软件包管理器安装：
 
-| 工具                          | 命令                              |
-| --------------------------- | ------------------------------- |
-| npm                         | `npm install -g clickhousectl`  |
-| uv                          | `uv tool install clickhousectl` |
-| pipx                        | `pipx install clickhousectl`    |
-| pip                         | `pip install clickhousectl`     |
-| cargo-binstall              | `cargo binstall clickhousectl`  |
-| Cargo，从源码构建 (Rust 1.94.1+)  | `cargo install clickhousectl`   |
+| 工具                         | 命令                                                   |
+| -------------------------- | ---------------------------------------------------- |
+| npm                        | `npm install -g clickhousectl` 或 `npx clickhousectl` |
+| uv                         | `uv tool install clickhousectl`                      |
+| pipx                       | `pipx install clickhousectl`                         |
+| pip                        | `pip install clickhousectl`                          |
+| cargo-binstall             | `cargo binstall clickhousectl`                       |
+| Cargo，从源码构建 (Rust 1.94.1+) | `cargo install clickhousectl`                        |
 
-只有安装脚本和 npm 会创建别名 `chctl`。如需更新已有安装，请运行 `clickhousectl update` (参见[自更新](#self-update)) ；如果是通过 npm、uv、pipx 或 pip 安装的，该命令会改为输出对应软件包管理器的升级命令。
+只有安装脚本和 npm 会创建别名 `chctl`。如需更新已有安装，请运行 `clickhousectl update` (参见[自更新](#self-update)) ；如果是通过 npm、uv、pipx 或 pip 安装的，该命令会改为输出对应软件包管理器的升级命令。安装脚本和 `update` 都会根据 GitHub 发行版中的 `SHA256SUMS` 校验下载的每个归档文件；如需手动验证归档文件或 GitHub 构建来源证明，请参阅[发行版验证](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/install-verification.md)。
 
 ### 命令行环境补全 {#shell-completions}
 
@@ -56,16 +56,16 @@ eval "$(clickhousectl completions zsh)"    # ~/.zshrc, after compinit
 clickhousectl completions fish | source    # ~/.config/fish/config.fish
 ```
 
-每次按下 Tab 键时，补全功能都会运行已安装的命令行客户端，因此执行 `update` 后，补全结果仍会保持最新。
+每次按下 Tab 键时，补全功能都会离线运行已安装的命令行客户端，执行 `update` 后，补全结果仍会保持最新，且不会记录任何遥测数据。
 
 ## 前置要求 {#requirements}
 
 * Docker (仅本地 Postgres 需要)
-* 如需使用 Cloud 命令，需要一个 [ClickHouse Cloud](https://clickhouse.com/cloud) 账户。只读命令可通过浏览器 OAuth (`cloud auth login`) 完成身份验证；创建或修改资源则需要 [API key](/zh/products/cloud/features/admin-features/api/openapi)。详见[身份验证](#authentication)。
+* 如需使用 Cloud 命令，需要一个 [ClickHouse Cloud](https://clickhouse.com/cloud) 账户。大多数只读命令可通过浏览器 OAuth (`cloud auth login`) 完成身份验证 ([仅支持 API key 的路由](#credential-precedence)除外) ；创建或修改资源，以及调用仅支持 API key 的路由，则需要短期有效且限定作用域的密钥 (`cloud access request`) 或静态 [API key](/zh/products/cloud/features/admin-features/api/openapi)。详见[身份验证](#authentication)。
 
 ## 本地 {#local}
 
-包含 `.clickhouse/` 的目录即为项目根目录，正如包含 `.git/` 的目录之于 Git。本地命令会使用当前目录或其上级目录中距离最近的项目根目录，因此可在项目的任意子目录中运行；若不在任何项目中，则使用当前目录。如需显式指定项目根目录 (例如在脚本或 CI 作业中) ，可设置 `CLICKHOUSECTL_PROJECT_DIR`。每个项目的服务器数据保存在各自的 `.clickhouse/` 中，而 ClickHouse 二进制文件则全局共享，统一存放于 `~/.clickhouse/`。完整工作流请参阅[本地开发指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/local-development.md)。
+包含 `.clickhouse/` 的目录即为项目根目录，正如包含 `.git/` 的目录之于 Git。本地命令会使用当前目录或其上级目录中距离最近且符合条件的 `.clickhouse/` 目录 (忽略 `$HOME`) ，因此可在项目的任意子目录中运行；若不在任何项目中，则使用当前目录。如需显式指定项目根目录 (例如在脚本或 CI 作业中) ，可设置 `CLICKHOUSECTL_PROJECT_DIR`。每个项目的服务器数据保存在各自的 `.clickhouse/` 中，而 ClickHouse 二进制文件则全局共享，统一存放于 `~/.clickhouse/`。完整工作流请参阅[本地开发指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/local-development.md)。
 
 ### 安装并选择版本 {#installing-versions}
 
@@ -117,7 +117,7 @@ clickhousectl local clickhouse stop-all                     # Stop every ClickHo
 clickhousectl local clickhouse remove dev                   # Permanently delete a stopped server's data
 ```
 
-`local ch` 是 `local clickhouse` 的简写，早期名称 `local server` 仍可作为别名使用。每个命名服务器的数据各自存放在 `.clickhouse/servers/<name>/data/` 中，停止服务器后数据会保留，供下次启动时使用。启动时若未指定名称，则使用 `default`；如果 `default` 已在运行，则会自动生成一个新名称。默认端口为 HTTP 8123 和 TCP 9000，若这些端口已被占用，则会改为分配空闲端口。
+`local ch` 是 `local clickhouse` 的简写。每个命名服务器的数据各自存放在 `.clickhouse/servers/<name>/data/` 中，停止服务器后数据会保留，供下次启动时使用。启动时若未指定名称，则使用 `default`；如果 `default` 已在运行，则会自动生成一个新名称。默认端口为 HTTP 8123 和 TCP 9000，若这些端口已被占用，则会改为分配空闲端口。
 
 作用于已有服务器的命令 (`stop`、`client`、`dotenv`、`local client` 和 `local udf --server`) 在省略名称时会选择 `default`；若不存在 `default`，则选择项目中该引擎唯一的服务器。如果存在多个服务器且均未命名为 `default`，这些命令会失败并返回 `server_selection_required`，同时列出各服务器名称。`remove` 从不自行推断：未指定名称时，它只会删除 `default`。在脚本中应显式传入名称。
 
@@ -210,12 +210,13 @@ clickhousectl local udf remove my_udf
 
 ## 身份验证 {#authentication}
 
-Cloud 命令支持以下两种凭证类型：
+Cloud 命令支持以下三种凭证模式之一：
 
-| 凭证        | 权限范围                                        | 存储位置                                                    |
-| --------- | ------------------------------------------- | ------------------------------------------------------- |
-| 浏览器 OAuth | 以您的用户身份执行操作：可在您所属的所有组织中执行只读 Cloud 操作和只读 SQL | `~/.clickhouse/tokens.json`，全局存储，各项目共享                  |
-| API key   | 作用域限定于单个组织；读取和写入权限取决于该 key 所分配的角色           | 保存后位于项目根目录下的 `.clickhouse/credentials.json`，在任意子目录中均可识别 |
+| 凭证                                      | 能力                                                                                     | 存储                                             |
+| --------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 浏览器 OAuth                               | 使用您的用户身份：可在您所属的所有组织中执行只读 Cloud 操作 ([仅限 API key 的路由](#credential-precedence)除外) 和只读 SQL | `~/.clickhouse/tokens.json`，全局存储，各项目共享         |
+| 限定作用域的 API 密钥 (`cloud access request`)  | 短期有效、经浏览器批准、限定于组织范围的读取和写入操作                                                            | 项目根目录下的 `.clickhouse/credentials.json`         |
+| 静态 API key                              | 限定于组织范围；读写权限取决于该密钥的角色                                                                  | `.clickhouse/credentials.json`、环境变量、`.env` 或标志 |
 
 如果您还没有 ClickHouse Cloud 账户，可运行 `clickhousectl cloud auth signup`，在浏览器中打开注册页面。
 
@@ -228,8 +229,24 @@ clickhousectl cloud auth login
 此命令会打开浏览器，进入 OAuth 设备授权流程。令牌会全局保存到 `~/.clickhouse/tokens.json`，并自动刷新。
 
 <Note>
-  OAuth 为**只读**模式。如需创建或修改资源，请使用 [API key](#api-key) 登录。
+  OAuth 为**只读**模式，且仅支持 API key 的路由 (`cloud clickstack`、`cloud org notifications`、`cloud org byoc` 和 `cloud member notification-settings`) 会在发送请求前直接拒绝 OAuth (退出码 4) 。如需创建或修改资源，或调用上述路由，请[申请限定作用域的写入权限](#access-request)，或配置[静态 API key](#api-key)。
 </Note>
+
+### 申请限定范围的写入访问权限 {#access-request}
+
+`cloud access` 允许用户或编程智能体通过 OAuth 获取经浏览器批准的短期 API key，无需管理长期有效的凭据：
+
+```bash
+clickhousectl cloud access roles
+clickhousectl cloud access roles --policies --json
+clickhousectl cloud access request --purpose "Create analytics service"
+clickhousectl cloud access request \
+  --perms role:<role-uuid> --key-name agent-key --purpose "CI deploy" --json
+```
+
+`cloud access roles` 会列出可分配的组织角色，并按写入权限从少到多排序 (使用 `--policies` 还会显示完整的 ALLOW/DENY 策略和 SQL 标签) 。`cloud access request` 会启动一个本地 PKCE 环回服务器，打开浏览器批准 URL，并将该 URL 输出到 stderr (即使指定了 `--json` 也会输出) ，随后将已批准的 key 和 secret 保存到 `.clickhouse/credentials.json`，但不会输出 secret。
+
+`cloud access` 始终使用 OAuth (忽略已保存的 API 密钥) ，并根据 `--org` 或项目中通过 `cloud use` 固定的组织来确定目标组织。批准默认最多等待 `120` 秒 (可通过 `--timeout-seconds` 或 `CLICKHOUSE_CLOUD_ACCESS_TIMEOUT_SECONDS` 调整；服务器端待处理请求的截止时间为 10 分钟) 。已授予的 key 过期后，Cloud 命令会在发送请求前以退出码 4 (`auth_required`) 退出，并输出恢复所需的命令；如果使用已授予的 key 时收到不带其他信息的 `FORBIDDEN` 响应，则会附带结合授权信息的诊断内容，并列出已启用角色。
 
 ### API key {#api-key}
 
@@ -255,13 +272,13 @@ export CLICKHOUSE_CLOUD_API_SECRET=your-api-secret
 
 ```bash
 clickhousectl cloud auth whoami          # Verify the active credentials and show the orgs they reach
-clickhousectl cloud auth status          # Show configured sources and which one is active
+clickhousectl cloud auth status          # Show configured sources, active source and write_access
 clickhousectl cloud auth logout --oauth  # Clear OAuth tokens only
 clickhousectl cloud auth logout --api-keys
 clickhousectl cloud auth logout          # Clear both
 ```
 
-`whoami` 适用于这两种凭证类型；如果凭证被拒绝，则以退出码 4 退出。即使所有凭证均无效，`status` 也可能以退出码 0 退出，因此请使用 `whoami` 来测试访问权限。注销不会清除环境变量，也不会修改 `.env`。
+`whoami` 适用于任何凭证模式；如果凭证被拒绝，则以退出码 4 退出。`status` 会报告每个 source、当前活跃的 source 以及 `write_access` (即活跃的 OAuth 是否为只读、限定作用域密钥的角色及过期时间，或静态密钥的角色) ；即使所有凭证均无效，它也可能以退出码 0 退出，因此请使用 `whoami` 来测试访问权限。注销不会清除环境变量，也不会修改 `.env`。
 
 ### 凭证优先次序 {#credential-precedence}
 
@@ -273,77 +290,105 @@ clickhousectl cloud auth logout          # Clear both
 4. 当前目录下 `.env` 文件中的变量；若不存在，则使用项目根目录下的 `.env`
 5. 全局 OAuth 令牌
 
+* **不会静默回退：** 如果只传入了其中一个 API key 标志，或者 `.clickhouse/credentials.json` 无法读取或已损坏，则不会执行回退。已保存的 API key 被拒绝 (HTTP 401) 时，命令以退出码 4 (`auth_required`) 退出，且不会回退到 OAuth。
+* **API URL 固定 (`--url`) ：** 针对非生产环境的 `--url` 保存密钥时，会同时存储 `api_url`；之后未指定 `--url` 的命令将使用该 API，而传入不同的 `--url` 时会以退出码 4 退出，且不会回退。
+* **特殊路由：** `cloud access` 始终使用 OAuth。`cloud postgres query` 仅接受 OAuth (请先移除优先级更高的 API key 来源) 。`cloud clickstack`、`cloud org notifications`、`cloud org byoc` 和 `cloud member notification-settings` 仅接受 API 密钥 (只读操作也不例外) ，在 OAuth 下会在发送请求之前以退出码 4 退出。
+
 在任意 `cloud` 命令中添加 `--debug`，即可将所选的凭证来源和 API URL 输出到 stderr：
 
 ```bash
 clickhousectl cloud clickhouse list --debug
 ```
 
-### 选择组织 {#organizations}
+### 选择组织和服务 {#organizations}
 
-仅当您的凭证只能访问一个组织时，组织级命令才会自动选择该组织。否则，请传入 `--org-id`，或通过 `--org-name` 指定确切的组织名称；如果两者均未提供，命令将以退出码 2 退出，并列出每个组织的 ID 和名称：
+组织作用域内的命令按以下顺序解析组织：先读取 `--org <ID_OR_NAME>`，再读取项目中通过 `cloud use` 固定的设置。如果两者都未提供，命令会在发出任何请求之前以退出码 2 退出，并在提示中列出 `--org`、`cloud use --org` 和 `cloud org list`。系统从不自动检测组织，即使您的凭证只能访问一个组织也是如此。
+
+接受 `--clickhouse <ID_OR_NAME>` 或 `--postgres <ID_OR_NAME>` 的命令会先从标志解析服务，再从项目中通过 `cloud use` 固定的设置解析；如果两者都未提供，则以退出码 2 退出 (从不自动检测) 。显式指定的标志仅对当前命令覆盖固定设置。
+
+具有破坏性或可能导致服务中断的命令会忽略固定的服务，必须显式指定服务标志 (固定的组织仍然生效) ：
+
+* **ClickHouse：** `clickhouse delete`、`clickhouse stop`、`clickhouse reset-password`、`clickhouse query-endpoint delete`、`clickhouse scaling-schedule delete`、`clickhouse upgrade-window delete`、`backup bucket delete`
+* **Postgres：** `postgres delete`、`postgres reset-password`、`postgres restart`、`postgres switchover`、`postgres promote`、`postgres private-endpoint delete`
+
+删除指定名称的子资源 (例如 `clickpipe delete --clickpipe <ID_OR_NAME>`) 时，可以使用已固定的父服务。
 
 ```bash
 clickhousectl cloud org list
-clickhousectl cloud clickhouse list --org-id <org-id>
-clickhousectl cloud clickhouse list --org-name "My Org"
+clickhousectl cloud use --org <ID_OR_NAME>                   # Pin the organization
+clickhousectl cloud use --clickhouse <ID_OR_NAME>            # Pin a ClickHouse service (needs an org pin)
+clickhousectl cloud use --org acme --postgres <ID_OR_NAME>   # Pin both in one command
+clickhousectl cloud use                                      # Show active pins
+clickhousectl cloud use --clear [org|clickhouse|postgres]    # Unpin one slot, or everything
 ```
 
-大多数资源命令接受按位置传入的 ID 或精确匹配的 `--name`。有关权限、受限密钥以及登出后的清理，请参阅[身份验证与访问](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/authentication.md)。
+`cloud use` 会验证每个目标，并将已解析的 ID 保存到项目根目录下的 `.clickhouse/context.json` 中 (不允许保存在 `$HOME` 中) 。项目自动发现会从当前目录开始逐级向上查找最近的符合条件的 `.clickhouse/` 目录，期间会跨越嵌套目录和嵌套的 Git 检出。因此，没有自己 `.clickhouse/` 目录的嵌套检出会继承并更新外层项目的固定设置。若要隔离固定设置，请在检出中运行 `clickhousectl local init`，或设置 `CLICKHOUSECTL_PROJECT_DIR`。固定设置仅对设置时所用的 API URL 生效；使用固定设置的命令会向 stderr 输出一条提示，但不会改变 stdout 或 JSON 输出；查看或清除固定设置无需任何凭证。
+
+Cloud 命令不接受位置参数 (`cloud clickhouse client` 中 `--` 之后的透传参数除外) ，所有已有资源均通过标志指定：
+
+* **ID 或精确名称：** `--org`、`--clickhouse`、`--postgres`、`--clickpipe`、`--endpoint`、`--saved-query`、`--key`、`--role` (组织角色) 、`--byoc`，以及 ClickStack 的 `--source`、`--role`、`--dashboard`、`--alert`、`--webhook`、`--saved-search`、`--app`
+* **ID 或与存储值完全一致的电子邮件地址 (区分大小写) ：** `--user-id` / `--email` (成员) 、`--invitation-id` / `--email` (邀请)
+* **仅限 ID：** `--backup-id`、`--snapshot-id`、`--activity-id`、`--endpoint-id`、`--preview-id`、`--query-id`
+* **自然键：** `--setting`、`--jwt-provider`、`--quota`、`--udf` (UDF 版本还需加上 `--version`)
+
+`--name` 仅用于为新资源命名 (`create`、`restore`、`read-replica create`) ，`--new-name` 则用于重命名资源。有关权限、受限密钥以及登出清理的信息，请参阅[身份验证与访问](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/authentication.md)。
 
 ## Cloud {#cloud}
 
-Cloud 命令会调用 [ClickHouse Cloud API](/zh/products/cloud/features/admin-features/api/api-overview)。创建和更新请求在 API 受理后即会返回，因此请轮询 `get`，直到资源达到所需的状态。
+Cloud 命令会调用 [ClickHouse Cloud API](/zh/products/cloud/features/admin-features/api/api-overview)。以下示例假定已通过 `cloud use --org <ID_OR_NAME>` 固定了组织 (或在每条命令中传入 `--org <ID_OR_NAME>`) 。异步命令在 API 受理后即会返回；可传入 `--wait` (受 `--wait-timeout <SECONDS>` 限制，默认 `600` 秒) 阻塞等待，直到达到目标状态；也可以轮询 `--json` 输出中返回的 `next` 命令 (参见 [JSON 输出](#json-output)) 。
 
 ### 服务 {#services}
 
-`cloud clickhouse` 用于管理 ClickHouse Cloud 服务。`cloud ch` 是它的简写，原名称 `cloud service` 仍可作为别名使用。
+`cloud clickhouse` (`cloud ch`) 用于管理 ClickHouse Cloud 服务。
 
 ```bash
 clickhousectl cloud clickhouse create --name analytics \
-  --provider aws --region us-east-1 --ip-allow '203.0.113.10/32=Office'
+  --provider aws --region us-east-1 --ip-allow '203.0.113.10/32=Office' --wait
 clickhousectl cloud clickhouse create --name app-dev \
   --ip-allow 203.0.113.10/32 --dotenv .env.local          # Password goes only to the file
 clickhousectl cloud clickhouse list
-clickhousectl cloud clickhouse get <service-id>
-clickhousectl cloud clickhouse start <service-id>
-clickhousectl cloud clickhouse stop <service-id>
-clickhousectl cloud clickhouse wake <service-id>             # Wake an idle service
-clickhousectl cloud clickhouse reset-password <service-id>
-clickhousectl cloud clickhouse delete <service-id>           # Must be stopped; --force stops it first
+clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse start --clickhouse <ID_OR_NAME> --wait
+clickhousectl cloud clickhouse stop --clickhouse <ID_OR_NAME> --wait
+clickhousectl cloud clickhouse wake --clickhouse <ID_OR_NAME> --wait
+clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse delete --clickhouse <ID_OR_NAME> --force --wait
 ```
 
-请保存创建时显示的初始密码；该密码仅返回一次。使用 `--dotenv [file]` (默认为 `.env`) 时，密码只会写入该文件，不会显示在终端或 JSON 输出中。创建命令会在预配完成前返回，因此请重复执行 `get`，直到状态变为 `running`。**省略 `--ip-allow` 将允许所有 IP (`0.0.0.0/0`) 访问。** 条目格式为 `IP_OR_CIDR=DESCRIPTION`。`--region` 接受任意区域 ID (包括私有区域) ，并由 Cloud 进行验证。使用 `--backup-id` 可将备份恢复到新服务中，使用 `--byoc-id` 可将服务部署到 BYOC 基础设施中。
+请保存创建时显示的初始密码，该密码仅返回一次。使用 `--dotenv [file]` (默认为 `.env`) 时，密码只会写入该文件，不会显示在终端或 JSON 输出中。如果未指定 `--wait`，创建命令会在预配完成前返回，因此需要反复执行 `get`，直到状态变为 `running`。**省略 `--ip-allow` 将允许所有 IP (`0.0.0.0/0`) 访问。** 条目格式为 `IP_OR_CIDR=DESCRIPTION`。`--region` 接受任意区域 ID (包括私有区域) ，并由 Cloud 进行验证。使用 `--backup-id` 可将备份恢复到新服务中，使用 `--byoc-id` 可将服务部署到 BYOC 基础设施中。
+
+除非传入 `--force` (会先停止服务，并在 `--wait-timeout` 时限内等待) ，否则 `delete` 要求服务处于已停止状态。`delete`、`stop`、`reset-password`、`query-endpoint delete`、`scaling-schedule delete` 和 `upgrade-window delete` 必须指定 `--clickhouse`，并会忽略通过 `cloud use` 固定的服务。
 
 连接到运行中的服务：
 
 ```bash
-clickhousectl cloud clickhouse client <service-id>                     # Interactive clickhouse client
-clickhousectl cloud clickhouse client --name analytics -q "SELECT version()"
-clickhousectl cloud clickhouse dotenv <service-id> --local             # Write .env.local, without a password
+clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME>          # Interactive clickhouse client
+clickhousectl cloud clickhouse client --clickhouse analytics -q "SELECT version()"
+clickhousectl cloud clickhouse dotenv --clickhouse <ID_OR_NAME> --local  # Write .env.local, without a password
 ```
 
-`client` 通过原生 TLS 协议打开 `clickhouse client`，并通过浏览器以您的 Cloud 用户身份登录，因此无需服务密码。该命令需要已安装 ClickHouse 25.12 或更高版本 (`clickhousectl local install latest`) ，且必须有人在浏览器端完成登录，因此在 CI 和智能体中请改用 [`query`](#query-api)。`dotenv` 会写入 `CLICKHOUSE_HOST`、`CLICKHOUSE_PORT`、`CLICKHOUSE_HTTP_PORT`、`CLICKHOUSE_USER` 和 `CLICKHOUSE_SECURE`，且仅替换这些键，因此 `create --dotenv` 写入的密码会保留不变。
+`client` 会通过原生 TLS 协议打开 `clickhouse client`，并通过浏览器以您的 Cloud 用户身份登录，因此无需服务密码。该命令依赖本地已安装的 ClickHouse 25.12 或更高版本 (`clickhousectl local install latest`) ，且需要有人在浏览器端完成操作，因此在 CI 和智能体中请改用 [`query`](#query-api)。`dotenv` 会写入 `CLICKHOUSE_HOST`、`CLICKHOUSE_PORT`、`CLICKHOUSE_HTTP_PORT`、`CLICKHOUSE_USER` 和 `CLICKHOUSE_SECURE`，且仅替换这些键，因此 `create --dotenv` 写入的密码会保留下来。
 
 更新、扩缩容和配置服务：
 
 ```bash
-clickhousectl cloud clickhouse update <service-id> --new-name analytics-prod \
+clickhousectl cloud clickhouse update --clickhouse <ID_OR_NAME> --new-name analytics-prod \
   --add-ip-allow '198.51.100.0/24=VPN' --remove-ip-allow 0.0.0.0/0 --add-tag env=prod
-clickhousectl cloud clickhouse update <service-id> --deletion-protection true
+clickhousectl cloud clickhouse update --clickhouse <ID_OR_NAME> --deletion-protection true
 clickhousectl cloud clickhouse profile list --region us-east-1
-clickhousectl cloud clickhouse scale <service-id> \
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> \
   --min-replica-memory-gb 8 --max-replica-memory-gb 32 --num-replicas 2
-clickhousectl cloud clickhouse scale <service-id> --autoscaling-mode horizontal \
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> --autoscaling-mode horizontal \
   --min-replica-memory-gb 16 --max-replica-memory-gb 16 --min-replicas 2 --max-replicas 6
-clickhousectl cloud clickhouse scale <service-id> --profile v1-highmem-s
-clickhousectl cloud clickhouse settings set <service-id> --setting 'enable_analyzer=1'
-clickhousectl cloud clickhouse upgrade-window set <service-id> --weekday 0 --start-hour 6
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> --profile v1-highmem-s
+clickhousectl cloud clickhouse settings set --clickhouse <ID_OR_NAME> \
+  --setting 'enable_analyzer=1' --reset max_threads
+clickhousectl cloud clickhouse upgrade-window set --clickhouse <ID_OR_NAME> --weekday 0 --start-hour 6
 ```
 
-每个副本的内存必须是 4 GB 的倍数，未付费服务最多 120 GB，付费服务最多 356 GB，副本数最多 50 个。组织和仓库级别的限制可能会使这些上限更低。横向自动扩缩容需要组织启用相应功能。`scale --profile` 用于更改 Enterprise 和 BYOC 组织中的实例配置文件。`update` 仅更改您传入的标志。
+每个副本的内存为 4 GB 的倍数，未付费服务最多 120 GB，付费服务最多 356 GB，副本数最多 50 个。组织和仓库的限制可能会进一步降低这些上限。横向自动扩缩容需要先启用对应的组织功能。`scale --profile` 用于在 Enterprise 和 BYOC 组织中更改实例配置文件。`update` 仅更改您传入的标志。除 `settings unset` 外，`settings set` 还支持可重复指定的 `--reset <NAME>` (可单独使用，也可与 `--setting`/`--file` 一起使用) ，用于恢复平台默认值。
 
-启用删除保护 (`create --deletion-protection` 或 `update --deletion-protection true|false`) 后，`delete` 将拒绝删除该服务并返回错误代码 `deletion_protected`，即使使用 `--force` 也无效；删除前请先关闭删除保护。
+删除保护 (`create --deletion-protection` 或 `update --deletion-protection true|false`) 会使 `delete` 拒绝删除该服务并返回错误代码 `deletion_protected`，即使使用 `--force` 也不例外；删除前请先将其关闭。
 
 其他服务命令组包括 `settings` (list、get、schema、set、unset) 、`scaling-schedule`、`upgrade-window`、`replica-aware-routing`、`jwt-provider` (Beta，Enterprise 层级) 、`snapshot` (Beta) 、`private-endpoint`、`query-endpoint`、`backup-config` 和 `prometheus`。详见[创建和运维云服务](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md)。
 
@@ -352,28 +397,30 @@ clickhousectl cloud clickhouse upgrade-window set <service-id> --weekday 0 --sta
 `cloud clickhouse query` 通过 HTTP 执行单条 SQL 语句，既不需要本地 `clickhouse` 二进制文件，也不需要服务密码：
 
 ```bash
-clickhousectl cloud clickhouse query <service-id> --query "SELECT version()"
-clickhousectl cloud clickhouse query <service-id> --queries-file query.sql --format TabSeparated
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT version()"
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --queries-file query.sql --format TabSeparated
 printf 'INSERT INTO trips FORMAT CSV\n' | cat - data.csv | \
-  clickhousectl cloud clickhouse query <service-id>
+  clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME>
 ```
 
-* **OAuth** 以您的身份运行查询，仅具有只读 SQL 访问权限。不会向该服务绑定任何内容。
+* **OAuth** 以您的身份运行查询，仅具有只读 SQL 访问权限。不会向该服务绑定任何内容。如果写入语句因 ClickHouse `READONLY` (代码 164) 被拒绝，会输出一条提示，引导您使用 `cloud access request`。
 * **API key：** 查询始终使用当前活跃的 API key。如有需要，clickhousectl 会将该 key 添加到服务的查询 API 端点；如果端点尚不存在，则会以 `sql_console_admin` 角色创建该端点。现有的角色、起点 (origin) 及其他 key 绑定均会保留，也不会创建新的 key。如需改为直接报错，请传入 `--no-auto-enable`。
 
-绑定属于写入操作，因此只读 API key 无法绑定自身：查询会以退出码 1 退出并返回 `query_key_bind_forbidden`，且不会做任何更改。请使用具有写入权限的 key 执行一次绑定，命令为 `query-endpoint create <service-id> --role <role> --open-api-key <key-id>` (如果服务尚无端点，还需加上 `--allowed-origins '*'`) 。
+绑定属于写入操作，因此只读 API key 无法绑定自身：查询会以退出码 1 退出并返回 `query_key_bind_forbidden`，且不会做任何更改。请使用具有写入权限的 key 执行一次绑定，命令为 `query-endpoint create --clickhouse <ID_OR_NAME> --role <role> --open-api-key <key-id>` (如果服务尚无端点，还需加上 `--allowed-origins '*'`) 。
 
 查询 API 每个请求只接受一条语句。请求可能在约 30 秒后超时，但 SQL 仍会继续执行，因此在重试写入操作之前，请先检查结果。对于多语句脚本、批量加载和长时间运行的查询，请使用 [`cloud clickhouse client`](#services)。服务的 IP 允许列表仅限制直接连接，不限制经代理的查询 API 路由。查询空闲的服务会将其唤醒；已停止的服务则必须先通过 `cloud clickhouse start` 启动。
 
 管理服务的查询 API 端点、命名 SQL 端点和已保存的查询：
 
 ```bash
-clickhousectl cloud clickhouse query-endpoint get <service-id>
-clickhousectl cloud clickhouse query-endpoint create <service-id> \
+clickhousectl cloud clickhouse query-endpoint get --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query-endpoint create --clickhouse <ID_OR_NAME> \
   --role sql_console_read_only --allowed-origins '*'
-clickhousectl cloud query-api-endpoint create <service-id> --file endpoint.json
-clickhousectl cloud saved-query create <service-id> --name "Order count" \
+clickhousectl cloud query-api-endpoint create --clickhouse <ID_OR_NAME> --file endpoint.json
+clickhousectl cloud query-api-endpoint get --clickhouse <ID_OR_NAME> --endpoint <ID_OR_NAME>
+clickhousectl cloud saved-query create --clickhouse <ID_OR_NAME> --name "Order count" \
   --sql 'SELECT count() FROM orders' --database default
+clickhousectl cloud saved-query get --clickhouse <ID_OR_NAME> --saved-query <ID_OR_NAME>
 ```
 
 `query-endpoint create` 会替换绑定到该端点的所有密钥的角色。请参阅 [SQL 与查询 API 行为](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/query-api.md)。
@@ -385,17 +432,17 @@ clickhousectl cloud saved-query create <service-id> --name "Order count" \
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18 \
-  --ip-allow '203.0.113.0/24:5432..6432=office'
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
-clickhousectl cloud postgres update <postgres-id> --size c6gd.2xlarge
-clickhousectl cloud postgres update <postgres-id> --ha-type sync --standby-count 2
-clickhousectl cloud postgres update <postgres-id> \
+  --ip-allow '203.0.113.0/24:5432..6432=office' --wait
+clickhousectl cloud postgres get --postgres <ID_OR_NAME>
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output ca.pem
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> --size c6gd.2xlarge --wait
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> --ha-type sync --standby-count 2
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --remove-ip-allow <rule-id> --add-ip-allow '198.51.100.7:5432'
-clickhousectl cloud postgres update <postgres-id> --deletion-protection true
-clickhousectl cloud postgres config patch <postgres-id> --set log_min_duration_statement=1000
-clickhousectl cloud postgres reset-password <postgres-id> --generate
-clickhousectl cloud postgres delete <postgres-id>       # Deletes a running service too
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> --deletion-protection true
+clickhousectl cloud postgres config patch --postgres <ID_OR_NAME> --set log_min_duration_statement=1000
+clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate
+clickhousectl cloud postgres delete --postgres <ID_OR_NAME> --wait   # Deletes a running service too
 ```
 
 AWS 规格包括 `m6gd.large`、`c6gd.xlarge` 和 `r6gd.xlarge`。在 GCP 上，请传入 `--provider gcp`，并指定 GCP 区域和规格，例如 `c4-standard-lssd-4`。
@@ -404,61 +451,65 @@ AWS 规格包括 `m6gd.large`、`c6gd.xlarge` 和 `r6gd.xlarge`。在 GCP 上，
 
 **如果在 create 时未指定访问标志，Postgres (5432) 和 PgBouncer (6432) 将允许所有 IPv4 和 IPv6 地址访问。** 每条规则传入一个 `--ip-allow IP_OR_CIDR:PORTS[=DESCRIPTION]`；如不设置任何规则，则传入 `--block-public-access`。一旦传入规则，便仅有所列规则生效。
 
-`--standby-count` 用于在 `create` 或 `update` 时设置热备用实例的数量：`--ha-type none` 对应 0，`async` 对应 1，`sync` 对应 1 或 2。在已启用该功能的组织中，如果开启了删除保护，API 会拒绝 `delete` 请求，直到您设置 `--deletion-protection false`。如需在 AWS 上使用私有连接，可通过 `private-endpoint` (create、get、update、delete) 管理 PrivateLink 端点服务 (Beta) ；每个 VPC 端点都必须先通过 `private-endpoint update --add-vpc-endpoint` 批准，才能建立连接。
+`--standby-count` 用于在 `create` 或 `update` 时设置热备用实例的数量：`--ha-type none` 对应 0，`async` 对应 1，`sync` 对应 1 或 2。在已启用该功能的组织中，如果开启了删除保护，API 会拒绝 `delete` 请求，直到您设置 `--deletion-protection false`。如需在 AWS 上使用私有连接，可通过 `private-endpoint` (`create --wait`、`get`、`update`、`delete`) 管理 PrivateLink 端点服务 (Beta) ；每个 VPC 端点都必须先通过 `private-endpoint update --add-vpc-endpoint` 批准，才能建立连接。`delete`、`reset-password`、`restart`、`switchover`、`promote` 和 `private-endpoint delete` 必须指定 `--postgres`，并且会忽略通过 `cloud use` 固定的目标。
 
 监控与恢复：
 
 ```bash
-clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"   # OAuth only, read-only
-clickhousectl cloud postgres logs <postgres-id> \
+clickhousectl cloud postgres query --postgres <ID_OR_NAME> --query "SELECT version()"   # OAuth only, read-only
+clickhousectl cloud postgres logs --postgres <ID_OR_NAME> \
   --from-date 2026-10-01T00:00:00Z --to-date 2026-10-02T00:00:00Z
-clickhousectl cloud postgres backup list <postgres-id>
-clickhousectl cloud postgres restore <postgres-id> \
-  --name restored-app --restore-target 2026-10-01T12:00:00Z
-clickhousectl cloud postgres read-replica create <postgres-id> --name app-db-replica
-clickhousectl cloud postgres promote <replica-id>
+clickhousectl cloud postgres blocking-queries list --postgres <ID_OR_NAME> \
+  --from-date 2026-10-01T00:00:00Z --to-date 2026-10-02T00:00:00Z
+clickhousectl cloud postgres backup list --postgres <ID_OR_NAME>
+clickhousectl cloud postgres restore --postgres <ID_OR_NAME> \
+  --name restored-app --restore-target 2026-10-01T12:00:00Z --wait
+clickhousectl cloud postgres read-replica create --postgres <ID_OR_NAME> --name app-db-replica --wait
+clickhousectl cloud postgres promote --postgres <ID_OR_NAME> --wait
 ```
 
-`cloud postgres query` 仅支持 OAuth，因此当优先级更高的 API key 来源处于活跃状态时，该命令会失败。`metrics`、`slow-queries` 和 `prometheus` 用于监控；`logs`、`metrics`、`slow-queries` 和 `backup list` 还可使用 `--name` 代替 ID。除非传入 `--ip-allow` 或 `--block-public-access`，否则 `restore` 会将源服务当前的 IPv4 访问规则复制到恢复后的服务上。恢复和创建副本操作返回的结果中不包含密码。`promote` 和 `switchover` 在请求被接受后即返回；执行 promote 后，请轮询 `postgres get --json`，直到副本报告 `isPrimary: true`。请参阅 [Managed Postgres 指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/managed-postgres.md)。
+`cloud postgres query` 仅接受 OAuth，因此当优先级更高的 API key 来源处于活跃状态时，该命令会失败。`metrics`、`slow-queries`、`blocking-queries list` (Beta) 和 `prometheus` 用于监控。`blocking-queries list` 接受 `--from-date` 和 `--to-date`，两者间隔最多 31 天，并支持 `--db-name`、`--db-user` 和 `--app` 筛选条件。它只会返回[阻塞查询收集](/zh/products/managed-postgres/monitoring/query-insights#blocking-queries)已启用期间的结果。该收集功能默认关闭。
+
+除非传入 `--ip-allow` 或 `--block-public-access`，否则 `restore` 会将源服务当前的 IPv4 访问规则复制到恢复后的服务。恢复操作和副本的返回结果中不包含密码。`create`、`restore`、`read-replica create`、`update --size` (不带 HA 标志) 、`promote`、`delete` 和 `private-endpoint create` 均支持 `--wait`。`switchover` 不支持 `--wait`，也没有可用于确认切换完成的 `get` 字段。请参阅 [Managed Postgres 指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/managed-postgres.md)。
 
 ### ClickPipes {#clickpipes}
 
-`cloud clickpipe` 可从对象存储、Kafka、Kinesis、Pub/Sub、Postgres、MySQL、MongoDB 和 BigQuery 摄取数据。创建管道和执行模式发现都需要 API key，以及一个正在运行的目标服务。每种数据源都有对应的 `clickpipe create <source>` 子命令；运行时加上 `--help` 即可查看其支持的标志。
+`cloud clickpipe` 可从对象存储、Kafka、Kinesis、Pub/Sub、Postgres、MySQL、MongoDB 和 BigQuery 摄取数据。创建管道和执行模式发现都需要 API key 以及一个正在运行的目标服务。每种数据源都有各自的 `clickpipe create <source>` 子命令；加上 `--help` 运行即可查看其支持的标志。
 
-通过 IAM role 从 S3 加载文件。先发现 schema 并检查结果，再基于已保存的发现输出创建管道：
+通过 IAM role 从 S3 加载文件。先发现 schema 并进行检查，然后基于已保存的发现结果创建管道：
 
 ```bash
-clickhousectl cloud clickpipe schema-discover object-storage <service-id> \
+clickhousectl cloud clickpipe schema-discover object-storage --clickhouse <ID_OR_NAME> \
   --storage-type s3 --source-url 'https://example-bucket.s3.amazonaws.com/events/**' \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" --json > discovery.json
-clickhousectl cloud clickpipe create object-storage <service-id> \
+clickhousectl cloud clickpipe create object-storage --clickhouse <ID_OR_NAME> \
   --name s3-events --storage-type s3 \
   --source-url 'https://example-bucket.s3.amazonaws.com/events/**' \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" \
   --database default --table s3_events \
-  --columns-from discovery.json
+  --columns-from discovery.json --wait
 ```
 
-`--columns-from` 会将发现的字段转换为目标端列，因此请先编辑该文件，删除不需要的字段。创建对象存储、Kafka、Kinesis 和 Pub/Sub 类型的 ClickPipe 时，需要提供 `--columns-from`、至少一个 `--column name:type`，或两者同时提供；`--column` 会在文件中的列之外追加列。
+`--columns-from` 会将发现的字段转换为目标端列，因此请先编辑该文件，删除不需要的字段。创建对象存储、Kafka、Kinesis 和 Pub/Sub ClickPipe 时，需要提供 `--columns-from`、至少一个 `--column name:type`，或两者兼有；`--column` 会在文件定义的列之外追加列。对于 S3、GCS、Cloudflare R2 或 OVH 上的公共对象存储桶，请传入 `--auth PUBLIC`，无需提供凭证。
 
-使用 CDC (变更数据捕获) 复制 Postgres。TLS 默认启用验证；对于 Managed Postgres 数据源，请导出其 CA 并传入：
+使用 CDC (变更数据捕获) 复制 Postgres。默认会验证 TLS；如果使用 Managed Postgres 数据源，请导出其 CA 证书并传入：
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
-clickhousectl cloud clickpipe create postgres <service-id> \
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
+clickhousectl cloud clickpipe create postgres --clickhouse <ID_OR_NAME> \
   --name orders-cdc --host "$POSTGRES_HOST" --pg-database postgres \
   --username "$POSTGRES_USERNAME" --password "$POSTGRES_PASSWORD" \
   --ca-certificate pg-ca.pem \
   --replication-mode cdc --destination-database default \
   --table-mapping public.orders:orders
-clickhousectl cloud clickhouse query <service-id> \
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> \
   --query "SELECT id, status FROM default.orders FINAL WHERE _peerdb_is_deleted = 0"
 ```
 
-`--table-mapping` 会创建 `ReplacingMergeTree` 表，因此请使用 `FINAL WHERE _peerdb_is_deleted = 0` 读取当前状态。创建 Postgres 和 MySQL 管道时，可以指定 `--use-json-native-format true`，将 JSON 列存储为 ClickHouse 原生 `JSON` 类型，而非 `String` (需要 ClickHouse 25.3+，且该组织已启用此功能) 。Kafka 管道的流程与对象存储相同：使用相同的数据源标志运行 `clickpipe schema-discover kafka`，然后通过 `--column` 或 `--columns-from` 传入列：
+`--table-mapping` 会创建 `ReplacingMergeTree` 表，因此请使用 `FINAL WHERE _peerdb_is_deleted = 0` 读取当前状态。创建 Postgres、MySQL 和 MongoDB 管道时，可以指定 `--use-json-native-format true`，将 JSON 列存储为 ClickHouse 原生 `JSON` 类型，而不是 `String` (需要 ClickHouse 25.3+，且该组织已启用此功能) 。Kafka 管道的模式与对象存储相同：使用相同的 source 标志运行 `clickpipe schema-discover kafka`，然后通过 `--column` 或 `--columns-from` 传入列：
 
 ```bash
-clickhousectl cloud clickpipe create kafka <service-id> \
+clickhousectl cloud clickpipe create kafka --clickhouse <ID_OR_NAME> \
   --name kafka-events --brokers 'broker-1.example.com:9092' --topics events \
   --format JSONEachRow --auth SCRAM-SHA-256 \
   --username "$KAFKA_USERNAME" --password "$KAFKA_PASSWORD" \
@@ -466,89 +517,98 @@ clickhousectl cloud clickpipe create kafka <service-id> \
   --column 'event_id:Int64' --column 'event_type:String' --start-paused
 ```
 
-BigQuery 数据管道默认执行快照。如需使用 CDC (变更数据捕获) ，请传入 `--replication-mode cdc` 和 `--replication-method` 参数，并在 `--table-mapping-json` 中为每个表指定水位线列或事件函数；可通过 `--sync-cron` 或 `--sync-interval-seconds` 设置同步调度计划。管理现有数据管道：
+对于使用 Confluent Schema Registry 的 Avro，`clickpipe create kafka` 和 `clickpipe schema-discover kafka` 需要提供 `--schema-registry-url`，同时还需提供 `--schema-registry-username` 和 `--schema-registry-password`，或者提供 OAuth 客户端凭证 (`--schema-registry-client-id`、`--schema-registry-client-secret` 和 `--schema-registry-token-url`，以及可选的 `--schema-registry-scope` 和 `--schema-registry-audience`) 。
+
+BigQuery 数据管道默认执行快照。如需使用 CDC (变更数据捕获) ，请传入 `--replication-mode cdc` 和 `--replication-method`，并在 `--table-mapping-json` 中为每张表指定水位线列或事件函数；可通过 `--sync-cron` 或 `--sync-interval-seconds` 设置同步调度计划。管理现有数据管道：
 
 ```bash
-clickhousectl cloud clickpipe list <service-id>
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe stop <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe update <service-id> <clickpipe-id> --file patch.json
-clickhousectl cloud clickpipe start <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe scale <service-id> <clickpipe-id> --replicas 2
-clickhousectl cloud clickpipe settings update <service-id> <clickpipe-id> \
+clickhousectl cloud clickpipe list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickpipe get --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME>
+clickhousectl cloud clickpipe stop --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --wait
+clickhousectl cloud clickpipe update --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --file patch.json
+clickhousectl cloud clickpipe start --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --wait
+clickhousectl cloud clickpipe scale --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --replicas 2
+clickhousectl cloud clickpipe settings update --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> \
   --streaming-max-insert-wait-ms 5000
-clickhousectl cloud clickpipe resync <service-id> <clickpipe-id>   # Postgres and MySQL pipes; re-ingests data
+clickhousectl cloud clickpipe resync --clickhouse <ID_OR_NAME> --clickpipe <ID_OR_NAME> --wait
 ```
 
-CDC (变更数据捕获)  管道必须处于 `Paused` 状态才能执行 `update`：先停止管道，轮询 `get` 直至其状态变为 `Paused`，再执行更新。服务可能会在更新过程中自动恢复该管道，因此仅当 `get` 仍显示 `Paused` 时才需运行 `start`。`--start-paused` 适用于对象存储、Kafka、Kinesis 和 Pub/Sub。其他命令组包括 `cdc-scaling`、`context get` (查看 GCP 工作负载身份的就绪状态及主体) 以及 `reverse-private-endpoint`。详见 [ClickPipes 指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickpipes.md)和 [ClickPipe 配置参考文档](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md)。
+CDC (变更数据捕获)  数据管道必须处于 `Paused` 状态才能执行 `update`：先使用 `--wait` 停止数据管道 (或轮询 `get` 直至其状态变为 `Paused`) ，再执行更新。服务可能会在更新过程中自动恢复该数据管道，因此仅当 `get` 仍显示 `Paused` 时才需运行 `start`。`--start-paused` 适用于对象存储、Kafka、Kinesis 和 Pub/Sub。`--wait` 可用于 `create` (不可与 `--start-paused` 同时使用) 、`start`、`stop`、`resync`、`cdc-scaling update` 和 `reverse-private-endpoint create`。其他命令组包括 `cdc-scaling`、`context get` (查看 GCP 工作负载身份的就绪状态及主体) 以及 `reverse-private-endpoint`。详见 [ClickPipes 指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickpipes.md)和 [ClickPipe 配置参考文档](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md)。
 
 ### ClickStack {#clickstack}
 
-`cloud clickstack` 用于管理现有 [Self-managed ClickHouse Observability](/zh/clickstack/self-configured/deployment/managed) 服务中的数据源、仪表盘、告警、Webhook、保存的搜索和角色。资源以 JSON 文件形式提供 (通过 `--file` 指定，或使用 `-` 从 stdin 读取) 。读取操作支持 OAuth；写入操作需要 API key。
+`cloud clickstack` 用于管理现有 [Self-managed ClickHouse Observability](/zh/clickstack/self-configured/deployment/managed) 服务中的数据源、仪表盘、告警、Webhook、保存的搜索、角色以及应用 (Beta) 。资源以 JSON 文件形式提供 (通过 `--file` 指定，或使用 `-` 从 stdin 读取) 。**所有 ClickStack 命令 (包括 `list` 和 `get`) 都需要 API key**：该 API 不支持 OAuth，因此使用 OAuth 认证时，命令行客户端会在发送请求前直接以退出码 4 退出。
 
 ```bash
-clickhousectl cloud clickstack source list <service-id>
-clickhousectl cloud clickstack dashboard validate <service-id> --file dashboard.json
-clickhousectl cloud clickstack dashboard create <service-id> --file dashboard.json
-clickhousectl cloud clickstack webhook validate <service-id> --file webhook.json
-clickhousectl cloud clickstack alert create <service-id> --file alert.json
-clickhousectl cloud clickstack dashboard get <service-id> <dashboard-id> --json > dashboard-before.json
+clickhousectl cloud clickstack source list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickstack dashboard validate --clickhouse <ID_OR_NAME> --file dashboard.json
+clickhousectl cloud clickstack dashboard create --clickhouse <ID_OR_NAME> --file dashboard.json
+clickhousectl cloud clickstack webhook validate --clickhouse <ID_OR_NAME> --file webhook.json
+clickhousectl cloud clickstack alert create --clickhouse <ID_OR_NAME> --file alert.json
+clickhousectl cloud clickstack alert silence --clickhouse <ID_OR_NAME> --alert <ID_OR_NAME> --for 2h
+clickhousectl cloud clickstack alert unsilence --clickhouse <ID_OR_NAME> --alert <ID_OR_NAME>
+clickhousectl cloud clickstack app list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickstack dashboard get --clickhouse <ID_OR_NAME> --dashboard <ID_OR_NAME> --json > dashboard-before.json
 ```
 
-**每次更新 ClickStack 都会替换整个资源。** 请先使用 `get --json` 保存当前状态，然后发送完整定义，而不是只发送已更改的字段。详见 [ClickStack 指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickstack.md)。
+`alert silence` (Beta) 用于暂停告警通知，可指定 `--for` (如 `30m`、`2h`、`1d`) ，或使用 RFC 3339 格式的未来时间戳指定 `--until`；`alert unsilence` (Beta) 用于提前结束静默，仅接受服务和 `--alert` 选择器。**每次 ClickStack 更新都会替换整个资源。** 请先使用 `get --json` 保存当前状态，再提交完整定义，而不是仅提交已变更的字段。请参阅 [ClickStack 指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/clickstack.md)。
 
 ### Cloud 中的 UDFs {#cloud-udfs}
 
-`cloud udf` 用于管理组织级的可执行 UDFs、其版本以及它们与服务的关联。`deploy` 会上传您通过 `local udf` 测试过的目录，等待构建完成，将该版本关联到服务，并等待部署完成：
+`cloud udf` 用于管理组织级别的可执行 UDFs、其版本以及它们与服务的关联。`deploy` 会上传您通过 `local udf` 测试过的目录，等待构建完成，唤醒空闲服务 (除非传入 `--no-wake`) ，关联该版本并等待其部署完成。整个过程共用同一个 `--wait-timeout` 截止时间 (默认为 `600` 秒) ：
 
 ```bash
-clickhousectl cloud udf deploy my_udf --service <service-id>
-clickhousectl cloud clickhouse query <service-id> --query "SELECT my_udf(1)"
+clickhousectl cloud udf deploy --udf my_udf --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT my_udf(1)"
 ```
 
-如需自行执行各个步骤，请使用 `udf create`、`udf version create`、`udf attach` (若服务处于空闲状态，需加上 `--wake`) 、`udf detach` 和 `udf delete`。这些命令在请求被接受后即返回；可轮询 `udf get` 和 `udf attachment get` 查看进度。读取操作支持 OAuth；写入操作需要 API key。详见[用户自定义函数指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/user-defined-functions.md)。
+如需自行逐步执行，请使用 `udf create`、`udf version create`、`udf attach` (若服务处于空闲状态，需加上 `--wake`) 、`udf detach` 和 `udf delete`。可为 `udf create`、`udf version create` 或 `udf attach` 指定 `--wait`，使命令阻塞，直到构建版本变为 `ready` 或关联变为 `deployed`/`standby`；也可以轮询 `udf get --udf <name> --version <n>` 和 `udf attachment get --udf <name> --clickhouse <ID_OR_NAME>`。读取操作支持 OAuth；写入操作需要 API key。请参阅[用户自定义函数指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/user-defined-functions.md)。
 
 ### 组织与访问 {#org-and-access}
 
 ```bash
-clickhousectl cloud org get --org-id <org-id>
-clickhousectl cloud org update --org-id <org-id> --new-name "Renamed Org"
-clickhousectl cloud org usage --org-id <org-id> --from-date 2026-09-01 --to-date 2026-09-30
-clickhousectl cloud org prometheus discovery --org-id <org-id>
-clickhousectl cloud org notifications --org-id <org-id> --severity warning
+clickhousectl cloud org list
+clickhousectl cloud org get --org <ID_OR_NAME>
+clickhousectl cloud org update --org <ID_OR_NAME> --new-name "Renamed Org" --is-pci-enabled true
+clickhousectl cloud org usage --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud org inference-usage --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud org observability-usage --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud org prometheus discovery
+clickhousectl cloud org notifications --severity warning
 clickhousectl cloud activity list --from-date 2026-09-01 --to-date 2026-09-30
+clickhousectl cloud activity get --activity-id <activity-id>
 ```
 
-`cloud org` 子命令通过 `--org-id` 指定组织,不接受位置参数形式的 ID。`org usage` 最多可查询 31 天的数据。`org` 还提供 `quota`、`balance`、`notification-types`、`role`(自定义组织角色)、`preview`(列出及开关预览功能,Beta)和 `byoc`(BYOC 基础设施,其中 `byoc access` 用于控制 ClickHouse 人员何时可以访问该基础设施,Beta)子命令。通知功能目前处于 Beta 阶段。
+组织作用域的 `cloud org` 子命令 (`cloud org list` 除外，该命令会列出所有可访问的组织) 均通过 `--org <ID_OR_NAME>` 或 `cloud use` 固定的组织来选择组织，不接受按位置传入的 ID。`org get` 返回合规字段 (`isPciEnabled` 和只读的 `hipaaContractStatus`) 以及只读的 AI 设置 (`aiDataUseForProductImprovementEnabled`、`knowledgeBasedAiSupportEnabled`) 。`org usage`、`org inference-usage` (Beta) 和 `org observability-usage` (Beta) 的查询范围均不超过 31 天。`org` 还提供 `quota` (`get --quota <code>`) 、`balance`、`notification-types`、`role` (`--role <ID_OR_NAME>`) 、`preview` (`--preview-id <id>`，Beta) 和 `byoc` (`--byoc <ID_OR_NAME>`，Beta) 子命令，其中 `byoc` 包括 `byoc access` (技术支持访问) 、受限 EKS 预配 (`byoc validate|create --access-model restricted --restricted-facts <file>`，Beta) 以及 `byoc enrollment-token --byoc <ID_OR_NAME>` (Beta) 。`org notifications` (Beta) 、`org byoc` 和 `member notification-settings` (Beta) 即使只执行读取操作，也需要使用 API key。
 
-管理成员、邀请和 API 密钥:
+管理成员、邀请和 API 密钥：
 
 ```bash
 clickhousectl cloud member list
-clickhousectl cloud member update <user-id> --role-id <role-id>
+clickhousectl cloud member update --email dev@example.com --role-id <role-id>
 clickhousectl cloud invitation create --email dev@example.com --role-id <role-id>
-clickhousectl cloud org role list --org-id <org-id>
+clickhousectl cloud org role list
 clickhousectl cloud key create --name ci-key --role-id <role-id> \
   --expires-at 2027-12-31T00:00:00Z --ip-allow '203.0.113.10/32=CI runner'
 clickhousectl cloud key list --all
-clickhousectl cloud key update <key-id> --new-name ci-key-old --state disabled
+clickhousectl cloud key update --key ci-key --new-name ci-key-old --state disabled
 ```
 
-`member notification-settings` (Beta) 用于列出和更新成员自己的通知覆盖配置。**使用 `key create` 时若省略 `--ip-allow`，将拒绝所有网络访问**，这一点与创建服务时不同。密钥的机密值仅显示一次。除非传入 `--all`，否则 `key list` 仅返回一页结果。使用 `key update` 时，省略的标志会保留原有设置，而 `--clear-expiry`、`--clear-roles` 和 `--clear-ip-allow` 则会清除相应设置。
+使用 `--user-id` 或 `--email` 选择成员，使用 `--invitation-id` 或 `--email` 选择邀请，使用 `--key` (ID 或确切名称) 选择现有的 API key。`member notification-settings` (Beta) 用于列出和更新成员本人的通知覆盖配置。**与创建服务不同，在 `key create` 中省略 `--ip-allow` 将拒绝所有网络访问**。密钥 (secret) 仅显示一次。除非传入 `--all`，否则 `key list` 只返回一页结果。执行 `key update` 时，未指定的标志将保留原有设置，而 `--clear-expiry`、`--clear-roles` 和 `--clear-ip-allow` 则会清除相应设置。
 
 ### 备份 {#backups}
 
 ```bash
-clickhousectl cloud backup list <service-id>
-clickhousectl cloud backup get <service-id> <backup-id>
+clickhousectl cloud backup list --clickhouse <ID_OR_NAME>
+clickhousectl cloud backup get --clickhouse <ID_OR_NAME> --backup-id <backup-id>
 clickhousectl cloud clickhouse create --name restored-analytics \
   --provider aws --region us-east-1 --ip-allow 203.0.113.10/32 --backup-id <backup-id>
-clickhousectl cloud clickhouse backup-config update <service-id> \
+clickhousectl cloud clickhouse backup-config update --clickhouse <ID_OR_NAME> \
   --backup-period-hours 24 --backup-retention-period-hours 720
-clickhousectl cloud backup bucket get <service-id>
+clickhousectl cloud backup bucket get --clickhouse <ID_OR_NAME>
 ```
 
-恢复操作始终会创建一个新服务。`cloud backup bucket` (get、create、update、delete) 可通过特定于提供商的 JSON 文件配置自带备份桶。请参阅[云服务指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md#back-up-and-restore)中的备份部分。
+恢复操作始终会创建一个新服务。`cloud backup bucket` (get、create、update、delete) 可通过特定于提供商的 JSON 文件配置自带备份桶；`backup bucket delete` 必须指定 `--clickhouse`，且会忽略通过 `cloud use` 固定的服务。请参阅[云服务指南](https://github.com/ClickHouse/clickhousectl/blob/main/docs/guides/cloud-service.md#back-up-and-restore)中的备份部分。
 
 ## JSON 输出 {#json-output}
 
@@ -562,9 +622,9 @@ clickhousectl local clickhouse list --json
 
 当命令行客户端检测到编程智能体(例如 Claude Code、Cursor、Codex、Gemini CLI、Goose 或 Devin,或任何设置了 `AI_AGENT` 的工具)时,会自动选择 JSON 格式。SQL 客户端和原生客户端仍沿用各自的格式:`cloud clickhouse query` 在 JSON 模式下返回 `JSONEachRow`,而 `local client` 的输出始终为原生格式。需要解析查询输出的脚本应显式传入 `--format`。若希望在检测到智能体时仍输出便于人工阅读的格式,请设置 `CLICKHOUSECTL_AUTO_JSON=0`;此时显式指定 `--json` 仍会选择 JSON 格式。
 
-异步 Cloud 命令(例如 `clickhouse create`、`postgres create` 和 `clickpipe start`)会在 JSON 输出中附加一个 `next` 对象,指明需要执行的轮询:`command`(包含已解析的 ID 和 `--org-id`)、需要监视的 `field`、表示已完成的 `until` 值、`fail_on` 值,以及建议的 `interval_seconds`。命令本身仍会在 API 接受请求后立即返回。
+异步 Cloud 命令(例如 `clickhouse create`、`postgres create` 和 `clickpipe start`)会在 JSON 输出中附加一个 `next` 对象,指明需要执行的轮询:`command`(包含已解析的 ID 和 `--org`)、需要监视的 `field`、表示已完成的 `until` 值、`fail_on` 值,以及建议的 `interval_seconds`。传入 `--wait`(可选搭配 `--wait-timeout <SECONDS>`,默认为 `600` 秒)即可让命令行客户端代为执行该轮询:在 JSON 模式下,进度会以 NDJSON 事件(`wait_start`、`wait_state`)的形式写入 stderr;成功时,stdout 中包含最终轮询得到的资源,且不含 `next`。如果等待超时(`timeout`)或进入 `fail_on` 状态(`operation_failed`),命令仍会将已接受的对象连同 `next` 输出到 stdout,并以退出码 1 退出。受到速率限制(HTTP 429)的状态检查会遵循 `Retry-After`,而遇到瞬时网络错误或 5xx 错误时会进行退避重试,直至连续失败五次。
 
-在 JSON 模式下,运行时错误会以对象形式输出到 stderr,其中包含一个稳定的 `code` 和一条 `message`:
+在 JSON 模式下,运行时错误会以对象形式输出到 stderr,其中包含一个稳定的 `code` 和一条 `message`(其前面可能有进度或调试信息行,因此请解析最后一个 JSON 对象):
 
 ```json
 {"error":{"code":"server_not_found","message":"The selected server was not found"}}
@@ -574,13 +634,13 @@ clickhousectl local clickhouse list --json
 
 ## 退出码 {#exit-codes}
 
-| 代码  | 含义                                                |
-| --- | ------------------------------------------------- |
-| `0` | 成功。对于异步 Cloud 操作，表示请求已被接受，而非已完成                   |
-| `1` | 错误，包括拒绝请求的 HTTP 403 (代码为 `http_4xx`)              |
-| `2` | 用法错误，包括无效的标志值，以及通过解析但经检查确定永远无法成功的输入；此时不会发送任何请求 |
-| `3` | 交互式提示被取消，例如 `skills` 选择器                          |
-| `4` | 需要身份验证或身份验证被拒绝，包括尝试通过 OAuth 执行写入操作                |
+| 代码  | 含义                                                              |
+| --- | --------------------------------------------------------------- |
+| `0` | 成功。对于未使用 `--wait` 的异步 Cloud 操作，表示请求已被接受，而非已完成                   |
+| `1` | 错误，包括拒绝请求的 HTTP 403 (代码为 `http_4xx`)                            |
+| `2` | 用法错误，包括无效的标志值、未选择组织/服务，以及在发送前即已检查出问题的输入；此时不会发送任何请求              |
+| `3` | 交互式提示被取消，例如 `skills` 选择器                                        |
+| `4` | 需要身份验证或身份验证被拒绝，包括凭证缺失、已过期或被拒绝，以及尝试通过 OAuth 执行写入操作或仅支持 API key 的命令 |
 
 `local client`、`local postgres client` 以及其他转交给原生客户端执行的命令，会直接透传该客户端自身的退出状态。
 
@@ -602,7 +662,7 @@ clickhousectl skills --all
 ```bash
 clickhousectl search ip allow                   # Find commands and flags by keyword
 clickhousectl search idle timeout --limit 10
-clickhousectl feedback "cloud clickhouse create should accept a --wait flag"
+clickhousectl feedback "postgres client should accept a database name"
 ```
 
 `search <words>` 会匹配命令名称、描述、标志和 agent 上下文，并列出匹配度最高的命令 (默认 5 条) 。若搜索没有匹配项，命令会以退出码 0 退出，且不返回任何结果。
@@ -616,7 +676,7 @@ clickhousectl update --check     # Check without installing
 clickhousectl update             # Install the latest release
 ```
 
-`update` 会替换通过安装脚本、直接下载或 Cargo 安装的版本。如果是通过 npm、uv、pipx 或 pip 安装的，该命令会以退出码 1 退出，并输出应改用的软件包管理器升级命令。
+`update` 会在解压前根据 GitHub 发行版中的 `SHA256SUMS` 校验每个下载的归档文件；如果缺少对应条目或摘要不匹配，则不会改动已安装的二进制文件 (在 JSON 模式下错误代码为 `verification_failed`) ；参见[发行版验证](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/install-verification.md)。该命令会替换通过安装脚本、直接下载或 Cargo 安装的版本。如果是通过 npm、uv、pipx 或 pip 安装的，该命令会以退出码 1 退出，并输出应改用的软件包管理器升级命令。
 
 命令行客户端还会在后台检查更新，最多每 24 小时检查一次 (检查失败则在一小时后重试) ，并在有新版本时输出提示。设置 `CLICKHOUSECTL_NO_UPDATE_CHECK=1` 即可关闭更新检查及提示。
 
@@ -643,3 +703,13 @@ export DO_NOT_TRACK=1               # Disable for an environment, overriding the
 ```
 
 设置 `CHCTL_TELEMETRY_DEBUG=1` 可将载荷打印到 stderr，而不会发送任何数据。退出遥测不会影响 [`feedback`](#search-and-feedback) 命令，该命令仅在你手动运行时才会发送数据。详见[遥测数据详情](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/telemetry.md)。
+
+## 1.0 中的不兼容变更 {#breaking-changes}
+
+如果您正在从 `0.x` 发行版升级，请根据以下变更更新脚本和工作流：
+
+* **必须显式指定或固定组织：** 已移除单组织自动检测功能，`--org-id` 和 `--org-name` 已替换为 `--org <ID_OR_NAME>`。请传入 `--org <ID_OR_NAME>`，或使用 `clickhousectl cloud use --org <ID_OR_NAME>` 为项目固定组织。
+* **`cloud` 下的所有命令均改用标志选择器，不再使用位置参数：** 现在所有已有的 Cloud 资源都通过标志 (`--clickhouse`、`--postgres`、`--clickpipe`、`--backup-id`、`--key`、`--role`、`--byoc`、`--user-id`/`--email`、`--invitation-id`/`--email`、`--udf`、`--endpoint`、`--saved-query`、`--source`/`--dashboard`/`--alert`/`--webhook`/`--saved-search`/`--app`，以及仅限 ID 或自然键的标志) 来选择，而不再使用位置参数。`--name` 现在仅用于为新资源命名。您可以使用 `cloud use` 固定服务，但破坏性和中断性命令必须显式指定服务标志，且会忽略已固定的服务。`cloud clickhouse create --custom-region` 和 `cloud clickhouse query --id` 已被移除。
+* **`cloud udf deploy` 的标志与超时：** `--service` 已替换为 `--clickhouse` (可固定) ，UDF 名称改为通过 `--udf <NAME>` 传入，`--timeout` 已重命名为 `--wait-timeout`，且构建、唤醒和部署共用同一个截止时间 (默认 `600` 秒，而非以前每个阶段各 `1800` 秒) 。
+* **仅支持 API key 的路由在 OAuth 下会立即失败：** 在 OAuth 认证下，`cloud clickstack`、`cloud org notifications`、`cloud org byoc` 和 `cloud member notification-settings` 现在会在发送请求前直接以退出码 `4` (`auth_required`) 退出。
+* **`cloud clickhouse delete --force` 的 JSON 进度：** 在 JSON 模式下，等待停止的进度现在会以 NDJSON 事件的形式输出到 stderr。

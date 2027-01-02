@@ -617,7 +617,21 @@ END
 
 ## 拼接运算符 {#concatenation-operator}
 
-`s1 || s2` – `concat(s1, s2)` 函数。
+`s1 || s2` – 即 `concat(s1, s2) function.`
+
+自 27.1 版本起，如果第一个操作数是 array 而第二个不是，或者第一个操作数是元组而第二个不是，则第二个操作数会作为元素添加到第一个操作数中：
+
+```sql
+SELECT [1, 2] || 3, (1, 2) || 3;
+```
+
+```text
+┌─concat([1, 2], 3)─┬─concat((1, 2), 3)─┐
+│ [1,2,3]           │ (1,2,3)           │
+└───────────────────┴───────────────────┘
+```
+
+将设置 `function_concat_appends_elements_to_arrays_and_tuples` 设为 `0`，可恢复之前的行为，即将两个操作数均转换为字符串。
 
 ## Lambda 创建运算符 {#lambda-creation-operator}
 

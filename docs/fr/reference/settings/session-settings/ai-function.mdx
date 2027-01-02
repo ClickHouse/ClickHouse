@@ -14,16 +14,6 @@ import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## ai_function_allow_insecure_endpoint {#ai_function_allow_insecure_endpoint}
-
-<BetaBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Par défaut, les fonctions d’IA rejettent désormais les endpoints non sécurisés (http) vers des hôtes distants."}]}]} />
-
-Si la valeur est false (valeur par défaut), les fonctions d’IA refusent d’utiliser un `endpoint` d’une collection nommée qui enverrait des prompts et des clés API via une connexion non chiffrée vers un hôte distant : tout endpoint non HTTPS dont l’hôte n’est pas une adresse de bouclage est rejeté avec une exception. Les endpoints de bouclage (par exemple, un serveur de modèle local `http://localhost`) sont toujours autorisés. Définissez cette valeur sur true pour autoriser les endpoints `http://` en clair sur des hôtes distants.
-
 ## ai_function_embedding_default_credentials {#ai_function_embedding_default_credentials}
 
 <BetaBadge />

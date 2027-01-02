@@ -21,6 +21,19 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 
 Taille maximale, en octets, d’une valeur d’entrée unique pour les fonctions `base58Encode`, `base58Decode` et `tryBase58Decode`. La conversion générique `base58` est quadratique par rapport à la longueur de l’entrée ; une seule valeur volumineuse peut donc prendre très longtemps à être traitée. `base58` est conçu pour des données courtes (clés, hashes, adresses) ; la valeur par défaut de 10 KB constitue donc un seuil de sécurité large. `base58Encode` et `base58Decode` lèvent l’exception `TOO_LARGE_STRING_SIZE` pour les entrées plus volumineuses, tandis que `tryBase58Decode` renvoie une chaîne vide. Une valeur de `0` désactive la limite (c’était le comportement avant l’introduction de ce paramètre). Les fonctions linéaires `base32` et `base64` ne sont pas affectées.
 
+## function_concat_appends_elements_to_arrays_and_tuples {#function_concat_appends_elements_to_arrays_and_tuples}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`concat` et `||` ajoutent une valeur en tant qu'élément au tableau ou au tuple passé en premier argument, au lieu de convertir tous les arguments en chaînes de caractères."}]}]} />
+
+Contrôle le comportement de la fonction [concat](/fr/reference/functions/regular-functions/string-functions#concat) et de l&#39;opérateur `||` lorsque le premier argument est un tableau ou un tuple et que les autres arguments ne sont pas tous de ce type.
+
+Valeurs possibles :
+
+* 0 — Tous les arguments sont convertis en chaînes de caractères puis concaténés, comme dans les versions antérieures à 27.1 : `[1, 2] || 3` renvoie `'[1,2]3'`.
+* 1 — Les autres valeurs sont ajoutées en tant qu&#39;éléments : `[1, 2] || 3` renvoie `[1, 2, 3]`, et `(1, 2) || 3` renvoie `(1, 2, 3)`.
+
 ## function_date_trunc_return_type_behavior {#function_date_trunc_return_type_behavior}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

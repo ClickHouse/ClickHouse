@@ -80,6 +80,24 @@ As seguintes funções de agregação são compatíveis:
 CREATE TABLE simple (id UInt64, val SimpleAggregateFunction(sum, Double)) ENGINE=AggregatingMergeTree ORDER BY id;
 ```
 
+## Alterando o tipo com `ALTER` {#changing-the-type-with-alter}
+
+A partir da versão 27.1, `ALTER TABLE ... MODIFY COLUMN` não permite alterar a função de agregação de uma coluna `SimpleAggregateFunction` nem seus parâmetros.
+Também não permite alternar entre uma `SimpleAggregateFunction` de uma `Tuple` inteira e uma `Tuple` com elementos `SimpleAggregateFunction`.
+Nesses casos, a operação falha com o erro `CANNOT_CONVERT_TYPE`.
+Os valores armazenados são resultados da função antiga, portanto mesclagens com a nova função retornariam resultados incorretos.
+
+As seguintes alterações são permitidas:
+
+* Alterar apenas os tipos dos argumentos, por exemplo, de `SimpleAggregateFunction(max, UInt32)` para `SimpleAggregateFunction(max, UInt64)`. Os valores são convertidos da mesma forma que no tipo simples.
+* Alterar para o tipo simples, por exemplo, de `SimpleAggregateFunction(sum, UInt64)` para `UInt64`, e vice-versa.
+
+Também é aceito alterar para o tipo simples e, em seguida, para outra função, em duas consultas `ALTER` ou em dois comandos `MODIFY COLUMN` de uma mesma consulta.
+Isso não recalcula os valores armazenados: eles mantêm os resultados da função antiga, e as mesclagens aplicam a nova função sobre eles.
+
+`MODIFY COLUMN ... ADD ENUM VALUES` não é permitido para uma coluna `SimpleAggregateFunction`, pois o novo tipo seria um `Enum` simples.
+Em vez disso, use `MODIFY COLUMN` com o novo tipo completo, por exemplo, `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`.
+
 ## Conteúdo relacionado {#related-content}
 
 * Blog: [Como usar combinadores de agregação no ClickHouse](https://clickhouse.com/blog/aggregate-functions-combinators-in-clickhouse-for-arrays-maps-and-states)

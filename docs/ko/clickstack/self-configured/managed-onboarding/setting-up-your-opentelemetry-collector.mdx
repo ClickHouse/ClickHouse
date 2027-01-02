@@ -27,12 +27,20 @@ import { AgentPrompt } from '/snippets/ko/components/AgentPrompt/AgentPrompt.jsx
 npx skills add clickhouse/agent-skills
 ```
 
+이미 [`clickhousectl`](/ko/concepts/features/interfaces/cli)을 사용 중이라면, 대신 이 도구가 감지한 코딩 에이전트에 동일한 스킬을 설치할 수도 있습니다:
+
+```bash
+clickhousectl skills --detected-only
+```
+
+특정 에이전트 하나만 대상으로 하려면 `--agent`를 전달하십시오(예: `--agent claude`). 현재 프로젝트 대신 홈 디렉터리에 설치하려면 `--global`을 추가하십시오.
+
 <AgentPrompt
   prompt="clickstack-otel-collector 스킬을 사용하여 OpenTelemetry collector를 자체 관리형 ClickHouse Observability 서비스에 연결하세요."
   description="에이전트가 ClickStack OpenTelemetry 수집기를 대신 설정합니다. Claude Code, Cursor, Codex 및 기타 코딩 에이전트에서 사용할 수 있습니다."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "clickhousectl이 설치되어 있지 않으면 설치한 뒤 인증합니다(ClickHouse Cloud API 키를 요청하므로 채팅에 붙여넣거나 로그인 명령을 직접 실행하십시오).",
+  "clickhousectl이 설치되어 있지 않으면 설치한 뒤 API Key로 인증되어 있는지 확인합니다(브라우저 로그인은 읽기 전용이므로 수집 사용자를 생성할 수 없습니다). 인증되어 있지 않으면 clickhousectl cloud access request로 범위가 제한된 단기 키를 승인하거나, 같은 프로젝트 디렉터리에서 별도의 터미널을 열고 clickhousectl cloud auth login --interactive를 직접 실행하도록 요청합니다(.clickhouse/credentials.json에 저장됨). API Key 시크릿은 절대 채팅에 붙여넣지 마십시오.",
   "대상 ClickHouse Cloud 서비스 ID 또는 이름을 요청한 다음 해당 서비스의 HTTPS 엔드포인트를 가져옵니다.",
   "서비스에 hyperdx_ingest SQL 사용자를 생성합니다(강력한 비밀번호를 생성하거나 사용자가 제공한 비밀번호를 사용합니다).",
   "서비스를 대상으로 하는 ClickStack OpenTelemetry 수집기를 Docker에서 로컬로 실행합니다.",

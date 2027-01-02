@@ -15,6 +15,8 @@ doc_type: 'reference'
 
 تُحسب قيم الأعمدة `total_rows` و`data_compressed_bytes` و`data_uncompressed_bytes` بجمعها عبر أجزاء البيانات النشطة في الجدول التي تحتوي على الإسقاط، ولذلك تبقى قيمها صفرًا إلى أن يُبنى الإسقاط، كأن يتم ذلك عبر عمليات الإدراج التي تُنفَّذ بعد إضافته أو عبر `ALTER TABLE ... MATERIALIZE PROJECTION`. لمعرفة حجم كل جزء إسقاط، راجع [system.projection&#95;parts](/ar/operations/system-tables/projection_parts).
 
+يكون العمودان `sorting_key` و`query` فارغين ما لم يكن لديك الامتياز `SHOW COLUMNS` على الجدول، وهو الامتياز الذي يتطلبه كلٌّ من `DESCRIBE` و`SHOW CREATE TABLE`. وقبل الإصدار 27.1، كان الامتياز `SHOW TABLES` كافيًا.
+
 ## الأعمدة {#columns}
 
 * `database` ([String](/ar/reference/data-types/string)) — اسم قاعدة البيانات.

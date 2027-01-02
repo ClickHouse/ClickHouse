@@ -72,7 +72,7 @@ Valores possíveis:
 Valor padrão no Cloud: `0`.
 
 <Note>
-  `alter_sync` se aplica a consultas `ALTER` em tabelas da família `MergeTree`. Os valores `2` e `3` aguardam réplicas apenas em tabelas `ReplicatedMergeTree` e `SharedMergeTree`.
+  `alter_sync` se aplica a consultas `ALTER` em tabelas da família `MergeTree`. Os valores `2` e `3` aguardam réplicas apenas em tabelas `ReplicatedMergeTree` e `SharedMergeTree`. Em `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` e `MOVE PARTITION ... TO TABLE` não aguardam outras réplicas, independentemente do valor. Consulte [Visibilidade de `ALTER` e mutações](/pt-BR/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
 </Note>
 
 ## alter_update_mode {#alter_update_mode}

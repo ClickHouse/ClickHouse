@@ -50,13 +50,11 @@ FROM table
 |> AGGREGATE count() AS c GROUP BY y
 ```
 
-<div id="final-modifier">
-  ## Modificateur FINAL
-</div>
+## Modificateur FINAL {#final-modifier}
 
 Lorsque `FINAL` est spécifié, ClickHouse fusionne complètement les données avant de renvoyer le résultat. Cela applique également toutes les transformations de données effectuées lors des fusions pour le moteur de table donné.
 
-Il s&#39;applique à la sélection de données à partir de tables utilisant les moteurs de table suivants :
+Il s&#39;applique à la sélection de données à partir de tables utilisant les moteurs de table suivants :
 
 * `ReplacingMergeTree`
 * `SummingMergeTree`
@@ -64,11 +62,11 @@ Il s&#39;applique à la sélection de données à partir de tables utilisant les
 * `CollapsingMergeTree`
 * `VersionedCollapsingMergeTree`
 
+Depuis la version 27.1, `FINAL` indiqué sur une vue s&#39;applique aux tables lues par la requête de cette vue, comme le fait le paramètre [final](/fr/reference/settings/session-settings/other#final). Dans les versions antérieures, il était ignoré, sauf si la vue était un simple `SELECT` sur une seule table `Distributed`.
+
 Les requêtes `SELECT` avec `FINAL` sont exécutées en parallèle. Le paramètre [max&#95;final&#95;threads](/fr/reference/settings/session-settings/max#max_final_threads) limite le nombre de threads utilisés.
 
-<div id="drawbacks">
-  ### Inconvénients
-</div>
+### Inconvénients {#drawbacks}
 
 Les requêtes qui utilisent `FINAL` s’exécutent légèrement plus lentement que des requêtes similaires qui n’utilisent pas `FINAL`, car :
 
@@ -81,9 +79,7 @@ Comme alternative à l’utilisation de `FINAL`, il est parfois possible d’emp
 
 `FINAL` peut être appliqué automatiquement à toutes les tables d’une requête à l’aide du paramètre [FINAL](/fr/reference/settings/session-settings/other#final), via une session ou un profil utilisateur.
 
-<div id="example-usage">
-  ### Exemple d’utilisation
-</div>
+### Exemple d’utilisation {#example-usage}
 
 Utilisation du mot-clé `FINAL`
 
@@ -104,9 +100,7 @@ SET final = 1;
 SELECT x, y FROM mytable WHERE x > 1;
 ```
 
-<div id="aliases-and-final">
-  ### Alias et FINAL
-</div>
+### Alias et FINAL {#aliases-and-final}
 
 Lorsqu&#39;une table possède un alias, `FINAL` se place après celui-ci. C&#39;est particulièrement visible dans les requêtes [`JOIN`](/fr/reference/statements/select/join), où les tables sont généralement associées à un alias :
 
@@ -118,9 +112,7 @@ INNER JOIN table2 AS t2 FINAL ON t1.id = t2.id;
 
 `FINAL` est un modificateur de la référence de table ; il doit donc suivre l&#39;expression complète `table [AS alias]`. Le placer avant l&#39;alias (`FROM table1 FINAL AS t1`) constitue une erreur de syntaxe.
 
-<div id="implementation-details">
-  ## Détails d’implémentation
-</div>
+## Détails d’implémentation {#implementation-details}
 
 Si la clause `FROM` est omise, les données sont lues depuis la table `system.one`.
 La table `system.one` contient exactement une ligne (cette table remplit le même rôle que la table DUAL présente dans d’autres SGBD).

@@ -29,7 +29,7 @@ picture-in-picture"
 语法：
 
 ```sql
-EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF] [setting = value, ...]
+EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
     [
       SELECT ... |
       tableFunction(...) [COLUMNS (...)] [ORDER BY ...] [PARTITION BY ...] [PRIMARY KEY] [SAMPLE BY ...] [TTL ...]
@@ -75,6 +75,7 @@ Union
 * `ANALYZE` — 执行查询，并用测得的运行时指标为执行计划添加注释。
 * `ESTIMATE` — 处理查询时，将从表中读取的预估行数、标记数和 parts 数量。
 * `TABLE OVERRIDE` — 表函数 schema 上表覆盖的已验证结果。
+* `SUBSTRAIT` — 序列化为 [Substrait](https://substrait.io/) 格式的查询计划。
 * `CURRENT TRANSACTION` - 当前会话的事务。
 
 ### EXPLAIN AST {#explain-ast}
@@ -1335,11 +1336,11 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 
 ### EXPLAIN WHATIF {#explain-whatif}
 
-在*不*将索引物化到磁盘的前提下，估算假设的跳过索引能为 `SELECT` 查询带来的收益。先使用 [`CREATE HYPOTHETICAL INDEX`](/zh/reference/statements/hypothetical-index#create-hypothetical-index) 定义一个或多个候选索引，再运行 `EXPLAIN WHATIF SELECT ...`，即可查看每个候选索引的以下信息：是否适用、预计读取的标记数、预计字节数以及跳过比例。
+在*不*将索引物化到磁盘的前提下，估算假设的跳过索引能为 `SELECT` 查询带来的收益。先使用 [`CREATE HYPOTHETICAL INDEX`](/zh/reference/statements/hypothetical-index#create-hypothetical-index) 定义一个或多个候选结果，再运行 `EXPLAIN WHATIF SELECT ...`，即可查看每个候选结果是否适用。基于读取粒度的估算还会给出预计读取的标记数、预计字节数以及跳过比例；基于列统计信息的估算则改为给出 `row_selectivity`。
 
 对于大表，索引估算只会读取部分索引窗口作为样本 (参见 `index_scan_budget_rows`) 。一个窗口是指一个索引粒度单元所覆盖的 `GRANULARITY` 个粒度。估算会将样本计数按比例换算到基线，`marks_span` 会给出抽样误差所允许的取值范围。
 
-使用 [`CREATE HYPOTHETICAL PROJECTION`](/zh/reference/statements/hypothetical-projection#create-hypothetical-projection) 定义的假设PROJECTION同样可以作为候选项。对于普通PROJECTION，系统会基于查询将要读取的parts，在内存中构建其主索引，并按照优化器裁剪已物化PROJECTION的方式对该索引进行裁剪。对于聚合PROJECTION，估算会先像已物化的PROJECTION分片那样，将每个part的行聚合为每组一行。聚合PROJECTION仅基于全量扫描进行估算。当某个part的分组数超过查询的 `max_rows_to_group_by` 时，估算结果为 `unsupported`。
+使用 [`CREATE HYPOTHETICAL PROJECTION`](/zh/reference/statements/hypothetical-projection#create-hypothetical-projection) 定义的假设PROJECTION同样可以作为候选结果。对于普通PROJECTION，系统会基于查询将要读取的parts，在内存中构建其主索引，并按照优化器剪枝已物化PROJECTION的方式对该索引进行剪枝。对于聚合PROJECTION，估算会先像已物化的PROJECTION分片那样，将每个part的行聚合为每组一行。聚合PROJECTION仅基于全量扫描进行估算。当某个part的分组数超过查询的 `max_rows_to_group_by` 时，估算结果为 `unsupported`。
 
 报告会给出该PROJECTION将读取的标记数和行数、相对于基表读取的 `read_ratio`，以及表明优化器是否会选用该PROJECTION的 `verdict`。当设置 `force_optimize_projection = 1` 或 `prefer_optimize_projection = 1` 时，优化器会使用任何可用的PROJECTION，因此对于按成本本不会被选中的PROJECTION，报告会将其标记为 `chosen (forced)`。
 
@@ -1358,6 +1359,8 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 * `index_scan_budget_rows` — 索引估算在改为对索引窗口进行抽样之前最多可读取的行数。默认值：`10000000`。`0` 表示不限制。`max_rows_to_read` 可进一步降低该上限。抽样至少会读取约 30 个窗口，且每个parts至少读取一个；如果 `max_rows_to_read` 的限制无法满足这一要求，则经验估算结果为 `unsupported`。
 * `projection_scan_budget_rows` — PROJECTION估算在改为对粒度进行抽样之前最多可读取的行数。默认值：`10000000`。`0` 表示不限制；`max_rows_to_read` 可进一步降低该上限。抽样至少会读取约 30 个粒度，且每个parts至少读取一个；如果 `max_rows_to_read` 的限制无法满足这一要求，则估算结果为 `unsupported`。
 * `empirical` — `1` (默认值) 在内存中对基线剪枝后剩余的数据粒度应用索引，以测量跳过比例 (上界) 。`0` 不执行这一步。无论取何值，如果经验估算未得出结果 (因为已禁用，或无法在内存中评估索引) ，估算器就会改用列[统计信息](/zh/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)；如果两者都不可用，最终仅汇总索引是否适用。
+
+从 27.1 版本起，`max_rows_to_read` 和 `max_bytes_to_read` 作用于整个 `EXPLAIN WHATIF` 语句：它们统计该语句在其子查询及所有估算中合计读取的行数和字节数。一旦语句达到其中任一限制，其余估算将不再扫描表。需要扫描的候选结果共同分摊行数限制：每个候选结果的扫描上限为 `max_rows_to_read` 减去该语句的子查询在估算之前已读取的行数，再除以需要扫描的候选结果数量。不适用的候选结果，以及即使作为唯一候选结果、其估算也不会扫描表的候选结果，均不参与分摊。`index_scan_budget_rows` 和 `projection_scan_budget_rows` 仍是针对单次估算的限制。
 
 **输出**
 
@@ -1378,6 +1381,7 @@ With idx_b (minmax, hypothetical):
 
 Estimation:
   source:           empirical | statistical | applicability_only
+  row_selectivity:  0.1%            (only when source = statistical)
   empirical_status: ok | unsupported | disabled
   empirical_reason: <reason>        (only when empirical_status = unsupported)
   sampled_parts:    50 / 100        (only when source = empirical)
@@ -1387,19 +1391,20 @@ Estimation:
 
 * `source` — 估算的来源。
   * `empirical`：在内存中基于基线剪枝后剩余的数据粒度构建索引，并统计该索引原本可以跳过的粒度数。这是一个上界——请参阅 [`CREATE HYPOTHETICAL INDEX`](/zh/reference/statements/hypothetical-index#limitations) 中的限制。
-  * `statistical`：根据列统计信息推导得出。当经验估算被禁用 (`empirical = 0`) ，或经验估算无法得出结果，且相关列已定义列统计信息时使用。
-  * `applicability_only`：该索引适用于该谓词，但经验估算和统计估算都未得出结果 (例如 `empirical = 0` 且未定义列统计信息) 。作为保守上界，会报告 `skip_ratio: 0.0%`。
+  * `statistical`：根据列统计信息推导得出。当经验估算被禁用 (`empirical = 0`) ，或经验估算无法得出结果，且相关列已定义列统计信息时使用。它会报告 `row_selectivity`，而不会报告 `marks`、`est_bytes` 或 `skip_ratio`。
+  * `applicability_only`：该索引适用于该谓词，但经验估算和统计估算都未得出结果 (例如 `empirical = 0` 且未定义列统计信息) 。自 26.12 版本起，由于未进行任何测量，它不会报告 `marks`、`est_bytes` 或 `skip_ratio`。
 * `empirical_reason` — 经验估算无法运行的原因。仅在 `empirical_status: unsupported` 时显示。例如，非零的 `merge_tree_min_rows_for_seek` 或 `merge_tree_min_bytes_for_seek` 会使实际读取合并标记范围，而按粒度计数未对此建模，因此估算会回退到 `statistical` 或 `applicability_only`。
-* `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`。显示在经过 PK、分区和现有索引裁剪后，表中有多少比例的数据被保留下来，即假设索引的输入。对于基于样本得出的索引估算，`sampled_marks` 的第一个数字仅统计采样窗口中的基线标记，因此会小于基线 `marks`。对于 PROJECTION，`sampled_marks` 为 `<marks read> / <marks in the parts the query reads>`；若第一个数字小于第二个数字，则说明该估算基于样本。
-* `est_bytes` — 读取字节数的估算值，由表的平均行大小推导而来，因此只是近似值，并会随存储和压缩情况而变化。只有当查询读取行时才会显示基线行；只有在已知基线字节估算值时，才会显示各候选项对应的行。
+* `row_selectivity`：根据列统计信息得出的、所选 parts 中通过过滤条件的行所占比例。它并非粒度的占比：通过过滤的行可能分布在任意数量的粒度中。仅在 `source: statistical` 时显示。自 26.12 版本起，`statistical` 来源会报告 `row_selectivity`，以取代 `marks`、`est_bytes` 和 `skip_ratio`。
+* `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`。显示在经过 PK、分区和现有索引剪枝后，表中有多少比例的数据被保留下来，即假设索引的输入。对于基于样本得出的索引估算，`sampled_marks` 的第一个数字仅统计采样窗口中的基线标记，因此会小于基线 `marks`。对于 PROJECTION，`sampled_marks` 为 `<marks read> / <marks in the parts the query reads>`；若第一个数字小于第二个数字，则说明该估算基于样本。
+* `est_bytes`：读取字节数的估算值，由表的平均行大小推导而来，因此只是近似值，并会随存储和压缩情况而变化。只有当查询读取行时才会显示基线行；只有在该候选结果具有 `marks` 且已知基线字节估算值时，才会显示各候选结果对应的行。
 
 该设置以内联方式写在 `WHATIF` 与 `SELECT` 之间——没有 `SETTINGS` 关键字 (这与其他 `EXPLAIN` 变体接受选项的方式一致) 。
 
 如果该表既没有定义任何假设索引，也没有定义任何假设 PROJECTION，`EXPLAIN WHATIF` 会报告 `status: not_applicable`，并提示你创建一个。
 
-**汇总行 (多个候选项)**
+**汇总行 (多个候选结果)**
 
-当有两个或更多候选项以经验方式评估时，`EXPLAIN WHATIF` 会在各候选项的行之后追加一个名为 `(combined: idx_a, idx_b, ...)` 的额外块，用于报告同时拥有*所有*这些索引时的联合收益：在实际读取中，只有通过*每一个*跳过索引的粒度才会被保留，因此综合估算是各候选项保留粒度的交集。也正因如此，其 `skip_ratio` 至少不低于最佳的单个候选项——互补的索引组合起来能裁剪更多数据，而冗余的索引则不会改变该值。
+当有两个或更多候选结果以经验方式评估时，`EXPLAIN WHATIF` 会在各候选结果的行之后追加一个名为 `(combined: idx_a, idx_b, ...)` 的额外块，用于报告同时拥有*所有*这些索引时的联合收益：在实际读取中，只有通过*每一个*跳过索引的粒度才会被保留，因此综合估算是各候选结果保留粒度的交集。也正因如此，其 `skip_ratio` 至少不低于最佳的单个候选结果——互补的索引组合起来能剪枝更多数据，而冗余的索引则不会改变该值。
 
 只有 `source: empirical` 的候选结果才会参与计算，因为汇总行是通过对这些候选结果在各粒度上的保留集合求交集而构建的。以 `statistical` 或 `applicability_only` 方式估算的候选结果没有按粒度划分的数据，因此会被排除；所以，只有当至少两个候选结果得出了经验估算时，才会出现合并的块，否则会省略该块 (例如在 `empirical = 0` 时) 。其估算字段的含义与单个候选结果的经验块相同，只是 `elapsed_us` 为 `0`——综合估算源自各候选结果已有的扫描，而非重新扫描。合成的 `(combined: ...)` 名称仅用作报告标签，不能与 `force_data_skipping_indices` 一起使用。如果某个参与计算的候选结果在估算时使用了样本，则样本之外的窗口是未知的。此时合并的块将显示 `empirical_status: unsupported`，且不包含 `marks`。
 
@@ -1457,18 +1462,16 @@ EXPLAIN WHATIF empirical = 0 SELECT * FROM t WHERE b < 10;
 ```text
 With idx_b (minmax, hypothetical):
   status:       applicable
-  marks:        1
-  est_bytes:    1.66 KiB
-  skip_ratio:   99.9%
 
 Estimation:
   source:           statistical
+  row_selectivity:  0.1%
   empirical_status: disabled
 ```
 
-该数值来自 `b < 10` 的列统计信息选择性 (10000 行中约 10 行) ，并以 `skip_ratio` 上界的形式给出。不存在 `sampled_parts` / `sampled_marks`——未读取任何数据。
+该数值来自 `b < 10` 的列统计信息选择性 (10000 行中约 10 行) 。它表示的是行的占比，而非粒度的占比，因此报告中不会给出 `marks` 或 `skip_ratio`。不存在 `sampled_parts` / `sampled_marks`，因为未读取任何数据。
 
-如果这两种路径都不可用 (例如 `empirical = 0` 且未定义列统计信息) ，估算器会报告 `source: applicability_only`，以及保守的 `skip_ratio: 0.0%`。
+如果这两种路径都不可用 (例如 `empirical = 0` 且未定义列统计信息) ，估算器会报告 `source: applicability_only`，且不包含 `marks`、`est_bytes` 或 `skip_ratio`。
 
 **假设PROJECTION**
 
@@ -1580,5 +1583,62 @@ PARTITION BY toYYYYMM(assumeNotNull(created))
 <Note>
   验证并不完整，因此查询成功也不能保证该覆盖不会导致问题。
 </Note>
+
+### EXPLAIN SUBSTRAIT {#explain-substrait}
+
+<Note>
+  这是一项实验性功能。如需使用，请设置 `enable_substrait = 1`。
+</Note>
+
+将 `SELECT` 查询经优化后的查询计划序列化为 [Substrait](https://substrait.io/) 执行计划，并以 JSON 格式输出。该 JSON 采用 `substrait.Plan` 消息的标准 protobuf JSON 形式，因此任何能读取 JSON 格式 Substrait 执行计划的工具都可以直接使用。
+如果执行计划中的某个步骤没有对应的 Substrait 表示形式，该语句会执行失败并抛出 `NOT_IMPLEMENTED` 异常。异常消息会列出导致失败的步骤 (即执行计划各分支中最底层的不支持步骤) 及其原因。
+
+**示例**
+
+```sql title="Query"
+CREATE TABLE t (id Int64, value Float64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, 1.5), (2, 2.5);
+
+SET enable_substrait = 1;
+EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw;
+```
+
+```text title="Response"
+{
+ "extensions": [
+  {
+   "extensionFunction": {
+    "functionAnchor": 1,
+    "name": "gt:any_any",
+    "extensionUrnReference": 1
+   }
+  }
+ ],
+ "relations": [
+...
+}
+```
+
+如需以紧凑的文本形式查看执行计划，可使用 [`substrait-explain`](https://github.com/DataDog/substrait-explain) 转换该 JSON：
+
+```bash
+clickhouse-client --enable_substrait 1 --query "EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw" | substrait-explain convert -f json -t text
+```
+
+```text title="Response"
+=== Version 0.102.0
+  producer: ClickHouse
+=== Extensions
+URNs:
+  @  1: extension:io.substrait:functions_comparison
+Functions:
+  #  1 @  1: gt:any_any
+
+=== Plan
+Root[id]
+  Project[$0]
+    Filter[gt($1, 2):boolean => $0, $1]
+      Read[default.t => id:i64, value:fp64]
+```
 
 {/*AUTOGENERATED_END*/}

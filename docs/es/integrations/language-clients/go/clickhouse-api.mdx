@@ -18,6 +18,8 @@ El siguiente ejemplo, que devuelve la versión del servidor, muestra cómo conec
 
 Tenga en cuenta que usamos el puerto nativo predeterminado para conectarnos.
 
+Este ejemplo se conecta a un servidor local mediante texto sin cifrar. Para un servidor remoto, utilice TLS: consulte [TLS](/es/integrations/language-clients/go/configuration#using-tls).
+
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
     Addr: []string{fmt.Sprintf("%s:%d", env.Host, env.Port)},
@@ -577,7 +579,7 @@ Los contextos de Go proporcionan una forma de pasar fechas límite, señales de 
 
 Pasar un contexto creado con `withDeadline` permite establecer límites de tiempo de ejecución en las consultas. Tenga en cuenta que se trata de un instante absoluto y que su vencimiento solo liberará la conexión y enviará una señal de cancelación a ClickHouse. Como alternativa, puede usarse `WithCancel` para cancelar una consulta explícitamente.
 
-Los auxiliares `clickhouse.WithQueryID` y `clickhouse.WithQuotaKey` permiten especificar un identificador de consulta y una clave de cuota. Los identificadores de consulta pueden ser útiles para rastrear consultas en los registros y con fines de cancelación. Se puede usar una clave de cuota para imponer límites al uso de ClickHouse en función de un valor de clave único; consulte [Quotas Management](/es/concepts/features/security/access-rights#quotas-management) para obtener más información.
+Los auxiliares `clickhouse.WithQueryID` y `clickhouse.WithQuotaKey` permiten especificar un identificador de consulta y una clave de cuota. Los identificadores de consulta pueden ser útiles para rastrear consultas en los logs y con fines de cancelación. Se puede usar una clave de cuota para imponer límites al uso de ClickHouse en función de un valor de clave único; consulte [Quotas Management](/es/concepts/features/security/access-rights#quotas-management) para obtener más información.
 
 También puede usar el contexto para asegurarse de que una configuración solo se aplique a una consulta específica, en lugar de a toda la conexión, como se muestra en [Connection Settings](/es/integrations/language-clients/go/configuration#connection-settings).
 
@@ -603,7 +605,11 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 if err != nil {
     return err
 }
-if err := clickhouse_tests.CheckMinServerServerVersion(conn, 22, 6, 1); err != nil {
+ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 22, 6, 1)
+if err != nil {
+    return err
+}
+if !ok {
     return nil
 }
 // we can use context to pass settings to a specific API call

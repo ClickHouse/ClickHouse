@@ -51,6 +51,8 @@ CREATE DATABASE database_name ENGINE = Replicated('zookeeper_name_configured_in_
 
 [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/ko/reference/statements/alter/partition) 쿼리는 허용되지만 복제되지는 않습니다. 데이터베이스 엔진은 현재 레플리카에 대해서만 파티션/파트를 추가, fetch 또는 제거합니다. 그러나 테이블 자체가 Replicated 테이블 엔진을 사용한다면 `ATTACH` 사용 후 데이터가 복제됩니다.
 
+쿼리가 복제될 때 [`MOVE PARTITION ... TO TABLE`](/ko/reference/statements/alter/partition#move-partition-to-table) 및 [`REPLACE PARTITION ... FROM`](/ko/reference/statements/alter/partition#replace-partition)의 대상 테이블은 같은 데이터베이스에 있어야 합니다. 다른 데이터베이스의 테이블은 레플리카마다 서로 다른 테이블이므로, 이러한 쿼리는 거부됩니다.
+
 테이블 복제를 유지하지 않고 클러스터만 구성해야 한다면, [클러스터 디스커버리](/ko/guides/oss/deployment-and-scaling/cluster-discovery) 기능을 참조하십시오.
 
 ## 사용 예시 {#usage-example}

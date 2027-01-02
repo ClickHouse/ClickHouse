@@ -50,9 +50,7 @@ FROM table
 |> AGGREGATE count() AS c GROUP BY y
 ```
 
-<div id="final-modifier">
-  ## FINAL 修飾子
-</div>
+## FINAL 修飾子 {#final-modifier}
 
 `FINAL` を指定すると、ClickHouse は結果を返す前にデータを完全にマージします。これにより、対象のテーブルエンジンでマージ時に行われるすべてのデータ変換も実行されます。
 
@@ -64,11 +62,11 @@ FROM table
 * `CollapsingMergeTree`
 * `VersionedCollapsingMergeTree`
 
+バージョン 27.1 以降では、ビューに対して指定した `FINAL` は、[final](/ja/reference/settings/session-settings/other#final) 設定と同様に、そのビューのクエリが読み取るテーブルに適用されます。それより前のバージョンでは、ビューが 1 つの `Distributed` テーブルに対する単純な `SELECT` である場合を除き、`FINAL` は無視されていました。
+
 `FINAL` を使用する `SELECT` クエリは並列で実行されます。[max&#95;final&#95;threads](/ja/reference/settings/session-settings/max#max_final_threads) 設定は、使用するスレッド数を制限します。
 
-<div id="drawbacks">
-  ### 欠点
-</div>
+### 欠点 {#drawbacks}
 
 `FINAL` を使用するクエリは、`FINAL` を使用しない同様のクエリに比べて、実行速度がわずかに遅くなります。理由は次のとおりです。
 
@@ -81,9 +79,7 @@ FROM table
 
 `FINAL` は、セッションまたはユーザープロファイルを使用して、クエリ内のすべてのテーブルに対し [FINAL](/ja/reference/settings/session-settings/other#final) 設定で自動的に適用できます。
 
-<div id="example-usage">
-  ### 使用例
-</div>
+### 使用例 {#example-usage}
 
 `FINAL` キーワードの使用方法
 
@@ -104,9 +100,7 @@ SET final = 1;
 SELECT x, y FROM mytable WHERE x > 1;
 ```
 
-<div id="aliases-and-final">
-  ### 別名とFINAL
-</div>
+### 別名とFINAL {#aliases-and-final}
 
 テーブルに別名がある場合、`FINAL` はその別名の後に記述します。これは、通常テーブルに別名を付ける [`JOIN`](/ja/reference/statements/select/join) クエリで特によく見られます。
 
@@ -118,9 +112,7 @@ INNER JOIN table2 AS t2 FINAL ON t1.id = t2.id;
 
 `FINAL` はテーブル参照に対する修飾子であるため、`table [AS alias]` 式全体の後ろに置く必要があります。別名の前に置くと (`FROM table1 FINAL AS t1`) 、構文エラーになります。
 
-<div id="implementation-details">
-  ## 実装の詳細
-</div>
+## 実装の詳細 {#implementation-details}
 
 `FROM` 句が省略されている場合、データは `system.one` テーブルから読み取られます。
 `system.one` テーブルにはちょうど1行だけが含まれます (このテーブルは、他の DBMS にある DUAL テーブルと同じ役割を果たします) 。

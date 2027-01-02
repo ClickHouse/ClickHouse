@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/Versio
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são geradas automaticamente a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="materialize_statistics_on_insert">
-  ## materialize_statistics_on_insert
-</div>
+## materialize_statistics_on_insert {#materialize_statistics_on_insert}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -23,9 +21,9 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 Quando habilitado, as estatísticas são criadas e materializadas para partes recém-inseridas. Mesmo quando desabilitado, as estatísticas ainda são criadas e armazenadas durante merges ou por meio de MATERIALIZE STATISTICS explícito. Apenas as tabelas cujo tamanho atual, somado ao tamanho do bloco gravado, não exceda `materialize_statistics_on_insert_max_table_size` são afetadas.
 
-<div id="materialize_statistics_on_insert_max_table_size">
-  ## materialize_statistics_on_insert_max_table_size
-</div>
+Veja também [exclude&#95;materialize&#95;statistics&#95;on&#95;insert](/pt-BR/reference/settings/session-settings/other#exclude_materialize_statistics_on_insert).
+
+## materialize_statistics_on_insert_max_table_size {#materialize_statistics_on_insert_max_table_size}
 
 <SettingsInfoBlock type="UInt64" default_value="26843545600" />
 

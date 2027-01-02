@@ -13,9 +13,7 @@ O banco de dados Backup permite anexar instantaneamente uma tabela/um banco de d
 
 O banco de dados Backup é compatível com backups incrementais e não incrementais.
 
-<div id="creating-a-database">
-  ## Criar um banco de dados
-</div>
+## Criar um banco de dados {#creating-a-database}
 
 ```sql
 CREATE DATABASE backup_database
@@ -29,9 +27,11 @@ O destino do backup pode ser qualquer [destino](/pt-BR/concepts/features/backup-
 * `database_name_inside_backup` — Nome do banco de dados no backup.
 * `backup_destination` — Destino do backup.
 
-<div id="usage-example">
-  ## Exemplo de uso
-</div>
+## Configurações {#settings}
+
+* `backup_metadata_sha256` — O SHA-256 do arquivo de metadados (`.backup`) do backup e de cada um de seus backups base, em hexadecimal minúsculo, com o backup em primeiro lugar, separados por vírgulas. É definido pelo servidor quando o banco de dados é criado, a partir dos backups que ele abriu com os privilégios do usuário que cria o banco de dados, e é exibido por `SHOW CREATE DATABASE`. A partir de então, o banco de dados abre somente esses backups: se o seu destino contiver outros, por exemplo porque uma coleção nomeada no destino foi alterada, porque o backup foi criado novamente no mesmo caminho ou porque seu arquivo de metadados foi sobrescrito, a anexação do banco de dados falha com `BACKUP_METADATA_MISMATCH` e, na inicialização do servidor, o banco de dados é carregado sem tabelas. Crie o banco de dados novamente para ler os novos backups. Se a configuração for informada em `CREATE DATABASE`, ela deve corresponder aos backups contidos no destino. Um banco de dados criado por um servidor sem essa configuração não a possui e abre quaisquer backups que o seu destino contenha.
+
+## Exemplo de uso {#usage-example}
 
 Vamos ver um exemplo com um destino do backup `Disk`. Primeiro, vamos configurar o disco de backups em `storage.xml`:
 

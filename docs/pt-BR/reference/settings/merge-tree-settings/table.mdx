@@ -43,6 +43,9 @@ Todas as operações em primeiro plano que modificariam a tabela são rejeitadas
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, bem como `MOVE PARTITION ... TO TABLE` tendo esta tabela como destino). Operações
 que não modificam os dados da tabela, como `FREEZE`/`UNFREEZE` e `FORGET PARTITION`, continuam permitidas.
 
+A partir da versão 26.12, um `RESTORE` de dados na tabela também é rejeitado. Somente um `RESTORE` com a configuração
+`create_table = 'create'` é permitido, pois ele cria a tabela. Use essa configuração para restaurar um backup de uma tabela read-only.
+
 Tarefas em segundo plano que modificam os dados da tabela não são agendadas: mesclagens regulares, mesclagens de TTL (`DELETE`/`MOVE`/recompressão), mesclagens de recompressão, mutações em segundo plano
 e movimentações de partes em segundo plano são todas suprimidas. Consequentemente, uma tabela com TTL deixa de recuperar espaço ou mover seus dados expirados enquanto esta configuração
 estiver habilitada. A limpeza é interrompida, aguardando a conclusão de uma iteração de limpeza em andamento. O carregamento assíncrono de partes obsoletas (inativas) que uma

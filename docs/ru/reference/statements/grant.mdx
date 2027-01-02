@@ -233,7 +233,7 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -262,6 +262,13 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * `ICEBERG WAREHOUSE ADMIN`
+    * `ALTER ICEBERG WAREHOUSE`
+    * `CREATE ICEBERG WAREHOUSE`
+    * `DROP ICEBERG WAREHOUSE`
+    * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -482,7 +489,7 @@ GRANT INSERT(x,y) ON db.table TO john
   * `ALTER FREEZE PARTITION`. Уровень: `TABLE`. Псевдонимы: `FREEZE PARTITION`
   * `ALTER EXECUTE`. Уровень: `TABLE`. Псевдонимы: `ALTER TABLE EXECUTE`
   * `ALTER VIEW`. Уровень: `GROUP`
-  * `ALTER VIEW REFRESH`. Уровень: `VIEW`. Псевдонимы: `REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`. Уровень: `VIEW`. Псевдонимы: `ALTER TABLE MODIFY REFRESH` (начиная с версии 27.1)
   * `ALTER VIEW MODIFY QUERY`. Уровень: `VIEW`. Псевдонимы: `ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`. Уровень: `VIEW`. Псевдонимы: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -497,6 +504,7 @@ GRANT INSERT(x,y) ON db.table TO john
 * Для операции `ATTACH` требуется привилегия [CREATE](#create).
 * Для операции `DETACH` требуется привилегия [DROP](#drop).
 * Чтобы остановить мутацию запросом [KILL MUTATION](/ru/reference/statements/kill#kill-mutation), необходимо иметь привилегию, позволяющую запускать эту мутацию. Например, если вы хотите остановить запрос `ALTER UPDATE`, вам нужна привилегия `ALTER UPDATE`, `ALTER TABLE` или `ALTER`.
+* Начиная с версии 27.1, для запроса `ALTER TABLE ... MODIFY SAMPLE BY` также требуется привилегия `SELECT` на столбцы, которые читает новое выражение для семплирования. При использовании `ON CLUSTER` требуется привилегия `SELECT` на всю таблицу. Выполнение этого запроса через таблицу `Alias` не поддерживается: выполняйте его непосредственно для целевой таблицы.
 
 ### BACKUP {#backup}
 
@@ -763,6 +771,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+Для `AZURE` фильтр сопоставляется с URL бинарного объекта без строки запроса.
+Этот URL состоит из URL учётной записи хранилища (для строки подключения — её конечной точки blob) со схемой и хостом в нижнем регистре, за которым следуют контейнер и путь к бинарному объекту.
+Порт входит в URL, а символ `$` (например, в имени контейнера `$logs`) необходимо экранировать в фильтре.
+Начиная с версии 27.1, фильтр, написанный только для пути к бинарному объекту, необходимо переписать.
+Если он начинается с пути, например `data/.*`, он не совпадёт ни с одним бинарным объектом.
+Если он начинается с подстановочного шаблона, например `.*reports.*`, он может совпасть с URL учётной записи хранилища или с именем контейнера и в этом случае разрешит доступ ко всем бинарным объектам контейнера с именем `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+URL вида `abfss://` сопоставляется как URL конечной точки blob соответствующей учётной записи хранилища.
+Например, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` сопоставляется как `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+Если URL учётной записи хранилища или контейнер содержит символ, отличный от буквы ASCII, цифры, `-`, `.`, `_`, `:`, `/` или `$`, либо содержит сегмент из точек или пустой сегмент, требуется grant на весь источник.
+То же относится к пути бинарного объекта, который начинается с `/` или содержит `\`, сегмент из точек или пустой сегмент.
+То же относится к функции озера данных, работающей поверх Azure `disk`, поскольку диск добавляет префикс ключа, не указанный в URL.
+То же относится к строке подключения OneLake, у которой `DfsEndpoint`, куда направляются операции записи, не является DFS-хостом её `BlobEndpoint`.
+
 <Warning>
   Фильтр источников использует **regexp** в качестве параметра, поэтому grant
   `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -829,6 +858,41 @@ REVOKE READ ON S3 FROM john
 [`display_secrets_in_show_and_select` настройка сервера](/ru/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select),
 и
 [`format_display_secrets_in_show_and_select` настройка формата](/ru/reference/settings/formats/format#format_display_secrets_in_show_and_select).
+
+### IMPERSONATE {#impersonate}
+
+Позволяет пользователю выполнять запросы от имени другого пользователя с помощью [`EXECUTE AS`](/ru/reference/statements/execute_as).
+Пользователь, действующий от имени другого пользователя, получает все его права, включая доступ к его данным.
+Поэтому эта привилегия не входит в [`ACCESS MANAGEMENT`](#access-management) и выдаётся отдельно.
+Пользователь, заданный в файле конфигурации (`users.xml`), обладает ею, если для него задан параметр `access_management` или если она выдана в разделе `grants` этого пользователя.
+`EXECUTE AS` недоступен в режиме `readonly`.
+
+* `IMPERSONATE`. Уровень: `USER_NAME`. Псевдонимы: `EXECUTE AS`
+
+**Примеры**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Позволяет пользователю выполнять `CREATE TABLE ... AS source_table`, если определение `source_table` содержит секреты,
+например пароль в аргументах или в настройках её движка либо ключ в выражении.
+`SHOW CREATE TABLE` отображает такие секреты как `[HIDDEN]`. Новая таблица использует их, хотя пользователь их не видит.
+Новая таблица может читать и записывать всё, к чему эти секреты дают доступ,
+независимо от того, какие привилегии и ROW POLICY есть у пользователя на `source_table`.
+
+Привилегия выдаётся на исходную таблицу. Пользователю, который может видеть секреты, она не нужна:
+у такого пользователя есть привилегия [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect), а для запроса включены и
+[настройка сервера `display_secrets_in_show_and_select`](/ru/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select),
+и
+[настройка формата `format_display_secrets_in_show_and_select`](/ru/reference/settings/formats/format#format_display_secrets_in_show_and_select).
+
+Привилегия проверяется, только если включена
+настройка сервера [`inherit_table_secrets_requires_grant`](/ru/reference/settings/server-settings/settings/access-control#access_control_improvements).
+В противном случае для такого запроса требуется привилегия `SELECT` на исходную таблицу и отсутствие на ней ROW POLICY.
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

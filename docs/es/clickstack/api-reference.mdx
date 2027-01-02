@@ -28,26 +28,73 @@ Los siguientes endpoints están disponibles:
 
 ## Autenticación {#authentication}
 
-ClickStack Open Source usa un **token Bearer** para la autenticación mediante una **Personal API Access Key**.
+En ClickStack Open Source, envíe su clave de API como token bearer en el encabezado `Authorization`. Elija la clave según quién sea el propietario de la integración:
 
-Para obtener una API key:
+* **Clave de acceso personal**: use su propia cuenta para solicitudes interactivas y scripts locales.
+* **Clave de API de organización**: use una clave propiedad del equipo para tareas de CI, servicios y clientes MCP compartidos. Cada clave tiene su propia identity y sigue siendo válida aunque su creador deje el equipo. Cree una clave distinta para cada integración, de modo que pueda revocar una sin afectar a las demás.
 
-1. Abre la UI de ClickStack en la URL de tu ClickStack (por ejemplo, http://localhost:8080)
-2. Crea una cuenta o inicia sesión si es necesario
-3. Ve a **Team Settings → API Keys**
-4. Copia tu **Personal API Access Key**
+La **API key de ingesta** autentica la telemetría enviada al recolector de OpenTelemetry. No sirve para autenticar solicitudes a la API REST ni a MCP.
 
-<div className="ch-image-lg">
-  <Frame>
-    ![API key de ClickStack](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
+### Obtener una clave de API {#create-organization-api-key}
 
-<Note>
-  Esta es distinta de la **API key de ingesta** que se encuentra en Team Settings y se usa para autenticar los datos de telemetría enviados al collector de OpenTelemetry.
-</Note>
+<Tabs>
+  <Tab title="Clave de API de organización">
+    1. En ClickStack, abra **Team settings** y seleccione **claves de API** en **Developer**.
+    2. En **claves de API de organización**, haga clic en **Create clave de API**.
 
-El servidor de la API se ejecuta en el puerto `8000` de forma predeterminada (separado de la UI en el puerto `8080`). Si usas la imagen todo en uno de Docker, asegúrate de asignar este puerto explícitamente:
+    <div className="ch-image-lg">
+      <Frame>
+        ![Claves de API en Team settings, donde se muestra cómo crear una clave de API de organización](/images/clickstack/api-keys.webp)
+      </Frame>
+    </div>
+
+    3. Introduzca una **Description** que identifique la integración, por ejemplo `Dashboard deployment`.
+    4. Establezca **Expires** en **30 days** (valor predeterminado), **1 year** (365 días) o **Never**.
+    5. De forma predeterminada, la clave funciona tanto con la API REST como con el servidor MCP. Para limitarla a una sola, seleccione **Restrict where this key can be used** y desmarque la casilla de la interfaz que no necesite.
+
+    <div className="ch-image-md">
+      <Frame>
+        ![Cuadro de diálogo Create clave de API con una caducidad de 30 días y acceso restringido a External API](/images/clickstack/create-organization-api-key.webp)
+      </Frame>
+    </div>
+
+    6. Haga clic en **Create**, copie la clave en su gestor de secretos y, a continuación, haga clic en **Done**. **No podrá volver a ver la clave.**
+
+    **Elegir un alcance de acceso**
+
+    | Alcance          | Cuándo seleccionarlo                                                                                                                                                     |
+    | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+    | **External API** | Su integración llama a los puntos de conexión REST de la especificación OpenAPI, como `GET /api/v2/dashboards`. Seleccione esta opción para los ejemplos de esta página. |
+    | **servidor MCP**   | Su cliente se conecta al [servidor MCP de ClickStack](/es/clickstack/mcp) en `/api/mcp` del frontend.                                                                       |
+
+    Los alcances determinan dónde funciona la clave, pero no limitan operaciones concretas ni hacen que la clave sea de solo lectura. Por ejemplo, una clave exclusiva para MCP puede seguir creando dashboards mediante herramientas MCP. Las claves de organización no pueden invitar a miembros del equipo.
+
+    Si utiliza una clave en una interfaz fuera de su alcance, ClickStack devuelve `403 Forbidden`. Una clave caducada o revocada devuelve `401 Unauthorized`.
+
+    **Rotar o revocar una clave de API de organización**
+
+    En **Team settings → claves de API**, revise las columnas **Access**, **Last used** y **Expires** de cada clave. **Last used** se actualiza como máximo una vez cada cinco minutos.
+
+    Para rotar una clave o cambiar su alcance o caducidad, cree una clave de reemplazo, actualice la integración y compruebe que funciona. Después, haga clic en **Revoke** junto a la clave antigua y confirme. La revocación surte efecto de inmediato.
+  </Tab>
+
+  <Tab title="Clave de acceso personal">
+    ClickStack crea una clave de acceso personal para su cuenta. Puede copiarla en cualquier momento y usarla tanto con la API REST como con el [servidor MCP](/es/clickstack/mcp).
+
+    1. En ClickStack, abra **Team settings** y seleccione **claves de API** en **Developer**.
+    2. En la fila **clave de acceso personal**, haga clic en el icono de copiar situado junto a la clave enmascarada.
+
+    <Frame>
+      ![Team settings con la clave de acceso personal y su icono de copiar debajo de la API key de ingesta](/images/clickstack/api-keys.webp)
+    </Frame>
+
+    Para reemplazar su clave personal, haga clic en **Rotate key** en la fila **clave de acceso personal** y confirme. La clave antigua quedará invalidada de inmediato. Copie la nueva clave y actualice los scripts o clientes que la utilicen.
+  </Tab>
+</Tabs>
+
+### Autenticar una solicitud REST {#authenticate-rest-request}
+
+El servidor de la API se ejecuta en el puerto `8000` de forma predeterminada (separado de la interfaz de usuario en el puerto `8080`). Si usas la imagen todo en uno de Docker, asegúrate de asignar este puerto explícitamente:
 
 ```bash
 docker run -p 8080:8080 -p 8000:8000 -p 4317:4317 -p 4318:4318 clickhouse/clickstack-all-in-one

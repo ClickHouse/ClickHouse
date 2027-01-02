@@ -294,7 +294,7 @@ La proporción de la memoria disponible que puede usarse para `ORDER BY`. Al alc
 
 Por ejemplo, si se establece en `0.6`, `ORDER BY` permitirá usar el `60%` de la memoria disponible (dentro del `max_memory_usage` de la consulta y de los límites de Servidor/user/merges) al inicio de la ejecución; a partir de ese momento, empezará a usar ordenación externa. La caché de páginas en espacio de usuario que supere `page_cache_min_size` se considera memoria disponible.
 
-Tenga en cuenta que `max_bytes_before_external_sort` sigue respetándose; el volcado a disco solo se realizará si el bloque de ordenación es mayor que `max_bytes_before_external_sort`.
+Tenga en cuenta que `max_bytes_before_external_sort` sigue respetándose; el volcado a disco solo se realizará si el bloque de ordenación es mayor que `max_bytes_before_external_sort`, a menos que se haya establecido `min_bytes_before_external_sort`.
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

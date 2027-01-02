@@ -172,6 +172,31 @@ Possible values:
 * 0 — 禁用优化。
 * 1 — 启用优化。
 
+## optimize_insert_select_in_order {#optimize_insert_select_in_order}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "新增设置：按照目标表 sorting key 的顺序读取 INSERT SELECT 的行。"}]}]} />
+
+如果 `SELECT` 无需排序即可按目标 [MergeTree](/zh/reference/engines/table-engines/mergetree-family/mergetree) 表的 sorting key 顺序返回行，则按该顺序读取 `INSERT ... SELECT` 的行。例如，在 `INSERT INTO dst SELECT * FROM src` 中，两张表的 `ORDER BY` 相同。
+
+这样，`SELECT` 输出的块在到达时就已排好序，写入前无需再排序；生成的数据分片在 sorting key 上也互不重叠，从而降低了后续合并的开销。
+
+仅当以下条件全部满足时，才会应用此优化：
+
+* `SELECT` 能够按其所读表的 sorting key 顺序读取该表 (与 [optimize&#95;read&#95;in&#95;order](/zh/reference/settings/session-settings/optimize#optimize_read_in_order) 处理 `ORDER BY` 的方式相同) ，并且该顺序覆盖目标表的完整 sorting key。这要求启用 `optimize_read_in_order`。
+* `SELECT` 原样返回表的列，允许重命名、调整顺序、经由子查询返回，以及在 `PREWHERE` 中过滤 (`WHERE` 中的条件通常会被移至此处) 。对列应用函数、保留在 `WHERE` 中的过滤器、`ARRAY JOIN`、`JOIN`、`GROUP BY`、`ORDER BY`、`LIMIT` 和 `UNION` 都会禁用此优化：因为按序读取的多个流会被合并为一个，导致查询计算变为单线程。
+* 目标表 sorting key 的列都在插入列列表中，且 `SELECT` 返回这些列时的数据类型与表中一致。
+* 目标表没有分区键，或其分区键由 sorting key 第一个表达式的单调函数构成，例如 `PARTITION BY toYYYYMM(time) ORDER BY (time, id)`。
+* 行由单个线程写入：[max&#95;insert&#95;threads](/zh/reference/settings/session-settings/max-insert#max_insert_threads) 为 1，或其自动值为 1 (该值受 CPU 核心数和可用磁盘空间限制) 。若使用多个插入线程，`SELECT` 的流不会被合并为一个，以便并行读取、排序和写入行。
+* 无论是目标表，还是基于它的任何 materialized view 的目标表，都不依赖于 sorting key 相同的已插入行的顺序 (`ReplacingMergeTree` 和 `CollapsingMergeTree` 就依赖这种顺序) 。
+* `SELECT` 未使用并行副本。
+
+可选值：
+
+* 0 — 禁用。
+* 1 — 启用。
+
 ## optimize_inverse_dictionary_lookup {#optimize_inverse_dictionary_lookup}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

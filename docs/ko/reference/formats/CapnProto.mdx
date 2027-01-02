@@ -61,6 +61,17 @@ CapnProto 메시지는 엄격한 타입이 적용되며 자체적으로 구조�
 * CapnProto 포맷에서 `Enum`을 사용하려면 [format&#95;capn&#95;proto&#95;enum&#95;comparising&#95;mode](/ko/reference/settings/formats/format-capn#format_capn_proto_enum_comparising_mode) 설정을 사용하십시오.
 * 배열은 중첩할 수 있으며, `Nullable` 타입 값을 인수로 받을 수 있습니다. `Tuple`과 `Map` 타입도 중첩할 수 있습니다.
 
+## 스키마(schema) {#schema-capnproto}
+
+스키마(schema)는 [Cap&#39;n Proto 스키마(schema) 언어](https://capnproto.org/language.html)로 작성된 파일이며, `format_schema`는 이 파일과 파일의 최상위 수준에 선언된 구조체(또는 구조체의 `using` 별칭)를 지정합니다.
+ClickHouse는 `capnp` 컴파일러와 같은 방식으로 스키마(schema)를 직접 파싱하고 구조체의 레이아웃(layout)을 계산하므로, 데이터는 Cap&#39;n Proto의 다른 구현체와 호환됩니다.
+
+* 중첩 타입(nested types), 그룹, 유니온, 제네릭 타입, 타입 별칭(`using`), 다른 스키마(schema) 파일 가져오기를 지원합니다.
+* `import`의 경로는 가져오는 파일이 있는 디렉터리를 기준으로 하는 상대 경로이며, `/`로 시작하는 경로는 스키마(schema) 디렉터리를 기준으로 하는 상대 경로입니다. 스키마(schema) 디렉터리 외부의 파일은 가져올 수 없습니다.
+* 파일에 ID(`@0x...;`)가 없어도 됩니다.
+* 스키마(schema)에 상수, 어노테이션, 인터페이스를 포함할 수는 있지만 사용되지는 않습니다. 인터페이스 타입 또는 `AnyPointer` 타입의 필드는 읽거나 쓸 수 없습니다.
+* 필드의 기본값은 적용되지 않습니다. 필드는 기본값이 0인 것처럼 읽고 쓰입니다(`Text`, `Data`, 리스트, 구조체는 빈 값).
+
 <div id="example-usage">
   ## 사용 예시 {#example-usage}
 </div>

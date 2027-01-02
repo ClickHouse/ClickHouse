@@ -16,10 +16,10 @@ ClickHouse CLI (`clickhousectl`、別名 `chctl`) を使用すると、端末、
 * **サービス:** ClickHouse Cloud サービスの作成、スケーリング、起動、停止、削除保護の設定、接続設定の `.env` ファイルへの書き出し、およびクエリ API 経由または対話型の `clickhouse client` セッションでの SQL の実行。
 * **[Managed Postgres](/ja/products/managed-postgres/overview):** Postgres サービス、読み取りレプリカ、ポイントインタイム復元の作成と、それらの設定の変更。
 * **[ClickPipes](/ja/integrations/clickpipes/home):** オブジェクトストレージ、Kafka、Kinesis、Pub/Sub、Postgres、MySQL、MongoDB、BigQuery からのデータ取り込み。
-* **[ClickStack](/ja/clickstack/overview):** [Self-managed ClickHouse Observability](/ja/clickstack/self-configured/deployment/managed) サービス上のソース、ダッシュボード、アラート、Webhook、保存済み検索、ロールの管理。
+* **[ClickStack](/ja/clickstack/overview):** [Self-managed ClickHouse Observability](/ja/clickstack/self-configured/deployment/managed) サービス上のソース、ダッシュボード、アラート、Webhook、保存済み検索、ロール、アプリ (Beta) の管理。
 * **ユーザー定義関数:** 実行可能 UDF のローカルでのテストと、Cloud サービスへのデプロイ。
 * **バックアップ:** バックアップの一覧表示、バックアップスケジュールの変更、新しいサービスへのバックアップの復元。
-* **組織のアクセス管理:** 組織、メンバー、招待、APIキー、アクティビティログ。
+* **組織のアクセス管理:** 組織、メンバー、招待、APIキー、有効期間の短いスコープ付きAPIキー (`cloud access`)、アクティビティログ。
 
 サービス関連のコマンドは `clickhousectl cloud clickhouse` (短縮形は `cloud ch`) にまとめられています。各コマンドで使用できるフラグと、必要な APIキーのアクセス許可を確認するには、`clickhousectl cloud <command> --help` を実行してください。
 
@@ -33,43 +33,51 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 ## 認証 {#authentication}
 
-ブラウザ経由の OAuth ログインは読み取り専用です。リソースを作成または変更するには、その変更を実行できるロールが付与された [APIキー](/ja/products/cloud/features/admin-features/api/openapi) が必要です。
+ブラウザベースのOAuthによるログインは**読み取り専用**です。また、APIキーでのみ利用できる一部のルート (`cloud clickstack` など) では、読み取り操作であってもAPIキーが必要です (OAuthで実行すると、リクエストを送信する前に終了コード `4` で終了します) 。リソースを作成または変更するには、適切なロールが付与された[APIキー](/ja/products/cloud/features/admin-features/api/openapi)が必要です。
 
 ```bash
 # Read-only: OAuth device flow in your browser
 clickhousectl cloud auth login
 
-# Read and write: prompts for the API key and secret, keeping the secret out of shell history
-clickhousectl cloud auth login --interactive
+# List organizations, then pin one for this project
+clickhousectl cloud org list
+clickhousectl cloud use --org <ID_OR_NAME>
 
-# Alternative for scripts
-clickhousectl cloud auth login --api-key <key> --api-secret <secret>
+# Read and write: request a short-lived, browser-approved scoped API key
+clickhousectl cloud access request --purpose "Create analytics service"
+
+# Or save an existing API key without placing its secret in shell history
+clickhousectl cloud auth login --interactive
 ```
 
-ログインすると認証情報が検証され、アイデンティティが表示されます。`clickhousectl cloud auth whoami` でいつでも確認できます。複数の組織に所属している場合は、Cloud コマンドに `--org-id <org-id>` (または `--org-name <name>`) を指定してください。CI では、ログインせずに `CLICKHOUSE_CLOUD_API_KEY` と `CLICKHOUSE_CLOUD_API_SECRET` を設定します。認証情報の優先順位とログアウトについては、[認証](/ja/concepts/features/interfaces/cli#authentication)を参照してください。
+組織スコープのすべての Cloud コマンドでは、組織の指定が必要です。コマンドに `--org <ID_OR_NAME>`(UUID または正確な名前)を指定するか、`clickhousectl cloud use --org <ID_OR_NAME>` でプロジェクトに使用する組織を固定してください。認証情報で参照できる組織が 1 つしかない場合でも、CLI が組織を自動検出することはありません。また、`cloud use --clickhouse <ID_OR_NAME>` または `--postgres <ID_OR_NAME>` でサービスを固定することもできます(ただし、`delete`、`stop`、`reset-password` など、破壊的な操作やサービスの停止を伴うコマンドでは、引き続きサービスフラグの明示的な指定が必要です)。
+
+CI では、ログインする代わりに、`CLICKHOUSE_CLOUD_API_KEY` と `CLICKHOUSE_CLOUD_API_SECRET` を環境変数として設定してください(ローカルでは、git の管理対象から除外した `.env` ファイルに記述することもできます)。現在有効な認証情報は、`clickhousectl cloud auth status` または `clickhousectl cloud auth whoami` でいつでも確認できます。認証情報の優先順位とログアウトについては、[認証](/ja/concepts/features/interfaces/cli#authentication)を参照してください。
 
 ## 例 {#examples}
+
+以下の例では、`clickhousectl cloud use --org <ID_OR_NAME>` で組織を固定済みであることを前提としています (固定していない場合は `--org <ID_OR_NAME>` を指定してください) 。`--clickhouse` や `--postgres` などのセレクターフラグには、リソース ID または完全一致する名前のいずれかを指定できます。
 
 ### サービスの作成とクエリの実行 {#create-and-query-a-service}
 
 ```bash
-# Create a service. The initial password is shown only once, so --dotenv
-# writes it and the connection settings to .env.local.
+# Create a service and wait until it is running. The initial password is shown
+# only once, so --dotenv writes it and the connection settings to .env.local.
 # Omitting --ip-allow allows all addresses (0.0.0.0/0).
 clickhousectl cloud clickhouse create --name analytics \
   --provider aws --region us-east-1 \
   --ip-allow '203.0.113.10/32=Office' \
-  --dotenv .env.local
+  --dotenv .env.local \
+  --wait
 
-# Look up the service ID, then run SQL over the Query API
-CH_ID=$(clickhousectl cloud clickhouse get --name analytics --json | jq -r .id)
-clickhousectl cloud clickhouse query "$CH_ID" --query "SELECT version()"
+# Run SQL over the Query API
+clickhousectl cloud clickhouse query --clickhouse analytics --query "SELECT version()"
 
 # Open an interactive clickhouse client session
-clickhousectl cloud clickhouse client "$CH_ID"
+clickhousectl cloud clickhouse client --clickhouse analytics
 ```
 
-作成コマンドは、サービスが稼働状態になる前に終了します。`state` が `running` になるまで `clickhousectl cloud clickhouse get "$CH_ID"` をポーリングしてください。既存のサービスの場合は、`clickhousectl cloud clickhouse dotenv "$CH_ID" --local` を実行すると、同じ設定がパスワードなしで `.env.local` に書き込まれます。本番環境のサービスを保護するには、`clickhouse update "$CH_ID" --deletion-protection true` で削除保護を有効にします。有効にすると、`--deletion-protection false` を設定するまで `clickhouse delete` によるそのサービスの削除は拒否されます。
+`--wait` を指定すると、`state` が `running` になるまで待機します (上限は `--wait-timeout` で、デフォルトは 600 秒)。`--wait` を省略した場合、作成コマンドはリクエストが受け付けられた時点で終了するため、`state` が `running` になるまで `clickhousectl cloud clickhouse get --clickhouse analytics` をポーリングしてください。既存のサービスの場合は、`clickhousectl cloud clickhouse dotenv --clickhouse analytics --local` を実行すると、同じ設定がパスワードなしで `.env.local` に書き込まれます。本番環境のサービスを保護するには、`clickhousectl cloud clickhouse update --clickhouse analytics --deletion-protection true` で削除保護を有効にします。有効にすると、`--deletion-protection false` を設定するまで `cloud clickhouse delete` によるそのサービスの削除は拒否されます。
 
 APIキーを使用する場合、キーがまだバインドされていなければ、`clickhouse query` はサービスのクエリ API エンドポイントにそのキーを追加し、必要に応じてエンドポイントも作成します。新しいキーは作成されません。この動作の代わりにエラーで終了させるには、`--no-auto-enable` を指定します。読み取り専用のキーは自身をバインドできないため、書き込みアクセス権を持つキーで一度バインドしておいてください。OAuth を使用する場合、`clickhouse query` で実行できるのは読み取り専用の `SELECT` 文のみです。クエリ API は約 30 秒でタイムアウトし、1 リクエストにつき 1 つのステートメントしか実行できないため、長時間かかるクエリ、スクリプト、一括ロードには `cloud clickhouse client` を使用してください。このコマンドはネイティブ TLS 経由で `clickhouse client` を起動し、ブラウザ経由で Cloud ユーザーとしてサインインするため、サービスのパスワードは不要です。ローカルに ClickHouse 25.12 以降がインストールされていること (`clickhousectl local install latest`) と、ブラウザで操作するユーザーが必要です。
 
@@ -78,35 +86,35 @@ APIキーを使用する場合、キーがまだバインドされていなけ�
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18 \
-  --ip-allow '203.0.113.10/32:5432=Office'
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
+  --ip-allow '203.0.113.10/32:5432=Office' --wait
+clickhousectl cloud postgres get --postgres app-db
+clickhousectl cloud postgres certs get --postgres app-db --output ca.pem
 ```
 
-パスワードと接続文字列は `create` の実行時にしか返されないため、必ず保存しておいてください。`--ip-allow` を省略すると、ポート 5432 と 6432 がすべてのアドレスに対して開放されます。`state` が `running` になるまで待ってから、CA 証明書を使用して `psql` で接続してください。
+パスワードと接続文字列は `create` の実行時にしか返されないため、必ず保存しておいてください (human モードでは、`--wait` による待機が始まる前に出力されます) 。`--ip-allow` を省略すると、ポート 5432 と 6432 がすべてのアドレスに対して開放されます。`state` が `running` になったら、CA 証明書を使用して `psql` で接続してください。
 
 ### ClickPipes、ClickStack、バックアップを確認する {#inspect-clickpipes-clickstack-and-backups}
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID"
-clickhousectl cloud clickstack source list <clickstack-service-id>
-clickhousectl cloud backup list "$CH_ID"
+clickhousectl cloud clickpipe list --clickhouse analytics
+clickhousectl cloud backup list --clickhouse analytics
+clickhousectl cloud clickstack source list --clickhouse <clickstack-id-or-name>
 ```
 
-これらの読み取り系コマンドは OAuth 認証で利用できます。ClickPipe の作成や ClickStack のリソースの変更には APIキーが必要です。詳しくは、以下のリポジトリ内のガイドを参照してください。
+`cloud clickpipe list` と `cloud backup list` は OAuth 認証で利用できますが、ClickPipes の作成や変更には APIキーが必要です。ClickStack API は OAuth を受け付けないため、`source list` などの読み取り系コマンドを含め、すべての `cloud clickstack` コマンドで APIキーが必要です (OAuth 認証の場合、CLI はリクエストを送信する前に終了コード `4` で終了します)。詳しくは、以下のリポジトリ内のガイドを参照してください。
 
 ### ユーザー定義関数をデプロイする {#deploy-a-user-defined-function}
 
 ```bash
 # Uploads clickhouse/udfs/my_udf/, waits for the build, then attaches that version to the service
-clickhousectl cloud udf deploy my_udf --service "$CH_ID"
+clickhousectl cloud udf deploy --udf my_udf --clickhouse analytics
 ```
 
-まずはローカルサーバーに対して `clickhousectl local udf deploy my_udf` を実行し、関数をテストしてください。
+`cloud udf deploy` は、ビルド、必要に応じたサービスの起動、およびデプロイメントが完了するまで、常に `--wait-timeout` (デフォルトは 600 s) の範囲内で待機します。まずはローカルサーバーに対して `clickhousectl local udf deploy my_udf` を実行し、関数をテストしてください。
 
 ## JSON 出力とコーディングエージェント {#json-output}
 
-Cloud コマンドは `--json` を受け付けます。また、CLI はコーディングエージェントを検出すると自動的に JSON を選択します。この場合、`cloud clickhouse query` のデフォルトの出力形式は `JSONEachRow` になるため、出力をパースするスクリプトでは `--format` を指定してください (例：`--format TabSeparated`) 。詳しくは [JSON 出力](/ja/concepts/features/interfaces/cli#json-output) および [終了コード](/ja/concepts/features/interfaces/cli#exit-codes) を参照してください。ClickHouse agent skills は `clickhousectl skills` でインストールできます。
+Cloud コマンドは `--json` を受け付けます。また、CLI はコーディングエージェントを検出すると自動的に JSON を選択します (`CLICKHOUSECTL_AUTO_JSON=0` で無効化できます) 。この場合、`cloud clickhouse query` のデフォルト出力は `JSONEachRow` になるため、出力をパースするスクリプトでは `--format` を指定してください (例: `--format TabSeparated`) 。非同期コマンドでは `--wait` (待機時間の上限は `--wait-timeout` で指定) を使用できます。`--wait` を省略した場合は、`--json` 出力で返される `next` コマンドをポーリングしてください。コーディングエージェントは、有効期間の長いシークレットを扱う代わりに、`clickhousectl cloud access request --purpose "..."` を使用して、ブラウザで承認される短期間有効な書き込みキーをリクエストできます。詳細は [JSON 出力](/ja/concepts/features/interfaces/cli#json-output) および [終了コード](/ja/concepts/features/interfaces/cli#exit-codes) を参照してください。公式の ClickHouse agent skills は `clickhousectl skills` でインストールできます。
 
 ## さらに詳しく {#learn-more}
 

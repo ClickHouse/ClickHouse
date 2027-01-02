@@ -13,13 +13,12 @@ ClickHouse は、以下もサポートしています。
 * [パラメトリック集約関数](/ja/reference/functions/aggregate-functions/parametric-functions): カラムに加えて、ほかのパラメータも受け取ります。
 * [コンビネータ](/ja/reference/functions/aggregate-functions/combinators): 集約関数の動作を変更します。
 
-<div id="null-processing">
-  ## NULL の処理
-</div>
+## NULL の処理 {#null-processing}
 
-集約では、`NULL` の argument はすべてスキップされます。集約 に複数の argument がある場合は、そのうち 1 つ以上が NULL である行は無視されます。
+集約では、`NULL` の 引数 はすべてスキップされます。集約 に複数の 引数 がある場合は、そのうち 1 つ以上が NULL である行は無視されます。
 
-この規則には例外があります。関数 [`first_value`](/ja/reference/functions/aggregate-functions/first_value)、[`last_value`](/ja/reference/functions/aggregate-functions/last_value) と、それらの別名 (それぞれ `any` と `anyLast`) に modifier `RESPECT NULLS` が続く場合です。たとえば、`FIRST_VALUE(b) RESPECT NULLS` です。
+この規則には例外があります。関数 [`first_value`](/ja/reference/functions/aggregate-functions/first_value)、[`last_value`](/ja/reference/functions/aggregate-functions/last_value) と、それらの別名 (それぞれ `any` と `anyLast`) に 修飾子 `RESPECT NULLS` が続く場合です。たとえば、`FIRST_VALUE(b) RESPECT NULLS` です。
+バージョン 27.1 以降では、[`groupArray`](/ja/reference/functions/aggregate-functions/groupArray) とその別名 `array_agg` も `RESPECT NULLS` 修飾子をサポートしています。たとえば、`array_agg(b) RESPECT NULLS` のように使用します。
 
 **例:**
 
@@ -89,7 +88,7 @@ FROM t_null_big;
 └───────────────┴───────────────────────────────────────┘
 ```
 
-カラムが集計関数の引数として使用される場合、集計はスキップされることに注意してください。たとえば、[`count`](/ja/reference/functions/aggregate-functions/count) は、パラメータなし (`count()`) または定数パラメータ付き (`count(1)`) の場合、ブロック内のすべての行をカウントします (引数に GROUP BY カラムが含まれないため、その値には依存しません) 。一方、`count(column)` は、column が NULL ではない行数のみを返します。
+カラムが集計関数の引数として使用される場合、集計はスキップされることに注意してください。たとえば、[`count`](/ja/reference/functions/aggregate-functions/count) は、パラメータなし (`count()`) または定数パラメータ付き (`count(1)`) の場合、ブロック内のすべての行をカウントします (引数に GROUP BY カラムが含まれないため、その値には依存しません) 。一方、`count(column)` は、カラム が NULL ではない行数のみを返します。
 
 ```sql
 SELECT

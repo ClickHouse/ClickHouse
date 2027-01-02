@@ -100,7 +100,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    CREATE USER name3 IDENTIFIED WITH sha256_password BY 'my_password'
    ```
 
-   现在，`name3` 用户可以使用 `my_password` 登录，但密码实际以上面的哈希值形式存储。系统会在 `/var/lib/clickhouse/access` 中创建以下 SQL 文件，并在服务器启动时执行：
+   现在，`name3` 用户可以使用 `my_password` 登录，但密码实际以上面的哈希值形式存储。系统会在 `/var/lib/clickhouse/access` 中创建以下 SQL 文件，并在服务端启动时执行：
 
    ```bash
    /var/lib/clickhouse/access $ cat 3843f510-6ebd-a52d-72ac-e021686d8a93.sql
@@ -108,7 +108,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    ```
 
 <Tip>
-  如果你已经为某个用户名生成了哈希值及其对应的 salt 值，则可以使用 `IDENTIFIED WITH sha256_hash BY 'hash'` 或 `IDENTIFIED WITH sha256_hash BY 'hash' SALT 'salt'`。对于使用 `SALT` 的 `sha256_hash` 身份验证，哈希必须基于 &#39;password&#39; 和 &#39;salt&#39; 拼接后的结果计算得出。
+  如果你已经为某个用户名生成了哈希值及其对应的 salt 值，则可以使用 `IDENTIFIED WITH sha256_hash BY 'hash'` 或 `IDENTIFIED WITH sha256_hash BY 'hash' SALT 'salt'`。对于使用 `SALT` 的 `sha256_hash` 身份标识，哈希必须基于 &#39;password&#39; 和 &#39;salt&#39; 拼接后的结果计算得出。
 </Tip>
 
 4. `double_sha1_password` 通常并不常用，但在配合需要它的客户端时会很有帮助 (例如 MySQL 接口) ：
@@ -130,13 +130,14 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    ```
 
    使用此方法时，密码长度限制为 72 个字符。
-   bcrypt work factor 参数用于定义计算哈希和验证密码所需的计算量与时间，可在服务器配置中修改：
+   密码中不能包含零字节。
+   bcrypt work factor 参数用于定义计算哈希和验证密码所需的计算量与时间，可在服务端配置中修改：
 
    ```xml
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   work factor 必须介于 4 到 31 之间，默认值为 12。
+   work factor 必须介于 4 到 31 之间，默认值为 12。它不得大于服务器设置 `max_bcrypt_workfactor` (默认值为 16) ，该设置同样会限制通过 `bcrypt_hash` 提供的哈希值的 work factor。
 
 <Warning>
   对于需要高频身份验证的应用，
@@ -150,7 +151,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    CREATE USER name6 IDENTIFIED BY 'my_password'
    ```
 
-   在这种情况下，ClickHouse 将使用服务器配置中指定的默认密码类型：
+   在这种情况下，ClickHouse 将使用服务端配置中指定的默认密码类型：
 
    ```xml
    <default_password_type>sha256_password</default_password_type>
@@ -193,9 +194,13 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
 
 ## VALID UNTIL 子句 {#valid-until-clause}
 
-用于指定身份验证方法的到期日期，以及可选的到期时间。它接受字符串参数。建议日期时间采用 `YYYY-MM-DD [hh:mm:ss] [timezone]` 格式，其中 `[timezone]` 必须是数值偏移量 (如 `+09:00`) ，或 `UTC`、`GMT`、`Z`、`MSK`、`MSD` 之一；不支持 `Asia/Tokyo` 这类命名 IANA 时区 (请参阅下方说明) 。默认情况下，此参数为 `'infinity'`。可接受的截止时间范围为 `1900-01-01 00:00:00 UTC` 至 `9999-12-31 09:59:59 UTC`——后者是在所有时区中均仍处于 9999 年内的最晚时刻，因此存储的时刻在显示时绝不会被截断。过去的截止时间表示凭据已过期。早于 `1970-01-01 00:00:01 UTC` 的截止时间仅会作为“已过期”标记被接受：它们会被规范化为最早的过期时刻，即 Unix 纪元后一秒 (`1970-01-01 00:00:01 UTC`) ，因此 `SHOW CREATE USER` 显示的是该时刻，而非您指定的截止时间。自该时刻起的截止时间将按原样存储。
+用于指定身份验证方法的到期日期，以及可选的到期时间。它接受字符串参数。默认情况下，此参数为 `'infinity'`。
 
-截止时间以绝对时刻存储，但 `SHOW CREATE USER` 和 [`system.users`](/zh/reference/system-tables/users) 会按服务器或会话时区显示它，因此同一存储时刻在配置不同的服务器上会显示为不同的本地时间文本：例如，上述规范化后的过期时刻在 `UTC` 服务器上显示为 `1970-01-01 00:00:01`，在 `Pacific/Kiritimati` 服务器上则显示为 `1970-01-01 14:00:01`。实际执行时始终使用存储的时刻，而非其显示结果。
+* 建议日期时间采用 `YYYY-MM-DD [hh:mm:ss] [timezone]` 格式，其中 `[timezone]` 必须是数值偏移量 (如 `+09:00`) ，或 `UTC`、`GMT`、`Z`、`MSK`、`MSD` 之一；不支持 `Asia/Tokyo` 这类命名 IANA 时区 (请参阅下方说明) 。
+* 可接受的截止时间范围为 `1900-01-01 00:00:00 UTC` 至 `9999-12-31 09:59:59 UTC`——后者是在所有时区中均仍处于 9999 年内的最晚时刻，因此存储的时刻在显示时绝不会被截断。
+* 过去的截止时间表示凭证已过期。早于 `1970-01-01 00:00:01 UTC` 的截止时间仅会作为“已过期”标记被接受：它们会被规范化为最早的过期时刻，即 Unix 纪元后一秒 (`1970-01-01 00:00:01 UTC`) ，因此 `SHOW CREATE USER` 显示的是该时刻，而非您指定的截止时间。自该时刻起的截止时间将按原样存储。
+
+截止时间以绝对时刻存储，但 `SHOW CREATE USER` 和 [`system.users`](/zh/reference/system-tables/users) 会按服务端或会话时区显示它，因此同一存储时刻在配置不同的服务端上会显示为不同的本地时间文本：例如，上述规范化后的过期时刻在 `UTC` 服务端上显示为 `1970-01-01 00:00:01`，在 `Pacific/Kiritimati` 服务端上则显示为 `1970-01-01 14:00:01`。实际执行时始终使用存储的时刻，而非其显示结果。
 
 子句的位置决定其适用的身份验证方法：
 
@@ -217,7 +222,11 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
 
 ## VALID FOR 子句 {#valid-for-clause}
 
-`VALID FOR` 子句是 `VALID UNTIL` 的便捷简写。它不使用绝对日期和时间，而是接受一个[时间间隔](/zh/reference/data-types/special-data-types/interval)，并在执行查询时将过期截止时间计算为当前时间加上该时间间隔。结果随后以 `VALID UNTIL` 形式存储，因此 `SHOW CREATE USER` 始终显示解析出的绝对截止时间。它可在任何可使用 `VALID UNTIL` 的位置使用，并遵循相同的放置规则：位于 `IDENTIFIED` 之前 (或未指定身份验证方法时) 时，它是适用于所有方法的用户级截止时间；位于某个身份验证方法之后时，则仅适用于该方法。截止时间以秒级精度存储和强制执行，因此不接受亚秒级时间间隔 (`NANOSECOND`、`MICROSECOND`、`MILLISECOND`) ；可接受的最小单位为 `SECOND`。负时间间隔可用于将凭据标记为已过期；如果计算得到的截止时间早于 `1970-01-01 00:00:01 UTC`，则会将其规范化为该最早的过期时刻，之后 `SHOW CREATE USER` 将报告该时刻——如 [`VALID UNTIL`](#valid-until-clause) 所述，它会以服务器或会话时区显示。
+`VALID FOR` 子句是 `VALID UNTIL` 的便捷简写。它不使用绝对日期和时间，而是接受一个[时间间隔](/zh/reference/data-types/special-data-types/interval)，并在执行查询时将过期截止时间计算为当前时间加上该时间间隔。结果随后以 `VALID UNTIL` 形式存储，因此 `SHOW CREATE USER` 始终显示解析出的绝对截止时间。
+
+* 它可在任何可使用 `VALID UNTIL` 的位置使用，并遵循相同的放置规则：位于 `IDENTIFIED` 之前 (或未指定身份验证方法时) 时，它是适用于所有方法的用户级截止时间；位于某个身份验证方法之后时，则仅适用于该方法。
+* 截止时间以秒级精度存储和强制执行，因此不接受亚秒级时间间隔 (`NANOSECOND`、`MICROSECOND`、`MILLISECOND`) ；可接受的最小单位为 `SECOND`。
+* 负时间间隔可用于将凭证标记为已过期。如果计算得到的截止时间早于 `1970-01-01 00:00:01 UTC`，则会将其规范化为该最早的过期时刻，之后 `SHOW CREATE USER` 将报告该时刻——如 [`VALID UNTIL`](#valid-until-clause) 所述，它会以服务端或会话时区显示。
 
 示例：
 

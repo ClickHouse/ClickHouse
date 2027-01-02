@@ -40,6 +40,9 @@ Icebergテーブルにおいて、1 回のコンパクションによるマー�
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge` を下回ると、この上限は `max_bytes_to_merge_at_min_space_in_pool` まで引き下げられます
 (いずれも設定の `merge_tree` セクションで指定します) 。
 パーティション内のファイルのうち上限に収まらないものは、後続のマージでマージされます。なお、この設定は position delete ファイルを適用するマージには適用されません。
+ソート順が定義されたテーブルでは、まとめてマージされるソート済みの並びの合計サイズも制限します。このようなマージは、ソートキーの範囲に基づき、それぞれ
+`iceberg_data_file_size_lower_threshold_compaction` の約 2 倍のサイズのピースに分割されます。各ピースはファイルを 1 つずつ書き込み、
+並列に実行され、それぞれ独立してコミットされます。
 
 ## iceberg_compaction_max_rows_to_merge {#iceberg_compaction_max_rows_to_merge}
 

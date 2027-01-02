@@ -670,6 +670,14 @@ Native 출력 형식에서 타입 이름 대신 데이터 타입을 바이너리
 
 [JSON](/ko/reference/data-types/newjson) 및 [Dynamic](/ko/reference/data-types/dynamic) 컬럼의 데이터를 평탄화된 포맷으로 씁니다(모든 타입/경로가 별도의 서브컬럼으로 처리됨).
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`Native` 출력 형식에서 행이 없는 결과(result)에 대해 컬럼 이름과 타입을 담은 블록을 기록합니다"}]}]} />
+
+결과(result)에 행이 없으면 `Native` 출력 형식에서 컬럼의 이름과 타입만 담고 행은 없는 블록 하나를 기록합니다. 이를 통해 native protocol과 마찬가지로 리더가 결과(result)의 structure를 파악할 수 있습니다. 비활성화하면 이러한 결과(result)의 출력은 비어 있게 됩니다.
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -935,7 +943,7 @@ Parquet 페이지 헤더에 crc32 체크섬을 포함합니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "auto"},{"label": "출력이 tty가 아닌 경우 ANSI 이스케이프를 비활성화할 수 있도록 auto 값도 허용하도록 설정이 변경되었습니다"}]}]} />
 
-Pretty 형식에서 ANSI 이스케이프 시퀀스를 사용합니다. 0 - 비활성화, 1 - 활성화, &#39;auto&#39; - 출력이 터미널인 경우 활성화됩니다.
+Pretty 형식과 `Chart` 포맷의 `unicode` 출력에서 ANSI 이스케이프 시퀀스를 사용합니다. 0 - 비활성화, 1 - 활성화, &#39;auto&#39; - 출력이 터미널인 경우 활성화됩니다. `Chart` 포맷의 히트맵을 표시하려면 24비트 색상을 지원하는 터미널이 필요합니다.
 
 ## output_format_pretty_display_control_characters {#output_format_pretty_display_control_characters}
 
@@ -943,9 +951,18 @@ Pretty 형식에서 ANSI 이스케이프 시퀀스를 사용합니다. 0 - 비�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "`Vertical` 및 `Pretty*` 출력 형식에서 출력할 수 없는 제어 문자를 유니코드 \"Control Pictures\"로 표시하는 새로운 설정입니다."}]}]} />
 
-활성화하면 `Vertical` 및 `Pretty*` 출력 형식의 값과 컬럼명에 포함된 출력할 수 없는 제어 문자(NUL, SOH, CR, DEL 등)를 원시 바이트 그대로 출력하지 않고 유니코드 &quot;Control Pictures&quot;(예: ␀, ␁, ␍, ␡)로 표시합니다. 원시 바이트로 출력하면 대개 터미널에서 보이지 않게 됩니다.
+활성화하면 `Vertical` 및 `Pretty*` 출력 형식은 값과 컬럼명에 포함된 제어 문자를 눈에 보이는 문자로 표시합니다. 비활성화하면 터미널이 이러한 원시 바이트를 보이지 않게 처리하거나 해석합니다.
 
-`TAB`, 줄 바꿈, `ESC`는 예외입니다. 터미널이 이 문자들을 보이지 않게 처리하지 않고 해석하므로 항상 그대로 출력됩니다. 탭은 다음 탭 정지 위치로 이동하고, 여러 줄로 된 값은 읽기 쉽고 복사하여 붙여 넣기 편하도록 그대로 여러 줄로 나뉘어 표시되며, 데이터에 포함된 ANSI 이스케이프 시퀀스는 시각화에 필요하므로 그대로 해석됩니다. 단, 컬럼명은 이 예외에서 다시 제외됩니다. 컬럼명은 한 줄로 렌더링되므로 이름에 포함된 줄 바꿈은 다른 제어 문자와 마찬가지로 대체됩니다.
+* C0 제어 문자(NUL, SOH, CR, `ESC` 등)와 DEL은 ␀, ␁, ␍, ␛, ␡와 같은 유니코드 &quot;Control Pictures&quot;로 표시됩니다.
+* C1 제어 문자(U+0080~U+009F)와 유효한 UTF-8이 아닌 바이트는 U+FFFD(�)로 표시됩니다.
+
+단, 다음 3가지 예외가 있습니다.
+
+* `TAB`은 그대로 출력되며, 다음 탭 정지 위치로 이동합니다.
+* 값에 포함된 줄 바꿈은 그대로 출력되므로, 여러 줄로 된 값을 읽기 쉽고 복사하여 붙여 넣기도 편합니다. 반면 컬럼명은 한 줄로 렌더링되므로 컬럼명에 포함된 줄 바꿈은 대체됩니다.
+* 완전한 SGR 시퀀스(`ESC [` 다음에 숫자, `;` 또는 `:`, 그리고 `m`)는 그대로 출력됩니다. 이 시퀀스는 텍스트의 색상과 스타일만 설정하며, 시각화에서 이를 사용합니다. 그 밖의 모든 `ESC`는 대체되고, 그 뒤의 바이트는 텍스트로 출력됩니다. 따라서 데이터가 커서를 이동하거나, 화면을 지우거나, 터미널을 다른 모드로 전환할 수 없습니다.
+
+버전 26.12부터는 `ESC`(SGR 시퀀스 내부 제외), C1 제어 문자, 유효한 UTF-8이 아닌 바이트도 대체됩니다. 이전 버전에서는 이들이 그대로 출력되었습니다.
 
 ## output_format_pretty_display_footer_column_names {#output_format_pretty_display_footer_column_names}
 
@@ -1036,7 +1053,7 @@ Pretty 형식으로 렌더링된 데이터가 여러 청크에 걸쳐 도착한 
 
 <SettingsInfoBlock type="String" default_value="UTF-8" />
 
-그리드 테두리를 출력할 때 사용하는 문자 집합입니다. 사용할 수 있는 문자 집합은 ASCII와 UTF-8(기본값)입니다.
+그리드 테두리를 출력할 때 사용하는 문자 집합입니다. 사용할 수 있는 문자 집합은 ASCII와 UTF-8(기본값)입니다. 이 설정은 [`Chart`](/ko/reference/formats/Chart) 포맷의 `unicode` 출력에 사용되는 문자 집합이기도 합니다. `ASCII`로 설정하면 차트를 ASCII 문자만으로 그립니다.
 
 대화형 모드에서는 이 설정을 명시적으로 지정하지 않은 경우, 터미널이 UTF-8을 지원하지 않으면(`LC_ALL`, `LC_CTYPE`, `LANG` 환경 변수를 기준으로 판단) `clickhouse-client`가 자동으로 `ASCII`로 전환합니다.
 
@@ -1303,6 +1320,14 @@ true로 설정하면 TSV 포맷에서 줄 끝이 \n 대신 \r\n이 됩니다.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "개별 컬럼에 사용할 `Vortex` 압축기의 사전 설정을 선택하는 새로운 설정입니다."}]}]} />
 
 개별 최상위 출력 열(output columns)에 대해 `Vortex` 압축 사전 설정을 재정의합니다. 키는 별칭을 포함한 출력 컬럼의 정확한 이름이며, 값은 `default` 또는 `compact`입니다. 맵에 없는 컬럼에는 [output&#95;format&#95;vortex&#95;compression](/ko/reference/settings/formats/output-format#output_format_vortex_compression)이 적용됩니다.
+
+## output_format_vortex_parallel_encoding {#output_format_vortex_parallel_encoding}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`Vortex` 파일을 여러 스레드에서 압축하는 새로운 설정입니다. 이전에는 파일을 쓰는 스레드가 모든 데이터를 압축했습니다."}]}]} />
+
+`Vortex` 파일의 데이터를 파일을 쓰는 스레드를 포함해 최대 [max&#95;threads](/ko/reference/settings/session-settings/max-threads#max_threads)개의 스레드에서 압축합니다. 생성되는 파일은 이 설정을 비활성화했을 때(파일을 쓰는 스레드에서 모든 데이터를 압축하는 경우)와 바이트 단위까지 동일합니다.
 
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 

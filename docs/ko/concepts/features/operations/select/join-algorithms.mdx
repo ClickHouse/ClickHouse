@@ -172,7 +172,7 @@ doc_type: 'guide'
 다음 규칙도 적용됩니다.
 
 * `ANY FULL` JOIN은 알고리즘과 관계없이 알고리즘이 선택되기 전에 거부됩니다.
-* `ASOF` JOIN은 `hash`와 `full_sorting_merge`에서만 지원됩니다. `parallel_full_sorting_merge`는 `ASOF` JOIN을 단일 `full_sorting_merge` JOIN으로 실행합니다.
+* `ASOF` JOIN은 `hash`와 `full_sorting_merge`에서만 지원됩니다. `parallel_full_sorting_merge`는 `ASOF` JOIN을 `full_sorting_merge`로 실행합니다. 버전 27.1부터는 `query_plan_join_shard_by_pk_ranges`도 `ASOF` JOIN을 분할하며, 이때 동등 키만 기준으로 사용합니다.
 * `partial_merge`는 `ALL` 엄격성에서만 `RIGHT` 및 `FULL` JOIN을 지원합니다.
 * 블록 중첩 루프 폴백은 `ASOF`, `PASTE`, `ANY FULL` JOIN을 지원하지 않습니다.
 * `ON` 절에서 `OR`로 결합된 여러 조인 키는 `hash`와 그 별칭인 `parallel_hash`에서만 지원됩니다. `auto` 값을 사용하면 이러한 JOIN은 `hash`로 실행됩니다.

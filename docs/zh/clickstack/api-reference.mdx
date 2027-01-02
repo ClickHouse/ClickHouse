@@ -28,24 +28,71 @@ ClickStack 提供 REST API，可用于以编程方式管理仪表盘、告警和
 
 ## 身份验证 {#authentication}
 
-ClickStack 开源版使用 **Personal API Access Key** 作为 **Bearer token** 进行身份验证。
+在 ClickStack 开源版中，请将 API key 作为 bearer 令牌放在 `Authorization` 请求头中发送。请根据集成的归属方选择合适的密钥：
 
-要获取 API key：
+* **个人访问密钥**：以您自己的账户身份进行认证，适用于交互式请求和本地脚本。
+* **组织 API key**：使用团队所有的密钥，适用于 CI 作业、服务以及共享的 MCP 客户端。每个密钥都有独立的身份，即使其创建者离开团队，密钥依然有效。建议为每个集成单独创建密钥，这样撤销其中一个时不会影响其他集成。
 
-1. 在你的 ClickStack URL 打开 ClickStack 用户界面 (例如 http://localhost:8080)
-2. 创建账户，或在需要时登录
-3. 导航到 **Team Settings → API Keys**
-4. 复制你的 **Personal API Access Key**
+**摄取 API key** 用于对发送到 OpenTelemetry 采集器的遥测数据进行身份验证，不能用于 REST API 或 MCP 请求的身份验证。
 
-<div className="ch-image-lg">
-  <Frame>
-    ![ClickStack API Key](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
+### 获取 API key {#create-organization-api-key}
 
-<Note>
-  这与 **Team Settings** 中的 **摄取 API key** 不同，后者用于对发送到 OpenTelemetry Collector 的遥测数据进行身份验证。
-</Note>
+<Tabs>
+  <Tab title="组织 API key">
+    1. 在 ClickStack 中，打开 **Team settings**，然后在 **Developer** 下选择 **API 密钥**。
+    2. 在 **Organization API 密钥** 下，点击 **Create API key**。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Team settings 中的 API 密钥页面，显示创建组织 API key 的位置](/images/clickstack/api-keys.webp)
+      </Frame>
+    </div>
+
+    3. 输入用于标识该集成的 **Description**，例如 `Dashboard deployment`。
+    4. 将 **Expires** 设置为 **30 days** (默认值) 、**1 year** (365 天) 或 **Never**。
+    5. 默认情况下，该 key 可同时用于 REST API 和 MCP 服务器。如需仅限其中一种，请选择 **Restrict where this key can be used**，并取消勾选不需要的接口所对应的复选框。
+
+    <div className="ch-image-md">
+      <Frame>
+        ![Create API key 对话框，有效期为 30 天，访问权限仅限 External API](/images/clickstack/create-organization-api-key.webp)
+      </Frame>
+    </div>
+
+    6. 点击 **Create**，将 key 复制到您的密钥管理器中，然后点击 **Done**。**此后将无法再次查看该 key。**
+
+    **选择访问作用域**
+
+    | 作用域              | 适用场景                                                                        |
+    | ---------------- | --------------------------------------------------------------------------- |
+    | **External API** | 您的集成需要调用 OpenAPI 规范中的 REST 端点，例如 `GET /api/v2/dashboards`。如需运行本页中的示例，请选择此项。 |
+    | **MCP 服务器**   | 您的客户端需要连接到前端 `/api/mcp` 处的 [ClickStack MCP 服务器](/zh/clickstack/mcp)。           |
+
+    作用域决定 key 可在何处使用，但不会限制具体操作，也不会使 key 变为只读。例如，仅限 MCP 的 key 仍可通过 MCP 工具创建仪表盘。组织 key 无法邀请团队成员。
+
+    如果在作用域之外的接口上使用 key，ClickStack 将返回 `403 Forbidden`。使用已过期或已撤销的 key 将返回 `401 Unauthorized`。
+
+    **轮换或撤销组织 API key**
+
+    在 **Team settings → API 密钥** 中，查看每个 key 的 **Access**、**Last used** 和 **Expires** 列。**Last used** 最多每五分钟更新一次。
+
+    如需轮换 key，或更改其作用域或有效期，请先创建一个替代 key，更新集成并确认其可正常工作，然后点击旧 key 旁边的 **Revoke** 并确认。撤销会立即生效。
+  </Tab>
+
+  <Tab title="个人访问密钥">
+    ClickStack 会为您的账户自动创建一个个人访问密钥。您可以随时复制该密钥，并将其同时用于 REST API 和 [MCP 服务器](/zh/clickstack/mcp)。
+
+    1. 在 ClickStack 中，打开 **Team settings**，然后在 **Developer** 下选择 **API 密钥**。
+    2. 在 **个人访问密钥** 行中，点击已遮盖的 key 旁边的复制图标。
+
+    <Frame>
+      ![Team settings 中位于 摄取 API key 下方的 个人访问密钥 及其复制图标](/images/clickstack/api-keys.webp)
+    </Frame>
+
+    如需更换个人 key，请在 **个人访问密钥** 行中点击 **Rotate key** 并确认。旧 key 将立即失效。请复制新 key，并更新所有使用该 key 的脚本或客户端。
+  </Tab>
+</Tabs>
+
+### 对 REST 请求进行身份验证 {#authenticate-rest-request}
 
 API 服务器默认运行在 `8000` 端口 (与使用 `8080` 端口的 UI 分开) 。使用 all-in-one Docker 镜像时，请确保显式映射此端口：
 

@@ -2,300 +2,183 @@
 slug: /data-compression/compression-in-clickhouse
 title: 'ClickHouse における圧縮'
 description: 'ClickHouse の圧縮アルゴリズムの選択'
-keywords: ['圧縮', 'codec', 'エンコーディング']
+keywords: ['圧縮', 'コーデック', 'エンコーディング']
 doc_type: 'reference'
 ---
 
-ClickHouse のクエリ性能を支える重要な要素の 1 つが圧縮です。
+ClickHouse のクエリパフォーマンスを支える重要な要素の 1 つが圧縮です。
 
-ディスク上のデータ量が少ないほど I/O は減り、クエリやインサートは高速になります。圧縮アルゴリズムによる CPU オーバーヘッドは、ほとんどの場合、I/O 削減による効果のほうが上回ります。そのため、ClickHouse のクエリを高速化したい場合、まず注力すべきなのはデータ圧縮の改善です。
+ディスク上のデータ量が少ないほど I/O は減り、クエリや挿入処理は高速になります。圧縮アルゴリズムによる CPU オーバーヘッドは、ほとんどの場合、I/O 削減による効果のほうが上回ります。そのため、ClickHouse のクエリを高速化したい場合、まず注力すべきなのはデータ圧縮の改善です。
 
 > ClickHouse がこれほど高い圧縮率を実現できる理由については、[こちらの記事](https://clickhouse.com/blog/optimize-clickhouse-codecs-compression-schema)を読むことをお勧めします。要するに、ClickHouse のカラム指向データベースでは、値がカラム単位で書き込まれます。これらの値がソートされると、同じ値が隣接して配置されるため、圧縮アルゴリズムはデータ内の連続したパターンを効率よく活用できます。さらに、ClickHouse にはコーデックや粒度の細かいデータ型があり、圧縮をより細かく調整できます。
 
 ClickHouse における圧縮は、主に次の 3 つの要因の影響を受けます。
 
-* ソートキー
+* 順序キー
 * データ型
-* 使用するコーデック
+* 使用するコーデック。明示的に設定しない場合は、ClickHouse が自動的に選択します。
 
 これらはすべてスキーマで設定します。
 
 ## 圧縮を最適化するために適切なデータ型を選択する {#choose-the-right-data-type-to-optimize-compression}
 
-例として、Stack Overflow のデータセットを使います。`posts` テーブルについて、次のスキーマの圧縮統計を比較してみましょう。
+ここでは Stack Overflow データセットを例に取ります。`posts` テーブルについて、以下のスキーマの圧縮統計を比較してみましょう。
 
-* `posts` - データ型の最適化を行っておらず、ソートキーもないスキーマ。
-* `posts_v3` - 各カラムに適切なデータ型とビットサイズを使用し、ソートキー `(PostTypeId, toDate(CreationDate), CommentCount)` を持つ、データ型を最適化したスキーマ。
+* [`posts`](/ja/guides/clickhouse/data-modelling/schema-design#establish-initial-schema) - 型が最適化されておらず、順序キーもないスキーマ。
+* [`posts_v3`](/ja/guides/clickhouse/data-modelling/schema-design#example) -  各カラムに適切な型とビットサイズを設定し、順序キー `(PostTypeId, toDate(CreationDate), CommentCount)` を持つ、型が最適化されたスキーマ。
 
-次のクエリを使うと、各カラムの現在の圧縮サイズと非圧縮サイズを測定できます。まずは、ソートキーのない初期スキーマ `posts` のサイズを見てみましょう。
+次のクエリを使用すると、各カラムの圧縮サイズと非圧縮サイズを測定できます。まず、型の最適化も順序キーもない初期スキーマ `posts` について、サイズが最も大きいカラムを確認してみましょう。
 
 ```sql
 SELECT name,
+   formatReadableSize(data_compressed_bytes) AS compressed_size,
+   formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
+   round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'posts'
+ORDER BY data_compressed_bytes DESC
+LIMIT 10
+```
+
+```response
+    ┌─name─────────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
+ 1. │ Body             │ 20.25 GiB       │ 64.28 GiB         │  3.18 │
+ 2. │ Title            │ 546.12 MiB      │ 1.68 GiB          │  3.15 │
+ 3. │ LastActivityDate │ 223.81 MiB      │ 456.38 MiB        │  2.04 │
+ 4. │ Tags             │ 215.06 MiB      │ 1.07 GiB          │  5.08 │
+ 5. │ CreationDate     │ 168.61 MiB      │ 456.38 MiB        │  2.71 │
+ 6. │ OwnerUserId      │ 167.20 MiB      │ 456.38 MiB        │  2.73 │
+ 7. │ LastEditDate     │ 128.75 MiB      │ 456.38 MiB        │  3.54 │
+ 8. │ ParentId         │ 108.04 MiB      │ 720.91 MiB        │  6.67 │
+ 9. │ LastEditorUserId │ 88.14 MiB       │ 456.38 MiB        │  5.18 │
+10. │ Id               │ 75.01 MiB       │ 456.38 MiB        │  6.08 │
+    └──────────────────┴─────────────────┴───────────────────┴───────┘
+```
+
+<Note>
+  コンパクトパーツはカラムごとのサイズを報告しないため、`compressed_size` と `uncompressed_size` は `0` になります ([`system.parts`](/ja/reference/system-tables/parts) の `part_type` を参照) 。パーツは、サイズが [`min_bytes_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) または [`min_rows_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part) を下回っている間は compact パーツになります。
+</Note>
+
+ここでは圧縮サイズと非圧縮サイズの両方を示しています。どちらも重要です。圧縮サイズはディスクから読み取る必要があるデータ量に相当し、クエリパフォーマンス (およびストレージコスト) の観点から最小化したいものです。このデータは読み取る前に伸長する必要があります。この非圧縮サイズは、ここで使用するデータ型によって決まります。このサイズを最小化すると、クエリのメモリオーバーヘッドとクエリが処理すべきデータ量が削減され、キャッシュの使用率が向上し、最終的にクエリ時間が短縮されます。
+
+`posts` と、型を最適化し順序キーを設定したテーブルである `posts_v3` の合計サイズを比較するには、各テーブルのカラムのサイズを合計します。
+
+```sql
+SELECT table,
    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
 FROM system.columns
-WHERE table = 'posts'
-GROUP BY name
+WHERE database = currentDatabase() AND table IN ('posts', 'posts_v3')
+GROUP BY table
+ORDER BY table
 ```
 
 ```response
-┌─name──────────────────┬─compressed_size─┬─uncompressed_size─┬───ratio────┐
-│ Body                  │ 46.14 GiB       │ 127.31 GiB        │ 2.76       │
-│ Title                 │ 1.20 GiB        │ 2.63 GiB          │ 2.19       │
-│ Score                 │ 84.77 MiB       │ 736.45 MiB        │ 8.69       │
-│ Tags                  │ 475.56 MiB      │ 1.40 GiB          │ 3.02       │
-│ ParentId              │ 210.91 MiB      │ 696.20 MiB        │ 3.3        │
-│ Id                    │ 111.17 MiB      │ 736.45 MiB        │ 6.62       │
-│ AcceptedAnswerId      │ 81.55 MiB       │ 736.45 MiB        │ 9.03       │
-│ ClosedDate            │ 13.99 MiB       │ 517.82 MiB        │ 37.02      │
-│ LastActivityDate      │ 489.84 MiB      │ 964.64 MiB        │ 1.97       │
-│ CommentCount          │ 37.62 MiB       │ 565.30 MiB        │ 15.03      │
-│ OwnerUserId           │ 368.98 MiB      │ 736.45 MiB        │ 2          │
-│ AnswerCount           │ 21.82 MiB       │ 622.35 MiB        │ 28.53      │
-│ FavoriteCount         │ 280.95 KiB      │ 508.40 MiB        │ 1853.02    │
-│ ViewCount             │ 95.77 MiB       │ 736.45 MiB        │ 7.69       │
-│ LastEditorUserId      │ 179.47 MiB      │ 736.45 MiB        │ 4.1        │
-│ ContentLicense        │ 5.45 MiB        │ 847.92 MiB        │ 155.5      │
-│ OwnerDisplayName      │ 14.30 MiB       │ 142.58 MiB        │ 9.97       │
-│ PostTypeId            │ 20.93 MiB       │ 565.30 MiB        │ 27         │
-│ CreationDate          │ 314.17 MiB      │ 964.64 MiB        │ 3.07       │
-│ LastEditDate          │ 346.32 MiB      │ 964.64 MiB        │ 2.79       │
-│ LastEditorDisplayName │ 5.46 MiB        │ 124.25 MiB        │ 22.75      │
-│ CommunityOwnedDate    │ 2.21 MiB        │ 509.60 MiB        │ 230.94     │
-└───────────────────────┴─────────────────┴───────────────────┴────────────┘
+   ┌─table────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
+1. │ posts    │ 22.06 GiB       │ 74.24 GiB         │  3.37 │
+2. │ posts_v3 │ 21.84 GiB       │ 70.06 GiB         │  3.21 │
+   └──────────┴─────────────────┴───────────────────┴───────┘
 ```
 
-<Accordion title="compact パーツと wide パーツについて">
-  `compressed_size` または `uncompressed_size` の値が `0` になっている場合、パーツのタイプが `wide` ではなく `compact` であることが原因の可能性があります ([`system.parts`](/ja/reference/system-tables/parts) の `part_type` の説明を参照) 。
-  パーツのフォーマットは、設定 [`min_bytes_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part)
-  および [`min_rows_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part) によって制御されます。つまり、挿入された
-  データから作成されるパーツが前述の設定値を超えない場合、そのパーツは `wide` ではなく `compact` になり、
-  `compressed_size` や `uncompressed_size` の値は表示されません。
-
-  以下で確認してみましょう。
-
-  ```sql title="クエリ"
-  -- compact パーツを持つテーブルを作成
-  CREATE TABLE compact (
-    number UInt32
-  )
-  ENGINE = MergeTree()
-  ORDER BY number 
-  AS SELECT * FROM numbers(100000); -- min_bytes_for_wide_part = 10485760 のデフォルト値を超えるには十分なサイズではない
-
-  -- パーツのタイプを確認
-  SELECT table, name, part_type from system.parts where table = 'compact';
-
-  -- compact テーブルの圧縮後および非圧縮のカラムサイズを取得
-  SELECT name,
-     formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-     formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-     round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-  FROM system.columns
-  WHERE table = 'compact'
-  GROUP BY name;
-
-  -- wide パーツを持つテーブルを作成 
-  CREATE TABLE wide (
-    number UInt32
-  )
-  ENGINE = MergeTree()
-  ORDER BY number
-  SETTINGS min_bytes_for_wide_part=0
-  AS SELECT * FROM numbers(100000);
-
-  -- パーツのタイプを確認
-  SELECT table, name, part_type from system.parts where table = 'wide';
-
-  -- wide テーブルの圧縮後および非圧縮サイズを取得
-  SELECT name,
-     formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-     formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-     round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-  FROM system.columns
-  WHERE table = 'wide'
-  GROUP BY name;
-  ```
-
-  ```response title="レスポンス"
-     ┌─table───┬─name──────┬─part_type─┐
-  1. │ compact │ all_1_1_0 │ Compact   │
-     └─────────┴───────────┴───────────┘
-     ┌─name───┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-  1. │ number │ 0.00 B          │ 0.00 B            │   nan │
-     └────────┴─────────────────┴───────────────────┴───────┘
-     ┌─table─┬─name──────┬─part_type─┐
-  1. │ wide  │ all_1_1_0 │ Wide      │
-     └───────┴───────────┴───────────┘
-     ┌─name───┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-  1. │ number │ 392.31 KiB      │ 390.63 KiB        │     1 │
-     └────────┴─────────────────┴───────────────────┴───────┘
-  ```
-</Accordion>
-
-ここでは、圧縮サイズと非圧縮サイズの両方を示しています。どちらも重要です。圧縮サイズはディスクから読み取る必要がある量に相当し、クエリ性能 (およびストレージコスト) の観点から小さく抑えたい値です。このデータは読み取り前に展開する必要があります。一方、非圧縮サイズは、この場合は使用するデータ型に依存します。このサイズを小さくすると、クエリのメモリオーバーヘッドとクエリが処理しなければならないデータ量を減らせるため、cache の利用効率が向上し、最終的にはクエリ時間の改善につながります。
-
-> 上記のクエリは、システムデータベース内の `columns` テーブルを利用しています。このデータベースは ClickHouse によって管理されており、クエリ性能のメトリクスからバックグラウンドのクラスター ログまで、有用な情報の宝庫です。さらに詳しく知りたい方には、[&quot;System Tables and a Window into the Internals of ClickHouse&quot;](https://clickhouse.com/blog/clickhouse-debugging-issues-with-system-tables) と関連する記事[[1]](https://clickhouse.com/blog/monitoring-troubleshooting-insert-queries-clickhouse)[[2]](https://clickhouse.com/blog/monitoring-troubleshooting-select-queries-clickhouse) をおすすめします。
-
-テーブルの合計サイズを確認するには、上記のクエリを簡略化できます:
+非圧縮サイズは 4 GiB 減少する一方で、圧縮サイズはほとんど変わりません。投稿の本文である `Body` はテーブル全体の 92% を占めており、どちらのテーブルでも同じです。型と順序キーの効果は、他のカラムに表れています。
 
 ```sql
-SELECT formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
+SELECT table, name,
+   formatReadableSize(data_compressed_bytes) AS compressed_size,
+   formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
+   round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
 FROM system.columns
-WHERE table = 'posts'
+WHERE database = currentDatabase() AND table IN ('posts', 'posts_v3') AND name IN ('CreationDate', 'LastActivityDate', 'PostTypeId', 'ContentLicense')
+ORDER BY name, table
 ```
 
 ```response
-┌─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ 50.16 GiB       │ 143.47 GiB        │  2.86 │
-└─────────────────┴───────────────────┴───────┘
+   ┌─table────┬─name─────────────┬─compressed_size─┬─uncompressed_size─┬───ratio─┐
+1. │ posts    │ ContentLicense   │ 3.34 MiB        │ 1.11 GiB          │   341.7 │
+2. │ posts_v3 │ ContentLicense   │ 2.15 MiB        │ 57.26 MiB         │    26.6 │
+3. │ posts    │ CreationDate     │ 168.61 MiB      │ 456.38 MiB        │    2.71 │
+4. │ posts_v3 │ CreationDate     │ 90.83 MiB       │ 228.19 MiB        │    2.51 │
+5. │ posts    │ LastActivityDate │ 223.81 MiB      │ 456.38 MiB        │    2.04 │
+6. │ posts_v3 │ LastActivityDate │ 155.83 MiB      │ 228.19 MiB        │    1.46 │
+7. │ posts    │ PostTypeId       │ 278.91 KiB      │ 456.38 MiB        │ 1675.58 │
+8. │ posts_v3 │ PostTypeId       │ 33.76 KiB       │ 57.05 MiB         │ 1730.52 │
+   └──────────┴──────────────────┴─────────────────┴───────────────────┴─────────┘
 ```
 
-最適化されたデータ型とソートキーを持つテーブル`posts_v3`に対してこのクエリを繰り返すと、非圧縮サイズと圧縮サイズが大幅に減少していることがわかります。
+適切な型を選ぶと、圧縮する前の段階でカラムのサイズが小さくなります。`DateTime` が占める領域は `DateTime64` の半分です。`Enum` と `LowCardinality(String)` は、置き換え元の整数や文字列に比べてはるかに少ない領域で済みます。圧縮後も、日付カラムは少なくとも 30% 小さいままです。
+
+## 適切なカラム圧縮コーデックの選択 {#choosing-the-right-column-compression-codec}
+
+ほとんどの場合、自分で選択する必要はありません。`CODEC` 句を指定していないカラムにはデフォルトコーデックが適用されます。その後、マージ時に[適応型コーデック選択](/ja/guides/clickhouse/data-modelling/compression/adaptive-codec-selection)によって、サイズが小さくなる場合にはブロックに軽量コーデックが割り当てられます。挿入処理が遅くなることはありません。
+
+`LZ4` や `ZSTD` などの汎用コーデックは、任意のバイト列を圧縮できます。`Delta`、`T64`、`ALP` などの軽量コーデックはデータ型の特性を利用するもので、通常は後段に汎用コーデックを組み合わせて使用します。[`CODEC` リファレンス](/ja/reference/statements/create/table/codec#specialized-codecs)では、これらのコーデックを他のコーデックとともに特殊用途のコーデックとして掲載しています。
+
+以下の推奨事項は重要度の高い順に並んでいます。これらは ClickHouse 26.12 以降に適用されます。それ以前のバージョンについては、[26.12 より前の推奨事項](#pre-26-12-recommendations)を参照してください。
+
+| 推奨事項                                  | 理由                                                                                                                                                                                                                                                                                         |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **コーデックは指定しない**                       | デフォルトでは、ClickHouse は 100 MiB 未満のパーツには `LZ4` を、それより大きいパーツには `ZSTD(3)` を使用します。さらに、適応型コーデック選択が整数、日付、固定小数点数には `T64` を、浮動小数点数には `ALP` を試すため、これらを手動で設定する必要はありません。                                                                                                                                |
+| **テーブルのデフォルトコーデックを変更する**              | `ZSTD`圧縮は最も高い圧縮率を実現します。パーツのサイズにかかわらず `ZSTD(3)` を使用するには、テーブルレベルで `default_compression_codec = 'ZSTD(3)'` を設定します。3 より高いレベルでは、圧縮コストの増加に見合う効果が得られることはまれです。`LZ4` は解凍が高速で CPU 使用量も少ないため、圧縮率がほぼ同等であれば `LZ4` を優先してください。`CODEC(ZSTD(3))` のようにカラムにコーデックを明示的に指定すると、そのカラムは適応型コーデック選択の対象外になります。         |
+| **一定のステップで変化するシーケンスには `Delta` を使用する** | 適応型コーデック選択は、増加していくシーケンスをすでに `T64` で縮小しています。`Delta` は適応型コーデック選択の候補に含まれませんが、これが大幅に小さくなるのは、一定間隔で取得されたタイムスタンプのように、連続する値の差が一定またはほぼ一定である場合に限られます。それ以外の場合は、適応型コーデック選択が選ぶコーデックよりサイズが大きくなることがよくあります。`Delta` は値を変換するだけなので、後段にデフォルトコーデックを指定してください: `CODEC(Delta, Default)`。以下の例のように、採用する前に必ず効果を測定してください。 |
+
+すべてのコーデックについては、[`CODEC` リファレンス](/ja/reference/statements/create/table/codec)を参照してください。
+
+以下では、`Id`、`ViewCount`、`AnswerCount` カラムに `Delta` コーデックを指定しています。これらのカラムは順序キーと線形に相関しており、Delta エンコーディングの恩恵を受けるはずだという仮説に基づいています。新しいテーブルは `posts_v3` のコピーで、これら 3 つのコーデックのみを変更しています:
 
 ```sql
-SELECT
-    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-FROM system.columns
-WHERE `table` = 'posts_v3'
+CREATE TABLE posts_v4 AS posts_v3;
+
+ALTER TABLE posts_v4
+    MODIFY COLUMN Id Int32 CODEC(Delta, Default),
+    MODIFY COLUMN ViewCount UInt32 CODEC(Delta, Default),
+    MODIFY COLUMN AnswerCount UInt16 CODEC(Delta, Default);
+
+INSERT INTO posts_v4 SELECT * FROM posts_v3;
 ```
 
-```response
-┌─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ 25.15 GiB       │ 68.87 GiB         │  2.74 │
-└─────────────────┴───────────────────┴───────┘
-```
-
-詳細なカラム別の内訳を見ると、圧縮前にデータを並べ替え、適切な型を使用することで、`Body`、`Title`、`Tags`、`CreationDate` の各カラムで大幅な削減が実現されていることがわかります。
+適応型コーデック選択は挿入処理時ではなく、マージ時に実行されます。すべてのブロックがマージ済みの状態になるよう、測定前に両方のテーブルをマージしてください：
 
 ```sql
-SELECT
-    name,
-    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
+OPTIMIZE TABLE posts_v3 FINAL;
+OPTIMIZE TABLE posts_v4 FINAL;
+```
+
+両テーブルにおけるこれらのカラムのサイズ：
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
 FROM system.columns
-WHERE `table` = 'posts_v3'
-GROUP BY name
+WHERE database = currentDatabase() AND table IN ('posts_v3', 'posts_v4') AND name IN ('Id', 'ViewCount', 'AnswerCount')
+ORDER BY name, table
 ```
 
 ```response
-┌─name──────────────────┬─compressed_size─┬─uncompressed_size─┬───ratio─┐
-│ Body                  │ 23.10 GiB       │ 63.63 GiB         │    2.75 │
-│ Title                 │ 614.65 MiB      │ 1.28 GiB          │    2.14 │
-│ Score                 │ 40.28 MiB       │ 227.38 MiB        │    5.65 │
-│ Tags                  │ 234.05 MiB      │ 688.49 MiB        │    2.94 │
-│ ParentId              │ 107.78 MiB      │ 321.33 MiB        │    2.98 │
-│ Id                    │ 159.70 MiB      │ 227.38 MiB        │    1.42 │
-│ AcceptedAnswerId      │ 40.34 MiB       │ 227.38 MiB        │    5.64 │
-│ ClosedDate            │ 5.93 MiB        │ 9.49 MiB          │     1.6 │
-│ LastActivityDate      │ 246.55 MiB      │ 454.76 MiB        │    1.84 │
-│ CommentCount          │ 635.78 KiB      │ 56.84 MiB         │   91.55 │
-│ OwnerUserId           │ 183.86 MiB      │ 227.38 MiB        │    1.24 │
-│ AnswerCount           │ 9.67 MiB        │ 113.69 MiB        │   11.76 │
-│ FavoriteCount         │ 19.77 KiB       │ 147.32 KiB        │    7.45 │
-│ ViewCount             │ 45.04 MiB       │ 227.38 MiB        │    5.05 │
-│ LastEditorUserId      │ 86.25 MiB       │ 227.38 MiB        │    2.64 │
-│ ContentLicense        │ 2.17 MiB        │ 57.10 MiB         │   26.37 │
-│ OwnerDisplayName      │ 5.95 MiB        │ 16.19 MiB         │    2.72 │
-│ PostTypeId            │ 39.49 KiB       │ 56.84 MiB         │ 1474.01 │
-│ CreationDate          │ 181.23 MiB      │ 454.76 MiB        │    2.51 │
-│ LastEditDate          │ 134.07 MiB      │ 454.76 MiB        │    3.39 │
-│ LastEditorDisplayName │ 2.15 MiB        │ 6.25 MiB          │    2.91 │
-│ CommunityOwnedDate    │ 824.60 KiB      │ 1.34 MiB          │    1.66 │
-└───────────────────────┴─────────────────┴───────────────────┴─────────┘
+   ┌─name────────┬─table────┬─compressed_size─┐
+1. │ AnswerCount │ posts_v3 │ 7.72 MiB        │
+2. │ AnswerCount │ posts_v4 │ 10.17 MiB       │
+3. │ Id          │ posts_v3 │ 73.42 MiB       │
+4. │ Id          │ posts_v4 │ 65.99 MiB       │
+5. │ ViewCount   │ posts_v3 │ 39.10 MiB       │
+6. │ ViewCount   │ posts_v4 │ 52.87 MiB       │
+   └─────────────┴──────────┴─────────────────┘
 ```
 
-## 適切なカラム圧縮コーデックの選び方 {#choosing-the-right-column-compression-codec}
+この仮説が当てはまるのは `Id` だけで、`Delta` を使うと 10% 小さくなります。一方、`ViewCount` と `AnswerCount` は、[適応型コーデック選択](/ja/guides/clickhouse/data-modelling/compression/adaptive-codec-selection)によってコーデックが選ばれた `posts_v3` と比べて、約 3 分の 1 大きくなっています。したがって、`Delta` を残す価値があるのは `Id` だけです。これは実際に測定してみなければわからないことでした。
 
-カラム圧縮コーデックを使うと、各カラムのエンコーディングと圧縮に使用するアルゴリズム (およびその設定) を変更できます。
+### 26.12 より前のバージョンでの推奨事項 {#pre-26-12-recommendations}
 
-エンコーディングと圧縮は、どちらもデータサイズを削減することを目的としていますが、仕組みは少し異なります。エンコーディングはデータ型の特性を利用し、関数に基づいて値を変換するマッピングをデータに適用します。一方、圧縮は汎用的なアルゴリズムによって、バイトレベルでデータを圧縮します。
-
-通常は、まずエンコーディングを適用し、その後に圧縮を行います。どのエンコーディング方式や圧縮アルゴリズムが有効かは値の分布によって異なるため、データの特性を理解しておく必要があります。
-
-ClickHouse は多数のコーデックと圧縮アルゴリズムをサポートしています。以下は、重要度の高い順に並べた推奨事項です。
+ClickHouse 26.12 より前のバージョンでは、適応型コーデック選択はデフォルトで有効になっていないため、`T64` などのコーデックは明示的に設定した箇所でのみ使用されます。これらのバージョンには、重要度の高い順に以下の推奨事項が適用されます。
 
 | 推奨事項                                          | 理由                                                                                                                                                                                                                                                                                                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`ZSTD` all the way**                        | `ZSTD` 圧縮は最も高い圧縮率を実現します。デフォルトでは、ClickHouse は 100 MiB 未満のパーツには `LZ4` を、それより大きいパーツには `ZSTD(3)` を使用します。このデフォルトの選択は一般的な型のほとんどで適切に機能するため、通常はコーデックを明示的に指定する必要はありません。常に `ZSTD(3)` を使用するには、`CODEC(ZSTD(3))` を指定するか、テーブルレベルで `default_compression_codec = 'ZSTD(3)'` を設定してください。数値を変更して、より高い圧縮率を試すこともできます。圧縮コストの増加 (挿入の低速化) に見合う十分な効果は、3 を超える値ではほとんど得られません。 |
-| **`Delta` for date and integer sequences**    | `Delta` ベースのコーデックは、単調な連続値や連続する値の差分が小さい場合に効果的です。より具体的には、差分を取った結果が小さな値になる場合、Delta コーデックはうまく機能します。そうでない場合は、`DoubleDelta` を試す価値があります (ただし、`Delta` による一次差分がすでに非常に小さい場合は、通常ほとんど上乗せ効果はありません) 。増分が一定の単調な連続値は、さらに高い圧縮率が期待できます。たとえば DateTime フィールドです。                                                                                                       |
-| **`Delta` improves `ZSTD`**                   | `ZSTD` は差分データに対して効果的なコーデックです。逆に、差分エンコーディングによって `ZSTD` の圧縮効率が向上することもあります。`ZSTD` を使う場合、ほかのコーデックでさらに改善できることはまれです。                                                                                                                                                                                                                                    |
-| **`LZ4` over `ZSTD` if possible**             | `LZ4` と `ZSTD` で同程度の圧縮が得られるなら、前者を優先してください。展開が高速で、必要な CPU も少ないためです。ただし、ほとんどの場合は `ZSTD` のほうが `LZ4` を大きく上回ります。これらのコーデックの一部は、`LZ4` と組み合わせることで、コーデックなしの `ZSTD` と同程度の圧縮率を維持しながら、より高速に動作する可能性があります。ただし、これはデータ次第なので、検証が必要です。                                                                                                                              |
+| **`Delta` for date and integer シーケンス**    | `Delta` ベースのコーデックは、単調なシーケンスや連続する値の差分が小さい場合に効果的です。より具体的には、差分を取った結果が小さな値になる場合、Delta コーデックはうまく機能します。そうでない場合は、`DoubleDelta` を試す価値があります (ただし、`Delta` による一次差分がすでに非常に小さい場合は、通常ほとんど上乗せ効果はありません) 。増分が一定の単調なシーケンスは、さらに高い圧縮率が期待できます。たとえば DateTime フィールドです。                                                                                                       |
+| **`Delta` improves `ZSTD`**                   | `ZSTD` は差分データに対して効果的なコーデックです。逆に、Delta エンコーディングによって `ZSTD` の圧縮効率が向上することもあります。`ZSTD` を使う場合、ほかのコーデックでさらに改善できることはまれです。                                                                                                                                                                                                                                    |
+| **`LZ4` over `ZSTD` if possible**             | `LZ4` と `ZSTD` で同程度の圧縮が得られるなら、前者を優先してください。解凍が高速で、必要な CPU も少ないためです。ただし、ほとんどの場合は `ZSTD` のほうが `LZ4` を大きく上回ります。これらのコーデックの一部は、`LZ4` と組み合わせることで、コーデックなしの `ZSTD` と同程度の圧縮率を維持しながら、より高速に動作する可能性があります。ただし、これはデータ次第なので、検証が必要です。                                                                                                                              |
 | **`T64` for sparse or small ranges**          | `T64` は、スパースなデータや、ブロック内の値の範囲が小さい場合に効果的なことがあります。ランダムな数値に対して `T64` は避けてください。                                                                                                                                                                                                                                                                        |
 | **`Gorilla` and `T64` for unknown patterns?** | データのパターンが不明な場合は、`Gorilla` と `T64` を試してみる価値があるかもしれません。                                                                                                                                                                                                                                                                                             |
 | **`Gorilla` for gauge data**                  | `Gorilla` は浮動小数点データ、特に Gauge の測定値、つまりランダムなスパイクを表すデータに対して効果的なことがあります。                                                                                                                                                                                                                                                                              |
-
-さらに選択肢については、[こちら](/ja/reference/statements/create/table/codec)を参照してください。
-
-以下では、`Id`、`ViewCount`、`AnswerCount` に `Delta` コーデックを指定しています。これらはソートキーと線形に相関していると仮定しており、そのため Delta エンコーディングの恩恵を受けるはずです。
-
-```sql
-CREATE TABLE posts_v4
-(
-        `Id` Int32 CODEC(Delta, ZSTD),
-        `PostTypeId` Enum('Question' = 1, 'Answer' = 2, 'Wiki' = 3, 'TagWikiExcerpt' = 4, 'TagWiki' = 5, 'ModeratorNomination' = 6, 'WikiPlaceholder' = 7, 'PrivilegeWiki' = 8),
-        `AcceptedAnswerId` UInt32,
-        `CreationDate` DateTime64(3, 'UTC'),
-        `Score` Int32,
-        `ViewCount` UInt32 CODEC(Delta, ZSTD),
-        `Body` String,
-        `OwnerUserId` Int32,
-        `OwnerDisplayName` String,
-        `LastEditorUserId` Int32,
-        `LastEditorDisplayName` String,
-        `LastEditDate` DateTime64(3, 'UTC'),
-        `LastActivityDate` DateTime64(3, 'UTC'),
-        `Title` String,
-        `Tags` String,
-        `AnswerCount` UInt16 CODEC(Delta, ZSTD),
-        `CommentCount` UInt8,
-        `FavoriteCount` UInt8,
-        `ContentLicense` LowCardinality(String),
-        `ParentId` String,
-        `CommunityOwnedDate` DateTime64(3, 'UTC'),
-        `ClosedDate` DateTime64(3, 'UTC')
-)
-ENGINE = MergeTree
-ORDER BY (PostTypeId, toDate(CreationDate), CommentCount)
-```
-
-これらのカラムの圧縮改善効果を以下に示します：
-
-```sql
-SELECT
-    `table`,
-    name,
-    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-FROM system.columns
-WHERE (name IN ('Id', 'ViewCount', 'AnswerCount')) AND (`table` IN ('posts_v3', 'posts_v4'))
-GROUP BY
-    `table`,
-    name
-ORDER BY
-    name ASC,
-    `table` ASC
-```
-
-```response
-┌─table────┬─name────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ posts_v3 │ AnswerCount │ 9.67 MiB        │ 113.69 MiB        │ 11.76 │
-│ posts_v4 │ AnswerCount │ 10.39 MiB       │ 111.31 MiB        │ 10.71 │
-│ posts_v3 │ Id          │ 159.70 MiB      │ 227.38 MiB        │  1.42 │
-│ posts_v4 │ Id          │ 64.91 MiB       │ 222.63 MiB        │  3.43 │
-│ posts_v3 │ ViewCount   │ 45.04 MiB       │ 227.38 MiB        │  5.05 │
-│ posts_v4 │ ViewCount   │ 52.72 MiB       │ 222.63 MiB        │  4.22 │
-└──────────┴─────────────┴─────────────────┴───────────────────┴───────┘
-
-6 rows in set. Elapsed: 0.008 sec
-```
 
 ### ClickHouse Cloud における圧縮 {#compression-in-clickhouse-cloud}
 

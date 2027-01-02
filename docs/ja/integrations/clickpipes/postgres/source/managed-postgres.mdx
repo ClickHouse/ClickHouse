@@ -28,7 +28,7 @@ ClickHouse Cloud コンソールで ClickHouse Managed Postgres サービスを�
 
 ClickHouse Managed Postgres サービスを開き、**Connect** をクリックすると、ホスト、ポート、データベース、ユーザー、パスワードを確認できます。**via PgBouncer** のトグルは使わず、Postgres への直接接続を使用してください。ClickPipes は PgBouncer やその他の接続プーラーを経由したレプリケーションをサポートしていません。詳細は [Connection](/ja/products/managed-postgres/connection) を参照してください。
 
-[clickhousectl](/ja/concepts/features/interfaces/cli) を使用する場合は、`clickhousectl cloud postgres get <postgres-id>` でホスト名とユーザー名を確認できます。ただし、このコマンドではパスワードは表示されません。パスワードは `cloud postgres create` の実行時に一度だけ表示されます。新しいパスワードを設定するには、`clickhousectl cloud postgres reset-password <postgres-id> --generate` を実行してください。
+[clickhousectl](/ja/concepts/features/interfaces/cli) を使用する場合は、`clickhousectl cloud postgres get --postgres <ID_OR_NAME>` でホスト名とユーザー名を確認できます。ただし、このコマンドではパスワードは表示されません。パスワードは `cloud postgres create` の実行時に一度だけ表示されます。新しいパスワードを設定するには、`clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate` を実行してください。
 
 ### 権限を持つユーザーの作成 {#creating-a-user-with-permissions}
 
@@ -82,10 +82,10 @@ SHOW wal_level; -- should be logical
 
 ### ネットワークアクセス {#network-access}
 
-ClickHouse Managed Postgres は、デフォルトで ClickPipes からの接続を受け付けます。Postgres サービスに [IP フィルタ](/ja/products/managed-postgres/security#ip-whitelisting) を設定している場合は、**ClickHouse サービス** のリージョンに対応する [ClickPipes の静的 IP アドレス](/ja/integrations/clickpipes/networking/static-ips) を許可リストに追加してください。clickhousectl を使用する場合は、Postgres の直接接続用ポートに対してアドレスごとにルールを 1 つずつ追加し、`clickhousectl cloud postgres get <postgres-id>` を実行して結果を確認します。
+ClickHouse Managed Postgres は、デフォルトで ClickPipes からの接続を受け付けます。Postgres サービスに [IP フィルタ](/ja/products/managed-postgres/security#ip-whitelisting) を設定している場合は、**ClickHouse サービス** のリージョンに対応する [ClickPipes の静的 IP アドレス](/ja/integrations/clickpipes/networking/static-ips) を許可リストに追加してください。clickhousectl を使用する場合は、Postgres の直接接続用ポートに対してアドレスごとにルールを 1 つずつ追加し、`clickhousectl cloud postgres get --postgres <ID_OR_NAME>` を実行して結果を確認します。
 
 ```bash
-clickhousectl cloud postgres update <postgres-id> \
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --add-ip-allow '<clickpipes-ip>:5432=clickpipes'
 ```
 
@@ -100,19 +100,20 @@ clickhousectl でパイプを作成する場合は、[オプション 3](#clickh
 
 ## オプション 3: clickhousectl でパイプを作成する {#clickhousectl}
 
-[clickhousectl](/ja/concepts/features/interfaces/cli) を使用すると、同じパイプをコマンドラインから作成できます。まず、[オプション 2](#clickpipes-source) と同様の手順でユーザーと `clickpipes` パブリケーションを設定してください。代わりにデフォルトの `postgres` ユーザーを使用する場合は、`--publication-name` を省略してください。その場合、CLI がマッピング対象のテーブル用のパブリケーションを自動的に作成します。パイプの作成には [APIキー](/ja/products/cloud/features/admin-features/api/openapi) が必要です。OAuth ログインでは読み取り専用の操作しか行えません。
+[clickhousectl](/ja/concepts/features/interfaces/cli) を使用すると、同じパイプをコマンドラインから作成できます。まず、[オプション 2](#clickpipes-source) と同様の手順でユーザーと `clickpipes` パブリケーションを設定してください。代わりにデフォルトの `postgres` ユーザーを使用する場合は、`--publication-name` を省略してください。その場合、CLI がマッピング対象のテーブル用のパブリケーションを自動的に作成します。パイプの作成には [APIキー](/ja/products/cloud/features/admin-features/api/openapi) が必要です。OAuth ログインでは読み取り専用の操作しか行えないため、`clickhousectl cloud access request --purpose "Create Postgres ClickPipe"` で有効期間の短いスコープ付きキーをリクエストするか、APIキーを設定してください。また、Cloud コマンドには組織の指定も必要です。`clickhousectl cloud use --org <org-id-or-name>` でプロジェクトに組織を固定する (自分の組織は `clickhousectl cloud org list` で確認できます) か、各コマンドに `--org <org-id-or-name>` を指定してください。
 
-ホスト名を確認してから、インスタンスの CA バンドルを保存します。
+組織を固定し、ホスト名を確認してから、インスタンスの CA バンドルを保存します。
 
 ```bash
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
+clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud postgres get --postgres <postgres-id-or-name>
+clickhousectl cloud postgres certs get --postgres <postgres-id-or-name> --output pg-ca.pem
 ```
 
 `--ca-certificate` で CA バンドルを指定し、宛先の ClickHouse サービスにパイプを作成します:
 
 ```bash
-clickhousectl cloud clickpipe create postgres <clickhouse-service-id> \
+clickhousectl cloud clickpipe create postgres --clickhouse <clickhouse-id-or-name> \
   --name events-sync \
   --host <postgres-hostname> \
   --pg-database postgres \

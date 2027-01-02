@@ -12,9 +12,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 Эти настройки определяют конфигурацию сервера ClickHouse и автоматически генерируются на основе исходного кода ClickHouse.
 
-<div id="format_parsing_thread_pool_queue_size">
-  ## format_parsing_thread_pool_queue_size
-</div>
+## format_parsing_thread_pool_queue_size {#format_parsing_thread_pool_queue_size}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
 
@@ -24,9 +22,13 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
   Значение `0` означает отсутствие ограничений.
 </Note>
 
-<div id="format_schema_path">
-  ## format_schema_path
-</div>
+## format_schema_cache_max_entries {#format_schema_cache_max_entries}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" changeable_without_restart="No" />
+
+Максимальное количество схем, заданных в настройке `format_schema` при [`format_schema_source`](/ru/reference/settings/formats/format-schema#format_schema_source) = `'string'` или `'query'`, которые хранятся в виде файлов в подкаталоге `__cache__` каталога [`format_schema_path`](/ru/reference/settings/server-settings/settings/format#format_schema_path), а также максимальное количество скомпилированных схем [Protobuf](/ru/reference/formats/Protobuf/Protobuf), хранящихся в памяти. При превышении этого значения удаляются схемы, которые дольше всего не использовались. 0 означает отсутствие ограничения. Применяется при запуске сервера.
+
+## format_schema_path {#format_schema_path}
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/format_schemas/" changeable_without_restart="No" />
 

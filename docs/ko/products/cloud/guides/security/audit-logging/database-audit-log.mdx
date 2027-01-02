@@ -12,57 +12,119 @@ ClickHouse는 기본적으로 데이터베이스 감사 로그를 제공합니�
 <Tip>
   **로그 보존**
 
-  정보는 시스템 테이블에 직접 기록되며, 기본적으로 최대 30일 동안 보존됩니다. 이 기간은 더 길어지거나 짧아질 수 있으며 시스템의 머지 빈도에 따라 달라집니다. 로그를 더 오래 저장하거나 장기 보관을 위해 로그를 보안 정보 및 이벤트 관리(SIEM) 시스템으로 내보내는 등의 추가 조치를 취할 수 있습니다. 자세한 내용은 아래를 참조하십시오.
+  정보는 시스템 테이블에 직접 기록되며, 기본적으로 최대 30일 동안 보존됩니다. 보존 기간이 지난 데이터는 서비스에서 더 이상 조회할 수 없으므로, 인시던트를 조사 중이라면 가능한 한 빨리 [해당 시간 윈도우(time window)의 로그를 내보내십시오](#exporting-logs). 로그를 더 오래 저장하거나 장기 보관을 위해 로그를 보안 정보 및 이벤트 관리(SIEM) 시스템으로 내보내는 등의 추가 조치를 취할 수 있습니다. 자세한 내용은 아래를 참조하십시오.
 </Tip>
 
-<div id="security-relevant-logs">
-  ## 보안 관련 로그
-</div>
+## 전체 로그 이력 쿼리하기 {#querying-full-log-history}
 
-ClickHouse는 보안 관련 데이터베이스 이벤트를 주로 세션 로그와 쿼리 로그에 기록합니다.
+`system.query_log`, `system.session_log`와 같은 시스템 로그 테이블(system log tables)은 복제본(replicas)마다 따로 존재합니다. 또한 업그레이드나 스키마 변경(schema changes)이 발생하면 현재 테이블의 이름이 `query_log_1`처럼 숫자 접미사가 붙은 이름으로 변경되고 새 테이블이 생성됩니다. 따라서 `system.query_log`만 단독으로 쿼리하면 현재 연결된 복제본(replicas)에서 가장 최근 이름 변경 이후에 기록된 데이터만 반환되며, 이는 하루치 데이터에 불과할 수도 있습니다.
 
-[system.session&#95;log](/ko/reference/system-tables/session_log)는 로그인 성공 및 실패 시도와 함께 인증 시도가 발생한 위치도 기록합니다. 이 정보는 ClickHouse 인스턴스를 대상으로 한 credential stuffing 또는 무차별 대입 공격을 식별하는 데 활용할 수 있습니다.
-
-로그인 실패를 보여주는 예제 쿼리
+보존된 전체 이력을 검색하려면 [`clusterAllReplicas`](/ko/reference/functions/table-functions/cluster)와 [`merge`](/ko/reference/functions/table-functions/merge) 테이블 함수를 함께 사용하십시오. 예를 들어 쿼리 로그(query log)가 얼마나 이전까지 남아 있는지 확인하려면 다음과 같이 실행합니다.
 
 ```sql
-select event_time
-    ,type
-    ,user
-    ,auth_type
-    ,client_address 
-FROM clusterAllReplicas('default',system.session_log) 
-WHERE type='LoginFailure' 
+SELECT min(event_time) AS oldest, max(event_time) AS newest
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+```
+
+특정 시간 윈도우(time window)를 검색할 때는 다른 조건과 함께 `event_date`에 대한 필터도 지정하십시오. 이 필터를 사용하면 ClickHouse가 해당 윈도우 밖의 데이터를 건너뛸 수 있으므로, 테이블 버전이 많아도 쿼리를 빠르게 실행할 수 있습니다.
+
+`default` 클러스터에는 현재 연결된 서비스의 복제본(replicas)이 포함됩니다. 서비스가 [웨어하우스(warehouse)](/ko/products/cloud/features/infrastructure/warehouses#changes-in-behavior)에 속해 있다면, 웨어하우스의 모든 서비스를 포함하도록 `all_groups.default`를 대신 사용하십시오. 자세한 내용은 [여러 노드와 버전에 걸친 쿼리 실행](/ko/reference/system-tables/overview#querying-across-nodes-and-versions)을 참조하십시오.
+
+## 보안 관련 로그 {#security-relevant-logs}
+
+ClickHouse는 보안 관련 데이터베이스 이벤트를 주로 세션 로그와 쿼리 로그(query logs)에 기록합니다. 아래 예시 쿼리에서는 날짜, IP 주소 `203.0.113.10`, 사용자 `compromised_account`에 플레이스홀더 값을 사용합니다. 이 값들을 조사 중 확인한 값으로 대체하십시오.
+
+[system.session&#95;log](/ko/reference/system-tables/session_log)는 성공 및 실패한 로그인 시도와 함께 인증 시도가 발생한 위치를 기록합니다. 이 정보를 활용하면 ClickHouse 인스턴스를 대상으로 한 크리덴셜 스터핑(credential stuffing) 또는 무차별 대입(brute force) 공격을 식별할 수 있습니다.
+
+로그인 실패를 조회하는 예시 쿼리
+
+```sql
+SELECT event_time, type, user, auth_type, client_address AS ip, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND type = 'LoginFailure'
+ORDER BY event_time DESC
 LIMIT 100
 ```
 
-[system.query&#95;log](/ko/reference/system-tables/query_log)는 ClickHouse 인스턴스에서 실행된 쿼리 활동을 기록합니다. 이 정보는 침해 행위자가 어떤 쿼리를 실행했는지 파악하는 데 유용합니다.
-
-&quot;compromised&#95;account&quot; 사용자의 활동을 검색하기 위한 예시 쿼리
+특정 IP 주소에서 발생한 로그인, 로그아웃 및 실패한 로그인 시도를 조회하는 예시 쿼리
 
 ```sql
-SELECT event_time
-    ,address
-    ,initial_user
-    ,initial_address
-    ,forwarded_for
-    ,query 
-FROM clusterAllReplicas('default', system.query_log) 
-WHERE user=’compromised_account’
+SELECT event_time, type, user, interface, client_address AS ip,
+       client_port, client_name, auth_type, failure_reason
+FROM clusterAllReplicas('default', merge('system', '^session_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND client_address = toIPv6('203.0.113.10')
+ORDER BY event_time
 ```
 
-<div id="reatining-log-data-within-services">
-  ## 서비스 내 로그 데이터 보존
-</div>
+[system.query&#95;log](/ko/reference/system-tables/query_log)는 ClickHouse 인스턴스에서 실행된 쿼리 활동을 기록합니다. 이 정보를 활용하면 위협 행위자가 어떤 쿼리를 실행했는지, 어떤 데이터베이스와 테이블에 액세스했는지, 데이터를 얼마나 읽었는지 파악할 수 있습니다.
+
+`compromised_account` 사용자의 활동을 검색하는 예시 쿼리
+
+```sql
+SELECT event_time, type, address AS ip, client_name, query_kind,
+       databases, tables, read_rows, result_rows, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+ORDER BY event_time
+```
+
+IP 주소 및 사용자별 활동을 요약하는 예시 쿼리
+
+```sql
+SELECT address AS ip, user,
+       min(event_time) AS first_seen, max(event_time) AS last_seen,
+       count() AS queries,
+       sum(ProfileEvents['NetworkSendBytes']) AS bytes_sent,
+       sum(ProfileEvents['NetworkReceiveBytes']) AS bytes_received,
+       groupUniqArray(http_user_agent) AS user_agents,
+       groupUniqArray(client_name) AS clients
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND is_initial_query
+  AND type != 'QueryStart'
+GROUP BY ip, user
+ORDER BY bytes_sent DESC
+```
+
+결과에는 ClickHouse Cloud가 서비스 운영을 위해 관리하는 내부 사용자의 활동이 포함될 수 있습니다. 모니터링, 메트릭 수집, 클라우드 콘솔 등에 사용되는 사용자가 이에 해당합니다. 이러한 사용자는 ClickHouse Cloud 내부 네트워크를 통해 연결되므로, 퍼블릭 IP 주소가 아닌 내부 주소로 표시됩니다.
+
+`compromised_account` 사용자가 수행한 쓰기 작업, 스키마 변경(schema changes), 액세스 변경 내역을 조회하는 예시 쿼리
+
+```sql
+SELECT event_time, type, address AS ip, query_kind, query
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+  AND user = 'compromised_account'
+  AND is_initial_query
+  AND type != 'QueryStart'
+  AND query_kind IN ('Insert', 'Create', 'Alter', 'Drop', 'Rename', 'Delete', 'Update', 'Grant', 'Revoke', 'Backup')
+ORDER BY event_time
+```
+
+## 서비스 내 로그 데이터 보존 {#reatining-log-data-within-services}
 
 더 긴 보존 기간이나 로그 내구성이 필요한 고객은 materialized view를 사용해 이러한 목표를 달성할 수 있습니다. materialized view가 무엇인지, 어떤 이점이 있는지, 어떻게 구현하는지에 대한 자세한 내용은 [materialized view](/ko/concepts/features/materialized-views/index) 동영상과 문서를 참조하십시오.
 
-<div id="exporting-logs">
-  ## 로그 내보내기
-</div>
+## 로그 내보내기 {#exporting-logs}
 
 시스템 로그는 SIEM 시스템과 호환되는 다양한 포맷을 사용해 저장 위치에 기록하거나 내보낼 수 있습니다. 자세한 내용은 [테이블 함수](/ko/reference/functions/table-functions/index) 문서를 참조하십시오. 가장 일반적인 방법은 다음과 같습니다.
 
 * [S3에 쓰기](/ko/reference/functions/table-functions/s3)
 * [GCS에 쓰기](/ko/reference/functions/table-functions/gcs)
 * [Azure Blob Storage에 쓰기](/ko/reference/functions/table-functions/azureBlobStorage)
+
+예를 들어, 모든 복제본(replicas)과 테이블 버전의 쿼리 로그(query log) 데이터 1주일 분량을 Parquet 포맷으로 S3 버킷에 내보내려면 다음과 같이 실행합니다.
+
+```sql
+INSERT INTO FUNCTION s3(
+    'https://<bucket>.s3.amazonaws.com/audit/query_log_2025-11-01_2025-11-07.parquet',
+    '<aws_access_key_id>', '<aws_secret_access_key>', 'Parquet')
+SELECT *
+FROM clusterAllReplicas('default', merge('system', '^query_log'))
+WHERE event_date BETWEEN '2025-11-01' AND '2025-11-07'
+```

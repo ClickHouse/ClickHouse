@@ -1,5 +1,5 @@
 {
-  "group": "Session Settings",
+  "group": "세션 설정",
   "root": "ko/reference/settings/session-settings",
   "directory": "none",
   "pages": [
@@ -61,7 +61,6 @@
     "ko/reference/settings/session-settings/distributed-index-analysis",
     "ko/reference/settings/session-settings/distributed-plan",
     "ko/reference/settings/session-settings/distributed-replica",
-    "ko/reference/settings/session-settings/dynamic-disk",
     "ko/reference/settings/session-settings/empty-result",
     "ko/reference/settings/session-settings/enable",
     "ko/reference/settings/session-settings/enable-blob-storage-log",
@@ -83,6 +82,7 @@
     "ko/reference/settings/session-settings/formatdatetime-f",
     "ko/reference/settings/session-settings/function",
     "ko/reference/settings/session-settings/function-json",
+    "ko/reference/settings/session-settings/gpu-aggregation",
     "ko/reference/settings/session-settings/grace-hash",
     "ko/reference/settings/session-settings/group-by",
     "ko/reference/settings/session-settings/hdfs",

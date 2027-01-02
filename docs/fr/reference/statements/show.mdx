@@ -686,19 +686,20 @@ Si l’une des clauses `LIKE` ou `ILIKE` est spécifiée, la requête renvoie un
 
 ## SHOW MERGES {#show-merges}
 
-L’instruction `SHOW MERGES` renvoie la liste des fusions.
-Toutes les fusions sont répertoriées dans la table [`system.merges`](/fr/reference/system-tables/merges) :
+Le statement `SHOW MERGES` renvoie la liste des fusions.
+Toutes les fusions sont répertoriées dans la table [`system.merges`](/fr/reference/system-tables/merges) :
 
-| Colonne             | Description                                                 |
-| ------------------- | ----------------------------------------------------------- |
-| `table`             | Nom de la table.                                            |
-| `database`          | Nom de la base de données à laquelle appartient la table.   |
-| `estimate_complete` | Temps estimé avant la fin (en secondes).                    |
-| `elapsed`           | Temps écoulé (en secondes) depuis le début de la fusion.    |
-| `progress`          | Pourcentage de travail effectué (de 0 à 100 %).             |
-| `is_mutation`       | 1 si ce processus correspond à une mutation de part.        |
-| `size_compressed`   | Taille totale des données compressées des parts fusionnées. |
-| `memory_usage`      | Consommation mémoire du processus de fusion.                |
+| Colonne             | Description                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `table`             | Nom de la table.                                                                                                                                                |
+| `database`          | Nom de la base de données à laquelle appartient la table.                                                                                                       |
+| `estimate_complete` | Temps estimé avant la fin (en secondes).                                                                                                                        |
+| `elapsed`           | Temps écoulé (en secondes) depuis le début de la fusion.                                                                                                        |
+| `progress`          | Pourcentage de travail effectué (de 0 à 100 %).                                                                                                                 |
+| `is_mutation`       | 1 si ce processus correspond à une mutation de part.                                                                                                            |
+| `size_compressed`   | Taille totale des données compressées des parts fusionnées.                                                                                                     |
+| `memory_usage`      | Consommation mémoire du processus de fusion.                                                                                                                    |
+| `state`             | `Running`, ou `WaitingForPoolSlot` si la fusion n’est pas en cours d’exécution parce qu’elle attend qu’un créneau du pool de threads en arrière-plan se libère. |
 
 ### Syntaxe {#syntax-25}
 
@@ -713,9 +714,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
 ```
 
 ```sql title="Query"
@@ -723,9 +724,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

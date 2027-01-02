@@ -87,21 +87,21 @@ doc_type: 'reference'
 ### 网络与安全 {#network-and-security}
 
 <Accordion title="我们能否限制或撤销安装期间授予的权限？">
-  在 AWS 和 GCP 上，您可以从一开始就缩减授权范围：引导制品支持参数配置，因此在使用自有 VPC 时，您可以不授予管理 VPC 网络拓扑的权限 (CloudFormation 中的 `IncludeVPCWritePermissions`、Terraform 模块中的 `include_vpc_write_permissions`) 。在 GCP 上，这仅会缩小拓扑管理的权限范围——ClickHouse 仍保留对其在 VPC 内拥有的网络资源的写入权限，例如 Private Service Connect 服务附件和入口地址。Private Service Connect NAT 子网不在其中：在使用自有 VPC 时，您需要在启用 private link 之前[自行创建它](/zh/products/bring-your-own-cloud/onboarding/network-gcp#setup-psc)。在 AWS 上，您还可以——目前处于私有预览阶段，需通过支持团队启用——自行管理 IAM 角色 (`IncludeIAMWritePermissions=false`，请参阅[客户管理的 IAM 角色](/zh/products/bring-your-own-cloud/onboarding/customization-aws)) ；跨账户角色则通过外部 ID 防范混淆代理访问。在 Azure 上，引导模块目前授予固定的订阅范围角色，且不提供范围限定参数。对于所有云平台，某些权限仅为特定功能所需；如果您永远不会使用这些功能，则可移除这些权限——如需将权限范围缩小至制品提供的范围以外，请联系支持团队。
+  在 AWS 和 GCP 上，您可以从一开始就缩减授权范围：引导制品支持参数配置，因此在使用自有 VPC 时，您可以不授予管理 VPC 网络拓扑的权限 (CloudFormation 中的 `IncludeVPCWritePermissions`、Terraform 模块中的 `include_vpc_write_permissions`) 。在 GCP 上，这仅会缩小拓扑管理的权限范围——ClickHouse 仍保留对其在 VPC 内拥有的网络资源的写入权限，例如 Private Service Connect 服务附件和入口地址。Private Service Connect NAT 子网不在其中：在使用自有 VPC 时，您需要在启用 private link 之前[自行创建它](/zh/products/bring-your-own-cloud/onboarding/network-gcp#setup-psc)。在 AWS 上，您还可以——目前处于私有预览阶段，需通过支持团队启用——自行管理 IAM 角色 (`IncludeIAMWritePermissions=false`，请参阅[客户管理的 IAM 角色](/zh/products/bring-your-own-cloud/onboarding/customization-aws)) ；跨账户角色则通过外部 ID 防范混淆代理访问。在 Azure 上，[引导模块](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding)同样提供 `include_vpc_write_permissions` 和 `include_iam_write_permissions` 输入参数，但使用前请先联系支持团队：不授予 IAM 写入权限时，您需要使用该模块的 `per-infra-iam` 子模块为每套基础设施自行创建资源组、托管标识和角色分配，而订阅范围的角色仅保留订阅级别的操作。对于所有云平台，某些权限仅为特定功能所需；如果您永远不会使用这些功能，则可移除这些权限——如需将权限范围缩小至制品提供的范围以外，请联系支持团队。
 
   完成预配后，请勿单方面从管理身份中移除权限：ClickHouse 会持续协调基础设施，缺少权限会导致预配、升级和支持工作受阻。若要更改已授予的权限或完全退役，请与支持团队协调 (请参阅下方有关退役的问题) 。
 </Accordion>
 
 <Accordion title="ClickHouse 在我们的云账户中究竟能做什么？我们的安全团队能否审核这些权限？">
-  [权限参考](/zh/products/bring-your-own-cloud/reference/privilege)概述了 AWS、GCP 和 Azure 中每个角色和身份及其用途。对于引导 (bootstrap) 身份，确切的策略范围由已发布的制品定义——[CloudFormation 模板](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)以及适用于 [AWS](https://github.com/ClickHouse/terraform-aws-byoc-onboarding)、[GCP](https://github.com/ClickHouse/terraform-google-byoc-onboarding) 和 [Azure](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding) 的 Terraform 模块——您的安全团队可直接审核。ClickHouse 在引导后创建的其他身份 (控制器角色、服务账户和托管身份) 均在权限参考中按云服务提供商说明；由于它们位于您的账户中，您可以在云控制台中检查其实际策略，并在 CloudTrail 或 GCP/Azure 的对应服务中查看其创建和使用情况。在 AWS 上，管理角色的大多数写入权限都通过资源标签和名称前缀 (如 `clickhouse-cloud-*`) 限定范围，因此通常无法修改并非由其创建的资源 (少量 EC2 操作无法按标签限定范围) ；并且它**没有对您的数据桶的对象级访问权限**——对象访问仅限于权限范围限定为 ClickHouse 工作负载的集群内身份。在 GCP 和 Azure 上，初始化身份则拥有项目或订阅范围的权限——这也是强烈建议使用专用项目或订阅的原因之一。读取权限范围更广，因为持续协调需要这些权限。
+  [权限参考](/zh/products/bring-your-own-cloud/reference/privilege)概述了 AWS、GCP 和 Azure 中每个角色和身份及其用途。对于引导 (bootstrap) 身份，确切的策略范围由已发布的制品定义——[CloudFormation 模板](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml)以及适用于 [AWS](https://github.com/ClickHouse/terraform-aws-byoc-onboarding)、[GCP](https://github.com/ClickHouse/terraform-google-byoc-onboarding) 和 [Azure](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding) 的 Terraform 模块——您的安全团队可直接审核。ClickHouse 在引导后创建的其他身份 (控制器角色、服务账户和托管标识) 均在权限参考中按云服务提供商说明；由于它们位于您的账户中，您可以在云控制台中检查其实际策略，并在 CloudTrail 或 GCP/Azure 的对应服务中查看其创建和使用情况。在 AWS 上，管理角色的大多数写入权限都通过资源标签和名称前缀 (如 `clickhouse-cloud-*`) 限定范围，因此通常无法修改并非由其创建的资源 (少量 EC2 操作无法按标签限定范围) ；并且它**没有对您的数据桶的对象级访问权限**——对象访问仅限于权限范围限定为 ClickHouse 工作负载的集群内身份。在 GCP 和 Azure 上，初始化身份则拥有项目或订阅范围的权限——这也是强烈建议使用专用项目或订阅的原因之一。读取权限范围更广，因为持续协调需要这些权限。
 </Accordion>
 
 <Accordion title="ClickHouse 员工可以访问我们的环境和数据吗？">
   默认情况下，无法访问您的数据。为进行故障排查，工程师必须经过内部即时处理流程；访问具有时限、基于证书、仅限于 `system.*` 表 (不包括客户数据表) 、会被记录并由我们的安全团队审计。ClickHouse 工程师运行的任何查询都会显示在您自己的 `system.query_log` 中。对于基础设施诊断，同样需经审批的处理流程还可授予通过 Tailscale 访问 Kubernetes API server 和集群内监控栈的限时权限。有关数据访问模型，请参阅 [ClickHouse data access](/zh/products/bring-your-own-cloud/reference/clickhouse-data-access)；有关连接模型，请参阅[网络安全](/zh/products/bring-your-own-cloud/reference/network-security)。
 </Accordion>
 
-<Accordion title="您是否考虑过未来让 ClickHouse 工程师为故障排查访问客户基础设施时采用的安全控制措施？">
-  是的。我们的路线图中计划实现一种由客户控制的机制，使客户能够批准工程师访问集群。目前，工程师必须经过内部处理流程，才能获得对集群的即时访问权限。此过程会被记录并由我们的安全团队审计。
+<Accordion title="是否考虑过在未来为 ClickHouse 工程师访问客户基础设施进行故障排查增加安全管控措施？">
+  是的。我们已将一项由客户控制的机制列入路线图，客户可借此审批工程师对集群的访问。目前，工程师必须经过内部处理审批流程，才能获得对集群的即时 (just-in-time) 访问权限。整个过程均由我们的安全团队记录和审计。
 </Accordion>
 
 <Accordion title="哪些数据会离开我们的账户？">
@@ -183,7 +183,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="如何满足灾难恢复要求（RPO/RTO）？">
-  BYOC 跨三个可用区部署，且只有在对象存储确认写入后，写入操作才会得到确认。目前不支持跨区域复制，因此区域级灾难恢复依赖备份，可实现的 RPO 受备份频率限制。您可以配置备份频率和目标端以满足自身目标，包括备份到其他区域的 bucket；如需设置，请联系支持团队。
+  BYOC 跨三个可用区部署，且只有在对象存储确认写入后，写入操作才会得到确认。目前 BYOC 不支持跨区域复制，因此区域级灾难恢复依赖备份，可实现的 RPO 受备份频率限制。您可以配置备份频率和目标端以满足自身目标，包括备份到其他区域的 桶；如需设置，请联系支持团队。
 </Accordion>
 
 ### 可观测性 {#observability}

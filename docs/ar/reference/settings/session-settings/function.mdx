@@ -21,6 +21,19 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 الحد الأقصى للحجم، بالبايت، لقيمة إدخال واحدة للدوال `base58Encode` و`base58Decode` و`tryBase58Decode`. يكون تحويل `base58` العام تربيعيًا بالنسبة إلى طول الإدخال، لذا قد تستغرق قيمة كبيرة واحدة وقتًا طويلًا جدًا في المعالجة. صُمم `base58` للبيانات القصيرة (المفاتيح، وقيم التجزئة، والعناوين)، لذا فإن القيمة الافتراضية البالغة 10 كيلوبايت تُعد هامش أمان مريحًا. تُطلق `base58Encode` و`base58Decode` الخطأ `TOO_LARGE_STRING_SIZE` عند الإدخالات الأكبر، بينما تُرجع `tryBase58Decode` سلسلة فارغة. تؤدي القيمة `0` إلى تعطيل هذا القيد (وكان هذا هو السلوك قبل تقديم هذا الإعداد). ولا تتأثر الدالتان الخطيّتان `base32` و`base64`.
 
+## function_concat_appends_elements_to_arrays_and_tuples {#function_concat_appends_elements_to_arrays_and_tuples}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "تضيف `concat` و`||` القيمةَ عنصرًا إلى المصفوفة أو الـ Tuple الواردة وسيطةً أولى، بدلًا من تحويل جميع الوسيطات إلى سلاسل نصية."}]}]} />
+
+يتحكم في سلوك الدالة [concat](/ar/reference/functions/regular-functions/string-functions#concat) والعامل `||` عندما تكون الوسيطة الأولى مصفوفة أو Tuple ولا تكون الوسيطات الأخرى كلها من النوع نفسه.
+
+القيم الممكنة:
+
+* 0 — تُحوَّل جميع الوسيطات إلى سلاسل نصية ثم تُدمج، كما في الإصدارات السابقة لـ 27.1: يُرجع `[1, 2] || 3` القيمة `'[1,2]3'`.
+* 1 — تُضاف القيم الأخرى بوصفها عناصر: يُرجع `[1, 2] || 3` القيمة `[1, 2, 3]`، ويُرجع `(1, 2) || 3` القيمة `(1, 2, 3)`.
+
 ## function_date_trunc_return_type_behavior {#function_date_trunc_return_type_behavior}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

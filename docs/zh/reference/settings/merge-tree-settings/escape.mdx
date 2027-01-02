@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 这些设置可在 [system.merge&#95;tree&#95;settings](/zh/reference/system-tables/merge_tree_settings) 中查看，且由 ClickHouse 源代码自动生成。
 
-<div id="escape_index_filenames">
-  ## escape_index_filenames
-</div>
+## escape_index_filenames {#escape_index_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -23,11 +21,12 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 在 26.1 之前，我们不会对为次级索引创建的文件名中的特殊符号进行转义，这可能会导致某些
 索引名称中的字符生成损坏的 parts。添加此设置纯粹是出于兼容性考虑。除非你
-需要读取名称中包含非 ASCII 字符的索引所对应的旧 parts，否则不应更改此设置。
+需要读取名称中包含 ASCII 字母、数字位和下划线以外字符的索引所对应的旧 parts，否则不应更改此设置。
 
-<div id="escape_variant_subcolumn_filenames">
-  ## escape_variant_subcolumn_filenames
-</div>
+自 26.12 版本起，该设置为只读：无法通过 `ALTER TABLE ... MODIFY SETTING` 或 `ALTER TABLE ... RESET SETTING` 更改。
+如需再次使用此类旧索引，请使用 `ALTER TABLE ... MATERIALIZE INDEX` 重建该索引。
+
+## escape_variant_subcolumn_filenames {#escape_variant_subcolumn_filenames}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

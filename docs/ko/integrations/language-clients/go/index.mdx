@@ -66,7 +66,7 @@ func main() {
         log.Printf("name: %s, uuid: %s", name, uuid)
     }
 
-    // 참고: rows.Err() 확인을 생략하지 마십시오
+    // NOTE: Do not skip rows.Err() check
     if err := rows.Err(); err != nil {
         log.Fatal(err)
     }
@@ -94,9 +94,9 @@ func connect() (driver.Conn, error) {
             Debugf: func(format string, v ...interface{}) {
                 fmt.Printf(format, v)
             },
-            TLS: &tls.Config{
-                InsecureSkipVerify: true,
-            },
+            // Checks the server certificate with the root CAs of the system.
+            // A ClickHouse Cloud certificate passes this check.
+            TLS: &tls.Config{},
         })
     )
 
@@ -170,10 +170,10 @@ clickhouse-go는 고수준 인터페이스를 제공하므로, 사용자는 행 
 
 clickhouse-go는 서로 독립적인 두 가지를 선택할 수 있게 합니다. **어떤 API**를 사용할지, 그리고 **어떤 전송 방식**을 사용할지입니다. 이 둘을 조합하면 네 가지 연결 모드가 됩니다.
 
-|                                                | **TCP** (네이티브 프로토콜, 포트 9000/9440) |     **HTTP** (포트 8123/8443)    |
-| :--------------------------------------------- | :-------------------------------: | :----------------------------: |
-| **ClickHouse API** (`clickhouse.Open`)         |          기본값 — 가장 뛰어난 성능          | `Protocol: clickhouse.HTTP` 설정 |
-| **`database/sql` API** (`OpenDB` / `sql.Open`) |      `clickhouse://host:9000`     |       `http://host:8123`       |
+|                                                |   **TCP** (네이티브 프로토콜, 포트 9000/9440)  |     **HTTP** (포트 8123/8443)     |
+| :--------------------------------------------- | :----------------------------------: | :-----------------------------: |
+| **ClickHouse API** (`clickhouse.Open`)         |            기본값 — 가장 뛰어난 성능           |  `Protocol: clickhouse.HTTP` 설정 |
+| **`database/sql` API** (`OpenDB` / `sql.Open`) | `clickhouse://host:9440?secure=true` | `https://host:8443?secure=true` |
 
 **API 선택:** 최대 성능과 전체 기능 세트(진행 콜백, 컬럼 단위 삽입, 다양한 유형 지원)가 필요하면 ClickHouse API를 선택하십시오. ORM이나 표준 Go 데이터베이스 인터페이스를 기대하는 도구와 통합해야 한다면 `database/sql`을 선택하십시오.
 

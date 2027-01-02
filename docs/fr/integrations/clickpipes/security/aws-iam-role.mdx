@@ -17,7 +17,7 @@ L’authentification par rôle AWS IAM permet à ClickPipes d’accéder aux sou
 
 ## Fonctionnement {#how-it-works}
 
-1. Repérez l’**identifiant du rôle de service (IAM)** de votre service ClickHouse Cloud dans **Paramètres → Informations sur la sécurité réseau**. Cet ARN identifie le rôle que ClickPipes utilise pour demander l’accès.
+1. Repérez l’**identifiant du rôle de service (IAM)** de votre service ClickHouse Cloud dans **Paramètres → Informations sur la sécurité réseau**. Cet ARN identifie le rôle que ClickPipes utilise pour demander l’accès. Chaque service possède son propre rôle : cet ARN est donc différent d’un service à l’autre.
 2. Créez un rôle dans votre compte AWS et configurez sa relation d’approbation pour autoriser le rôle de service ClickHouse à l’assumer.
 3. Accordez à ce rôle les autorisations requises par votre source, en suivant le guide de configuration correspondant ci-dessous.
 4. Configurez le ClickPipe pour qu’il utilise l’ARN du rôle que vous avez créé. ClickPipes assume ce rôle lorsqu’il se connecte à la source.

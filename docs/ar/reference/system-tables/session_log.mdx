@@ -77,6 +77,9 @@ ALTER TABLE system.session_log_1
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ar/reference/data-types/nullable)) — الوقت الذي تبدأ منه صلاحية شهادة عميل TLS. تكون NULL إذا لم تُقدَّم أي شهادة.
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ar/reference/data-types/nullable)) — الوقت الذي تنتهي بعده صلاحية شهادة عميل TLS. تكون NULL إذا لم تُقدَّم أي شهادة.
 * `tls_sni` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — اسم الخادم الذي طلبه العميل في إضافة Server Name Indication (SNI) ضمن مصافحة TLS، ويوضّح اسم المضيف الذي استخدمه العميل لمخاطبة الخادم. يكون فارغًا إذا لم يكن الاتصال آمنًا أو لم يرسل العميل SNI.
+* `tls_version` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — إصدار بروتوكول TLS المتفق عليه على الاتصال الذي حاول تسجيل الدخول، مثل `TLSv1.3`. يكون فارغًا إذا لم يكن الاتصال آمنًا أو لم يرد عبر البروتوكول الأصلي أو واجهة HTTP.
+* `tls_cipher` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — مجموعة خوارزميات تشفير TLS المتفق عليها على الاتصال الذي حاول تسجيل الدخول، وفق تسمية OpenSSL، مثل `TLS_AES_128_GCM_SHA256` في TLS 1.3 أو `ECDHE-RSA-AES128-GCM-SHA256` في TLS 1.2. تكون فارغة إذا لم يكن الاتصال آمنًا أو لم يرد عبر البروتوكول الأصلي أو واجهة HTTP.
+* `tls_group` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — المجموعة المستخدمة لتبادل المفاتيح في مصافحة TLS على الاتصال الذي حاول تسجيل الدخول، وفق تسمية OpenSSL، مثل `X25519MLKEM768` أو `secp384r1`. تكون فارغة إذا لم يكن الاتصال آمنًا، أو لم يرد عبر البروتوكول الأصلي أو واجهة HTTP، أو استخدم تبادل مفاتيح لا يعتمد على مجموعة، مثل تبادل مفاتيح RSA في TLS 1.2.
 * `http_host` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — ترويسة HTTP `Host` في طلب HTTP الذي سُجِّل الدخول عبره، وتوضّح اسم المضيف (وربما المنفذ) الذي استخدمه العميل لمخاطبة الخادم. تكون فارغة إذا لم يُسجَّل الدخول عبر HTTP.
 
 ## مثال {#example}

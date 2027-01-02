@@ -160,10 +160,14 @@ terraform import clickhouse_postgres_service.example xxxxxxxx-xxxx-xxxx-xxxx-xxx
 
 L’importation ne restaure pas le mot de passe (l’API ne le renvoie pas). Après l’importation, le premier apply fait passer le service au `password` ou `password_wo` déclaré dans votre configuration.
 
+## Points de terminaison privés {#private-endpoints}
+
+Pour un service, AWS PrivateLink se gère au moyen de deux ressources distinctes, disponibles à partir de la version **v3.45.0** du fournisseur : `clickhouse_postgres_private_endpoint` crée le service de point de terminaison, et `clickhouse_postgres_private_endpoint_attachment` gère les points de terminaison VPC autorisés à s&#39;y connecter. Pour des exemples, consultez [AWS PrivateLink pour ClickHouse Managed Postgres](/fr/products/managed-postgres/aws-privatelink#option-3-terraform-service).
+
 ## Opérations non prises en charge {#unsupported-operations}
 
-Les éléments suivants sont volontairement absents du schéma de ressource :
+Les éléments suivants sont volontairement absents du schéma de ressource :
 
 * Commandes opérationnelles (`restart`, `promote`, `switchover`).
-* Listes d’autorisation d’IP, points de terminaison privés, configuration des sauvegardes, fenêtres de maintenance, clés de chiffrement gérées par le client et BYOC.
+* Listes d’autorisation d’IP, configuration des sauvegardes, fenêtres de maintenance, clés de chiffrement gérées par le client et BYOC.
 * Délais d’expiration du cycle de vie configurables — il n’existe pas de bloc `timeouts {}`.

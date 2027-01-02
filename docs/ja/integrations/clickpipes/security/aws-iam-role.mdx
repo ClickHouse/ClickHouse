@@ -17,7 +17,7 @@ AWS IAM role認証を使用すると、ClickPipes は AWS アクセスキーを�
 
 ## 仕組み {#how-it-works}
 
-1. ClickHouse Cloud サービスの **Settings → Network security information** で **Service role ID (IAM)** を確認します。この ARN は、ClickPipes がアクセスをリクエストする際に使用するロールを識別するものです。
+1. ClickHouse Cloud サービスの **Settings → Network security information** で **Service role ID (IAM)** を確認します。この ARN は、ClickPipes がアクセスをリクエストする際に使用するロールを識別するものです。ロールはサービスごとに個別に用意されているため、この ARN はサービスごとに異なります。
 2. AWS アカウントでロールを作成し、ClickHouse のサービスロールがそのロールを引き受けられるよう信頼関係を設定します。
 3. 以下にある各ソースのセットアップガイドに従い、ソースで必要なアクセス許可をそのロールに付与します。
 4. 作成したロールの ARN を使用するよう ClickPipe を設定します。ClickPipes はソースに接続する際にこのロールを引き受けます。

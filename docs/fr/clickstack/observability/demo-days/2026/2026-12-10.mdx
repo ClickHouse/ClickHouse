@@ -1,0 +1,129 @@
+---
+slug: /clickstack/observability/demo-days/2026/2026-12-10
+title: 'Demo days - 2026-12-10'
+sidebarTitle: '2026-12-10'
+description: 'Journées de démonstration ClickStack du 2026-12-10'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+canonical: "https://clickhouse.com/docs/clickstack/demo-days/2026/2026-12-10"
+---
+
+## Améliorations des applications d’observabilité avant la bêta {#observability-apps-improvements-ahead-of-beta}
+
+*Démonstration par [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Une série de modifications, pour la plupart mineures, apportées aux applications d’observabilité en prévision de la bêta. L’annonce de la bêta explique ce que sont les Apps et à quoi elles servent : [Announcing Observability Apps in beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta).
+
+La checklist de prise en main comporte désormais une tâche **Build an app**. Si l’IA générative n’est pas encore activée, elle vous redirige vers la page listant les Apps, qui explique comment l’activer. Une fois l’IA générative activée, la tâche lance une construction à partir de l’un des nouveaux prompts intégrés.
+
+Ces instructions système intégrées ont été conçues par Alex : une vue d’ensemble du système, **Apps guide &amp; ideas** et **Service and infrastructure map**. Le guide dresse une vue d’ensemble de ce que les Apps permettent de faire, puis suggère des applications que vous pourriez construire à partir de vos propres données, rédigées sous forme de prompts réutilisables.
+
+Les Apps peuvent désormais copier dans le presse-papiers. Jusqu’ici, la sandbox le bloquait : une application qui appelait la fonction de presse-papiers du navigateur n’obtenait rien. Nous modifions désormais la fonction de copie existante de `window`, tout en conservant la sandbox, et affichons une notification de l’hôte à chaque copie, afin qu’aucune application ne puisse placer discrètement quoi que ce soit dans votre presse-papiers en arrière-plan. Les Apps qui utilisaient déjà le mécanisme standard du presse-papiers fonctionnent sans aucune modification.
+
+Si vous quittez une application pendant sa construction, la notification indiquant que la construction est terminée vous parvient désormais où que vous soyez dans le produit, avec un lien pour revenir à l’application. C’était une idée de Mike, pour les constructions un peu longues.
+
+Un prompt court peut être enrichi avant de lancer la construction. La baguette magique transmet le prompt à l’agent, qui connaît les capacités d’une application, et renvoie une version plus précise que vous pouvez modifier, en conservant les parties qui vous intéressent et en supprimant le reste. Il s’agit d’un mode de planification léger, encore en cours d’amélioration. Si le champ est vide, il génère un prompt à partir d’un ensemble d’idées et de thèmes. Une idée de Javier.
+
+Auparavant, si l’API redémarrait pendant une construction, celle-ci s’arrêtait et vous deviez renvoyer le même prompt. Les constructions font désormais l’objet d’un réessai côté client. Si vous êtes toujours sur la page de construction, celle-ci redémarre d’elle-même. La progression acquise est perdue, car le contexte a disparu et aucun état partiel n’est persisté, mais vous n’avez rien à faire.
+
+Si vous avez quitté la page, ou si quelqu’un d’autre consulte une construction en échec, un bouton **Try Again** est disponible. Lorsque la personne qui relance n’est pas celle qui a envoyé le prompt, le chat l’enregistre, et l’agent est informé de l’auteur du prompt, de la personne qui l’a relancé et de la présence éventuelle d’un état partiel écrit dans l’application lors de l’exécution en échec, afin de ne pas appliquer deux fois les mêmes modifications.
+
+**PR associées :** [#3929](https://github.com/ClickHouse/ClickStack/pull/3929) Add an extension point for configuration initiale checklist tasks. Aucune dans le dépôt open source, car les Apps font partie de ClickHouse Observability. La #3929 est connexe et couvre la partie checklist : elle déplace la liste des tâches de configuration initiale vers un point d’extension, afin qu’une version compilée en aval puisse ajouter une tâche produit telle que « Build an app » sans devoir modifier à la fois les identifiants de tâches, le registre des tâches et le hook de complétion.
+
+## Filtres ad hoc à partir des secteurs de diagrammes circulaires et des barres {#ad-hoc-filters-for-pie-slices-and-bars}
+
+*Démonstration par [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=286" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Il était déjà possible de cliquer sur une valeur d&#39;une tuile de tableau de bord pour la transformer en condition de filtrage ad hoc, sur les tuiles de recherche, les cellules de table et les séries des graphiques temporels. Les tuiles de diagramme circulaire et de barres catégorielles ne le permettaient pas. Désormais, un clic sur un secteur ou une barre épingle la même infobulle que celle du graphique temporel, avec **Filter for this series** et, pour les groupes à clé unique, **Exclude this series**.
+
+Ces actions n&#39;apparaissent que si un filtre ad hoc s&#39;applique à la tuile et que le secteur peut être exprimé de manière exacte. Si la requête effectue un regroupement sur un élément absent de l&#39;étiquette du secteur, par exemple un group-by numérique ou `DateTime`, un filtrage sur la seule étiquette renverrait davantage que le secteur : aucune action n&#39;est donc proposée.
+
+Les secteurs PromQL filtrent désormais sur leurs véritables labels. Auparavant, la réduction d&#39;une requête de plage à une seule valeur par série supprimait `promqlSeriesLabels`, si bien que `__name__` restait le seul critère de filtrage possible. La réduction les conserve désormais, comme pour les graphiques en courbes.
+
+**PRs associées :** [#3922](https://github.com/ClickHouse/ClickStack/pull/3922) Filtrer les secteurs de diagrammes circulaires et les barres de diagrammes en barres dans les filtres ad hoc du tableau de bord
+
+## Accès par API key pour ClickHouse Observability {#api-key-access-for-clickhouse-observability}
+
+*Démonstration par [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=316" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Le serveur MCP ClickStack et les Clés API prennent désormais en charge ClickHouse Observability. Jusqu&#39;à présent, le serveur MCP fonctionnait uniquement avec ClickStack autogéré, comme nous l&#39;avions présenté ici il y a quelques semaines.
+
+Pour l&#39;utiliser, ouvrez la section agent de votre instance ClickHouse Observability et créez une API key. Le point de terminaison de requête générique, qui bloquait jusqu&#39;ici le déploiement, peut désormais être activé et rattaché à une clé. Une fois le point de terminaison rattaché, les requêtes s&#39;exécutent via cette clé.
+
+Cette fonctionnalité est disponible dès maintenant : n&#39;hésitez pas à l&#39;essayer sur votre propre instance.
+
+**PR associées :** [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) Permettre de restreindre les Clés API d&#39;organisation au MCP ou à l&#39;External API. Aucune PR dans le dépôt open source : il s&#39;agit de la gestion des clés côté cloud pour ClickHouse Observability. La #3869 est connexe et décrit le modèle de clés utilisé ici : une API key d&#39;organisation peut être créée uniquement pour le MCP ou uniquement pour l&#39;External API. Ainsi, une clé confiée à un agent ne peut pas également appeler `/api/v2` ni lire les connexions que les outils MCP masquent délibérément. Une clé utilisée sur la mauvaise interface reçoit une erreur 403 accompagnée d&#39;une raison, et non une erreur 401.
+
+## Tableau de bord d’utilisation avec limites d’ingestion et alertes {#usage-dashboard-with-ingestion-limits-and-alerts}
+
+*Démonstration par [@nohupped](https://github.com/nohupped)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=371" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Voici la première version d’un tableau de bord d’utilisation et des alertes d’utilisation qui l’accompagnent : vous pouvez ainsi suivre votre volume d’ingestion sans attendre la facture.
+
+L’utilisation est calculée par mois calendaire, et non par mois de facturation. Les dates de facturation ne sont pas accessibles depuis le plan de contrôle ; le mois calendaire est donc ce que nous pouvons afficher pour l’instant.
+
+Le tableau de bord est provisionné en même temps que ClickStack pour une équipe, et il est étiqueté comme tableau de bord système, ce qui le rend accessible en lecture seule. Les tuiles et les métriques sur lesquelles reposent les alertes ne peuvent pas être modifiées : seule la partie gestion des alertes est modifiable.
+
+Le tableau de bord comporte cinq tuiles. La tuile des logs ingérés lit la taille d’ingestion des collecteurs en octets, filtrée sur le signal des logs, ce qui permet de définir une limite en Ko, Mo, Go ou To. Les métriques n’ont pas de volume en octets à lire : cette tuile compte donc les points de données ingérés, une métrique déjà exposée par le collecteur, et ses limites s’expriment en millions ou en milliards.
+
+Les alertes se créent comme sur n’importe quel tableau de bord enregistré, à l’aide du module de gestion des alertes déjà intégré à ClickStack : rien ne donne l’impression d’avoir été ajouté après coup. La différence se situe dans le formulaire d’alerte : il propose une limite quotidienne et une limite mensuelle, chacune avec sa propre unité, et chacune peut être définie, modifiée ou supprimée. Les notifications sont envoyées vers les mêmes canaux e-mail et webhook que n’importe quelle autre alerte.
+
+Le sélecteur de période propose une nouvelle option **This month** correspondant au mois calendaire en cours, et une alerte ne peut être définie que lorsque cette option est sélectionnée. Pour toute autre plage, les contrôles d’alerte sont grisés, afin d’éviter de définir une limite en consultant un mois déjà écoulé.
+
+Pour la démonstration, il tournait sur une pile technologique locale avec une charge utile de test, et non sur une instance hébergée, et la première version était alors en cours de revue. Vos retours sur sa structure sont les bienvenus, dans le chat ou sur la PR, y compris si vous pensez que certains éléments devraient fonctionner différemment.
+
+**PR associées :** aucune trouvée dans le dépôt open source. Le tableau de bord est provisionné avec ClickHouse Observability, et sa première version était encore en cours de revue au moment de la démonstration
+
+## Les recherches enregistrées conservent leur intervalle de temps {#saved-searches-keep-their-time-range}
+
+*Démonstration par [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=679" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Auparavant, une recherche enregistrée pendant un suivi en temps réel sur la dernière heure s&#39;ouvrait sur 15 minutes, la valeur par défaut du suivi en temps réel. Désormais, une recherche enregistrée mémorise la plage en vigueur au moment de l&#39;enregistrement et s&#39;ouvre avec celle-ci. Un petit changement, mais demandé par plusieurs utilisateurs.
+
+Si la plage stockée est prise en charge par le suivi en temps réel (de 1 minute à 6 heures), la recherche s&#39;ouvre en suivi en temps réel sur cet intervalle. Une plage plus longue s&#39;ouvre sous la forme des N dernières unités jusqu&#39;à maintenant, suivi en temps réel désactivé, comme le font déjà les tableaux de bord avec `savedDateRange`. Un lien qui contient déjà une heure, par exemple un lien d&#39;alerte, reste prioritaire.
+
+Seule une plage du type « les N dernières » est stockée. Une fenêtre passée, sélectionnée sur l&#39;histogramme, n&#39;est jamais enregistrée, et une mise à jour effectuée depuis une telle fenêtre conserve la plage déjà stockée. La boîte de dialogue modale d&#39;enregistrement indique la plage avec laquelle la recherche s&#39;ouvrira : plus de mauvaise surprise.
+
+Il s&#39;agit d&#39;une contribution open source de [@Asheesh7298](https://github.com/Asheesh7298). Certaines évolutions ont volontairement été laissées pour plus tard : l&#39;API externe v2, MCP et la CLI ne prennent pas encore en charge ce champ, et la plage n&#39;est pas conservée sous forme relative dans l&#39;URL après l&#39;ouverture ; un lien copié correspond donc toujours à une fenêtre fixe.
+
+**PRs associées :** [#3593](https://github.com/ClickHouse/ClickStack/pull/3593) Ouvrir les recherches enregistrées avec un intervalle de temps par défaut enregistré
+
+## Endpoint EU de PagerDuty {#pagerduty-eu-endpoint}
+
+*Démonstration par [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=726" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+L&#39;intégration PagerDuty peut désormais envoyer des données vers l&#39;endpoint EU de PagerDuty. Jusqu&#39;ici, seul l&#39;endpoint US était disponible. Or celui-ci ne fonctionne pas avec un compte EU, ce qui rendait l&#39;intégration inutilisable pour bon nombre de clients européens.
+
+Cette modification simple est déjà disponible pour les utilisateurs.
+
+**PRs associées :** aucune dans le dépôt open source, car il s&#39;agit d&#39;une modification de l&#39;intégration PagerDuty gérée
+
+## Barre latérale des paramètres avec recherche {#settings-sidebar-with-search}
+
+*Démonstration par [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=752" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Les paramètres de l’équipe ne sont plus répartis sur six onglets mais regroupés dans une barre latérale, organisée en Données, Équipe, Gestion des alertes et Développeur, avec une page par paramètre.
+
+Le champ de recherche porte sur les noms de pages, les descriptions et les mots-clés, ainsi que sur les paramètres déclarés au sein de chaque page. Saisir `parallelize` ouvre les paramètres de requête, fait défiler la page jusqu’à **Parallelize queries when possible** et met ce paramètre en surbrillance.
+
+Les clés API d’ingestion, personnelles et d’organisation sont désormais réunies sur une seule page Clés API, qui renvoie vers la Référence de l’API Cloud et la documentation du fournisseur Terraform. En dessous de 860px, une liste déroulante avec recherche remplace la barre latérale. Les anciennes valeurs `?tab=` et les ancres de section redirigent vers la page correspondante : les liens et favoris existants mènent donc toujours au bon endroit.
+
+Les mêmes paramètres sont accessibles depuis Cmd+K, que Mike a mis en place une semaine plus tôt, et les nouvelles pages y sont également enregistrées. Chaque nouvelle page doit toutefois encore être ajoutée manuellement à ce menu ; il y aurait donc matière à améliorer la façon dont les composants deviennent découvrables depuis Cmd+K, à mesure qu’ils se multiplient.
+
+Ce regroupement vise à ce qu’un utilisateur sache où se trouve un paramètre grâce à la barre latérale, plutôt qu’en fonction de l’onglet où il a fini par atterrir.
+
+**PR associées :** [#3707](https://github.com/ClickHouse/ClickStack/pull/3707) Rechercher les paramètres et préférences depuis le menu Cmd+K, [#3820](https://github.com/ClickHouse/ClickStack/pull/3820) Barre latérale des paramètres de l’équipe avec recherche et une page par paramètre

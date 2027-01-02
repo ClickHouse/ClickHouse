@@ -14,9 +14,11 @@ ClickHouse API のコード例はすべて[こちら](https://github.com/ClickHo
 
 ## 接続 {#connecting}
 
-以下の例では server のバージョンを返し、ClickHouse への接続方法を示しています。ここでは、ClickHouse が保護されておらず、default user でアクセスできることを前提としています。
+以下の例では サーバー のバージョンを返し、ClickHouse への接続方法を示しています。ここでは、ClickHouse が保護されておらず、default user でアクセスできることを前提としています。
 
 接続には、デフォルトの ネイティブ ポートを使用している点に注意してください。
+
+この例では、ローカルサーバーに平文で接続しています。リモートサーバーに接続する場合は TLS を使用してください。詳しくは [TLS](/ja/integrations/language-clients/go/configuration#using-tls) を参照してください。
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -603,7 +605,11 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 if err != nil {
     return err
 }
-if err := clickhouse_tests.CheckMinServerServerVersion(conn, 22, 6, 1); err != nil {
+ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 22, 6, 1)
+if err != nil {
+    return err
+}
+if !ok {
     return nil
 }
 // we can use context to pass settings to a specific API call

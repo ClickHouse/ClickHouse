@@ -16,58 +16,56 @@ integration:
 
 ClickPipes prend en charge Postgres à partir de la version 12.
 
-<div id="enable-logical-replication">
-  ## Activer la réplication logique
-</div>
+## Activer la réplication logique {#enable-logical-replication}
 
-1. Pour activer la réplication sur votre instance Postgres, assurez-vous que les paramètres suivants sont définis :
+1. La réplication logique doit être disponible sur votre instance Postgres. La valeur requise de `wal_level` dépend de la version de Postgres :
 
-   ```sql
-   wal_level = logical
-   ```
+   * **Postgres 19 et versions ultérieures** : la valeur par défaut `wal_level = replica` suffit. Postgres active de lui-même le décodage logique lorsque ClickPipes crée son slot de réplication ; vous n&#39;avez donc pas besoin de modifier le paramètre ni de redémarrer. `wal_level = logical` fonctionne également. `wal_level = minimal` n&#39;est pas pris en charge.
+   * **Postgres 18 et versions antérieures** : `wal_level` doit être `logical`.
 
-   Pour le vérifier, vous pouvez exécuter la commande SQL suivante :
+   Pour vérifier la valeur actuelle, exécutez la commande SQL suivante :
 
    ```sql
    SHOW wal_level;
    ```
 
-   La valeur renvoyée doit être `logical`. Sinon, exécutez :
+   Si vous devez la modifier, exécutez :
 
    ```sql
    ALTER SYSTEM SET wal_level = logical;
    ```
 
-2. En outre, il est recommandé de définir les paramètres suivants sur l&#39;instance Postgres :
+<Note>
+  Si votre source est une réplique de lecture (instance de secours) sous Postgres 19 ou version ultérieure, le décodage logique doit être actif sur l&#39;instance principale : `SHOW effective_wal_level;` exécuté sur la réplique doit renvoyer `logical`. Dans ce cas, nous recommandons de définir `wal_level = logical` sur l&#39;instance principale. Avec `wal_level = replica`, l&#39;instance principale ne maintient le décodage logique actif que tant qu&#39;elle dispose elle-même d&#39;un slot de réplication logique.
+</Note>
+
+2. En outre, il est recommandé de définir les paramètres suivants sur l&#39;instance Postgres :
 
    ```sql
    max_wal_senders > 1
    max_replication_slots >= 4
    ```
 
-   Pour le vérifier, vous pouvez exécuter les commandes SQL suivantes :
+   Pour le vérifier, vous pouvez exécuter les commandes SQL suivantes :
 
    ```sql
    SHOW max_wal_senders;
    SHOW max_replication_slots;
    ```
 
-   Si les valeurs ne correspondent pas aux valeurs recommandées, vous pouvez exécuter les commandes SQL suivantes pour les définir :
+   Si les valeurs ne correspondent pas aux valeurs recommandées, vous pouvez exécuter les commandes SQL suivantes pour les définir :
 
    ```sql
    ALTER SYSTEM SET max_wal_senders = 10;
    ALTER SYSTEM SET max_replication_slots = 10;
    ```
-
 3. Si vous avez apporté des modifications à la configuration comme indiqué ci-dessus, vous DEVEZ REDÉMARRER l&#39;instance Postgres pour qu&#39;elles prennent effet.
 
-<div id="creating-a-user-with-permissions-and-publication">
-  ## Création d’un utilisateur avec des permissions et une publication
-</div>
+## Création d’un utilisateur avec des permissions et une publication {#creating-a-user-with-permissions-and-publication}
 
-Connectez-vous à votre instance Postgres en tant qu’administrateur et exécutez les commandes suivantes :
+Connectez-vous à votre instance Postgres en tant qu’administrateur et exécutez les commandes suivantes :
 
-1. Créez un utilisateur dédié pour ClickPipes :
+1. Créez un utilisateur dédié pour ClickPipes :
 
    ```sql
    CREATE USER clickpipes_user PASSWORD 'some-password';
@@ -81,7 +79,7 @@ Connectez-vous à votre instance Postgres en tant qu’administrateur et exécut
    ALTER DEFAULT PRIVILEGES IN SCHEMA "public" GRANT SELECT ON TABLES TO clickpipes_user;
    ```
 
-3. Accordez à l’utilisateur les privilèges de réplication :
+3. Accordez à l’utilisateur les privilèges de réplication :
 
    ```sql
    ALTER USER clickpipes_user WITH REPLICATION;
@@ -93,23 +91,21 @@ Connectez-vous à votre instance Postgres en tant qu’administrateur et exécut
   Toute table incluse dans la publication doit soit avoir une **clé primaire** définie, *soit* avoir sa **replica identity** configurée sur `FULL`. Consultez la [FAQ Postgres](/fr/integrations/clickpipes/postgres/faq#how-should-i-scope-my-publications-when-setting-up-replication) pour savoir comment en définir le périmètre.
 </Warning>
 
-* Pour créer une publication pour des tables spécifiques :
+* Pour créer une publication pour des tables spécifiques :
 
   ```sql
   CREATE PUBLICATION clickpipes FOR TABLE table_to_replicate, table_to_replicate2;
   ```
 
-  * Pour créer une publication pour toutes les tables d’un schéma donné :
+* Pour créer une publication pour toutes les tables d’un schéma donné :
 
-    ```sql
-    CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
-    ```
+  ```sql
+  CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
+  ```
 
 La publication `clickpipes` définit l’ensemble des tables dont les événements de modification seront transmis à ClickPipes. Nous déconseillons d’utiliser `FOR ALL TABLES`, sauf si vous avez l’intention de répliquer toutes les tables, car inclure des tables inutiles augmente le trafic WAL de Postgres vers ClickPipes et réduit l’efficacité globale de la réplication.
 
-<div id="enabling-connections-in-pg_hbaconf-to-the-clickpipes-user">
-  ## Autoriser les connexions dans pg_hba.conf pour l’utilisateur ClickPipes
-</div>
+## Autoriser les connexions dans pg_hba.conf pour l’utilisateur ClickPipes {#enabling-connections-in-pg_hbaconf-to-the-clickpipes-user}
 
 Si vous gérez le service vous-même, vous devez autoriser les connexions de l’utilisateur ClickPipes depuis les adresses IP de ClickPipes en suivant les étapes ci-dessous. Si vous utilisez un service géré, vous pouvez faire de même en suivant la documentation du fournisseur.
 
@@ -123,9 +119,7 @@ Si vous gérez le service vous-même, vous devez autoriser les connexions de l�
    SELECT pg_reload_conf();
    ```
 
-<div id="increase-max_slot_wal_keep_size">
-  ## Augmentez `max_slot_wal_keep_size`
-</div>
+## Augmentez `max_slot_wal_keep_size` {#increase-max_slot_wal_keep_size}
 
 Il s’agit d’une modification de configuration recommandée pour éviter que des transactions/commits volumineux n’entraînent la suppression du slot de réplication.
 
@@ -145,9 +139,7 @@ SELECT pg_reload_conf();
   Pour une recommandation plus précise concernant cette valeur, vous pouvez contacter l’équipe ClickPipes.
 </Note>
 
-<div id="whats-next">
-  ## Et ensuite ?
-</div>
+## Et ensuite ? {#whats-next}
 
 Vous pouvez maintenant [créer votre ClickPipe](/fr/integrations/clickpipes/postgres/index) et commencer à ingérer les données de votre instance Postgres dans ClickHouse Cloud.
 Veillez à noter les informations de connexion utilisées lors de la configuration de votre instance Postgres, car vous en aurez besoin lors de la création du ClickPipe.

@@ -76,11 +76,13 @@ ClickHouse Cloud 백업의 동작 방식에 대한 자세한 내용은 [백업](
 또한 백업을 사용자 소유 버킷으로 내보내고 이를 복원할 수 있는 백업 / 복원 명령도 제공합니다.
 
 <Info>
-  **리전 간 백업**
+  **cross-region 백업**
 
   동일한 클라우드 제공업체 내에서
   다른 리전으로 백업을 내보내는 경우에는 [데이터 전송](/ko/products/cloud/reference/billing/network-data-transfer)
   요금이 부과됩니다.
+
+  cross-region 백업은 백업 및 복원 방식의 재해 복구 옵션입니다. 동기식 액티브-패시브 복제가 필요한 지원 대상 AWS 서비스는 [cross-region 복제](/ko/products/cloud/features/infrastructure/cross-region-replication)를 참조하십시오.
 </Info>
 
 <Warning>

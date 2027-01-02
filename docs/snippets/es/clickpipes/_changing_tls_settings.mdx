@@ -22,5 +22,7 @@ Donde:
 
 * `Disable TLS` activa o desactiva TLS para la conexión. Desactivar TLS significa que los datos se envían como texto sin cifrar por la red, lo que puede incluir secretos y datos confidenciales.
 * `Skip certificate verification` activa o desactiva la verificación del certificado presentado por la base de datos de origen. Tenga en cuenta las implicaciones de seguridad de omitir la verificación del certificado.
-* `TLS Host` (opcional; de forma predeterminada, el *Host* de origen) es el hostname con el que debe coincidir el CN del certificado cuando la verificación del certificado está habilitada.
+* `TLS Host` (opcional; de forma predeterminada, el *Host* de origen) es el nombre del host que el certificado debe incluir como Subject Alternative Name (SAN) cuando la verificación del certificado está habilitada. El Common Name (CN) no se utiliza para esta comprobación.
 * `Upload CA` puede usarse para proporcionar una CA cuando la verificación del certificado está habilitada.
+
+Cuando se conecta a través de un [endpoint privado inverso](/es/integrations/clickpipes/networking#managed-private-endpoints), ClickPipes se conecta a un nombre DNS del endpoint. Si la lista SAN del certificado no incluye ese nombre, la verificación del certificado falla. En ese caso, asigne a `TLS Host` un nombre del host que figure en la lista SAN, como el propio endpoint de la base de datos.

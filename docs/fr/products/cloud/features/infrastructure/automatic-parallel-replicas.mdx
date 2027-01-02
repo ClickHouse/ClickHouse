@@ -202,12 +202,17 @@ Les valeurs par défaut conviennent à la plupart des charges de travail.
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/fr/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`             | Variation admise de la quantité de données lues par une requête avant que ses statistiques ne soient collectées de nouveau.                                                                                                                                                                                                                                                                                        |
 | [`automatic_parallel_replicas_remember_boundary`](/fr/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`               | Mémorise les requêtes déjà affectées à une seule réplique, afin qu&#39;elles ne supportent pas de nouveau le coût de cette décision.                                                                                                                                                                                                                                                                               |
 
-Les paramètres habituels des répliques parallèles s&#39;appliquent également :
-[`max_parallel_replicas`](/fr/reference/settings/session-settings/max#max_parallel_replicas),
-[`cluster_for_parallel_replicas`](/fr/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) et
-[`parallel_replicas_local_plan`](/fr/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan),
-qui doit rester activé (valeur par défaut). `parallel_replicas_min_number_of_rows_per_replica` est ignoré lorsque
+Les paramètres habituels des répliques parallèles, tels que
+[`max_parallel_replicas`](/fr/reference/settings/session-settings/max#max_parallel_replicas) et
+[`cluster_for_parallel_replicas`](/fr/reference/settings/session-settings/cluster#cluster_for_parallel_replicas), s&#39;appliquent également.
+[`parallel_replicas_local_plan`](/fr/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan) et
+[`enable_shared_storage_snapshot_in_query`](/fr/reference/settings/session-settings/enable#enable_shared_storage_snapshot_in_query) doivent rester activés (valeur par défaut).
+`parallel_replicas_min_number_of_rows_per_replica` est ignoré lorsque
 le mode automatique est activé.
+
+<Tip>
+  Pour des performances optimales, nous vous recommandons de conserver tous les autres paramètres `*parallel_replicas*` à leurs valeurs par défaut, en particulier si vous utilisez [`settings compatibility`](/fr/reference/settings/session-settings/compatibility#compatibility).
+</Tip>
 
 ## Observability {#observability}
 

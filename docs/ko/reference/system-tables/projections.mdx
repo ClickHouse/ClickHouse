@@ -10,9 +10,11 @@ doc_type: 'reference'
 
 ## 설명 {#description}
 
-모든 테이블에 존재하는 프로젝션(projection)에 대한 정보를 포함합니다.
+모든 테이블에 존재하는 프로젝션에 대한 정보를 포함합니다.
 
-`total_rows`, `data_compressed_bytes`, `data_uncompressed_bytes` 컬럼은 해당 프로젝션(projection)을 포함하는 테이블의 활성 데이터 파트(active parts)를 기준으로 합산한 값입니다. 따라서 프로젝션(projection)이 구축되기 전까지는 0입니다. 프로젝션(projection)은 프로젝션(projection)을 추가한 이후에 수행된 삽입이나 `ALTER TABLE ... MATERIALIZE PROJECTION` 등을 통해 구축됩니다. 각 프로젝션(projection) 파트의 크기는 [system.projection&#95;parts](/ko/operations/system-tables/projection_parts)를 참조하십시오.
+`total_rows`, `data_compressed_bytes`, `data_uncompressed_bytes` 컬럼은 해당 프로젝션을 포함하는 테이블의 활성 데이터 파트(active parts)를 기준으로 합산한 값입니다. 따라서 프로젝션이 구축되기 전까지는 0입니다. 프로젝션은 프로젝션을 추가한 이후에 수행된 삽입이나 `ALTER TABLE ... MATERIALIZE PROJECTION` 등을 통해 구축됩니다. 각 프로젝션 파트의 크기는 [system.projection&#95;parts](/ko/operations/system-tables/projection_parts)를 참조하십시오.
+
+`sorting_key` 및 `query` 컬럼은 해당 테이블에 대한 `SHOW COLUMNS` 권한(privilege)이 없으면 비어 있습니다. 이 권한은 `DESCRIBE` 및 `SHOW CREATE TABLE`을 실행할 때 필요한 권한입니다. 버전 27.1 이전에는 `SHOW TABLES` 권한만 있으면 충분했습니다.
 
 ## 컬럼 {#columns}
 

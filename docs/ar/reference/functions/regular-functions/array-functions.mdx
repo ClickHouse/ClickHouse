@@ -20,25 +20,24 @@ doc_type: 'reference'
 
 ينشئ مصفوفة من وسيطات الدالة.
 
-يجب أن تكون الوسيطات ثوابت، وأن تكون أنواعها قابلة للاشتراك في نوع أعلى مشترك.
-يجب تمرير وسيطة واحدة على الأقل، لأن نوع المصفوفة المطلوب إنشاؤها لن يكون واضحًا بخلاف ذلك.
-وهذا يعني أنه لا يمكنك استخدام هذه الدالة لإنشاء مصفوفة فارغة. ولتنفيذ ذلك، استخدم الدالة `emptyArray*`.
+يمكن أن تكون الوسيطات ثوابت أو أعمدة. إذا لم يكن لأنواعها نوع أعلى مشترك، فستكون النتيجة مصفوفة من `Variant` عندما يكون `use_variant_as_common_type` مفعّلًا (وهو الإعداد الافتراضي)، وإلا يُطرح استثناء.
+وعند عدم تمرير وسيطات، تعيد الدالة مصفوفة فارغة من النوع `Array(Nothing)`. ولإنشاء مصفوفة فارغة من نوع آخر، استخدم الدوال `emptyArray*`.
 
 استخدم العامل `[ ]` للحصول على الوظيفة نفسها.
 
 **الصيغة**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **الوسيطات**
 
-* `x1` — قيمة ثابتة من أي نوع `T`. إذا تم توفير هذا الوسيط فقط، فستكون المصفوفة من النوع `T`. - `[, x2, ..., xN]` — `N` قيم ثابتة إضافية لها نوع أعلى مشترك مع `x1`
+* `x1` — قيمة من أي نوع `T`. إذا تم توفير هذا الوسيط فقط، فستكون المصفوفة من النوع `Array(T)`. - `[, x2, ..., xN]` — `N` قيم إضافية لها نوع أعلى مشترك مع `x1`
 
 **القيمة المُعادة**
 
-تعيد مصفوفة، حيث إن &#39;T&#39; هو أصغر نوع مشترك بين الوسيطات المُمرَّرة. [`Array(T)`](/ar/reference/data-types/array)
+تعيد مصفوفة، حيث إن &#39;T&#39; هو أصغر نوع مشترك بين الوسيطات المُمرَّرة. [`Array(T)`](/ar/reference/data-types/array)
 
 **أمثلة**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**استخدام غير صحيح**
+**وسيطات بلا نوع أعلى مشترك**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -767,7 +766,7 @@ SELECT dotProduct((1::UInt16, 2::UInt8, 3::Float32),(4::Int16, 5::Float32, 6::UI
 
 * [`Map`](/ar/reference/data-types/map): يُرجِع `m['key']` القيمة المخزّنة لـ `key`، أو القيمة الافتراضية لنوع القيمة عندما يكون المفتاح غير موجود.
 * [`QBit`](/ar/reference/data-types/qbit): يُعيد `q[n]` بناء عنصر المتجه رقم n بالدقة الكاملة لنوع عنصر QBit، مع قراءة مستويات البت الخاصة بمجموعة stride التي تحتويه فقط.
-* [`JSON`](/ar/reference/data-types/newjson) أو `Nullable(JSON)`: يُرجِع `json['key']` القيمة المخزّنة في المسار `key`، الذي يجب أن يكون سلسلة ثابتة، تمامًا كما تفعل الصيغة النقطية `json.key`. وبالنسبة إلى `Nullable(JSON)` تتبع النتيجة قواعد القابلية للقيمة NULL نفسها المتبعة مع `json.key`: المسار الذي يمكنه تمثيل `NULL` (`Dynamic`، أو مسار محدد النوع يمكن تغليفه في `Nullable`) يعطي `NULL` للصفوف الخارجية ذات القيمة `NULL`، بينما يحتفظ المسار محدد النوع غير القابل لأن يكون NULL مثل `Array` أو `Map` بقيمته الافتراضية هناك. يمكن أيضًا أن يكون المفتاح من النوع الثابت `Nullable(String)`؛ ويعطي المفتاح `NULL` القيمة `NULL`. ويمكن تسلسل الوصول المتداخل: `json['a']['b']`.
+* [`JSON`](/ar/reference/data-types/newjson) أو `Nullable(JSON)`: يُرجِع `json['key']` قيمة [العمود الفرعي المدمج](/ar/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key`، لا قيمة العمود الفرعي الحرفي `json.key`. فمثلًا، في حالة `{"a" : {"b" : 1}}`، يُرجِع `json['a']` القيمة `{"b":1}`، بينما يُرجِع `json.a` القيمة `NULL`. ويجب أن يكون المفتاح سلسلة نصية ثابتة. وبالنسبة إلى `Nullable(JSON)` تتبع النتيجة قواعد القابلية للقيمة NULL نفسها المتبعة مع `json.key`. فالمسار الذي يمكنه تمثيل `NULL` (`Dynamic`، أو مسار محدد النوع يمكن تغليفه في `Nullable`) يعطي `NULL` للصفوف الخارجية ذات القيمة `NULL`. أما المسار محدد النوع غير القابل لأن يكون NULL مثل `Array` أو `Map` فيحتفظ بقيمته الافتراضية هناك. يمكن أيضًا أن يكون المفتاح من النوع الثابت `Nullable(String)`؛ ويعطي المفتاح `NULL` القيمة `NULL`. ويمكن تسلسل الوصول المتداخل: `json['a']['b']`.
 
 **الصيغة**
 
@@ -781,7 +780,7 @@ arrayElement(arr, n)
 
 **القيمة المُعادة**
 
-عندما يكون `n` قيمة قياسية، يعيد عنصرًا من النوع `T`. وعندما يكون `n` مصفوفة، يعيد `Array(Nullable(T))` إذا كانت عناصر الفهرس قابلة لأن تكون NULL وكان يمكن تغليف `T` في `Nullable`، وإلا يعيد `Array(T)`. وفي حالة `Map` يعيد القيمة من النوع `V`، وفي حالة `JSON` القيمة المخزَّنة عند المسار. [`Any`](/ar/reference/data-types/index) أو [`Array(T)`](/ar/reference/data-types/array) أو [`Array(Nullable(T))`](/ar/reference/data-types/array)
+عندما يكون `n` قيمة قياسية، يعيد عنصرًا من النوع `T`. وعندما يكون `n` مصفوفة، يعيد `Array(Nullable(T))` إذا كانت عناصر الفهرس قابلة لأن تكون NULL وكان يمكن تغليف `T` في `Nullable`، وإلا يعيد `Array(T)`. وفي حالة `Map` يعيد القيمة من النوع `V`، وفي حالة `JSON` قيمة العمود الفرعي المدمج للمسار. [`Any`](/ar/reference/data-types/index) أو [`Array(T)`](/ar/reference/data-types/array) أو [`Array(Nullable(T))`](/ar/reference/data-types/array)
 
 **أمثلة**
 
@@ -815,7 +814,7 @@ SELECT arr[2] FROM (SELECT [1, 2, 3] AS arr)
 2
 ```
 
-**الفهرس خارج نطاق المصفوفة**
+**الفهرس خارج حدود المصفوفة**
 
 ```sql title=Query
 SELECT arrayElement(arr, 4) FROM (SELECT [1, 2, 3] AS arr)
@@ -1189,7 +1188,7 @@ LIMIT 10
 
 ## arrayEnumerateUniqRanked {#arrayEnumerateUniqRanked}
 
-قُدِّمت في: v20.1.0
+أُضيفت في: v20.1.0
 
 تُرجع مصفوفة (أو مصفوفة متعددة الأبعاد) بالأبعاد نفسها مثل المصفوفة المصدر،
 وتوضّح، لكل عنصر، ترتيبه بين العناصر ذات القيمة نفسها.
@@ -1203,7 +1202,7 @@ arrayEnumerateUniqRanked(clear_depth, arr, max_array_depth)
 
 **الوسيطات**
 
-* `clear_depth` — رقّم العناصر في المستوى المحدد كلٌّ على حدة. عدد صحيح موجب أصغر من أو يساوي `max_arr_depth`. [`UInt*`](/ar/reference/data-types/int-uint)
+* `clear_depth` — رقّم العناصر في المستوى المحدد كلٌّ على حدة. عدد صحيح موجب أصغر من أو يساوي `max_arr_depth`. [`UInt*`](/ar/reference/data-types/int-uint)
 * `arr` — مصفوفة متعددة الأبعاد المطلوب ترقيمها. [`Array(T)`](/ar/reference/data-types/array)
 * `max_array_depth` — الحد الأقصى للعمق الفعّال. عدد صحيح موجب أصغر من أو يساوي عمق `arr`. [`UInt*`](/ar/reference/data-types/int-uint)
 
@@ -1229,8 +1228,8 @@ SELECT arrayEnumerateUniqRanked(1, [1, 2, 1], 1);
 **مثال 2**
 
 ```sql title=Query
--- with clear_depth=1 and max_array_depth=1, the result of arrayEnumerateUniqRanked
--- is identical to that which arrayEnumerateUniqwould give for the same array.
+-- With clear_depth=1 and max_array_depth=2, the elements of a two-dimensional array
+-- are enumerated together, across all of its rows.
 
 SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 ```
@@ -1246,7 +1245,7 @@ SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 -- for each element of the multidimensional array, what its position is among elements
 -- of the same value. For the first row of the passed array, [1, 2, 3], the corresponding
 -- result is [1, 1, 1], indicating that this is the first time 1, 2 and 3 are encountered.
--- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 3],
+-- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 2],
 -- indicating that 2 is encountered for a second and third time, and 1 is encountered
 -- for the second time. Likewise, for the third row of the provided array [3] the
 -- corresponding result is [2] indicating that 3 is encountered for the second time.
@@ -2085,9 +2084,9 @@ ORDER BY
 
 أُضيفت في: v1.1.0
 
-تُرجِع آخر عنصر في المصفوفة المصدر تُرجِع له دالة لامبدا `func(x [, y1, y2, ... yN])` القيمة `true`، وإلا فتُرجِع قيمة افتراضية.
+تُرجِع آخر عنصر في المصفوفة المصدر تُرجِع له لامبدا `func(x [, y1, y2, ... yN])` القيمة `true`، وإلا فتُرجِع قيمة افتراضية.
 
-**الصياغة**
+**الصيغة**
 
 ```sql
 arrayLast(func(x[, y1, ..., yN]), source[, cond1, ... , condN_arr])
@@ -2095,7 +2094,7 @@ arrayLast(func(x[, y1, ..., yN]), source[, cond1, ... , condN_arr])
 
 **الوسيطات**
 
-* `func(x[, y1, ..., yN])` — دالة لامبدا تُطبَّق على عناصر المصفوفة المصدر (`x`) ومصفوفات الشرط (`y`). [دالة لامبدا](/ar/reference/functions/regular-functions/overview#arrow-operator-and-lambda). - `source` — المصفوفة المصدر المطلوب معالجتها. [`Array(T)`](/ar/reference/data-types/array). - `[, cond1, ... , condN]` — اختياري. N من مصفوفات الشرط التي توفّر وسيطات إضافية لدالة لامبدا. [`Array(T)`](/ar/reference/data-types/array).
+* `func(x[, y1, ..., yN])` — لامبدا تُطبَّق على عناصر المصفوفة المصدر (`x`) ومصفوفات الشرط (`y`). [لامبدا](/ar/reference/functions/regular-functions/overview#arrow-operator-and-lambda). - `source` — المصفوفة المصدر المطلوب معالجتها. [`Array(T)`](/ar/reference/data-types/array). - `[, cond1, ... , condN]` — اختياري. N من مصفوفات الشرط التي توفّر وسيطات إضافية للامبدا. [`Array(T)`](/ar/reference/data-types/array).
 
 **القيمة المُعادة**
 
@@ -2116,7 +2115,7 @@ c
 **لا يوجد تطابق**
 
 ```sql title=Query
-SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
+SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
 ```
 
 ```response title=Response
@@ -2524,9 +2523,11 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 
 ## arrayNormalizedGini {#arrayNormalizedGini}
 
-قُدِّم في: v25.1.0
+أُضيف: v25.1.0
 
-يحسب معامل جيني المُطبَّع.
+يحسب معامل جيني المُطبَّع.
+
+إذا كانت إحدى القيم المتنبأ بها `NaN`، فإن العنصرين الأول والثالث من النتيجة يكونان `NaN`. وإذا كانت إحدى القيم الفعلية (label) `NaN`، فإن العناصر الثلاثة جميعها تكون `NaN`.
 
 **الصيغة**
 
@@ -2536,12 +2537,12 @@ arrayNormalizedGini(predicted, label)
 
 **الوسيطات**
 
-* `predicted` — القيمة المتوقعة. [`Array(T)`](/ar/reference/data-types/array)
+* `predicted` — القيمة المتنبأ بها. [`Array(T)`](/ar/reference/data-types/array)
 * `label` — القيمة الفعلية. [`Array(T)`](/ar/reference/data-types/array)
 
 **القيمة المُعادة**
 
-`Tuple` يحتوي على معاملات جيني للقيم المتوقعة، ومعامل جيني للقيم المُطبَّعة، ومعامل جيني المُطبَّع (= نسبة معاملي جيني السابقين) [`Tuple(Float64, Float64, Float64)`](/ar/reference/data-types/tuple)
+`Tuple` يحتوي على معاملات جيني للقيم المتنبأ بها، ومعامل جيني للقيم المُطبَّعة، ومعامل جيني المُطبَّع (= نسبة معاملي جيني السابقين) [`Tuple(Float64, Float64, Float64)`](/ar/reference/data-types/tuple)
 
 **أمثلة**
 

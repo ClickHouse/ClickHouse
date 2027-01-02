@@ -11,9 +11,7 @@ integration:
 
 Ao replicar dados do PostgreSQL para o ClickHouse, é importante entender as limitações e considerações especiais das colunas TOAST (The Oversized-Attribute Storage Technique). Este guia ajudará você a identificar e tratar corretamente as colunas TOAST no seu processo de replicação.
 
-<div id="what-are-toast-columns-in-postgresql">
-  ## O que são colunas TOAST no PostgreSQL?
-</div>
+## O que são colunas TOAST no PostgreSQL? {#what-are-toast-columns-in-postgresql}
 
 TOAST (The Oversized-Attribute Storage Technique) é o mecanismo do PostgreSQL para lidar com valores grandes em campos. Quando uma linha excede o tamanho máximo permitido (normalmente 2 KB, mas isso pode variar dependendo da versão do PostgreSQL e das configurações exatas), o PostgreSQL move automaticamente esses valores grandes para uma tabela TOAST separada, armazenando apenas um ponteiro na tabela principal.
 
@@ -23,9 +21,7 @@ Durante a carga inicial (snapshot), todos os valores das colunas, incluindo as c
 
 Você pode ler mais sobre o TOAST e sua implementação no PostgreSQL aqui: https://www.postgresql.org/docs/current/storage-toast.html
 
-<div id="identifying-toast-columns-in-a-table">
-  ## Como identificar colunas TOAST em uma tabela
-</div>
+## Como identificar colunas TOAST em uma tabela {#identifying-toast-columns-in-a-table}
 
 Para verificar se uma tabela possui colunas TOAST, você pode usar a seguinte consulta SQL:
 
@@ -41,9 +37,20 @@ WHERE c.relname = 'your_table_name'
 
 Esta consulta retornará os nomes e os tipos de dados das colunas que podem, potencialmente, ser armazenadas via TOAST. No entanto, é importante observar que esta consulta identifica apenas as colunas elegíveis para armazenamento TOAST com base em seu tipo de dado e em seus atributos de armazenamento. Para determinar se essas colunas realmente contêm dados armazenados via TOAST, você precisará considerar se os valores nessas colunas excedem o tamanho limite. O uso efetivo de TOAST depende do conteúdo específico armazenado nessas colunas.
 
-<div id="ensuring-proper-handling-of-toast-columns">
-  ## Garantindo o tratamento correto das colunas TOAST
-</div>
+### Como encontrar linhas com valores armazenados via TOAST (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+No PostgreSQL 17 e versões posteriores, `pg_column_toast_chunk_id` indica se um valor específico está armazenado na tabela TOAST. A consulta a seguir retorna até 10 linhas em que o valor de uma coluna está armazenado via TOAST:
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+Substitua `id` pela chave primária da tabela e execute a consulta uma vez para cada coluna retornada pela consulta anterior. Se nenhum valor da coluna tiver passado por TOAST, a consulta varre a tabela inteira e, por isso, pode ser lenta em tabelas grandes.
+
+## Garantindo o tratamento correto das colunas TOAST {#ensuring-proper-handling-of-toast-columns}
 
 Para garantir que as colunas TOAST sejam tratadas corretamente durante a replicação, você deve definir o `REPLICA IDENTITY` da tabela como `FULL`. Isso faz com que o PostgreSQL inclua a linha antiga completa no WAL para operações UPDATE e DELETE, garantindo que todos os valores das colunas (incluindo as colunas TOAST) estejam disponíveis para a replicação.
 
@@ -55,9 +62,36 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 Consulte [esta postagem do blog](https://xata.io/blog/replica-identity-full-performance) para ver considerações de desempenho ao definir `REPLICA IDENTITY FULL`.
 
-<div id="replication-behavior-when-replica-identity-full-is-not-set">
-  ## Comportamento da replicação quando `REPLICA IDENTITY FULL` não está definido
-</div>
+### Tabelas particionadas {#partitioned-tables}
+
+`REPLICA IDENTITY FULL` não é propagado em cascata de uma tabela particionada para suas partições, portanto é necessário defini-lo na tabela e em cada uma de suas partições. O bloco a seguir faz isso para a tabela, para todas as suas partições (incluindo as aninhadas) e para todas as tabelas filhas herdadas:
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+  Partições criadas ou anexadas depois de você executar este bloco não herdam `REPLICA IDENTITY FULL`. Defina essa configuração no job que cria suas partições ou execute o bloco novamente após adicionar novas partições.
+
+  As hipertabelas do TimescaleDB são uma exceção: um único `ALTER TABLE ... REPLICA IDENTITY FULL` na hipertabela se aplica a todos os chunks existentes e também aos novos.
+</Note>
+
+## Comportamento da replicação quando `REPLICA IDENTITY FULL` não está definido {#replication-behavior-when-replica-identity-full-is-not-set}
 
 Se `REPLICA IDENTITY FULL` não estiver definido para uma tabela com colunas TOAST, você poderá enfrentar os seguintes problemas ao replicar para o ClickHouse:
 
@@ -71,8 +105,6 @@ Se `REPLICA IDENTITY FULL` não estiver definido para uma tabela com colunas TOA
 
 Esses comportamentos podem causar inconsistências entre os dados da origem PostgreSQL e os do destino no ClickHouse. Portanto, é fundamental definir `REPLICA IDENTITY FULL` para tabelas com colunas TOAST a fim de garantir uma replicação de dados precisa e completa.
 
-<div id="conclusion">
-  ## Conclusão
-</div>
+## Conclusão {#conclusion}
 
 Tratar adequadamente as colunas TOAST é essencial para manter a integridade dos dados ao replicar dados do PostgreSQL para o ClickHouse. Ao identificar as colunas TOAST e definir o `REPLICA IDENTITY` apropriado, você pode garantir que seus dados sejam replicados de forma precisa e completa.

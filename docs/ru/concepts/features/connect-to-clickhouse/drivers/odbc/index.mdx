@@ -64,6 +64,54 @@ $reader.Close()
 $conn.Close()
 ```
 
+## Установка в Linux {#installation-on-linux}
+
+Каждый релиз на странице
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)
+содержит готовую сборку драйвера для Linux x86&#95;64 — `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`. Драйвер работает
+через диспетчер драйверов [unixODBC](https://www.unixodbc.org/), поэтому сначала установите unixODBC, например, командой
+`sudo apt install unixodbc` в Debian и Ubuntu.
+
+Скачайте архив и распакуйте драйвер, например, в `/opt/clickhouse-odbc`:
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+Архив содержит ANSI-драйвер `lib/libclickhouseodbc.so`, Unicode-драйвер `lib/libclickhouseodbcw.so`, а также
+примеры файлов конфигурации в каталоге `share/doc/clickhouse-odbc/config`.
+
+Чтобы зарегистрировать драйверы, добавьте в `/etc/odbcinst.ini` следующие строки:
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+Затем задайте источник данных в `~/.odbc.ini`, указав URL, имя пользователя и пароль:
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+Чтобы проверить драйвер, выполните запрос с помощью утилиты `isql`, входящей в состав unixODBC. Должна отобразиться версия вашего сервера ClickHouse:
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## Параметры конфигурации {#configuration-parameters}
 
 Ниже приведены наиболее часто используемые параметры для установки соединения с ODBC-драйвером ClickHouse. Они охватывают основные параметры аутентификации, поведения соединения и обработки данных. Полный список поддерживаемых
@@ -101,6 +149,62 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## Постквантовый TLS {#post-quantum-tls}
+
+В драйвере нет настройки для обмена ключами TLS. Группы обмена ключами, которые предлагает драйвер, задаёт его библиотека TLS,
+а сервер выбирает одну из них. Постквантовый обмен ключами возможен только для HTTPS-соединений по TLS 1.3.
+В конфигурации по умолчанию ClickHouse 25.11 и более поздних версий, а также релиз 25.8 LTS начиная с версии 25.8.23 выбирают гибридную
+группу `X25519MLKEM768`, если клиент её предлагает. Если TLS терминирует прокси или load balancer, драйвер согласовывает
+группу с этим компонентом, а не с ClickHouse. О настройке на стороне сервера и о том, как проверить, какую группу согласовывает конечная точка сервера,
+см. статью
+[Использует ли ClickHouse постквантовую криптографию?](/ru/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+* **Linux:** Драйвер содержит собственную статически скомпонованную библиотеку OpenSSL, поэтому версия OpenSSL в системе не
+  имеет значения. Начиная с версии 1.6.0 это OpenSSL 3.5. Более ранние версии включают старую OpenSSL без постквантовых
+  групп. Если задана переменная окружения `OPENSSL_CONF`, драйвер читает указанный в ней файл конфигурации OpenSSL.
+  В противном случае драйвер читает `/etc/ssl/openssl.cnf`. Если в этом файле нет настройки `Groups`, драйвер первой предлагает
+  `X25519MLKEM768`. Если сервер поддерживает классическую группу, но не `X25519MLKEM768`, драйвер использует эту
+  классическую группу. Из гибридных групп драйвер по умолчанию предлагает только `X25519MLKEM768`. Если сервер
+  поддерживает только другую гибридную группу, например `SecP256r1MLKEM768` или `SecP384r1MLKEM1024`, TLS-рукопожатие
+  завершается ошибкой.
+
+  Настройка `Groups` заменяет группы, которые предлагает драйвер. Её может задавать файл дистрибутива Linux: например,
+  в Rocky Linux 9.9 криптографическая политика по умолчанию задаёт только классические группы. Где размещается эта настройка, показывает файл в разделе
+  [Как сделать его обязательным](/ru/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it).
+  В настройке `Groups` значение `DEFAULT` обозначает список групп, которые драйвер предлагает при отсутствии
+  настройки `Groups`. При `Groups = DEFAULT` драйвер предлагает `X25519MLKEM768` и классические группы по умолчанию. Чтобы
+  добавить группу, укажите её после `DEFAULT`. Например, для сервера, который поддерживает только `SecP384r1MLKEM1024`, задайте
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. Для постквантового обмена ключами с сервером ClickHouse в конфигурации
+  по умолчанию список без `DEFAULT` должен включать `X25519MLKEM768`. Чтобы также подключаться к серверам, поддерживающим только
+  классические группы, список должен включать одну из них, например `X25519`, `P-256` или `P-384`. Со списком
+  `X25519MLKEM768:X25519` сервер, который поддерживает TLS 1.3 и только `P-256` или `P-384`, отклоняет соединение. Если
+  в настройке `Groups` указана группа, неизвестная встроенной OpenSSL, драйвер игнорирует настройку, не сообщая об
+  ошибке, и предлагает свои группы по умолчанию. Поэтому при опечатке в имени группы в файле из раздела «Как сделать его обязательным»
+  драйвер может подключиться с классической группой.
+
+  Когда `OPENSSL_CONF` указывает на файл из раздела
+  [Как сделать его обязательным](/ru/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
+  драйвер не предлагает никаких групп, кроме `X25519MLKEM768`. В этом случае подключение к серверу, который поддерживает TLS 1.3, но не
+  `X25519MLKEM768`, завершается ошибкой с SQLSTATE `HY000` и сообщением `TLS connect error: ... handshake failure`.
+  Драйвер игнорирует строку `MinProtocol` в файле и также принимает TLS 1.2. Поэтому с сервером, который поддерживает только
+  TLS 1.2, он может подключиться с обменом ключами RSA или DHE, который не является постквантовым. `OPENSSL_CONF` действует
+  не только на драйвер, но и на другие библиотеки OpenSSL в приложении.
+
+  По умолчанию `SQLConnect` и `SQLDriverConnect` не открывают соединение с сервером. Ошибку TLS возвращает первый вызов,
+  отправляющий запрос, например `SQLExecDirect`, `SQLExecute`, `SQLNumResultCols` после `SQLPrepare`,
+  `SQLTables`, `SQLColumns` и `SQLGetInfo` с `SQL_DBMS_VER`. Если в DSN или строке подключения задано
+  `VerifyConnectionEarly=on`, ошибку возвращает `SQLConnect` или `SQLDriverConnect`.
+* **macOS:** Драйвер использует ту же встроенную OpenSSL, что и в Linux, а не стек TLS macOS. Всё сказанное для Linux
+  применимо и здесь.
+* **Windows:** Драйвер использует стек TLS Windows (Schannel), поэтому набор групп определяется конфигурацией Windows.
+  Schannel поддерживает гибридные группы только начиная с указанных Microsoft сборок Windows 11 и Windows Server 2025
+  Insider Preview. В Windows группа `X25519MLKEM768` называется `x25519_mlkem768`. Гибридные группы работают только с TLS 1.3
+  и по умолчанию отключены. Администратор компьютера может включить их через групповую политику (Group Policy) или с помощью командлетов TLS
+  для PowerShell. См.
+  [Поддерживаемые группы TLS в Windows](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later).
+  Не удаляйте классические группы из списка: Windows использует только перечисленные в нём группы, а для подключения к серверу без поддержки гибридной
+  группы нужна классическая группа.
 
 ## Интеграция с Microsoft Power BI {#powerbi-integration}
 

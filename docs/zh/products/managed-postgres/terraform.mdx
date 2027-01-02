@@ -160,10 +160,14 @@ terraform import clickhouse_postgres_service.example xxxxxxxx-xxxx-xxxx-xxxx-xxx
 
 导入不会恢复密码 (API 不会返回该密码) 。导入后，首次执行 apply 时，服务会切换为你在配置中声明的 `password` 或 `password_wo`。
 
+## 私有端点 {#private-endpoints}
+
+服务的 AWS PrivateLink 通过两个独立的资源进行管理，需使用 **v3.45.0** 及更高版本的提供商：`clickhouse_postgres_private_endpoint` 用于创建端点服务，`clickhouse_postgres_private_endpoint_attachment` 用于管理允许连接的 VPC 端点。示例请参阅[适用于 ClickHouse Managed Postgres 的 AWS PrivateLink](/zh/products/managed-postgres/aws-privatelink#option-3-terraform-service)。
+
 ## 不支持的操作 {#unsupported-operations}
 
 以下内容刻意未纳入资源 schema：
 
 * 运维命令 (restart、promote、switchover) 。
-* IP 允许列表、专用终结点、备份配置、维护窗口、客户管理的加密密钥，以及 BYOC。
+* IP 允许列表、备份配置、维护窗口、客户管理的加密密钥，以及 BYOC。
 * 不支持可配置的生命周期超时设置——不存在 `timeouts {}` 块。

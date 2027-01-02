@@ -30,17 +30,7 @@ Open Source 및 BYOC 배포는 ClickStack 인스턴스에 내장된 MCP 엔드�
 ### 사전 요구 사항 {#oss-prerequisites}
 
 * 실행 중인 ClickStack 인스턴스([배포](/ko/clickstack/deployment/oss)에서 설정 옵션 참조)
-* **Personal API Access Key** — ClickStack UI의 **Team Settings → API Keys → Personal API Access Key**에서 확인할 수 있습니다
-
-<div className="ch-image-md">
-  <Frame>
-    ![Team Settings의 Personal API Access Key](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
-
-<Note>
-  Personal API Access Key는 Team Settings에서 찾을 수 있는 **수집 API key**와 다릅니다. 수집 API key는 OpenTelemetry collector로 전송되는 텔레메트리 데이터를 인증하는 데 사용됩니다.
-</Note>
+* **Team settings → API keys**에서 발급한 **Personal access key**. ClickStack Open Source에서 공유 클라이언트를 사용하는 경우에는 **MCP 서버** 액세스 권한이 있는 [조직 API Key를 생성](/ko/clickstack/api-reference#create-organization-api-key)하여 대신 사용할 수 있습니다.
 
 <div id="managed-endpoint">
   <a id="oss-endpoint" />
@@ -62,7 +52,7 @@ MCP 서버는 **Bearer token** 인증을 사용하는 **Streamable HTTP** 전송
   ### MCP 클라이언트 연결 {#oss-connecting-a-client}
 </div>
 
-`<YOUR_CLICKSTACK_URL>`은 인스턴스 URL(예: `http://localhost:8080`)로, `<YOUR_API_KEY>`는 Personal API Access Key로 바꾸십시오.
+`<YOUR_CLICKSTACK_URL>`은 인스턴스 URL(예: `http://localhost:8080`)로, `<YOUR_API_KEY>`는 개인 또는 조직 API Key로 바꾸십시오.
 
 <Tabs>
   <Tab title="Claude Code">
@@ -180,7 +170,8 @@ MCP 클라이언트의 팀 목록 도구를 사용하면 액세스할 수 있는
 ## 문제 해결 {#troubleshooting}
 
 <Accordion title="403 인증 오류가 발생합니다">
-  * **Personal API Access Key**를 사용하고 있는지 확인하십시오(**수집 API key**가 아닙니다).
+  * 조직 API Key를 사용하는 경우 해당 키에 **MCP 서버** 액세스가 허용되어 있는지 확인하십시오. **External API**로 제한된 키는 MCP 요청에 `403`을 반환합니다.
+  * 수집 API key가 아닌 개인 또는 조직 API Key를 사용하십시오.
   * `Authorization` 헤더에 key가 `Bearer` 토큰으로 포함되어 있는지 확인하십시오.
   * ClickStack 인스턴스가 실행 중이며 구성한 URL에서 접근 가능한지 확인하십시오.
 </Accordion>
@@ -194,7 +185,7 @@ MCP 클라이언트의 팀 목록 도구를 사용하면 액세스할 수 있는
 </Accordion>
 
 <Accordion title="MCP 서버에 연결할 수 없습니다">
-  * MCP 클라이언트가 **Streamable HTTP** 전송을 지원하는지 확인하십시오. stdio 전송만 지원하는 구형 클라이언트는 작동하지 않습니다.
+  * MCP 클라이언트가 **Streamable HTTP** 전송 방식을 지원하는지 확인하십시오. stdio 전송 방식만 지원하는 구형 클라이언트는 작동하지 않습니다.
   * ClickStack을 로컬에서 실행 중이라면, 구성된 URL(기본값은 `http://localhost:8080`)에서 앱에 접근할 수 있는지 확인하십시오.
   * 로드 밸런서 또는 리버스 프록시 뒤에서 실행되는 BYOC 배포에서는 `/api/mcp` 경로가 차단되거나 재작성되지 않는지 확인하십시오.
 </Accordion>

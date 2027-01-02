@@ -730,3 +730,18 @@ doc_type: 'reference'
 
   提供 7 天免费试用，之后可购买一次性许可证。
 </Accordion>
+
+<Accordion title="Termalin">
+  [Termalin](https://termal.in/database-client/) 是一款适用于 Windows、macOS 和 Linux 的 SSH 客户端，内置数据库客户端；它支持十三种数据库引擎，ClickHouse 是其中之一，此外还有 PostgreSQL、MySQL、MongoDB、Redis 等。
+
+  功能：
+
+  * 通过 HTTP 接口连接 (默认端口为 `8123`) ，需要 TLS 时使用 HTTPS。
+  * 列出数据库、表 (含引擎和行数，取自 `system.tables`) 以及列 (取自 `system.columns`) 。
+  * 提供 SQL 编辑器，结果以网格形式展示。
+  * 仍处于 1.0 之前的阶段 (版本 0.1.x) 。
+  * 如果远程机器上的 ClickHouse 服务器绑定在 localhost，可通过应用自动建立的 SSH 隧道访问，也可通过 Termalin 的 Connector agent 访问，无需开放入站端口。
+  * 可选的 MCP 服务器，供 Claude Code、Codex、Cursor 等 AI 助手使用。默认情况下，这些助手的查询以 `readonly=2` 运行，且仅放行 `SELECT`、`WITH`、`SHOW`、`DESCRIBE`、`EXISTS` 和 `EXPLAIN` 语句；只有当所有者授予助手对该服务器的完全访问权限时，才能执行写入操作。
+
+  桌面应用 (含数据库客户端) 可免费使用。如需通过 Termalin 的 Web 控制台在浏览器中打开相同的连接，则需购买付费套餐。
+</Accordion>

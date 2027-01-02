@@ -6,9 +6,9 @@ title: 'Web SQL UI (Play)'
 doc_type: 'reference'
 ---
 
-Web SQL UI (Play) は、ClickHouse に組み込まれたブラウザー内クエリインターフェイスです。任意の ClickHouse HTTP ポートの `/play` パスで提供されます (例: `http://localhost:8123/play`)。クエリを作成して実行し、結果をテーブルまたはチャートで表示できるほか、URL をコピーしてクエリを共有することもできます。
+Web SQL UI (Play) は、ClickHouse に組み込まれたブラウザー内クエリインターフェイスです。任意の ClickHouse HTTP ポートの `/play` パスで提供されます (例: `http://localhost:8123/play`)。クエリを作成して実行し、結果をテーブル、生のテキスト、または画像 (例: `FORMAT Chart` で描画されたチャート) として表示できるほか、URL をコピーしてクエリを共有することもできます。
 
-インターフェイス全体は `programs/server/play.html` に収められています。これは ClickHouse バイナリから直接提供される単一の自己完結型ページで、フレームワークやビルド工程は不要です。唯一の例外はチャートのレンダリングです。`uPlot` チャートライブラリは、結果を初めてチャートとして表示する際に third-party の CDN から遅延読み込みされます。そのため、オフライン環境やエグレスが制限されたデプロイメントでは、チャートは使用不可となります。
+インターフェイス全体は `programs/server/play.html` に収められています。これは ClickHouse バイナリから直接提供される単一の自己完結型ページで、フレームワークやビルド工程は不要です。必要に応じて読み込まれる唯一のスクリプトは `EXPLAIN ... graph = 1` 用の `Graphviz` レンダラーです。これも同じ ClickHouseサーバーから提供されるため、third-party のコードがページに読み込まれることはありません。
 
 ## クエリタブ {#query-tabs}
 

@@ -879,6 +879,8 @@ TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 
 ClickHouse はデータの有効期限切れを検出すると、通常のスケジュール外でマージを実行します。この種のマージの頻度は、`merge_with_ttl_timeout` で制御できます。値が低すぎると、リソースを大量に消費するスケジュール外マージが頻繁に実行される可能性があります。
 
+行が順次有効期限切れになるパーツは、有効期限切れの行と未期限切れの行が混在している間、`merge_with_ttl_timeout` ごとに書き換えられます。これを避けるため、`ttl_only_drop_parts` はパーツ内のすべての行が有効期限切れになった時点でそのパーツを削除し、`ttl_group_by_only_fully_expired_parts` はパーツ内のすべての行がそのルールについて有効期限切れになった時点で、そのパーツに `GROUP BY` ルールを適用します。
+
 マージの合間に `SELECT` クエリを実行すると、期限切れのデータが返されることがあります。これを避けるには、`SELECT` の前に [OPTIMIZE](/ja/reference/statements/optimize) クエリを使用してください。
 
 **関連項目**

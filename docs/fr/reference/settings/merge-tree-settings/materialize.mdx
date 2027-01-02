@@ -31,9 +31,15 @@ Voir aussi [exclude&#95;materialize&#95;skip&#95;indexes&#95;on&#95;merge](/fr/r
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "Nouveau paramètre"}]}]} />
 
-Lorsqu’il est activé, les fusions créent et stockent des statistiques pour les nouvelles parties.
+Lorsqu’il est activé, les fusions créent et stockent des statistiques pour les nouvelles parts.
 Sinon, elles peuvent être créées et stockées explicitement avec [MATERIALIZE STATISTICS](/fr/reference/statements/alter/statistics)
-ou [lors des INSERT](/fr/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)
+ou [lors des INSERT](/fr/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+Les mutations n’utilisent pas ce paramètre. Une mutation qui réécrit une colonne, comme `ALTER TABLE ... UPDATE`, construit les statistiques
+de cette colonne, tandis qu’une mutation qui réécrit une part entière, comme `ALTER TABLE ... DELETE` ou une mutation d’une part compacte, construit
+les statistiques de toutes les colonnes.
+
+Voir aussi [exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/fr/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge) pour un contrôle plus fin.
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 

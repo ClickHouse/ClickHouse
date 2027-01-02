@@ -1,0 +1,276 @@
+---
+slug: /data-compression/adaptive-codec-selection
+title: '自适应编解码器选择'
+sidebarTitle: '自适应编解码器选择'
+description: 'ClickHouse 如何自动为列的每个块选择压缩编解码器'
+keywords: ['compression', 'codec', 'adaptive', 'T64', 'ALP']
+doc_type: 'guide'
+---
+
+从 ClickHouse 26.12 开始，自适应编解码器选择 (ACS) 默认启用 (由 [`enable_adaptive_codec_selection`](/zh/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) 控制) 。ClickHouse 会自动为每个列块选择压缩编解码器，无需对表做任何更改。
+
+`T64` 和 `ALP` 等类型感知的轻量级编解码器能将合适的列压缩到原来的几分之一。但手动选择这些编解码器需要预先了解数据，而且随着数据不断变化，单一的静态编解码器往往不再是最佳选择。自适应编解码器选择会针对您的数据逐块试用这些编解码器。其主要优势如下：
+
+* 轻量级编解码器有效时，列会变小；无效时，列保持原样。[下文的蜂窝基站表](#worked-example)缩小了 15.7%。
+* 查询通常会更快。块越小，需要读取的数据就越少，而且轻量级编解码器的解码开销通常低于默认的 `LZ4` 或 `ZSTD`。
+* 插入操作的速度不受影响。
+* 您可以随时关闭该功能，所有数据仍然可读。
+
+## 实际演示 {#see-it-work}
+
+创建一张不带任何 `CODEC` 子句的表，插入两个批次的数据，然后将其合并：
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
+
+OPTIMIZE TABLE adaptive;
+```
+
+[`mergeTreeCodecBlockCounts`](/zh/reference/functions/table-functions/mergeTreeCodecBlockCounts) 表函数用于显示每一列的块所使用的编解码器。它不会为 `Compact` 分片返回任何计数，因此该表设置了 `min_bytes_for_wide_part = 0`，使小分片同样以 `Wide` 格式写入。ACS 本身在这两种格式下均可正常工作。
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':123}   │
+2. │ user_id │ {'NONE':245}       │
+   └─────────┴────────────────────┘
+```
+
+`codec_block_counts` 是一个映射，记录每种编解码器及用其写入的已压缩块数量。包含多个名称的键 (例如 `'T64, LZ4'`) 表示按所列顺序依次应用的编解码器链。因此，`{'T64, LZ4':123}` 表示 `time` 的全部 123 个块均先经 `T64` 编码，再经 `LZ4` 压缩；而 `{'NONE':245}` 表示 `user_id` 的全部 245 个块均未经压缩直接存储。
+
+`time` 稳定递增，因此一个块内只有少数几个位会发生变化。`T64` 只存储这些位，再由 `LZ4` (对于这么小的分片，它是默认编解码器) 进一步压缩。两者结合后，在每个块上的效果都优于单独使用 `LZ4`。`user_id` 存储的是哈希值，任何编解码器都无法将其压缩得更小，因此其块以原始形式存储。
+
+## 工作原理 {#how-it-works}
+
+ACS 适用于使用默认编解码器的列，即没有 `CODEC` 子句或使用 `CODEC(Default)` 的列。凡是显式指定了编解码器的列 (例如 `CODEC(ZSTD(3))` 或 `CODEC(Delta, Default)`) ，都会被跳过。
+
+对于此类列中的每个块，ClickHouse 最多尝试三种编解码器，并保留压缩后最小的结果：
+
+1. 表的默认编解码器，例如 `LZ4` 或 `ZSTD(3)`。
+2. 该列类型对应的轻量级编解码器。
+3. 先应用轻量级编解码器，再应用默认编解码器。
+
+如果以上方式都无法使某个块变小，该块将以原始形式存储，显示为 `NONE`。
+
+轻量级编解码器取决于列类型：
+
+| 列类型                                                   | 轻量级编解码器                              |
+| ----------------------------------------------------- | ------------------------------------ |
+| 不超过 64 位的整数、枚举、日期和时间、`Decimal32`、`Decimal64` 和 `IPv4` | `T64`                                |
+| `Float32` 和 `Float64`                                 | `ALP`                                |
+| 其他类型，例如 `String`                                      | 无。仅尝试默认编解码器。回退到 `NONE` 的机制同样适用于这些类型。 |
+
+[`CODEC` 参考文档](/zh/reference/statements/create/table/codec#specialized-codecs)将 `T64` 和 `ALP` 归入专用编解码器。
+
+为保证合并速度，并非每个块都会尝试所有编解码器。每连续 [`adaptive_codec_selection_period`](/zh/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) 个块 (默认为 8) 中，会采样其中一个块，并将选出的最优编解码器沿用到其余块。如果最优编解码器在某个块上效果变差，该块也会被采样。将周期设置为 1 时，每个块都会尝试所有编解码器，从而各自获得最小的结果，但合并耗时会更长。
+
+<Tip>
+  ACS 在合并与变更期间运行，而这些操作本身就会重写数据，因此不会拖慢插入操作。
+</Tip>
+
+插入操作始终使用默认编解码器写入。因此，新插入的分片只会显示默认编解码器。只有在该分片被合并时，其中的块才会获得各自的编解码器。[`OPTIMIZE TABLE`](/zh/reference/statements/optimize) 会立即触发合并，如上面的示例所示。
+
+每个块都会记录写入时所用的编解码器，因此读取时无需任何设置。
+
+ACS 不会尝试的编解码器 (例如 `Delta`) 仍需手动设置。请参阅[选择合适的列压缩编解码器](/zh/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec)。
+
+## 可观测性 {#observability}
+
+要观察 ACS 的实际运行效果，请向上文创建的表中再插入第三个批次。在下一次合并之前，该批次会一直作为一个独立的分片存在：
+
+```sql
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
+```
+
+[`mergeTreeCodecBlockCounts`](/zh/reference/functions/table-functions/mergeTreeCodecBlockCounts) 会列出每个分片中各列所用的编解码器及其大小：
+
+```sql
+SELECT part_name, column, codec_block_counts,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+ORDER BY part_name, column;
+```
+
+```text
+   ┌─part_name─┬─column──┬─codec_block_counts─┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴────────────────────┴─────────────────┴───────────────────┘
+```
+
+已合并的分片 `all_1_2_1` 使用其自身的编解码器。而新的分片 `all_3_3_0` 在每个块上仍使用默认的 `LZ4`。在已合并的分片中，两百万个 `time` 值仅占用 392 KiB；而在新的分片中，一百万个这样的值就占用了 3.83 MiB，这种情况会一直持续到合并将其重写为止。
+
+### `mergeTreeCodecBlockCounts` 的局限性 {#limitations-of-mergetreecodecblockcounts}
+
+以下是 [`mergeTreeCodecBlockCounts`](/zh/reference/functions/table-functions/mergeTreeCodecBlockCounts) 表函数自身的局限性，并非 ACS 的局限性：
+
+* 它会为每个分片中每一列的每个 stream 各返回一行。`Nullable` 或 `String` 列包含多个 stream。如需每列只返回一行，请按 `column` 分组并使用 `sumMap(codec_block_counts)`。
+* 它按家族名称显示编解码器，不包含级别等参数，因此 `ZSTD(3)` 会显示为 `ZSTD`。在 27.1 之前的版本中，则显示为 `ZSTD(1)`。
+* 对于 `Compact` 分片，它不返回任何计数。
+* 它不会列出投影，但 ACS 在投影内部同样生效。投影中各列的大小可在 [`system.projection_parts_columns`](/zh/reference/system-tables/projection_parts_columns) 中查看 (仅适用于 `Wide` 分片) 。
+* 查询 `codec_block_counts` 会读取数据文件，因此在大表上耗时较长。
+
+## 实战示例：蜂窝基站 {#worked-example}
+
+本示例使用[蜂窝基站](/zh/get-started/sample-datasets/cell-towers)数据集，其中包含 43 百万行整数、日期和坐标数据。从公开文件加载该表：
+
+```sql
+CREATE TABLE cell_towers
+(
+    radio Enum8('' = 0, 'CDMA' = 1, 'GSM' = 2, 'LTE' = 3, 'NR' = 4, 'UMTS' = 5),
+    mcc UInt16,
+    net UInt16,
+    area UInt16,
+    cell UInt64,
+    unit Int16,
+    lon Float64,
+    lat Float64,
+    range UInt32,
+    samples UInt32,
+    changeable UInt8,
+    created DateTime,
+    updated DateTime,
+    averageSignal UInt8
+)
+ENGINE = MergeTree
+ORDER BY (radio, mcc, net, created);
+
+INSERT INTO cell_towers SELECT * FROM s3('https://datasets-documentation.s3.amazonaws.com/cell_towers/cell_towers.csv.xz', NOSIGN, 'CSVWithNames');
+```
+
+要了解 ACS 带来的效果，请创建一个关闭 ACS 的副本。然后将两张表各自合并为单个分片，确保每个块都经过合并：
+
+```sql
+CREATE TABLE cell_towers_off AS cell_towers SETTINGS enable_adaptive_codec_selection = 0;
+INSERT INTO cell_towers_off SELECT * FROM cell_towers;
+
+OPTIMIZE TABLE cell_towers FINAL;
+OPTIMIZE TABLE cell_towers_off FINAL;
+```
+
+比较这两个表的大小：
+
+```sql
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = currentDatabase() AND name IN ('cell_towers', 'cell_towers_off')
+ORDER BY name;
+```
+
+```text
+   ┌─name────────────┬─size───────┐
+1. │ cell_towers     │ 696.74 MiB │
+2. │ cell_towers_off │ 826.07 MiB │
+   └─────────────────┴────────────┘
+```
+
+启用 ACS 后，表的大小缩小了 15.7%，其中大部分缩减来自以下四列：
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+ORDER BY name, table;
+```
+
+```text
+   ┌─name────┬─table───────────┬─compressed_size─┐
+1. │ created │ cell_towers     │ 54.73 MiB       │
+2. │ created │ cell_towers_off │ 70.20 MiB       │
+3. │ lat     │ cell_towers     │ 164.29 MiB      │
+4. │ lat     │ cell_towers_off │ 210.36 MiB      │
+5. │ lon     │ cell_towers     │ 169.26 MiB      │
+6. │ lon     │ cell_towers_off │ 214.56 MiB      │
+7. │ samples │ cell_towers     │ 21.88 MiB       │
+8. │ samples │ cell_towers_off │ 31.16 MiB       │
+   └─────────┴─────────────────┴─────────────────┘
+```
+
+`samples` 缩小了 30%，`created`、`lat` 和 `lon` 则各缩小了约 20%。`mergeTreeCodecBlockCounts` 显示了为这些列选定的编解码器。如[其局限性](#limitations-of-mergetreecodecblockcounts)中所述，它会将 `ZSTD(3)` 显示为 `ZSTD`。
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'cell_towers')
+WHERE column IN ('lat', 'lon', 'created', 'samples')
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts───────────────────────┐
+1. │ created │ {'T64, ZSTD':2131,'ZSTD':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD':2230,'ZSTD':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD':2146,'ZSTD':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD':2627,'ZSTD':14}     │
+   └─────────┴──────────────────────────────────────────┘
+```
+
+* `samples` 中保存的是较小的计数值，而 `created` 是排序键的一部分。因此一个块内的值只需要很少的位，而这正是 `T64` 所存储的内容。
+* `ALP` 会将本质上是十进制数的浮点数以整数形式存储。在 `lat` 和 `lon` 的块中，几乎所有坐标的小数位数都不超过六位，`ALP` 在这些块上胜出。
+* 在 `lat` 列中，所选编解码器切换了一千多次。为整列统一设置的任何编解码器都无法像这样贴合数据：
+
+<Frame>
+  ![lat 列中每个压缩块所使用的编解码器，其中编解码器并非最小结果的块以黑色标出](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
+</Frame>
+
+每个方框代表一个压缩块，按从左到右、从上到下的顺序排列。ACS 每八个块采样一个，因此写入的并不总是最小的结果。447 个黑色块占该列的 8.5%，这些块在周期为 1 时会选择不同的编解码器。它们使 `lat` 比理论最小值大 1.4%。就所有列而言，采样使整个表比周期为 1 时大 1.2%。默认设置可获得 94% 的潜在空间节省，剩余部分需要将周期设为 1 才能获得，但代价是该表的合并耗时将增至约 1.5 倍。
+
+## 常见问题 {#faq}
+
+### 它会拖慢插入操作吗？ {#does-it-slow-down-inserts}
+
+不会。插入操作使用默认编解码器写入数据，ACS 则在之后的合并与变更过程中执行。
+
+### 它会改变查询结果吗？ {#does-it-change-query-results}
+
+不会。读回的数据完全相同，而且读取速度通常更快。
+
+### 关闭后会发生什么？ {#what-happens-if-i-turn-it-off}
+
+所有数据仍然可读。块会保留写入时所用的编解码器，直到后续的合并或变更使用默认编解码器将其重写。要为某个表关闭此功能，请执行：
+
+```sql
+ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
+```
+
+### 如何让某一列不受其影响？ {#how-do-i-keep-one-column-out-of-it}
+
+为该列显式指定编解码器即可，例如 `CODEC(LZ4)`。显式指定了编解码器的列始终不会被更改。
+
+### ACS 使用的默认编解码器是什么？ {#what-is-the-default-codec}
+
+默认情况下，小于 100 MiB 的分片使用 `LZ4`，更大的分片则使用 `ZSTD(3)`。您可以通过 [`default_compression_codec`](/zh/reference/settings/merge-tree-settings/other#default_compression_codec) 设置为单个表修改默认编解码器，也可以在 [`compression`](/zh/reference/settings/server-settings/settings/other#compression) 配置中为整个服务器统一修改。
+
+### 它是否支持 `TTL ... RECOMPRESS`? {#does-it-work-with-ttl-recompress}
+
+是。如果 [`RECOMPRESS CODEC(...)`](/zh/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) 规则指定了显式编解码器(例如 `ZSTD(17)`),则以该规则为准。经该规则重写的分片将严格使用所指定的编解码器。若使用 `RECOMPRESS CODEC(Default)`,ACS 仍会生效。
+
+### 是否支持加密编解码器？ {#does-it-work-with-encryption-codecs}
+
+不支持。当表的默认编解码器包含加密编解码器 (例如 `AES_128_GCM_SIV`) 时，ClickHouse 会跳过 ACS，因此所有块都会保持加密状态。
+
+### 它会让查询变慢吗？ {#can-it-make-a-query-slower}
+
+很少会。大多数列在体积变小的同时，读取速度也会变快。任何方法都无法压缩的数据会以原始形式存储，而这正是读取最快的形式。唯一的例外是几乎不可压缩的列：轻量级编解码器只能为其节省几个百分点的空间，读取时却要额外执行一个解码步骤，而直接复制并不需要这一步。如果此类列上的查询性能比这几个百分点的空间更重要，请为该列指定 `CODEC(NONE)`。
+
+## 相关内容 {#related-content}
+
+* [`CODEC` 参考文档](/zh/reference/statements/create/table/codec#adaptive-codec-selection)
+* 设置 [`enable_adaptive_codec_selection`](/zh/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) 和 [`adaptive_codec_selection_period`](/zh/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)
+* 表函数 [`mergeTreeCodecBlockCounts`](/zh/reference/functions/table-functions/mergeTreeCodecBlockCounts)

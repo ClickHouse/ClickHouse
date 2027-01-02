@@ -22,6 +22,14 @@ doc_type: 'reference'
   サンプリングを使用できるのは、[MergeTree](/ja/reference/engines/table-engines/mergetree-family/mergetree) ファミリーのテーブルのみであり、かつテーブル作成時にサンプリング式が指定されている場合に限られます ([MergeTree engine](/ja/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table) を参照) 。
 </Note>
 
+バージョン 27.1 以降、ビューに対して指定した `SAMPLE` は、そのビューの各 `SELECT` が読み取るテーブルに適用されます。そのテーブルは、上記のとおりサンプリングをサポートしている必要があります。次のいずれかに該当する場合、ビューはサンプリングをサポートしません。
+
+* ビューの `SELECT` に `JOIN`、`FROM` 内のサブクエリ、または独自の `SAMPLE` が含まれている場合、あるいはテーブルを参照していない場合
+* ビューが `INTERSECT` または `EXCEPT` を使用している場合
+* ビューが `SQL SECURITY NONE` である場合、または `SQL SECURITY DEFINER` であり、定義者以外のユーザーが読み取る場合
+
+それより前のバージョンでは、ビューが単一の `Distributed` テーブルからの単純な `SELECT` である場合を除き、ビューに対する `SAMPLE` は無視されていました。
+
 データサンプリングの特性は次のとおりです。
 
 * データサンプリングは決定論的な仕組みです。同じ `SELECT .. SAMPLE` クエリは、常に同じ結果になります。
@@ -30,15 +38,13 @@ doc_type: 'reference'
 
 `SAMPLE` 句では、次の構文をサポートしています。
 
-| SAMPLE Clause Syntax | Description                                                                                                                                           |
+| SAMPLE 句 構文 | Description                                                                                                                                           |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SAMPLE k`           | ここで `k` は 0 から 1 までの数です。クエリはデータの `k` の割合に対して実行されます。たとえば、`SAMPLE 0.1` はデータの 10% に対してクエリを実行します。[詳しくはこちら](#sample-k)                                     |
 | `SAMPLE n`           | ここで `n` は十分に大きい整数です。クエリは少なくとも `n` 行のサンプルに対して実行されます (ただし、それを大幅に超えることはありません) 。たとえば、`SAMPLE 10000000` は最低 10,000,000 行に対してクエリを実行します。[詳しくはこちら](#sample-n) |
 | `SAMPLE k OFFSET m`  | ここで `k` と `m` は 0 から 1 までの数です。クエリはデータの `k` の割合のサンプルに対して実行されます。サンプルに使用されるデータは `m` の割合だけオフセットされます。[詳しくはこちら](#sample-k-offset-m)                         |
 
-<div id="sample-k">
-  ## SAMPLE K
-</div>
+## SAMPLE K {#sample-k}
 
 ここで `k` は 0 から 1 までの数です (分数表記と小数表記の両方を使用できます) 。たとえば、`SAMPLE 1/2` や `SAMPLE 0.5` です。
 
@@ -58,9 +64,7 @@ ORDER BY PageViews DESC LIMIT 1000
 
 この例では、データの 0.1 (10%) をサンプリングしたものに対してクエリが実行されます。集約関数の値は自動では補正されないため、概算結果を得るには、`count()` の値を手動で 10 倍します。
 
-<div id="sample-n">
-  ## SAMPLE N
-</div>
+## SAMPLE N {#sample-n}
 
 ここで `n` は十分に大きな整数です。たとえば、`SAMPLE 10000000` です。
 
@@ -96,9 +100,7 @@ FROM visits
 SAMPLE 10000000
 ```
 
-<div id="sample-k-offset-m">
-  ## SAMPLE K OFFSET M
-</div>
+## SAMPLE K OFFSET M {#sample-k-offset-m}
 
 ここで、`k` と `m` は 0 から 1 までの数値です。以下に例を示します。
 

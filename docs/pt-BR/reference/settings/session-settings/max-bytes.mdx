@@ -287,13 +287,13 @@ aplicável à consulta, ao servidor ou ao usuário, a razão não tem efeito.
 
 <SettingsInfoBlock type="Double" default_value="0.5" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "0.5"},{"label": "Habilitar o descarregamento automático para disco por padrão."}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "Nova configuração."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "0.5"},{"label": "Habilitar o descarregamento automático em disco por padrão."}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "Nova configuração."}]}]} />
 
 A razão da memória disponível que pode ser usada pelo `ORDER BY`. Quando esse limite é atingido, a ordenação externa é usada.
 
 Por exemplo, se definido como `0.6`, o `ORDER BY` permitirá usar `60%` da memória disponível (respeitando o `max_memory_usage` da consulta e os limites de servidor/usuário/mesclagens) no início da execução; depois disso, começará a usar ordenação externa. O cache de páginas em espaço de usuário acima de `page_cache_min_size` é contabilizado como memória disponível.
 
-Observe que `max_bytes_before_external_sort` continua sendo respeitado; o spill em disco será feito apenas se o bloco de ordenação for maior que `max_bytes_before_external_sort`.
+Observe que `max_bytes_before_external_sort` continua sendo respeitado; o descarregamento em disco será feito apenas se o bloco de ordenação for maior que `max_bytes_before_external_sort`, a menos que `min_bytes_before_external_sort` esteja definido.
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

@@ -21,6 +21,19 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 函数 `base58Encode`、`base58Decode` 和 `tryBase58Decode` 的单个输入值最大大小，以字节为单位。通用的 `base58` 转换复杂度随输入长度呈二次增长，因此单个较大的值可能会运行很长时间。`base58` 适用于短数据 (密钥、哈希、地址) ，因此默认的 10 KB 是一个较为宽松的安全阈值。对于更大的输入，`base58Encode` 和 `base58Decode` 会抛出 `TOO_LARGE_STRING_SIZE`，而 `tryBase58Decode` 会返回空字符串。值 `0` 会禁用此限制 (即引入此设置之前的行为) 。线性的 `base32` 和 `base64` 函数不受影响。
 
+## function_concat_appends_elements_to_arrays_and_tuples {#function_concat_appends_elements_to_arrays_and_tuples}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`concat` 和 `||` 会将值作为元素追加到位于首位的数组或元组中，而不再将所有参数转换为字符串。"}]}]} />
+
+控制当第一个参数为数组或元组、而其余参数并非全部属于该类型时，函数 [concat](/zh/reference/functions/regular-functions/string-functions#concat) 和 `||` 运算符的行为。
+
+可选值：
+
+* 0 — 将所有参数转换为字符串后拼接，与 27.1 之前的版本一致：`[1, 2] || 3` 返回 `'[1,2]3'`。
+* 1 — 将其余值作为元素追加：`[1, 2] || 3` 返回 `[1, 2, 3]`，`(1, 2) || 3` 返回 `(1, 2, 3)`。
+
 ## function_date_trunc_return_type_behavior {#function_date_trunc_return_type_behavior}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

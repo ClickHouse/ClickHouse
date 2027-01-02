@@ -1,0 +1,129 @@
+---
+slug: /clickstack/observability/demo-days/2026/2026-12-10
+title: 'Demo days - 2026-12-10'
+sidebarTitle: '2026-12-10'
+description: 'ClickStack demo days del 2026-12-10'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+canonical: "https://clickhouse.com/docs/clickstack/demo-days/2026/2026-12-10"
+---
+
+## Mejoras de las aplicaciones de observabilidad antes de la Beta {#observability-apps-improvements-ahead-of-beta}
+
+*Demostración a cargo de [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk" title="Reproductor de vídeo de YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Un conjunto de cambios, en su mayoría pequeños, en las aplicaciones de observabilidad como preparación para la Beta. El anuncio de la Beta explica qué son las Apps y para qué sirven: [Announcing Observability Apps in beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta).
+
+La lista de comprobación de primeros pasos incluye ahora la tarea **Build an app**. Si la IA generativa aún no está habilitada, le lleva a la página de listado de Apps, donde se indica cómo activarla. Una vez habilitada, la tarea inicia una compilación a partir de uno de los nuevos prompts integrados.
+
+Estas instrucciones del sistema integradas son obra de Alex: una descripción general del sistema, **Apps guide &amp; ideas** y **Service and infrastructure map**. La guía elabora una descripción general de lo que pueden hacer las Apps y, a continuación, sugiere aplicaciones que podría crear sobre sus propios datos, redactadas como prompts reutilizables.
+
+Las Apps ya pueden copiar al portapapeles. Antes, el sandbox lo bloqueaba, por lo que una aplicación que llamaba a la función de portapapeles del navegador no obtenía nada. Ahora parcheamos la función de copia existente de `window`, sin renunciar al sandbox, y mostramos una notificación del host cada vez que se copia algo, de modo que una aplicación no pueda colocar contenido en su portapapeles en segundo plano sin que se entere. Las Apps que ya utilizaban la vía estándar del portapapeles empiezan a funcionar sin necesidad de cambios.
+
+Si sale de una aplicación mientras se está compilando, la notificación de que la compilación está lista le llega ahora esté donde esté dentro del producto, con un enlace para volver a la aplicación. Fue idea de Mike, pensada para las compilaciones que tardan un rato.
+
+Un prompt breve puede ampliarse antes de usarlo para compilar. La varita mágica entrega el prompt al agente, que sabe lo que puede hacer una aplicación, y devuelve algo más específico que usted puede editar, conservando las partes que le interesen y descartando el resto. Es un modo de planificación ligero y todavía se está perfeccionando. Con el cuadro vacío, genera un prompt a partir de un conjunto de ideas y temas. Idea de Javier.
+
+Antes, si la API se reiniciaba durante una compilación, esta se detenía y había que volver a enviar el mismo prompt. Ahora las compilaciones se reintentan en el cliente. Si sigue en la página de compilación, la compilación se reinicia automáticamente. Se pierde el progreso que llevaba, porque el contexto desaparece y no se persiste nada parcial, pero no tiene que hacer nada.
+
+Si ha salido de la página, o si otra persona está viendo una compilación fallida, dispone de un botón **Try Again**. Cuando quien reintenta no es quien envió el prompt, el chat lo registra y se informa al agente de quién envió el prompt, quién lo reintentó y si se escribió algún estado parcial en la aplicación durante la ejecución fallida, para que no aplique las mismas ediciones dos veces.
+
+**PR relacionados:** [#3929](https://github.com/ClickHouse/ClickStack/pull/3929) Add an extension point for onboarding checklist tasks. No hay ninguno en el repositorio open source, ya que las Apps forman parte de ClickHouse Observability. #3929 está relacionado y cubre la parte de la lista de comprobación: traslada la lista de tareas de onboarding a un punto de extensión para que una build derivada pueda añadir una tarea de producto como «Build an app» sin tener que editar a la vez los ids de las tareas, el registro de tareas y el hook de finalización.
+
+## Filtros ad hoc desde sectores de gráficos circulares y barras {#ad-hoc-filters-for-pie-slices-and-bars}
+
+*Demostración a cargo de [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=286" title="Reproductor de vídeo de YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Hasta ahora, al hacer clic en un valor de un panel del cuadro de mando, este se convertía en una condición de filtrado ad hoc en los bloques de búsqueda, las celdas de tabla y las series de los gráficos temporales. Los bloques de gráfico circular y de barras categóricas no ofrecían esta opción. Ahora, al hacer clic en un sector o en una barra, se fija el mismo tooltip que usa el gráfico temporal, con **Filter for this series** y, en grupos de una sola clave, **Exclude this series**.
+
+Las acciones solo aparecen cuando un filtro ad hoc se aplica al bloque y el sector puede expresarse de forma exacta. Si la consulta agrupa por algo que no figura en la etiqueta del sector, como un group-by numérico o de tipo `DateTime`, filtrar solo por la etiqueta abarcaría más elementos que el sector, por lo que no se ofrece ninguna acción.
+
+Los sectores de PromQL filtran por sus etiquetas reales. Antes, al reducir una consulta de rango a un valor por serie, se descartaba `promqlSeriesLabels`, de modo que `__name__` quedaba como único criterio de filtrado. Ahora la reducción conserva esas etiquetas, igual que en los gráficos de líneas.
+
+**PRs relacionados:** [#3922](https://github.com/ClickHouse/ClickStack/pull/3922) Filtrar sectores de gráficos circulares y barras de gráficos de barras en filtros ad hoc del panel de control
+
+## Acceso mediante clave de API para ClickHouse Observability {#api-key-access-for-clickhouse-observability}
+
+*Demostración a cargo de [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=316" title="Reproductor de vídeo de YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+El servidor MCP de ClickStack y las claves de API ahora son compatibles con ClickHouse Observability. Hasta ahora, el servidor MCP solo funcionaba con ClickStack autogestionado, que es lo que se mostró aquí hace un par de semanas.
+
+Para usarlo, abra la sección del agente de su instancia de ClickHouse Observability y cree una clave de API. El endpoint de consulta genérico era la pieza que impedía el despliegue; ahora puede activarlo y adjuntarlo a una clave. Una vez adjuntado, las consultas se ejecutan a través de esa clave.
+
+Ya está disponible, así que vale la pena probarlo en su propia instancia.
+
+**PR relacionados:** [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) Permite restringir las claves de API de la organización a MCP o a la External API. No hay ninguno en el repositorio open source: se trata de la administración de claves en la nube de ClickHouse Observability. El #3869 está relacionado y cubre el modelo de claves descrito aquí: se puede crear una clave de API de organización solo para MCP o solo para la External API, de modo que una clave entregada a un agente no pueda llamar también a `/api/v2` ni leer conexiones que las herramientas MCP ocultan deliberadamente. Una clave usada en la interfaz incorrecta recibe un 403 con un motivo, en lugar de un 401.
+
+## Panel de control de uso con límites de ingestión y alertas {#usage-dashboard-with-ingestion-limits-and-alerts}
+
+*Demostración a cargo de [@nohupped](https://github.com/nohupped)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=371" title="Reproductor de vídeo de YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Esta es la primera versión de un panel de control de uso y de las alertas de uso que lo acompañan, para que pueda ver el volumen de ingestión sin tener que esperar a la factura.
+
+El uso se muestra por mes natural en lugar de por mes de facturación. Las fechas de facturación no están disponibles en el plano de control, así que, por ahora, el mes natural es lo que podemos mostrar.
+
+El panel de control se aprovisiona cuando se aprovisiona ClickStack para un equipo y se etiqueta como panel de control del sistema, por lo que es de solo lectura. Los bloques y las métricas en las que se basan las alertas no se pueden modificar; lo único editable es la parte de generación de alertas.
+
+Hay cinco bloques. Logs ingeridos lee el tamaño de ingestión de los recolectores en bytes, filtrado por la señal de logs, de modo que se puede establecer un límite en KB, MB, GB o TB. Las métricas no tienen un volumen en bytes que leer, por lo que ese bloque cuenta los puntos de datos ingeridos, una métrica que el recolector ya expone, y sus límites se expresan como un recuento en millones o miles de millones.
+
+Las alertas se crean igual que en cualquier panel de control guardado, con el módulo de generación de alertas que ya incluye ClickStack, por lo que no parece un añadido. La diferencia está en el formulario de alerta: hay un límite diario y un límite mensual, cada uno con su propia unidad, y cualquiera de ellos se puede establecer, cambiar o eliminar. Las notificaciones se envían a los mismos canales de correo electrónico y webhook que cualquier otra alerta.
+
+El selector de tiempo añade la opción **This month** para el mes natural en curso, y solo se puede establecer una alerta cuando está seleccionada. En cualquier otro rango, los controles de alerta aparecen deshabilitados, para evitar que establezca un límite mientras consulta un mes que ya ha terminado.
+
+En la demostración se ejecutó en un stack local con una carga útil de prueba, no en una instancia alojada, y la primera versión estaba entonces en revisión. Nos gustaría recibir comentarios sobre su forma, en el chat o en el PR, incluso sobre si alguna parte debería funcionar de otra manera.
+
+**PR relacionados:** no se encontró ninguno en el repositorio open source. El panel de control se aprovisiona con ClickHouse Observability, y su primera versión seguía en revisión en el momento de la demostración
+
+## Las búsquedas guardadas conservan su intervalo de tiempo {#saved-searches-keep-their-time-range}
+
+*Demostración a cargo de [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=679" title="Reproductor de vídeo de YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Hasta ahora, si se guardaba una búsqueda mientras se usaba el seguimiento en tiempo real sobre la última hora, esta se abría con 15 minutos, el valor predeterminado del seguimiento en tiempo real. Ahora, una búsqueda guardada almacena el rango con el que se guardó y se abre con él. Es un cambio pequeño que varias personas habían pedido.
+
+Si el rango almacenado es compatible con el seguimiento en tiempo real (de 1 minuto a 6 horas), la búsqueda se abre en seguimiento en tiempo real con ese intervalo. Un rango más largo se abre como los últimos N hasta el momento actual, con el seguimiento en tiempo real desactivado, el mismo enfoque que aplican los dashboards con `savedDateRange`. Si un enlace ya incluye un tiempo, como por ejemplo el enlace de una alerta, este sigue teniendo prioridad.
+
+Solo se almacena un rango que se interpreta como «los últimos N». Una ventana en el pasado, seleccionada sobre el histograma, nunca se guarda, y al actualizar la búsqueda desde una de ellas se conserva el rango que ya estuviera almacenado. El modal de guardado indica con qué rango se abrirá la búsqueda, así que no hay lugar a dudas.
+
+Se trata de una contribución open source de [@Asheesh7298](https://github.com/Asheesh7298). Algunas mejoras posteriores se han dejado fuera deliberadamente: la API externa v2, MCP y la CLI aún no incluyen el campo, y el rango no se mantiene como relativo en la URL tras abrir la búsqueda, por lo que un enlace copiado sigue correspondiendo a una ventana fija.
+
+**PRs relacionados:** [#3593](https://github.com/ClickHouse/ClickStack/pull/3593) Abrir búsquedas guardadas con un intervalo de tiempo predeterminado guardado
+
+## Endpoint de la UE de PagerDuty {#pagerduty-eu-endpoint}
+
+*Demostración a cargo de [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=726" title="Reproductor de vídeo de YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+La integración con PagerDuty ya puede enviar datos al endpoint de la UE de PagerDuty. Hasta ahora solo estaba disponible el endpoint de EE. UU., que no funciona con cuentas de la UE, por lo que la integración quedaba descartada para un buen número de clientes europeos.
+
+Es un cambio sencillo y ya está disponible para los usuarios.
+
+**PRs relacionados:** no se encontró ninguno en el repositorio open source; se trata de un cambio en la integración gestionada de PagerDuty
+
+## Barra lateral de configuración con búsqueda {#settings-sidebar-with-search}
+
+*Demostración a cargo de [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=752" title="Reproductor de vídeo de YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+La configuración del equipo ha pasado de seis pestañas a una barra lateral organizada en Datos, Equipo, Generación de alertas y Desarrollador, con una página por cada parámetro de configuración.
+
+El cuadro de búsqueda encuentra coincidencias en los nombres de las páginas, sus descripciones y palabras clave, así como en los ajustes registrados dentro de cada página. Al escribir `parallelize`, se abre Ajustes de consulta, la vista se desplaza hasta **Parallelize queries when possible** y lo resalta.
+
+Las claves de API de ingestión, personales y de organización comparten ahora una única página de Claves de API, que enlaza a la Referencia de la API de Cloud y a la documentación del Proveedor de Terraform. Por debajo de 860px, la barra lateral se sustituye por un selector con búsqueda. Los antiguos valores de `?tab=` y los anclajes de sección redirigen a la página correspondiente, de modo que los enlaces y marcadores existentes siguen llevando al lugar correcto.
+
+Estos mismos ajustes también son accesibles desde Cmd+K, que Mike implementó una semana antes, y las nuevas páginas también están registradas ahí. Todavía hay que añadir manualmente cada página nueva a ese menú, así que conviene trabajar en cómo los componentes se hacen localizables desde Cmd+K a medida que se incorporen más.
+
+El objetivo de esta reorganización es que el usuario pueda saber dónde se encuentra un parámetro de configuración gracias a la barra lateral, en lugar de depender de la pestaña en la que haya acabado.
+
+**PR relacionados:** [#3707](https://github.com/ClickHouse/ClickStack/pull/3707) Buscar ajustes y preferencias desde el menú Cmd+K, [#3820](https://github.com/ClickHouse/ClickStack/pull/3820) Barra lateral de configuración del equipo con búsqueda y una página por parámetro de configuración

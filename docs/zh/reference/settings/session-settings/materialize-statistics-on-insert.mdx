@@ -14,7 +14,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并根据[源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)自动生成。
 
 <div id="materialize_statistics_on_insert">
-  ## materialize_statistics_on_insert
+  ## materialize_statistics_on_insert {#materialize_statistics_on_insert}
 </div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -23,8 +23,10 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 启用时，会为新插入的 parts 构建并物化统计信息。即使禁用，统计信息仍会在合并期间或通过显式执行 MATERIALIZE STATISTICS 构建并存储。仅当前大小加上正在写入的块大小不超过 `materialize_statistics_on_insert_max_table_size` 的表会受此设置影响。
 
+另请参见 [exclude&#95;materialize&#95;statistics&#95;on&#95;insert](/zh/reference/settings/session-settings/other#exclude_materialize_statistics_on_insert)。
+
 <div id="materialize_statistics_on_insert_max_table_size">
-  ## materialize_statistics_on_insert_max_table_size
+  ## materialize_statistics_on_insert_max_table_size {#materialize_statistics_on_insert_max_table_size}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="26843545600" />

@@ -20,21 +20,20 @@ Introduzido em: v1.1.0
 
 Cria um array a partir dos argumentos da função.
 
-Os argumentos devem ser constantes e ter tipos que compartilhem um supertipo comum.
-É necessário fornecer pelo menos um argumento, pois, caso contrário, não fica claro qual tipo de array deve ser criado.
-Isso significa que você não pode usar esta função para criar um array vazio. Para isso, use a função `emptyArray*`.
+Os argumentos podem ser constantes ou colunas. Se os tipos deles não tiverem um supertipo comum, o resultado será um array de `Variant` quando `use_variant_as_common_type` estiver habilitado (o padrão); caso contrário, uma exceção é lançada.
+Sem argumentos, retorna um array vazio do tipo `Array(Nothing)`. Para criar um array vazio de outro tipo, use as funções `emptyArray*`.
 
 Use o operador `[ ]` para obter a mesma funcionalidade.
 
 **Sintaxe**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **Argumentos**
 
-* `x1` — Valor constante de qualquer tipo T. Se apenas este argumento for fornecido, o array será do tipo T. - `[, x2, ..., xN]` — N valores constantes adicionais que compartilham um supertipo comum com `x1`
+* `x1` — Valor de qualquer tipo T. Se apenas este argumento for fornecido, o array será do tipo `Array(T)`. - `[, x2, ..., xN]` — N valores adicionais que compartilham um supertipo comum com `x1`
 
 **Valor retornado**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**Uso incorreto**
+**Argumentos sem um supertipo comum**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -767,7 +766,7 @@ O primeiro argumento também pode ser:
 
 * um [`Map`](/pt-BR/reference/data-types/map): `m['key']` retorna o valor armazenado para `key` ou o valor padrão do tipo do valor quando a chave está ausente.
 * um [`QBit`](/pt-BR/reference/data-types/qbit): `q[n]` reconstrói o n-ésimo elemento do vetor com a precisão total do tipo de elemento QBit, lendo apenas os planos de bits do grupo de stride que o contém.
-* um [`JSON`](/pt-BR/reference/data-types/newjson) ou um `Nullable(JSON)`: `json['key']` retorna o valor armazenado no caminho `key`, que deve ser uma string constante, exatamente como faz a notação de ponto `json.key`. Para um `Nullable(JSON)`, o resultado segue as mesmas regras de nulidade de `json.key`: um caminho que pode representar `NULL` (`Dynamic` ou um caminho tipado que pode ser encapsulado em `Nullable`) produz `NULL` para as linhas `NULL` externas, enquanto um caminho tipado não nulo, como `Array` ou `Map`, mantém ali seu valor padrão. A chave também pode ser um `Nullable(String)` constante; uma chave `NULL` produz `NULL`. O acesso aninhado pode ser encadeado: `json['a']['b']`.
+* um [`JSON`](/pt-BR/reference/data-types/newjson) ou um `Nullable(JSON)`: `json['key']` retorna o valor da [subcoluna combinada](/pt-BR/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key`, e não da subcoluna literal `json.key`. Por exemplo, para `{"a" : {"b" : 1}}`, `json['a']` retorna `{"b":1}`, enquanto `json.a` retorna `NULL`. A chave deve ser uma string constante. Para um `Nullable(JSON)`, o resultado segue as mesmas regras de nulidade de `json.key`. Um caminho que pode representar `NULL` (`Dynamic` ou um caminho tipado que pode ser encapsulado em `Nullable`) produz `NULL` para as linhas `NULL` externas. Um caminho tipado não nulo, como `Array` ou `Map`, mantém ali seu valor padrão. A chave também pode ser um `Nullable(String)` constante; uma chave `NULL` produz `NULL`. O acesso aninhado pode ser encadeado: `json['a']['b']`.
 
 **Sintaxe**
 
@@ -781,7 +780,7 @@ arrayElement(arr, n)
 
 **Valor retornado**
 
-Quando `n` é um escalar, retorna o elemento do tipo `T`. Quando `n` é um array, retorna `Array(Nullable(T))` se os elementos de índice forem `Nullable` e `T` puder ser encapsulado em `Nullable`; caso contrário, retorna `Array(T)`. Para um `Map`, retorna o valor do tipo `V`; para um `JSON`, o valor armazenado no caminho. [`Any`](/pt-BR/reference/data-types/index) ou [`Array(T)`](/pt-BR/reference/data-types/array) ou [`Array(Nullable(T))`](/pt-BR/reference/data-types/array)
+Quando `n` é um escalar, retorna o elemento do tipo `T`. Quando `n` é um array, retorna `Array(Nullable(T))` se os elementos de índice forem `Nullable` e `T` puder ser encapsulado em `Nullable`; caso contrário, retorna `Array(T)`. Para um `Map`, retorna o valor do tipo `V`; para um `JSON`, o valor da subcoluna combinada do caminho. [`Any`](/pt-BR/reference/data-types/index) ou [`Array(T)`](/pt-BR/reference/data-types/array) ou [`Array(Nullable(T))`](/pt-BR/reference/data-types/array)
 
 **Exemplos**
 
@@ -1204,12 +1203,12 @@ arrayEnumerateUniqRanked(clear_depth, arr, max_array_depth)
 **Argumentos**
 
 * `clear_depth` — Enumera separadamente os elementos no nível especificado. Inteiro positivo menor ou igual a `max_arr_depth`. [`UInt*`](/pt-BR/reference/data-types/int-uint)
-* `arr` — Array N-dimensional a ser enumerado. [`Array(T)`](/pt-BR/reference/data-types/array)
+* `arr` — Array multidimensional a ser enumerado. [`Array(T)`](/pt-BR/reference/data-types/array)
 * `max_array_depth` — A profundidade efetiva máxima. Inteiro positivo menor ou igual à profundidade de `arr`. [`UInt*`](/pt-BR/reference/data-types/int-uint)
 
 **Valor retornado**
 
-Retorna um Array N-dimensional do mesmo tamanho de `arr`, em que cada elemento mostra a posição desse elemento em relação aos outros elementos com o mesmo valor. [`Array(T)`](/pt-BR/reference/data-types/array)
+Retorna um array multidimensional do mesmo tamanho de `arr`, em que cada elemento mostra a posição desse elemento em relação aos outros elementos com o mesmo valor. [`Array(T)`](/pt-BR/reference/data-types/array)
 
 **Exemplos**
 
@@ -1229,8 +1228,8 @@ SELECT arrayEnumerateUniqRanked(1, [1, 2, 1], 1);
 **Exemplo 2**
 
 ```sql title=Query
--- with clear_depth=1 and max_array_depth=1, the result of arrayEnumerateUniqRanked
--- is identical to that which arrayEnumerateUniqwould give for the same array.
+-- With clear_depth=1 and max_array_depth=2, the elements of a two-dimensional array
+-- are enumerated together, across all of its rows.
 
 SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 ```
@@ -1246,7 +1245,7 @@ SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 -- for each element of the multidimensional array, what its position is among elements
 -- of the same value. For the first row of the passed array, [1, 2, 3], the corresponding
 -- result is [1, 1, 1], indicating that this is the first time 1, 2 and 3 are encountered.
--- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 3],
+-- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 2],
 -- indicating that 2 is encountered for a second and third time, and 1 is encountered
 -- for the second time. Likewise, for the third row of the provided array [3] the
 -- corresponding result is [2] indicating that 3 is encountered for the second time.
@@ -2100,7 +2099,7 @@ arrayLast(func(x[, y1, ..., yN]), source[, cond1, ... , condN_arr])
 
 **Valor retornado**
 
-Retorna o último elemento do array de origem para o qual `func` é verdadeiro; caso contrário, retorna o valor padrão de `T`.
+Retorna o último elemento do array de origem para o qual `func` é true; caso contrário, retorna o valor padrão de `T`.
 
 **Exemplos**
 
@@ -2117,7 +2116,7 @@ c
 **Nenhuma correspondência**
 
 ```sql title=Query
-SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
+SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
 ```
 
 ```response title=Response
@@ -2528,6 +2527,8 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 Introduzido em: v25.1.0
 
 Calcula o coeficiente de Gini normalizado.
+
+Se um valor previsto for `NaN`, o primeiro e o terceiro elementos do resultado serão `NaN`. Se um rótulo for `NaN`, os três serão `NaN`.
 
 **Sintaxe**
 

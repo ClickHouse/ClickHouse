@@ -60,7 +60,7 @@ Vous avez pris connaissance de l’[introduction à ClickPipes](/fr/integrations
   </Frame>
 </div>
 
-5. Sélectionnez le **topic Pub/Sub** depuis lequel ingérer les données. La liste déroulante est automatiquement alimentée à partir des topics de votre projet GCP (triés par ordre alphabétique) une fois vos informations d&#39;identification validées.
+5. Sélectionnez le **topic Pub/Sub** depuis lequel ingérer les données. La liste déroulante est automatiquement alimentée à partir des topics de votre projet GCP (triés par ordre alphabétique) une fois vos identifiants validés.
 
    * **Format des données.** ClickPipes interroge le registre de schémas Pub/Sub lorsque vous sélectionnez un topic. Si le topic comporte un schéma Avro ou Protobuf natif attaché, le format des données et le schéma sont détectés automatiquement, et les sélecteurs sont verrouillés sur la version la plus récente du schéma du topic. Les topics sans schéma natif utilisent JSONEachRow par défaut.
    * **Offset de départ.** Choisissez où commencer la consommation. Les options disponibles sont **Latest** (nouveaux messages uniquement), **Earliest** (messages conservés les plus anciens) et **Seek to Timestamp** (avec un sélecteur de date et d&#39;heure en UTC).
@@ -104,9 +104,11 @@ Vous pouvez également personnaliser les paramètres avancés à l&#39;aide des 
 * `Full access` : accès complet au cluster. Cela peut être utile si vous utilisez une vue matérialisée ou un Dictionary avec la table de destination.
 * `Only destination table` : autorisations `INSERT` sur la table de destination uniquement.
 
+**Livraison exactement une fois :** si la livraison exactement une fois est activée pour votre organisation, cette étape affiche également l’option **Enable exactly-once delivery**. Cette option ne peut être définie qu’à ce stade, lors de la création du ClickPipe. Consultez [Livraison exactement une fois](#exactly-once-delivery) pour connaître ses garanties et son coût.
+
 <div className="ch-image-lg">
   <Frame>
-    ![Permissions](/images/integrations/data-ingestion/clickpipes/cp_step5.webp)
+    ![Autorisations](/images/integrations/data-ingestion/clickpipes/cp_step5.webp)
   </Frame>
 </div>
 
@@ -146,13 +148,14 @@ ainsi que des commandes permettant de supprimer le ClickPipe et d’afficher un 
   ## Abonnements gérés {#managed-subscriptions}
 </div>
 
-Les messages Pub/Sub sont consommés via des abonnements, et non directement depuis les topics. ClickPipes crée et gère un abonnement dédié pour chaque pipe — vous n’avez qu’à choisir un topic.
+Les messages Pub/Sub sont consommés via des abonnements, et non directement depuis les topics. ClickPipes crée et gère un abonnement dédié pour chaque pipeline d’ingestion — vous n’avez qu’à choisir un topic.
 
-* L’abonnement géré est nommé `clickpipes-{pipeID}` et est créé sur le topic au démarrage du pipe.
-* Il est configuré avec un ack deadline de 60 secondes, une rétention des messages de 7 jours et l’ordre des messages activé.
-* La création de l’abonnement est idempotente — les redémarrages du pipe et les replanifications de réplique réutilisent un abonnement existant si celui-ci pointe déjà vers le topic configuré.
+* L’abonnement géré est nommé `clickpipes-{pipeID}` et est créé sur le topic au démarrage du pipeline d’ingestion.
+* Il est configuré avec un délai d’acquittement de 60 secondes, une rétention des messages de 7 jours et l’ordre des messages activé.
+* Pour un pipeline d’ingestion avec [livraison exactement une fois](#exactly-once-delivery), l’abonnement est en revanche créé avec la livraison exactement une fois de Pub/Sub activée et l’ordre des messages désactivé.
+* La création de l’abonnement est idempotente — les redémarrages du pipeline d’ingestion et les replanifications de réplique réutilisent un abonnement existant si celui-ci pointe déjà vers le topic configuré.
 * Lors de la découverte des topics et de l’échantillonnage des messages, ClickPipes crée également des abonnements éphémères de courte durée (`clickpipes-discovery-{uuid}`), qui sont supprimés immédiatement une fois l’échantillonnage terminé.
-* Lorsque le pipe est supprimé, ClickPipes supprime l’abonnement géré dans le cadre de la procédure de suppression.
+* Lorsque le pipeline d’ingestion est supprimé, ClickPipes supprime l’abonnement géré dans le cadre de la procédure de suppression.
 
 Le compte de service que vous fournissez doit donc disposer de l’autorisation de créer et de supprimer des abonnements dans le projet, en plus de les consommer. Consultez le [guide des autorisations IAM Pub/Sub](/fr/integrations/clickpipes/pubsub/auth) pour obtenir la liste complète.
 
@@ -251,8 +254,9 @@ Le champ `_raw_message` peut être utilisé lorsqu&#39;on a uniquement besoin de
 
 * [DEFAULT](/fr/reference/statements/create/table#default) n’est pas pris en charge.
 * La taille des messages individuels est limitée par défaut à 16MB (non compressés) avec la plus petite taille de réplique (XS), et à 32MB (non compressés) avec des répliques plus grandes.  Les messages qui dépassent cette limite sont rejetés avec une erreur.  Si vous devez traiter des messages plus volumineux, veuillez contacter l’assistance.
-* Les filtres d’abonnement Pub/Sub sont immuables — modifier l’expression de filtre nécessite de recréer le pipe.
+* Les filtres d’abonnement Pub/Sub sont immuables — modifier l’expression de filtre nécessite de recréer le pipeline d’ingestion.
 * Les filtres s’appliquent uniquement aux attributs des messages, pas à la charge utile du message.
+* La [livraison exactement une fois](#exactly-once-delivery) ne peut être choisie qu’à la création du pipeline d’ingestion, n’est pas compatible avec l’ordre des messages et est nettement plus lente que la livraison au moins une fois.
 
 <div id="performance">
   ## Performances {#performance}
@@ -281,7 +285,7 @@ Si vous avez des exigences spécifiques en matière de faible latence, veuillez 
   ### Clés d&#39;ordonnancement {#ordering-keys}
 </div>
 
-Pub/Sub garantit que les messages partageant la même [clé d&#39;ordonnancement](https://cloud.google.com/pubsub/docs/ordering) sont remis à un seul abonné dans l&#39;ordre de publication. ClickPipes active l&#39;ordonnancement par défaut sur ses abonnements gérés — lorsque les messages comportent des clés d&#39;ordonnancement, les abonnés les reçoivent dans l&#39;ordre ; lorsqu&#39;ils n&#39;en comportent pas, le comportement reste inchangé.
+Pub/Sub garantit que les messages partageant la même [clé d&#39;ordonnancement](https://cloud.google.com/pubsub/docs/ordering) sont remis à un seul abonné dans l&#39;ordre de publication. ClickPipes active l&#39;ordonnancement par défaut sur ses abonnements gérés — lorsque les messages comportent des clés d&#39;ordonnancement, les abonnés les reçoivent dans l&#39;ordre ; lorsqu&#39;ils n&#39;en comportent pas, le comportement reste inchangé. Les pipelines d&#39;ingestion utilisant la [livraison exactement une fois](#exactly-once-delivery) font exception : l&#39;ordonnancement est désactivé sur leur abonnement géré.
 
 Si votre producteur publie tous les messages avec un petit nombre de clés d&#39;ordonnancement (ou une seule clé), Pub/Sub acheminera ces messages vers un petit nombre d&#39;abonnés, ce qui peut limiter le débit horizontal. Nous vous recommandons soit d&#39;omettre les clés d&#39;ordonnancement lorsque l&#39;ordre n&#39;est pas nécessaire, soit d&#39;utiliser une clé d&#39;ordonnancement à forte cardinalité.
 
@@ -295,11 +299,64 @@ ClickPipes assure une haute disponibilité grâce à une architecture répartie 
 
 Quel que soit le nombre de consommateurs en cours d’exécution, la tolérance aux pannes est intégrée par conception. Si un consommateur ou l’infrastructure sous-jacente tombe en panne, ClickPipes redémarre automatiquement le consommateur et poursuit le traitement des messages.
 
-<div id="delivery-semantics">
-  ### Garanties de livraison {#delivery-semantics}
-</div>
+### Sémantique de livraison {#delivery-semantics}
 
-ClickPipes for Pub/Sub fournit une livraison **at-least-once**. Un message Pub/Sub n’est acquitté qu’après l’insertion de la ligne correspondante dans ClickHouse (ou son écriture dans la table d’erreurs pour les enregistrements mal formés) ; tous les messages sont acquittés une fois traités — y compris les enregistrements invalides redirigés vers la table d’erreurs — afin d’éviter une rediffusion infinie. Si un réplica tombe en panne après l’insertion, mais avant que l’acquittement n’atteigne Pub/Sub, le message sera renvoyé après l’ack deadline et inséré de nouveau ; les consommateurs en aval doivent donc tolérer les doublons. Si vous avez besoin d’une sémantique exactly-once, dédupliquez en aval à l’aide de la colonne virtuelle `_message_id` (chaque ID de message Pub/Sub est unique dans un topic).
+ClickPipes pour Pub/Sub offre par défaut une livraison **au moins une fois** et prend en charge, en option, une livraison **exactement une fois**. Dans les deux modes, un message Pub/Sub n’est acquitté qu’une fois la ligne correspondante insérée dans ClickHouse (ou écrite dans la table des erreurs pour les enregistrements mal formés). Tous les messages sont acquittés une fois traités, y compris les enregistrements invalides acheminés vers la table des erreurs, afin d’éviter qu’ils ne soient remis indéfiniment.
+
+|                        | Au moins une fois (par défaut)                                                      | Exactement une fois                                                                                                                               |
+| ---------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Doublons               | Dédupliqués dans la mesure du possible ; des doublons occasionnels peuvent survenir | Chaque message est inséré exactement une fois, dans la limite de la [fenêtre de déduplication](#exactly-once-delivery) de la table de destination |
+| Débit                  | Le plus élevé                                                                       | Nettement inférieur                                                                                                                               |
+| Ordre des messages     | Pris en charge                                                                      | Non pris en charge                                                                                                                                |
+| Configuration possible | Par défaut pour chaque ClickPipe                                                    | Uniquement lors de la création du ClickPipe                                                                                                       |
+
+#### Livraison au moins une fois {#at-least-once-delivery}
+
+Avec la livraison au moins une fois, Pub/Sub peut livrer le même message plusieurs fois. Par exemple, si une réplique redémarre après une insertion mais avant que l’accusé de réception ne parvienne à Pub/Sub, le message est relivré une fois le délai d’acquittement écoulé.
+
+ClickPipes déduplique ces relivraisons ; la livraison exactement une fois n’est donc pas nécessaire pour éviter la plupart des doublons :
+
+* **Il enregistre les ID de message de chaque bloc d’insertion dans son magasin d’état interne.** Un message relivré qui figure déjà dans un bloc récent est acquitté sans être inséré à nouveau.
+* **Chaque bloc porte un [jeton de déduplication](/fr/concepts/features/operations/insert/deduplicating-inserts-on-retries) déterministe** dérivé de ses ID de message. Après un échec, ClickPipes réinsère un bloc non confirmé avec le même jeton, de sorte que ClickHouse le rejette si la première tentative avait abouti.
+
+Cette déduplication est assurée au mieux (best effort). ClickPipes conserve les ID de message d’un bloc pendant une courte durée après l’acquittement de ses messages ; une copie livrée par Pub/Sub au-delà de ce délai est donc insérée à nouveau. Un ClickPipe exécutant plusieurs répliques peut également insérer un message deux fois si deux répliques en reçoivent chacune une copie au même moment. Les messages envoyés deux fois par votre éditeur ont des ID de message différents et ne sont jamais dédupliqués.
+
+Si votre charge de travail ne tolère pas de doublons occasionnels, dédupliquez en aval à l’aide de la colonne virtuelle `_message_id` (chaque ID de message Pub/Sub est unique au sein d’un topic), ou activez la livraison exactement une fois.
+
+#### Livraison exactement une fois {#exactly-once-delivery}
+
+Avec la livraison exactement une fois, chaque message Pub/Sub est inséré dans ClickHouse exactement une fois, même en cas de redémarrages et de nouvelles livraisons, à condition qu’une insertion relancée intervienne dans la fenêtre de déduplication de la table de destination (voir la remarque ci-dessous). Ce mode se choisit lors de la création du ClickPipe : sélectionnez **Enable exactly-once delivery** à la dernière étape de l’interface utilisateur de ClickPipes, ou définissez `exactlyOnce` sur la source Pub/Sub dans l’[OpenAPI](/fr/integrations/clickpipes/programmatic-access/openapi).
+
+<Note>
+  La livraison exactement une fois n’est pas activée par défaut. Contactez l’assistance pour l’activer dans votre organisation.
+</Note>
+
+Pour garantir une livraison exactement une fois, ClickPipes effectue deux opérations :
+
+* **Il crée l’[abonnement géré](#managed-subscriptions) avec la [livraison exactement une fois](https://cloud.google.com/pubsub/docs/exactly-once-delivery) de Pub/Sub**, de sorte que Pub/Sub ne relivre plus un message dès lors qu’il en a accepté l’accusé de réception.
+* **Il enregistre les ID des messages de chaque bloc d’insertion dans son magasin d’état interne** avant d’insérer le bloc, et n’accuse réception des messages qu’une fois l’insertion confirmée. C’est le même mécanisme qui assure la déduplication des ClickPipes en mode [au moins une fois](#at-least-once-delivery). Après une défaillance, ClickPipes réinsère un bloc non confirmé avec le même jeton de déduplication, de sorte que ClickHouse le rejette si la première tentative avait réussi.
+
+<Note>
+  **Fenêtre de déduplication**
+
+  La garantie dépend de la fenêtre de déduplication de la table de destination. ClickHouse ne conserve le jeton de déduplication d’un bloc que pour les insertions les plus récentes ([`replicated_deduplication_window`](/fr/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window), 10,000 blocs par défaut) et pendant une durée limitée ([`replicated_deduplication_window_seconds`](/fr/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window_seconds), une heure par défaut). Si ClickPipes relance un bloc dont la première insertion avait réussi alors que son jeton est déjà sorti de la fenêtre, le bloc est inséré une seconde fois. Augmentez ces deux paramètres sur la table de destination si une nouvelle tentative peut dépasser ces limites, par exemple après une longue panne. La [remarque sur la fenêtre de déduplication](/fr/integrations/clickpipes/kafka/best-practices#delivery-semantics) concernant les Kafka ClickPipes s’applique également ici.
+</Note>
+
+**Débit**
+
+La livraison exactement une fois est nettement plus lente que la livraison au moins une fois. Sur un abonnement avec livraison exactement une fois, Pub/Sub limite le nombre de messages non acquittés qu’il distribue et cadence la livraison selon la rapidité avec laquelle les messages précédents sont acquittés. Comme ClickPipes n’accuse réception d’un message qu’une fois son insertion confirmée, le temps d’attente d’un lot avant son insertion limite la vitesse à laquelle Pub/Sub livre les messages suivants.
+
+Si un ClickPipe en mode exactement une fois ne parvient pas à suivre le rythme de votre topic :
+
+* **Réduisez le paramètre `Streaming max insert wait time`** dans les [paramètres avancés](/fr/integrations/clickpipes/home#clickpipes-advanced-settings-streaming) (5 secondes par défaut). Une attente plus courte permet d’acquitter les messages plus tôt, et Pub/Sub livre alors plus rapidement. En contrepartie, les insertions sont plus petites et plus fréquentes, ce qui crée davantage de parts dans la table de destination.
+* **Vérifiez vos quotas Pub/Sub.** Pub/Sub applique des quotas régionaux à la livraison exactement une fois. Le projet auquel ils sont imputés dépend des identifiants utilisés par le ClickPipe et peut différer du projet propriétaire du topic. Consultez [Pub/Sub quotas](https://cloud.google.com/pubsub/quotas) pour connaître les limites et la manière dont l’utilisation du quota est attribuée.
+* **Envisagez la livraison au moins une fois.** Si votre charge de travail tolère des doublons occasionnels, la livraison au moins une fois est beaucoup plus rapide et déduplique malgré tout les nouvelles livraisons.
+
+**Limitations**
+
+* Ce mode ne peut être défini qu’à la création du ClickPipe. Pour le modifier, recréez le ClickPipe.
+* Il n’est pas compatible avec l’ordre des messages. L’abonnement géré est créé avec l’ordre des messages désactivé.
+* Pub/Sub assure la livraison exactement une fois au sein d’une seule région cloud. Consultez la [documentation Pub/Sub](https://cloud.google.com/pubsub/docs/exactly-once-delivery) pour connaître les conditions.
 
 ## Authentification {#authentication}
 

@@ -14,6 +14,16 @@ doc_type: 'reference'
 
 각 행은 하나의 데이터 파트를 나타냅니다.
 
+일부 TTL 컬럼의 값은 테이블에 대해 보유한 권한에 따라 달라집니다.
+
+* `move_ttl_info.expression`, `recompression_ttl_info.expression`, `group_by_ttl_info.expression`,
+  `rows_where_ttl_info.expression`은 `SHOW COLUMNS` 권한(privilege)이 없으면 빈 문자열로 표시됩니다. 이 권한은 `DESCRIBE` 및
+  `SHOW CREATE TABLE`을 실행할 때도 필요합니다.
+* 이러한 TTL 규칙의 `min` 및 `max` 값과 `delete_ttl_info_min`, `delete_ttl_info_max`는 테이블의 행을 기반으로 계산되므로
+  `SELECT` 권한이 없으면 0으로 표시됩니다.
+
+버전 27.1 이전에는 `SHOW TABLES` 권한만 있으면 충분했습니다.
+
 ## 컬럼 {#columns}
 
 * `partition` ([String](/ko/reference/data-types/string)) — 파티션 식별자(테이블 파티션 키 표현식에서 파생된 문자열 형식)

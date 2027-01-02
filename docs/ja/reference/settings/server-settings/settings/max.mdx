@@ -32,6 +32,19 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />server 上のすべてのバックアップに対する、1 秒あたりの最大読み取り速度 (バイト/秒) です。0 は無制限を意味します。
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+`CREATE USER` および `ALTER USER` で受け付ける bcrypt ハッシュ値のワークファクターの最大値です。`bcrypt_hash` で指定されたハッシュ値と、[`bcrypt_workfactor`](/ja/reference/settings/server-settings/settings/other#bcrypt_workfactor) を用いて `bcrypt_password` から計算されたハッシュ値の両方に適用されます。
+パスワードの検証には `2^workfactor` 回の反復処理が必要となるため、この設定によってユーザーの認証試行 1 回あたりのコストに上限が設けられます。この値を超えるステートメントは `BAD_ARGUMENTS` エラーで失敗します。
+すでに保存済みのユーザー、および `users.xml` で定義されたユーザーはチェックの対象外です。
+値は 4 から 31 の範囲で指定する必要があります。
+
+* **デフォルト:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />サーバーの最大接続数。
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />サーバーの最大接続数。バージョン 26.12 以降、gRPC サーバーへの呼び出しも同じスレッドで処理されるため、これらの呼び出しもこの上限に含めてカウントされます。
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 
@@ -84,6 +97,22 @@ HTTP 経由でディレクトリ一覧を表示する際に使用される、HTT
 ## max_iceberg_manifest_decode_thread_pool_size {#max_iceberg_manifest_decode_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Iceberg のデータマニフェストファイル のデコードに使用するスレッドの合計最大数。この設定は非推奨であり、効果はありません。Iceberg のマニフェストファイルは I/O スレッドプール上で読み取られます。
+
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+索引解析スレッドプール内の**アイドル状態**のスレッド数が `max_index_analysis_thread_pool_free_size` を超えると、ClickHouse はアイドル状態のスレッドが占有しているリソースを解放し、プールサイズを縮小します。スレッドは必要に応じて再度作成できます。
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+ClickHouse は、索引解析スレッドプールのスレッドを使用して、ステートレスワーカー上で MergeTree パーツの索引を並列に解析します。`max_index_analysis_thread_pool_size` は、このプールのスレッド数の上限を指定します。このプールはすべてのクエリで共有されます。
+
+<Note>
+  値が `0` の場合は、CPU コア数の 2 倍になります。
+</Note>
 
 ## max_keep_alive_requests {#max_keep_alive_requests}
 

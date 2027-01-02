@@ -66,20 +66,19 @@ ClickHouse Cloud 支持以下备份能力。
 2. 外部Backup (位于客户对象存储中) 可恢复到同一区域或不同区域中的新服务。
 
 <div id="backup-and-restore-duration-guidance">
-  ## Backup和恢复耗时指南 {#backup-and-restore-duration-guidance}
+  ## 备份和恢复耗时指南 {#backup-and-restore-duration-guidance}
 </div>
 
-Backup和恢复耗时会因数据规模、schema复杂度和表数量而有显著差异。以下数据来自内部测试观察结果，并非性能承诺。
+备份和恢复耗时会因数据规模、schema复杂度和表数量而有显著差异。以下数据来自内部测试观察结果，并非性能承诺。
 
-在我们的测试中，Backup约 1 TB 的数据耗时约 10 到 15 分钟，而Backup 20 TB 的数据约需一小时。更大的数据集所需时间会相应增加，数百 TB 或更大的Backup可能需要数小时，不过规模越大，规模效应越明显。
+在我们的测试中，备份约 1 TB 的数据耗时约 10 到 15 分钟，而备份 20 TB 的数据约需一小时。更大的数据集所需时间会相应增加，数百 TB 或更大的备份可能需要数小时，不过规模越大，规模效应越明显。
 
-恢复通常比同等规模的Backup更慢，尤其是恢复涉及较长的增量Backup链时，因为必须应用全量Backup及Backup链中后续的所有增量Backup。恢复非常大的服务可能需要超过一天。
+恢复通常比同等规模的备份更慢，尤其是恢复涉及较长的增量备份链时，因为必须应用全量备份及备份链中后续的所有增量备份。恢复非常大的服务可能需要超过一天。
 
-由于耗时在很大程度上取决于你的数据、schema和Backup配置，我们强烈建议在依赖任何目标恢复时间之前，先使用自己的数据测试恢复过程。
+由于耗时在很大程度上取决于你的数据、schema和备份配置，我们强烈建议在依赖任何目标恢复时间之前，先使用自己的数据测试恢复过程。
 
 <Note>
-  当前不支持在两个 ClickHouse Cloud 实例之间进行自动故障转移，无论它们位于同一区域还是不同区域。
-  当前也不支持在同一区域或不同区域的不同 ClickHouse Cloud 服务之间自动同步数据，即 Active-Active 复制。
+  标准 ClickHouse Cloud 服务不支持在同一区域或不同区域的两个服务之间进行自动故障转移，也不支持 Active-Active 数据同步。[cross-region 复制](/zh/products/cloud/features/infrastructure/cross-region-replication)目前是 AWS 上的私有预览功能，可将符合条件的服务同步复制到另一个区域，并支持手动故障转移。
 </Note>
 
 <div id="recovery-process">
@@ -119,6 +118,8 @@ Backup和恢复耗时会因数据规模、schema复杂度和表数量而有显�
 
 如果主区域发生故障，位于其他区域的备份可以恢复到其他区域中的新服务。
 
+对于符合条件的 AWS 服务，如果备份和恢复无法满足其恢复目标，可使用 [cross-region 复制](/zh/products/cloud/features/infrastructure/cross-region-replication)，它提供到第二个区域的同步主备 (active-passive) 复制，并支持手动故障转移。
+
 将备份恢复到另一个服务后，您需要确保更新所有 DNS、负载均衡器或连接字符串配置，使其指向新服务。
 这可能包括：
 
@@ -126,7 +127,7 @@ Backup和恢复耗时会因数据规模、schema复杂度和表数量而有显�
 * 重启应用服务以建立新的连接
 
 <Note>
-  目前，使用[Transparent Data Encryption (TDE)](/zh/products/cloud/guides/security/cmek#transparent-data-encryption-tde) 的服务暂不支持向外部存储桶执行 Backup / restore。
+  目前，使用[Transparent Data Encryption (TDE)](/zh/products/cloud/guides/security/cmek#transparent-data-encryption-tde) 的服务暂不支持向外部存储桶执行备份 / 恢复。
 </Note>
 
 <div id="additional-options">
@@ -144,3 +145,4 @@ Backup和恢复耗时会因数据规模、schema复杂度和表数量而有显�
 
 在此方案中，您可以利用云服务提供商的原生对象存储复制功能来复制数据。
 例如，使用 BYOB 时，您可以将备份导出到您在主区域拥有的存储桶中，再通过 [AWS 跨区域复制](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html) 将其复制到另一个区域。
+这种方式保护的是已导出的备份对象，并不会复制正在运行的 ClickHouse Cloud 服务。对于符合条件的 AWS 服务，如需对服务数据进行同步复制，请参阅 [cross-region 复制](/zh/products/cloud/features/infrastructure/cross-region-replication)。

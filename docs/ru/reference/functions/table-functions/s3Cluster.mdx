@@ -14,14 +14,14 @@ doc_type: 'reference'
 
 Позволяет параллельно обрабатывать файлы из [Amazon S3](https://aws.amazon.com/s3/) и Google Cloud Storage [Google Cloud Storage](https://cloud.google.com/storage/) на множестве узлов в указанном кластере. На узле-инициаторе создаётся соединение со всеми узлами кластера, раскрываются звёздочки в пути к файлам S3, после чего каждый файл динамически распределяется. На узле-воркере запрашивается у инициатора следующая задача для обработки, и она обрабатывается. Это повторяется, пока не будут завершены все задачи.
 
-## Синтаксис
+## Синтаксис {#syntax}
 
 ```sql
 s3Cluster(cluster_name, url[, NOSIGN | access_key_id, secret_access_key,[session_token]][, format][, structure][, compression_method][, headers][, extra_credentials])
 s3Cluster(cluster_name, named_collection[, option=value [,..]])
 ```
 
-## Аргументы
+## Аргументы {#arguments}
 
 | Аргумент                                | Описание                                                                                                                                                                                                                                                                                                                                                                                                |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -45,11 +45,11 @@ s3Cluster(cluster_name, named_collection[, option=value [,..]])
 | `no_sign_request`             | Отключён по умолчанию.                                                                                                                                                                                                                           |
 | `expiration_window_seconds`   | Значение по умолчанию — 120.                                                                                                                                                                                                                     |
 
-## Возвращаемое значение
+## Возвращаемое значение {#returned-value}
 
 Таблица с указанной структурой для чтения данных из указанного файла или записи данных в него.
 
-## Примеры
+## Примеры {#examples}
 
 Выберите данные из всех файлов в каталогах `/root/data/clickhouse` и `/root/data/database/`, используя все узлы кластера `cluster_simple`:
 
@@ -58,7 +58,7 @@ SELECT * FROM s3Cluster(
     'cluster_simple',
     'http://minio1:9001/root/data/{clickhouse,database}/*',
     'minio',
-    'ClickHouse_Minio_P@ssw0rd',
+    'minio_secret_key',
     'CSV',
     'name String, value UInt32, polygon Array(Array(Tuple(Float64, Float64)))'
 ) ORDER BY (name, value, polygon);
@@ -76,22 +76,22 @@ SELECT * FROM s3Cluster(
 
 CREATE NAMED COLLECTION creds AS
         access_key_id = 'minio',
-        secret_access_key = 'ClickHouse_Minio_P@ssw0rd';
+        secret_access_key = 'minio_secret_key';
 SELECT count(*) FROM s3Cluster(
     'cluster_simple', creds, url='https://s3-object-url.csv',
     format='CSV', structure='name String, value UInt32, polygon Array(Array(Tuple(Float64, Float64)))'
 )
 ```
 
-## Доступ к приватным и публичным бакетам
+## Доступ к приватным и публичным бакетам {#accessing-private-and-public-buckets}
 
 Пользователи могут использовать те же подходы, что описаны в документации по функции `s3` [здесь](/ru/reference/functions/table-functions/s3#accessing-public-buckets).
 
-## Оптимизация производительности
+## Оптимизация производительности {#optimizing-performance}
 
 Подробнее об оптимизации производительности функции s3 см. в [нашем подробном руководстве](/ru/integrations/connectors/data-ingestion/AWS/performance).
 
-## См. также
+## См. также {#related}
 
 * [Движок S3](/ru/reference/engines/table-engines/integrations/s3)
 * [табличная функция S3](/ru/reference/functions/table-functions/s3)

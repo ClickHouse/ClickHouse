@@ -130,6 +130,24 @@ SELECT * FROM stats ORDER BY key;
 
 Подробнее о виртуальных столбцах см. [здесь](/ru/reference/engines/table-engines/index#table_engines-virtual_columns).
 
+## Безопасность SQL {#sql-security}
+
+Таблица в фоновом режиме разбирает читаемые и обрабатываемые ею данные с правами своего определителя — так же, как [materialized view](/ru/reference/statements/create/view#sql_security) выполняет свой запрос. Это важно для форматов, вычисляющих выражения, например `Values`. Секция указывается после движка и его настроек:
+
+```sql
+CREATE TABLE t (...) ENGINE = AzureQueue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — данные разбираются с правами доступа определителя. Настройки формата берутся из таблицы и сервера, а не из профиля настроек определителя, поэтому одни и те же данные разбираются одинаково при любом определителе.
+* `SQL SECURITY INVOKER` — данные разбираются без пользователя, поскольку фоновое потребление никто не вызывает. Поэтому SQL-выражения в данных, например в формате `Values`, не интерпретируются: принимаются только литералы.
+* `SQL SECURITY NONE` не поддерживается.
+
+Таблица без этой секции, например созданная до версии 26.12, разбирает данные без пользователя, как при `SQL SECURITY INVOKER`. Новая таблица получает секцию по умолчанию, только если включена настройка сервера [`apply_default_sql_security_to_streaming_tables`](/ru/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables). В этом случае ей присваивается значение [`default_streaming_table_sql_security`](/ru/reference/settings/session-settings/default#default_streaming_table_sql_security), равное `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+При прямом `SELECT` из таблицы данные разбираются с правами пользователя, который выполняет запрос. Секцию можно изменить с помощью `ALTER TABLE ... MODIFY SQL SECURITY`. Пользователя нельзя удалить, пока он является определителем таблицы. Исключение — таблица в базе данных `Ordinary`: в этом случае она прекращает потребление. Сервер версии 26.11 или более ранней не может загрузить таблицу с этой секцией.
+
+Таблица не может иметь определителя, если она берёт источник данных (например, адрес, топик или путь), формат или схему из [именованной коллекции](/ru/reference/statements/create/named-collection). Задайте их в определении таблицы, чтобы `ALTER NAMED COLLECTION` не мог изменить то, что разбирается от имени определителя. Сохранённая таблица с определителем, которая берёт их из коллекции, загружается, но разбирает данные без пользователя.
+
 ## Интроспекция {#introspection}
 
 Включите логирование для таблицы с помощью настройки таблицы `enable_logging_to_queue_log=1`.

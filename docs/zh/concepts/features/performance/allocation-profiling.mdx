@@ -232,13 +232,13 @@ ClickHouse 在 `/jemalloc` HTTP 端点提供了一个内置的 web UI，用于�
   </Tab>
 </Tabs>
 
-## 从 SQL 获取堆内存剖析 {#fetching-heap-profiles-from-sql}
+## 从 SQL 拉取堆内存剖析 {#fetching-heap-profiles-from-sql}
 
 <Note>
   本节适用于 26.2 及以上版本。
 </Note>
 
-`system.jemalloc_profile_text` 系统表可让您直接通过 SQL 获取并查看当前的 jemalloc 堆内存剖析，无需先借助外部工具，也不必先将其落盘。
+`system.jemalloc_profile_text` 系统表可让您直接通过 SQL 拉取并查看当前的 jemalloc 堆内存剖析，无需先借助外部工具，也不必先将其刷写到磁盘。
 
 该表只有一列：
 
@@ -246,11 +246,14 @@ ClickHouse 在 `/jemalloc` HTTP 端点提供了一个内置的 web UI，用于�
 | ------ | ------ | ------------------------- |
 | `line` | String | 符号化后的 jemalloc 堆内存剖析中的一行。 |
 
-您可以直接查询该表——无需预先落盘堆内存剖析：
+您可以直接查询该表——无需预先刷写堆内存剖析到磁盘：
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+读取该表需要 `SYSTEM JEMALLOC` 特权。`symbolized` 和 `collapsed` 格式包含符号名称，因此还需要 `INTROSPECTION` 特权，并启用 [`allow_introspection_functions`](/zh/reference/settings/session-settings/allow#allow_introspection_functions) 设置。
 
 ### 输出格式 {#output-format}
 
@@ -271,7 +274,7 @@ SETTINGS jemalloc_profile_text_output_format = 'raw'
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### 其他设置 {#fetching-heap-profiles-settings}
@@ -284,13 +287,13 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 由于默认输出格式为 `collapsed`，因此可将输出直接通过管道传给 FlameGraph：
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
 要按分配次数而非字节数生成火焰图：
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## 通过 SQL 分析内存碎片 {#analyzing-fragmentation-from-sql}

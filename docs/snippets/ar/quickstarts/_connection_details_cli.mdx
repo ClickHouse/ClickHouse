@@ -2,7 +2,7 @@
 title: بيانات الاتصال عبر سطر الأوامر
 ---
 
-تتناول هذه الصفحة كيفية العثور على بيانات الاتصال الخاصة بخدمة ClickHouse Cloud موجودة — اسم المضيف وأرقام المنافذ واسم المستخدم وكلمة المرور — من سطر الأوامر باستخدام [واجهة سطر الأوامر لـ ClickHouse](/ar/concepts/features/interfaces/cli) (`clickhousectl`). الأوامر غير تفاعلية باستثناء تسجيل الدخول، وتسجيل الدخول عبر المتصفح في الأمر `cloud clickhouse client`، ويُخرج `clickhousectl` بيانات بصيغة JSON عند استخدام `--json`، وكذلك تلقائيًا عندما يشغّله وكيل برمجة.
+تتناول هذه الصفحة كيفية العثور على بيانات الاتصال الخاصة بخدمة ClickHouse Cloud موجودة — اسم المضيف وأرقام المنافذ واسم المستخدم وكلمة المرور — من سطر الأوامر باستخدام [واجهة سطر الأوامر لـ ClickHouse](/ar/concepts/features/interfaces/cli) (`clickhousectl`). الأوامر غير تفاعلية باستثناء تسجيل الدخول، والموافقة عبر المتصفح على الوصول المحدود النطاق، وتسجيل الدخول عبر المتصفح في الأمر `cloud clickhouse client`، ويُخرج `clickhousectl` بيانات بصيغة JSON عند استخدام `--json`، وكذلك تلقائيًا عندما يشغّله وكيل برمجة.
 
 ## المتطلبات المسبقة {#prerequisites}
 
@@ -22,9 +22,18 @@ curl -fsSL https://clickhouse.com/cli | sh
 clickhousectl cloud auth login
 ```
 
-يتيح تسجيل الدخول عبر المتصفح صلاحية القراءة فقط. أما خطوات الكتابة أدناه فتتطلب [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi)، وهي: `cloud clickhouse start` أو `cloud clickhouse wake` (فقط إذا كانت خدمتك في الحالة `stopped` أو `idle`)، و`reset-password`. لتسجيل الدخول باستخدام مفتاح، شغّل `clickhousectl cloud auth login --interactive`، إذ يطلب منك إدخال المفتاح والـ secret ويحول دون ظهور الـ secret في سجل الـ shell. ويمكنك بدلاً من ذلك تمرير `--api-key` و`--api-secret`، أو ضبط متغيرات البيئة `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET`؛ ويُفضَّل أن يستخدم وكيل البرمجة أو البرنامج النصي متغيرات البيئة.
+يتيح تسجيل الدخول عبر المتصفح صلاحية القراءة فقط. أما خطوات الكتابة أدناه فتتطلب [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi)، وهي: `cloud clickhouse start` أو `cloud clickhouse wake` (فقط إذا كانت خدمتك في الحالة `stopped` أو `idle`)، و`reset-password`، و`stop`. بعد تسجيل الدخول باستخدام OAuth وتثبيت مؤسستك كما هو موضح أدناه، يمكنك طلب مفتاح API محدود النطاق قصير الأجل تتم الموافقة عليه عبر المتصفح باستخدام `clickhousectl cloud access request --purpose "Manage service connection details"`. ويمكنك بدلاً من ذلك تسجيل الدخول باستخدام مفتاح API موجود عبر `clickhousectl cloud auth login --interactive` (إذ يطلب منك إدخال المفتاح والـ secret ويحول دون ظهور الـ secret في سجل الـ shell)، أو تمرير `--api-key` و`--api-secret`، أو ضبط متغيرات البيئة `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET` (وهو الخيار الموصى به لوكلاء البرمجة والبرامج النصية).
 
-يتحقق أمر تسجيل الدخول من بيانات الاعتماد ثم يعرض الهوية، ويمكنك التحقق منها في أي وقت باستخدام `clickhousectl cloud auth whoami`. إذا كنت تنتمي إلى أكثر من مؤسسة، فأضف `--org-id <org-id>` (أو `--org-name <name>`) إلى كل أمر `cloud clickhouse` في هذا الدليل.
+يتحقق أمر تسجيل الدخول من بيانات الاعتماد ثم يعرض الهوية، ويمكنك التحقق منها في أي وقت باستخدام `clickhousectl cloud auth whoami`.
+
+يتطلب كل أمر من أوامر Cloud تحديد مؤسسة، إذ لا يكتشف `clickhousectl` المؤسسة تلقائيًا أبدًا، حتى لو كانت بيانات اعتمادك لا تتيح الوصول إلا إلى مؤسسة واحدة. اعرض قائمة مؤسساتك وثبّت إحداها لهذا المشروع:
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+تستخدم الأوامر التي تُشغَّل لاحقاً في هذا الدليل المؤسسةَ المثبّتة (وتطبع ملاحظة موجزة إلى stderr دون أن تُغيّر stdout أو مخرجات JSON). ويمكنك أيضاً، بدلاً من التثبيت، تمرير `--org <org-id-or-name>` مع كل أمر.
 
 ينبغي أيضاً أن تكون لديك خدمة ClickHouse Cloud قائمة تسترد منها بيانات الاتصال، كالخدمة التي أنشأتها في [البدء السريع مع Cloud](/ar/get-started/setup/cloud) مثلاً.
 
@@ -40,29 +49,26 @@ clickhousectl cloud clickhouse list --json | jq -r '.[] | [.id, .name, .state] |
 9c2d4e61-7a35-49c8-8f0e-2b5a1d7c3e90	my-first-service	running
 ```
 
-احفظ معرّف الخدمة (Service ID)، فكل أمر آخر في هذا الدليل يستخدمه كوسيط. وللعثور عليه بالاسم:
+احفظ معرّف الخدمة (Service ID)، فكل أمر آخر في هذا الدليل يمرّره عبر `--clickhouse` (الذي يقبل إما معرّف الخدمة أو اسمها الدقيق، ويعمل بالطريقة نفسها حتى مع `reset-password` و`stop`، اللذين يتجاهلان الخدمة المثبّتة عبر `cloud use`). وللعثور عليه بالاسم:
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-first-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-first-service --json | jq -r .id)
 ```
 
-ستحتاج إلى أن تكون الخدمة قيد التشغيل للتحقق من الاتصال في خطوة لاحقة. إذا كانت حالتها `stopped`، فشغّلها واستعلم عن حالتها دوريًا حتى تصبح `running`:
+ستحتاج إلى أن تكون الخدمة قيد التشغيل للتحقق من الاتصال في خطوة لاحقة. إذا كانت حالتها `stopped`، فشغّلها وانتظر حتى تصبح جاهزة (بحدٍّ أقصى يحدده الخيار `--wait-timeout`، وقيمته الافتراضية `600` ثانية):
 
 ```bash
-clickhousectl cloud clickhouse start "$CH_ID"
-while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
-  sleep 15
-done
+clickhousectl cloud clickhouse start --clickhouse "$CH_ID" --wait
 ```
 
-أما الخدمة التي تكون `idle` بسبب التوسيع عند الخمول فتستيقظ تلقائيًا عند أول اتصال، ولذا لا تحتاج إلى أي إجراء هنا. ولإيقاظها مسبقًا، شغّل الأمر `clickhousectl cloud clickhouse wake "$CH_ID"` واستعلم عن حالتها دوريًا بالطريقة نفسها.
+أما الخدمة التي تكون `idle` بسبب التوسيع عند الخمول فتستيقظ تلقائيًا عند أول اتصال، ولذا لا تحتاج إلى أي إجراء هنا. ولإيقاظها مسبقًا، شغّل الأمر `clickhousectl cloud clickhouse wake --clickhouse "$CH_ID" --wait`.
 
 ## احصل على بيانات الاتصال {#get-your-connection-details}
 
 يُرجع الأمر `clickhousectl cloud clickhouse get` تفاصيل الخدمة كاملةً، بما في ذلك نقطة نهاية واحدة لكل بروتوكول متاح. احفظ الاستجابة واستخرج منها الأجزاء التي تحتاجها:
 
 ```bash
-clickhousectl cloud clickhouse get "$CH_ID" --json > service.json
+clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json > service.json
 jq '.endpoints' service.json
 ```
 
@@ -109,7 +115,7 @@ CH_PASSWORD='<your saved password>'
 في حال فُقدت، أنشئ كلمة مرور جديدة:
 
 ```bash
-CH_PASSWORD=$(clickhousectl cloud clickhouse reset-password "$CH_ID" --json | jq -r .password)
+CH_PASSWORD=$(clickhousectl cloud clickhouse reset-password --clickhouse "$CH_ID" --json | jq -r .password)
 ```
 
 <Warning>
@@ -133,7 +139,7 @@ export CLICKHOUSE_PASSWORD=$CH_PASSWORD
 إذا كان تطبيقك يقرأ ملف `.env`، فإن الأمر `clickhousectl cloud clickhouse dotenv` يكتب إعدادات الاتصال إلى الملف `.env` في الدليل الحالي (ومع الخيار `--local` يكتبها إلى `.env.local`): `CLICKHOUSE_HOST`، و`CLICKHOUSE_PORT` (منفذ TLS الأصلي)، و`CLICKHOUSE_HTTP_PORT`، و`CLICKHOUSE_USER` (`default`)، و`CLICKHOUSE_SECURE=true`. ولأنه لا يستطيع كتابة كلمة المرور، أضف `CLICKHOUSE_PASSWORD` بنفسك. وإذا كان الملف موجودًا مسبقًا، فسيُعدَّل في مكانه ولن تُستبدَل سوى هذه المفاتيح، وبذلك تُحفَظ كلمة المرور الموجودة فيه:
 
 ```bash
-clickhousectl cloud clickhouse dotenv "$CH_ID"
+clickhousectl cloud clickhouse dotenv --clickhouse "$CH_ID"
 ```
 
 ## التحقق من الاتصال {#verify-connectivity}
@@ -154,7 +160,7 @@ curl --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
 لا يتطلب أسرع فحص أي كلمة مرور: يبحث الأمر `clickhousectl cloud clickhouse client` عن المضيف والمنفذ ويفتح `clickhouse client` عبر البروتوكول الأصلي مع TLS، مع تسجيل الدخول من خلال المتصفح بصفتك مستخدم Cloud بدلًا من المستخدم `default`. يتطلب ذلك ClickHouse 25.12 أو أحدث، ووجود شخص لإكمال تسجيل الدخول عبر المتصفح:
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "SELECT concat('Connected to ClickHouse ', version())"
 ```
 
@@ -178,10 +184,10 @@ Connected to ClickHouse 26.2.1.558 as default
 
 يكتفي هذا الدليل بقراءة البيانات الوصفية لخدمة وإعادة تعيين كلمة المرور (اختياريًا)، فهو لا ينشئ أي cloud resources جديدة، ومن ثم لا يوجد ما يحتاج إلى تنظيف.
 
-وهناك استثناء واحد: إذا كانت الخدمة الخاصة بك في حالة `stopped` وقمت بتشغيلها فقط للتحقق من الاتصال، فستظل قيد التشغيل وسيُحتسب billing على compute. أوقفها مرة أخرى إذا لم تكن بحاجة إلى تشغيلها بعد:
+وهناك استثناء واحد: إذا كانت الخدمة الخاصة بك في حالة `stopped` وقمت بتشغيلها فقط للتحقق من الاتصال، فستظل قيد التشغيل وسيُحتسب billing على compute. أوقفها مرة أخرى إذا لم تكن بحاجة إلى تشغيلها بعد (أضف `--wait` للانتظار حتى تتوقف):
 
 ```bash
-clickhousectl cloud clickhouse stop "$CH_ID"
+clickhousectl cloud clickhouse stop --clickhouse "$CH_ID"
 ```
 
 ## الخطوات التالية {#next-steps}

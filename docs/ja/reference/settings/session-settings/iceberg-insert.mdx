@@ -88,11 +88,15 @@ Iceberg テーブルエンジンに対する 1 回の挿入操作で許可され
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="1000000" />
+<SettingsInfoBlock type="UInt64" default_value="100000000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "データファイルは行数ではなくサイズ (`iceberg_insert_max_bytes_in_data_file`) によって制限されるようになりました。100万行の場合、カラム数の多いテーブルの圧縮済みデータファイルは約 37 MiB にしかならず、数百万行の挿入で小さなファイルが複数書き込まれていました。"}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "新しい設定"}]}]} />
 
-挿入操作時の Iceberg Parquet データファイルの最大行数。
+挿入操作時に書き込まれる Iceberg の Parquet データファイルあたりの最大行数です。
+
+データファイルのサイズは `iceberg_insert_max_bytes_in_data_file` によって制限されるため、デフォルト値では行数は制限されません。
+値を小さくすると、1 回の挿入のデータがより多くのファイルに分割され、テーブル全体としても、開く必要のあるファイル、マニフェストに記載されるファイル、
+およびコンパクションでマージされるファイルが増加します。
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

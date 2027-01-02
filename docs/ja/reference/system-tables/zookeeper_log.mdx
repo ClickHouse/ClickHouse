@@ -32,7 +32,7 @@ doc_type: 'reference'
 * `duration_microseconds` ([UInt64](/ja/reference/data-types/int-uint)) — ZooKeeper がリクエストの実行に要した時間。
 * `xid` ([Int64](/ja/reference/data-types/int-uint)) — セッション内におけるリクエストの ID です。通常は連番のリクエスト番号です。リクエストの行と、対応するレスポンス/finalize の行では同じ値になります。
 * `has_watch` ([UInt8](/ja/reference/data-types/int-uint)) — watch の設定有無を示すリクエスト。
-* `op_num` ([Enum16(&#39;Close&#39; = -11, &#39;Error&#39; = -1, &#39;Watch&#39; = 0, &#39;Create&#39; = 1, &#39;Remove&#39; = 2, &#39;Exists&#39; = 3, &#39;Get&#39; = 4, &#39;Set&#39; = 5, &#39;GetACL&#39; = 6, &#39;SetACL&#39; = 7, &#39;SimpleList&#39; = 8, &#39;Sync&#39; = 9, &#39;Heartbeat&#39; = 11, &#39;List&#39; = 12, &#39;Check&#39; = 13, &#39;Multi&#39; = 14, &#39;Create2&#39; = 15, &#39;Reconfig&#39; = 16, &#39;CheckWatch&#39; = 17, &#39;RemoveWatch&#39; = 18, &#39;CreateContainer&#39; = 19, &#39;CreateTTL&#39; = 21, &#39;MultiRead&#39; = 22, &#39;Auth&#39; = 100, &#39;SetWatch&#39; = 101, &#39;SetWatch2&#39; = 105, &#39;AddWatch&#39; = 106, &#39;FilteredList&#39; = 500, &#39;CheckNotExists&#39; = 501, &#39;CreateIfNotExists&#39; = 502, &#39;RemoveRecursive&#39; = 503, &#39;CheckStat&#39; = 504, &#39;TryRemove&#39; = 505, &#39;FilteredListWithStatsAndData&#39; = 506, &#39;ListRecursive&#39; = 507, &#39;ListWithOptions&#39; = 508, &#39;SessionID&#39; = 997)](/ja/reference/data-types/enum)) — リクエストまたはレスポンスの種別。
+* `op_num` ([Enum16(&#39;Close&#39; = -11, &#39;Error&#39; = -1, &#39;Watch&#39; = 0, &#39;Create&#39; = 1, &#39;Remove&#39; = 2, &#39;Exists&#39; = 3, &#39;Get&#39; = 4, &#39;Set&#39; = 5, &#39;GetACL&#39; = 6, &#39;SetACL&#39; = 7, &#39;SimpleList&#39; = 8, &#39;Sync&#39; = 9, &#39;Heartbeat&#39; = 11, &#39;List&#39; = 12, &#39;Check&#39; = 13, &#39;Multi&#39; = 14, &#39;Create2&#39; = 15, &#39;Reconfig&#39; = 16, &#39;CheckWatch&#39; = 17, &#39;RemoveWatch&#39; = 18, &#39;CreateContainer&#39; = 19, &#39;CreateTTL&#39; = 21, &#39;MultiRead&#39; = 22, &#39;Auth&#39; = 100, &#39;SetWatch&#39; = 101, &#39;SetWatch2&#39; = 105, &#39;AddWatch&#39; = 106, &#39;FilteredList&#39; = 500, &#39;CheckNotExists&#39; = 501, &#39;CreateIfNotExists&#39; = 502, &#39;RemoveRecursive&#39; = 503, &#39;CheckStat&#39; = 504, &#39;TryRemove&#39; = 505, &#39;FilteredListWithStatsAndData&#39; = 506, &#39;ListRecursive&#39; = 507, &#39;ListWithOptions&#39; = 508, &#39;EnablePipelinedRequests&#39; = 509, &#39;SessionID&#39; = 997)](/ja/reference/data-types/enum)) — リクエストまたはレスポンスの種別。
 * `path` ([String](/ja/reference/data-types/string)) — リクエストで指定されたZooKeeperノードのパス。リクエストでパスを指定する必要がない場合は空文字列です。
 * `data` ([String](/ja/reference/data-types/string)) — ZooKeeper ノードに書き込まれるデータ (SET および CREATE リクエストではリクエストが書き込もうとした内容、GET リクエストのレスポンスでは読み取られた内容) 、または空文字列。
 * `is_ephemeral` ([UInt8](/ja/reference/data-types/int-uint)) — ZooKeeper ノードがエフェメラルノードとして作成されているかどうか。
@@ -44,15 +44,15 @@ doc_type: 'reference'
 * `error` ([Nullable(Enum8(&#39;ZNOWATCHER&#39; = -121, &#39;ZNOTREADONLY&#39; = -119, &#39;ZSESSIONMOVED&#39; = -118, &#39;ZNOTHING&#39; = -117, &#39;ZCLOSING&#39; = -116, &#39;ZAUTHFAILED&#39; = -115, &#39;ZINVALIDACL&#39; = -114, &#39;ZINVALIDCALLBACK&#39; = -113, &#39;ZSESSIONEXPIRED&#39; = -112, &#39;ZNOTEMPTY&#39; = -111, &#39;ZNODEEXISTS&#39; = -110, &#39;ZNOCHILDRENFOREPHEMERALS&#39; = -108, &#39;ZBADVERSION&#39; = -103, &#39;ZNOAUTH&#39; = -102, &#39;ZNONODE&#39; = -101, &#39;ZAPIERROR&#39; = -100, &#39;ZOUTOFMEMORY&#39; = -10, &#39;ZINVALIDSTATE&#39; = -9, &#39;ZBADARGUMENTS&#39; = -8, &#39;ZOPERATIONTIMEOUT&#39; = -7, &#39;ZUNIMPLEMENTED&#39; = -6, &#39;ZMARSHALLINGERROR&#39; = -5, &#39;ZCONNECTIONLOSS&#39; = -4, &#39;ZDATAINCONSISTENCY&#39; = -3, &#39;ZRUNTIMEINCONSISTENCY&#39; = -2, &#39;ZSYSTEMERROR&#39; = -1, &#39;ZOK&#39; = 0))](/ja/reference/data-types/nullable)) — エラーコード。取り得る値は多数ありますが、ここではその一部のみを示します: ZOK — リクエストは正常に実行されました、ZCONNECTIONLOSS — 接続が失われました、ZOPERATIONTIMEOUT — リクエスト実行のタイムアウトが発生しました、ZSESSIONEXPIRED — セッションの有効期限が切れました、NULL — リクエストは完了しています。
 * `watch_type` ([Nullable(Enum8(&#39;NOTWATCHING&#39; = -2, &#39;SESSION&#39; = -1, &#39;CREATED&#39; = 1, &#39;DELETED&#39; = 2, &#39;CHANGED&#39; = 3, &#39;CHILD&#39; = 4))](/ja/reference/data-types/nullable)) — ウォッチイベントの種類 (op&#95;num = Watch のレスポンスの場合) 。それ以外のレスポンスでは NULL。
 * `watch_state` ([Nullable(Enum16(&#39;AUTH&#95;FAILED&#39; = -113, &#39;EXPIRED&#95;SESSION&#39; = -112, &#39;CONNECTING&#39; = 1, &#39;ASSOCIATING&#39; = 2, &#39;CONNECTED&#39; = 3, &#39;READONLY&#39; = 5, &#39;NOTCONNECTED&#39; = 999))](/ja/reference/data-types/nullable)) — watch イベントのステータス (op&#95;num = Watch の応答の場合) 。それ以外の応答では NULL。
-* `path_created` ([String](/ja/reference/data-types/string)) — 作成されたZooKeeperノードへのパス (CREATEリクエストへの応答の場合) 。ノードがsequentialとして作成された場合、このパスは`path`と異なることがあります。
-* `stat_czxid` ([Int64](/ja/reference/data-types/int-uint)) — このZooKeeperノードの作成の原因となった変更のzxid。
-* `stat_mzxid` ([Int64](/ja/reference/data-types/int-uint)) — このZooKeeperノードを最後に変更した更新のzxidです。
-* `stat_pzxid` ([Int64](/ja/reference/data-types/int-uint)) — この ZooKeeper ノードの子ノードを最後に変更したトランザクションの ID。
-* `stat_version` ([Int32](/ja/reference/data-types/int-uint)) — このZooKeeperノードのデータが変更された回数。
-* `stat_cversion` ([Int32](/ja/reference/data-types/int-uint)) — このZooKeeperノードの子ノードに対する変更回数。
-* `stat_dataLength` ([Int32](/ja/reference/data-types/int-uint)) — このZooKeeperノードのdataフィールドの長さです。
-* `stat_numChildren` ([Int32](/ja/reference/data-types/int-uint)) — このZooKeeperノードの子ノードの数。
-* `children` ([Array(String)](/ja/reference/data-types/array)) — 子 ZooKeeper ノードのリスト (LIST リクエストへの応答) 。
+* `path_created` ([String](/ja/reference/data-types/string)) — 作成された ZooKeeperノードのパス (CREATE リクエストへの応答の場合)。ノードがシーケンシャルノードとして作成された場合は、path と異なることがあります。
+* `stat_czxid` ([Int64](/ja/reference/data-types/int-uint)) — この ZooKeeperノードを作成した変更の zxid。
+* `stat_mzxid` ([Int64](/ja/reference/data-types/int-uint)) — この ZooKeeperノードに対する最後の変更の zxid。
+* `stat_pzxid` ([Int64](/ja/reference/data-types/int-uint)) — この ZooKeeperノードの子ノードに対する最後の変更のトランザクション ID。
+* `stat_version` ([Int32](/ja/reference/data-types/int-uint)) — この ZooKeeperノードのデータの変更回数。
+* `stat_cversion` ([Int32](/ja/reference/data-types/int-uint)) — この ZooKeeperノードの子ノードの変更回数。
+* `stat_dataLength` ([Int32](/ja/reference/data-types/int-uint)) — この ZooKeeperノードのデータフィールドの長さ。
+* `stat_numChildren` ([Int32](/ja/reference/data-types/int-uint)) — この ZooKeeperノードの子ノード数。
+* `children` ([Array(String)](/ja/reference/data-types/array)) — 子 ZooKeeperノードの一覧 (LIST リクエストへの応答の場合)。
 
 ## 例 {#example}
 

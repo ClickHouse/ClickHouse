@@ -2,7 +2,7 @@
 title: Cloud 빠른 시작 CLI
 ---
 
-이 페이지에서는 [ClickHouse CLI](/ko/concepts/features/interfaces/cli)(`clickhousectl`)를 사용해 명령줄에서 ClickHouse Cloud 서비스를 프로비저닝하고 연결하며 데이터를 로드하는 방법을 설명합니다. 선택 사항인 `--interactive` 로그인과 `clickhouse client`의 브라우저 로그인을 제외하면 명령어는 비대화형으로 실행됩니다. `clickhousectl`는 `--json` 옵션을 사용하면 JSON을 출력하며, 코딩 에이전트가 실행하는 경우에는 자동으로 JSON을 출력합니다.
+이 페이지에서는 [ClickHouse CLI](/ko/concepts/features/interfaces/cli)(`clickhousectl`)를 사용해 명령줄에서 ClickHouse Cloud 서비스를 프로비저닝하고 연결하며 데이터를 로드하는 방법을 설명합니다. 선택 사항인 `--interactive` 로그인, 범위가 지정된 액세스를 위한 브라우저 승인, `clickhouse client`의 브라우저 로그인을 제외하면 명령어는 비대화형으로 실행됩니다. `clickhousectl`는 `--json` 옵션을 사용하면 JSON을 출력하며, 코딩 에이전트가 실행하는 경우에는 자동으로 JSON을 출력합니다.
 
 ## 사전 요구 사항 {#prerequisites}
 
@@ -18,23 +18,43 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 ClickHouse Cloud 계정이 필요합니다. 아직 계정이 없다면 `clickhousectl cloud auth signup`을 실행하여 브라우저에서 가입 페이지를 열 수 있습니다.
 
-브라우저 로그인(`clickhousectl cloud auth login`)은 읽기 전용입니다. 서비스를 생성 및 삭제하거나 쿼리 API로 SQL을 실행하려면 서비스 생성 및 쿼리 API 엔드포인트 관리 권한이 있는 역할의 [API Key](/ko/products/cloud/features/admin-features/api/openapi)가 필요합니다. 각 명령에 필요한 권한은 해당 명령의 `--help`에서 확인할 수 있습니다. 이 키로 로그인하십시오. `--interactive`를 사용하면 키와 시크릿을 묻는 프롬프트가 표시되므로 시크릿이 셸 이력에 남지 않습니다:
+브라우저 로그인(`clickhousectl cloud auth login`)은 읽기 전용입니다. 서비스를 생성 및 삭제하거나 쿼리 API로 쓰기(write) SQL을 실행하려면 서비스 생성 및 쿼리 API 엔드포인트 관리 권한이 있는 역할의 [API Key](/ko/products/cloud/features/admin-features/api/openapi)가 필요합니다. 각 명령에 필요한 권한은 해당 명령의 `--help`에서 확인할 수 있습니다. 자격 증명은 다음 두 가지 방법 중 하나로 얻을 수 있습니다:
+
+* **유효 기간이 짧은 범위가 제한된 API 키(OAuth 사용):** `clickhousectl cloud auth login`으로 로그인하고, 아래 단계에서 조직을 고정한 다음, 다음 명령으로 브라우저에서 승인하는 쓰기 액세스를 요청하십시오:
+
+  ```bash
+  clickhousectl cloud access request --purpose "Run Cloud quickstart"
+  ```
+
+* **기존 API Key:** `clickhousectl cloud auth login --interactive`로 로그인하십시오. 이 명령은 키와 시크릿을 묻는 프롬프트를 표시하므로 시크릿이 셸 이력에 남지 않습니다:
+
+  ```bash
+  clickhousectl cloud auth login --interactive
+  ```
+
+  또는 `--api-key`와 `--api-secret`을 전달하거나 `CLICKHOUSE_CLOUD_API_KEY` 및 `CLICKHOUSE_CLOUD_API_SECRET` 환경 변수를 설정할 수도 있습니다(코딩 에이전트 및 스크립트에 권장).
+
+로그인하면 자격 증명을 검증한 후 해당 아이덴티티를 출력합니다. 현재 활성화된 자격 증명은 언제든지 `clickhousectl cloud auth whoami`로 확인할 수 있습니다.
+
+모든 Cloud 명령에는 조직이 필요합니다. `clickhousectl`은 자격 증명으로 볼 수 있는 조직이 하나뿐이더라도 조직을 자동으로 감지하지 않습니다. 조직 목록을 확인하고 이 프로젝트에 사용할 조직을 하나 고정하십시오:
 
 ```bash
-clickhousectl cloud auth login --interactive
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
 ```
 
-또는 `--api-key`와 `--api-secret`을 전달하거나 `CLICKHOUSE_CLOUD_API_KEY` 및 `CLICKHOUSE_CLOUD_API_SECRET` 환경 변수를 설정할 수도 있습니다. 코딩 에이전트나 스크립트에서는 환경 변수를 사용하는 것이 좋습니다. 로그인하면 키를 검증한 후 해당 아이덴티티를 출력합니다. 현재 활성화된 자격 증명은 언제든지 `clickhousectl cloud auth whoami`로 확인할 수 있습니다. 둘 이상의 조직에 속해 있다면 이 가이드의 모든 `cloud` 명령에 `--org-id <org-id>`(또는 `--org-name <name>`)를 추가하십시오.
+이후 이 디렉터리에서 실행하는 명령은 고정된 조직을 사용합니다(stdout이나 JSON 출력은 변경하지 않고 stderr에 간단한 안내 메시지를 출력합니다). 조직을 고정하지 않고 명령마다 `--org <org-id-or-name>`을 전달할 수도 있습니다.
 
 ## ClickHouse 서비스 생성 {#create-service}
 
-서비스를 생성하고 응답을 저장하십시오. `default` 사용자의 비밀번호는 한 번만 반환되므로, `--dotenv`를 사용하면 비밀번호를 출력하지 않고 연결 설정과 함께 현재 디렉터리의 `.env` 파일에 기록합니다:
+서비스를 생성하고 응답을 저장하십시오. `default` 사용자의 비밀번호는 한 번만 반환되므로, `--dotenv`를 사용하면 비밀번호를 출력하지 않고 (대기가 시작되기 전에) 연결 설정과 함께 현재 디렉터리의 `.env` 파일에 기록합니다. `--wait`는 프로비저닝이 완료될 때까지(`state`가 `running`이 될 때까지) 대기하며, 진행 상황은 stderr로, 최종 서비스 JSON은 stdout으로 출력합니다:
 
 ```bash
 clickhousectl cloud clickhouse create \
   --name quickstart-ch \
   --region us-east-1 \
   --dotenv \
+  --wait \
   --json > ch.json
 ```
 
@@ -51,7 +71,7 @@ clickhousectl cloud clickhouse create \
     "name": "quickstart-ch",
     "provider": "aws",
     "region": "us-east-1",
-    "state": "provisioning",
+    "state": "running",
     "endpoints": [
       {
         "host": "quickstart-abc123.us-east-1.aws.clickhouse.cloud",
@@ -71,24 +91,26 @@ clickhousectl cloud clickhouse create \
 }
 ```
 
-이후의 모든 명령에 필요한 서비스 ID를 추출합니다:
+이후의 모든 명령에서 `--clickhouse`로 전달하는 서비스 ID를 추출합니다:
 
 ```bash
 CH_ID=$(jq -r .service.id ch.json)
 ```
 
-이 가이드의 나머지 단계에서는 비밀번호가 필요하지 않습니다. 애플리케이션이 `.env`의 `CLICKHOUSE_PASSWORD`에서 비밀번호를 읽어 옵니다. 이 파일에는 인증 정보가 포함되어 있으므로 버전 관리 대상에서 제외하십시오. 비밀번호를 분실한 경우 `clickhousectl cloud clickhouse reset-password "$CH_ID"`를 사용하여 새 비밀번호를 생성하십시오.
+`--clickhouse`에는 서비스 ID 또는 정확한 서비스 이름을 지정할 수 있습니다. `--clickhouse "$CH_ID"`를 전달하면 아래의 모든 명령에서 일관되게 동작하며, 여기에는 `cloud use`로 고정한 서비스를 무시하는 파괴적 명령(`stop`, `reset-password`, `delete`)도 포함됩니다.
+
+이 가이드의 나머지 단계에서는 비밀번호가 필요하지 않습니다. 애플리케이션이 `.env`의 `CLICKHOUSE_PASSWORD`에서 비밀번호를 읽어 옵니다. 이 파일에는 인증 정보가 포함되어 있으므로 버전 관리 대상에서 제외하십시오. 비밀번호를 분실한 경우 `clickhousectl cloud clickhouse reset-password --clickhouse "$CH_ID"`를 사용하여 새 비밀번호를 생성하십시오.
 
 `clickhousectl`로 생성한 서비스에는 기본적으로 모든 IP 주소(`0.0.0.0/0`)를 허용하는 IP 액세스 목록이 설정됩니다. 액세스를 제한하려면 서비스를 생성할 때 `--ip-allow`를 지정하십시오. [&quot;IP 필터 설정&quot;](/ko/products/cloud/guides/security/connectivity/setting-ip-filters)을 참조하십시오.
 
-## 서비스 프로비저닝이 완료될 때까지 기다리기 {#wait-for-provisioning}
+## 서비스 프로비저닝 완료 대기 {#wait-for-provisioning}
 
-프로비저닝에는 약 1분이 걸립니다. 상태가 `running`이 될 때까지 폴링하십시오:
+프로비저닝에는 약 1분이 소요됩니다. 위에서 `cloud clickhouse create`에 `--wait`를 지정했다면 `state`가 `running`이 될 때까지 이미 대기한 상태입니다(대기 시간은 `--wait-timeout <seconds>`로 제한되며, 기본값은 `600`초입니다).
+
+`--wait`를 생략하여 `create`가 즉시 반환되도록 한 경우, JSON 응답에 정확한 폴링 명령이 담긴 `next` 객체가 포함됩니다. 이 명령으로 서비스 상태가 `running`이 될 때까지 폴링할 수 있습니다:
 
 ```bash
-while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
-  sleep 15
-done
+clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json | jq -r .state
 ```
 
 ## 쿼리 API로 SQL 실행하기 {#run-sql}
@@ -96,7 +118,7 @@ done
 `clickhousectl cloud clickhouse query`는 HTTP를 통해 SQL을 실행하므로 로컬 `clickhouse` 바이너리나 서비스 비밀번호가 필요하지 않습니다. 처음 호출하면 clickhousectl이 사용자의 API Key를 서비스의 쿼리 API 엔드포인트에 추가하며, 엔드포인트가 없으면 새로 생성합니다. 이때 새 키는 생성되지 않습니다. 이렇게 자동으로 처리하는 대신 오류로 종료되도록 하려면 `--no-auto-enable`을 지정하세요:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json --query "SHOW databases"
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json --query "SHOW databases"
 ```
 
 아래 출력의 첫 번째 줄은 stderr로 출력되며, CLI가 엔드포인트를 변경할 때만 표시됩니다:
@@ -114,10 +136,10 @@ Binding the authenticated API key to the Query API endpoint for service 'quickst
 ## 데이터베이스 및 테이블 생성 {#create-database-and-table}
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE DATABASE IF NOT EXISTS helloworld"
 
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "CREATE TABLE helloworld.my_first_table (
     user_id UInt32,
     message String,
@@ -130,7 +152,7 @@ clickhousectl cloud clickhouse query "$CH_ID" \
 각 명령어는 stderr에 `OK`를 출력합니다. 몇 개의 행(rows)을 삽입하세요:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" <<'SQL'
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" <<'SQL'
 INSERT INTO helloworld.my_first_table (user_id, message, timestamp, metric) VALUES
   (101, 'Hello, ClickHouse!', now(), -1.0),
   (102, 'Insert a lot of rows per batch', yesterday(), 1.41421),
@@ -142,7 +164,7 @@ SQL
 정상적으로 작동하는지 확인합니다:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp"
 ```
 
@@ -169,15 +191,15 @@ clickhousectl cloud clickhouse query "$CH_ID" --json \
 
 ```bash
 printf 'INSERT INTO helloworld.my_first_table FORMAT CSV\n' | cat - data.csv \
-  | clickhousectl cloud clickhouse query "$CH_ID"
+  | clickhousectl cloud clickhouse query --clickhouse "$CH_ID"
 ```
 
-쿼리 API는 약 30초가 지나면 응답 대기를 중단합니다. 시간 초과된 `INSERT`도 실제로는 실행되었을 수 있으므로 재시도하기 전에 행 수(row count)를 확인하십시오. 대용량 파일에는 [`clickhouse client`](#native-client)를 대신 사용하십시오.
+쿼리 API는 약 30초가 지나면 응답 대기를 중단합니다. 타임아웃된 `INSERT`도 실제로는 실행되었을 수 있으므로 재시도하기 전에 행 수(row count)를 확인하십시오. 대용량 파일에는 [`clickhouse client`](#native-client)를 대신 사용하십시오.
 
 새 행(rows)이 정상적으로 저장되었는지 확인합니다:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT count() FROM helloworld.my_first_table"
 ```
 
@@ -196,7 +218,7 @@ clickhousectl local use latest
 `cloud clickhouse client`는 서비스의 호스트와 포트를 조회한 뒤 네이티브 TLS로 `clickhouse client`를 실행합니다. 클라이언트는 브라우저를 통해 Cloud 사용자로 로그인하므로 비밀번호가 필요하지 않지만, 로그인은 사람이 직접 완료해야 합니다. 스크립트와 코딩 에이전트에서는 `cloud clickhouse query`를 사용하세요. `--query`를 사용하면 결과가 출력된 후 클라이언트가 종료되고, 사용하지 않으면 대화형 프롬프트(`:)`)가 표시됩니다. 프롬프트에서는 `exit`로 종료할 수 있습니다:
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "SELECT * FROM helloworld.my_first_table ORDER BY timestamp FORMAT TabSeparated"
 ```
 
@@ -213,7 +235,7 @@ clickhousectl cloud clickhouse client "$CH_ID" \
 동일한 명령으로 파일을 업로드할 수 있으며, 클라이언트는 `FROM INFILE`을 사용해 로컬 머신에서 파일을 읽습니다. 쿼리 API 타임아웃이 적용되지 않으므로 대용량 파일은 이 방법으로 업로드하세요:
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "INSERT INTO helloworld.my_first_table FROM INFILE 'data.csv' FORMAT CSV"
 ```
 
@@ -221,10 +243,10 @@ ClickHouse Cloud는 동일한 삽입된 블록(inserted block)의 중복을 제�
 
 ## 정리 {#cleanup}
 
-서비스를 삭제하면 모든 데이터가 영구적으로 삭제됩니다. `--force`는 실행 중인 서비스를 먼저 중지하고 중지가 완료될 때까지 기다리며, 이 과정에는 몇 분이 걸릴 수 있습니다:
+서비스를 삭제하면 모든 데이터가 영구적으로 삭제됩니다. `--force`는 실행 중인 서비스를 먼저 중지하고 삭제하기 전에 중지가 완료될 때까지 기다립니다. `--wait`를 추가하면 삭제가 완료될 때까지도 기다립니다(두 단계 모두 `--wait-timeout`을 공유하며, 기본값은 `600`초입니다):
 
 ```bash
-clickhousectl cloud clickhouse delete "$CH_ID" --force
+clickhousectl cloud clickhouse delete --clickhouse "$CH_ID" --force --wait
 ```
 
-데이터는 유지하면서 컴퓨트 비용을 중단하려면 대신 `clickhousectl cloud clickhouse stop "$CH_ID"`를 사용하여 서비스를 중지하십시오.
+데이터는 유지하면서 컴퓨트 비용을 중단하려면 대신 `clickhousectl cloud clickhouse stop --clickhouse "$CH_ID"`를 사용하여 서비스를 중지하십시오(중지가 완료될 때까지 기다리려면 `--wait`를 추가하십시오).

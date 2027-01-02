@@ -129,9 +129,9 @@ Valores posibles:
 
 ## use_datalake_metadata_statistics {#use_datalake_metadata_statistics}
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para estimar, a partir de la metadata de la tabla, las filas y las estadísticas de columna de las lecturas de lagos de datos (por ahora, solo Iceberg) para el reordenamiento de JOIN."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Habilitado de forma predeterminada."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración para estimar, a partir de la metadata de la tabla, las filas y las estadísticas de columna de las lecturas de lagos de datos (por ahora, solo Iceberg) para el reordenamiento de JOIN."}]}]} />
 
 Cuando [`use_statistics`](/es/reference/settings/session-settings/use-statistics#use_statistics) está habilitado, estima una lectura de un lago de datos para el reordenamiento de JOIN a partir de la metadata de la tabla, sin leer datos. Solo es compatible con Iceberg: la estimación se obtiene de los archivos de manifiesto de los archivos de datos que quedan tras la poda por particiones y min-max según el filtro de la consulta. Las filas se obtienen de su `record_count`, y el número de valores distintos, el mínimo/máximo y la fracción de NULL de las columnas devueltas, de sus valores de partición de identity, sus límites de valores y sus recuentos de NULL. El filtro, `PREWHERE` y la política de filas de la lectura se estiman sobre estas estadísticas, igual que en las tablas MergeTree con estadísticas de columna; si ninguna de las columnas solicitadas tiene estadísticas, un filtro que no descarta ningún archivo no genera ninguna estimación, igual que en las tablas MergeTree sin ellas. La estimación de filas es exacta cuando no hay filtro ni archivos de borrado. La poda mediante el filtro requiere que [use&#95;iceberg&#95;partition&#95;pruning](/es/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning) esté habilitado.
 

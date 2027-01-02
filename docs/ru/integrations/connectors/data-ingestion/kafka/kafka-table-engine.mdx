@@ -43,7 +43,7 @@ keywords: ['Kafka', 'движок таблицы', 'стриминг', 'реал
   </Step>
 
   <Step title="Настройте ClickHouse" id="2-configure-clickhouse">
-    Этот шаг обязателен, если вы подключаетесь к защищённому кластеру Kafka. Эти настройки нельзя передать через команды SQL DDL, их необходимо задать в `config.xml` ClickHouse. Предполагается, что вы подключаетесь к экземпляру, защищённому с помощью SASL. Это самый простой способ при работе с Confluent Cloud.
+    Этот шаг обязателен, если вы подключаетесь к защищённому кластеру Kafka. Предполагается, что вы подключаетесь к экземпляру, защищённому с помощью SASL. Это самый простой способ при работе с Confluent Cloud.
 
     ```xml
     <clickhouse>
@@ -52,9 +52,12 @@ keywords: ['Kafka', 'движок таблицы', 'стриминг', 'реал
            <sasl_password>password</sasl_password>
            <security_protocol>sasl_ssl</security_protocol>
            <sasl_mechanisms>PLAIN</sasl_mechanisms>
+           <bootstrap_servers>kafka_host:9092</bootstrap_servers>
        </kafka>
     </clickhouse>
     ```
+
+    Начиная с версии 27.1, имя пользователя и пароль SASL из раздела `<kafka>` используются только с брокерами, которые этот раздел задаёт в `<bootstrap_servers>`. Эти брокеры заменяют список брокеров каждой таблицы Kafka, которая не использует именованную коллекцию. Чтобы подключить таблицу к другим брокерам, используйте именованную коллекцию. Если в `<kafka>` нет `<bootstrap_servers>`, таблица, задающая собственный список брокеров, должна также задать `kafka_sasl_username` и `kafka_sasl_password` в своих `SETTINGS`.
 
     Либо поместите приведённый выше фрагмент в новый файл в каталоге conf.d/, либо объедините его с существующими файлами конфигурации. Сведения о доступных для настройки параметрах см. [здесь](/ru/reference/engines/table-engines/integrations/kafka#configuration).
 

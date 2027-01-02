@@ -130,6 +130,24 @@ SELECT * FROM stats ORDER BY key;
 
 가상 컬럼에 대한 자세한 내용은 [여기](/ko/reference/engines/table-engines/index#table_engines-virtual_columns)를 참조하십시오.
 
+## SQL 보안 {#sql-security}
+
+이 테이블은 [materialized view](/ko/reference/statements/create/view#sql_security)가 쿼리를 실행할 때와 마찬가지로, 백그라운드에서 소비하는 데이터를 정의자(Definer)의 권한으로 파싱합니다. 이는 `Values`처럼 표현식을 평가하는 포맷에서 중요합니다. 이 절은 엔진과 엔진 설정 뒤에 지정합니다:
+
+```sql
+CREATE TABLE t (...) ENGINE = AzureQueue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 데이터는 정의자(Definer)의 액세스 권한으로 파싱됩니다. 포맷 설정은 정의자의 설정 프로파일(Settings Profile)이 아니라 테이블과 서버에서 가져오므로, 어떤 정의자든 같은 데이터는 같은 방식으로 파싱됩니다.
+* `SQL SECURITY INVOKER` — 백그라운드 소비를 호출하는 사용자가 없으므로 데이터는 사용자 없이 파싱됩니다. 따라서 `Values` 포맷과 같이 데이터에 포함된 SQL 표현식(SQL expression)은 해석되지 않으며, 리터럴(literals)만 허용됩니다.
+* `SQL SECURITY NONE`은 지원되지 않습니다.
+
+버전 26.12 이전에 생성된 테이블처럼 이 절이 없는 테이블은 `SQL SECURITY INVOKER`와 마찬가지로 사용자 없이 데이터를 파싱합니다. 새 테이블에는 [`apply_default_sql_security_to_streaming_tables`](/ko/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 서버 설정이 활성화된 경우에만 기본적으로 이 절이 추가되며, 이때 [`default_streaming_table_sql_security`](/ko/reference/settings/session-settings/default#default_streaming_table_sql_security)의 값인 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`가 적용됩니다.
+
+테이블에서 직접 `SELECT`를 실행하면 해당 쿼리를 실행하는 사용자의 권한으로 데이터가 파싱됩니다. 이 절은 `ALTER TABLE ... MODIFY SQL SECURITY`로 변경할 수 있습니다. 사용자가 테이블의 정의자로 지정되어 있는 동안에는 해당 사용자를 삭제할 수 없습니다. 단, `Ordinary` 데이터베이스의 테이블은 예외이며, 이 경우 해당 테이블은 소비를 중단합니다. 버전 26.11 이하의 서버는 이 절이 있는 테이블을 로드할 수 없습니다.
+
+주소, 토픽, 경로와 같은 데이터 소스나 포맷, 스키마(schema)를 [명명된 컬렉션](/ko/reference/statements/create/named-collection)에서 가져오는 테이블에는 정의자를 지정할 수 없습니다. `ALTER NAMED COLLECTION`으로 정의자 권한으로 파싱되는 대상이 바뀌지 않도록 이러한 항목은 테이블 정의(table definition)에서 직접 설정하십시오. 정의자가 있으면서 이러한 항목을 컬렉션에서 가져오는 기존 테이블은 로드되기는 하지만, 데이터는 사용자 없이 파싱됩니다.
+
 ## 내부 검사 {#introspection}
 
 테이블 설정 `enable_logging_to_queue_log=1`로 해당 테이블의 로깅을 활성화합니다.

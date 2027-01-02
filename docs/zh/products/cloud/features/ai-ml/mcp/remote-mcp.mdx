@@ -56,14 +56,14 @@ https://mcp.clickhouse.cloud/mcp
 1. 在 ClickHouse Cloud 控制台中，打开您的组织并选择 **API Keys**。
 2. 创建一个 key，仅授予 MCP 客户端访问相关组织和服务所需的最小角色和权限，然后下载 key ID 和 Secret。
 
-   如需改用 [`clickhousectl`](/zh/concepts/features/interfaces/cli) 创建 key，请先查找角色 ID，然后创建 key，并为 MCP 主机配置 IP 允许列表。`clickhousectl` 需要一个已有的、具备创建 key 权限的 API key：
+   如需改用 [`clickhousectl`](/zh/concepts/features/interfaces/cli) 创建 key，请先查找角色 ID，然后创建 key，并为 MCP 主机配置 IP 允许列表。`clickhousectl` 需要一个具备创建 key 权限的 API key (可以是已有的 key，也可以是通过 `clickhousectl cloud access request --purpose "Create MCP API key"` 获取的限定范围 key) ：
 
    ```bash
-   clickhousectl cloud org role list
-   clickhousectl cloud key create --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
+   clickhousectl cloud org role list --org <org_id_or_name>
+   clickhousectl cloud key create --org <org_id_or_name> --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
    ```
 
-   该命令只会输出一次新 key 的 ID 和 Secret，请将其妥善保存到您的机密信息管理系统中。如果未指定 `--ip-allow`，该 key 的 IP 允许列表将为空，所有访问都会被拒绝。
+   如果您已通过 `clickhousectl cloud use --org <org_id_or_name>` 为项目固定了组织，则可以省略 `--org`。该命令只会输出一次新 key 的 ID 和 Secret，请将其妥善保存到您的机密信息管理系统中。如果未指定 `--ip-allow`，该 key 的 IP 允许列表将为空，所有访问都会被拒绝。
 3. 为 MCP 客户端需要查询的每个 ClickHouse 服务配置一个通用查询 API 端点：
 
    * 确保该服务处于唤醒状态，然后打开 **Settings** &gt; **查询 API 端点**。

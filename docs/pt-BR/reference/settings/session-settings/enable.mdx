@@ -35,6 +35,31 @@ As configurações de agregação externa (`max_bytes_before_external_group_by`,
 Habilita `DISTINCT` em subconsultas `IN`. Esta configuração envolve um trade-off: ao habilitá-la, é possível reduzir bastante o tamanho das tabelas temporárias transferidas em subconsultas distribuídas com `IN` e acelerar significativamente a transferência de dados entre shards, garantindo que apenas valores únicos sejam enviados.
 No entanto, habilitar essa configuração acrescenta esforço extra de mesclagem em cada nó, já que a desduplicação (`DISTINCT`) precisa ser executada. Use esta configuração quando a transferência pela rede for um gargalo e o custo adicional de mesclagem for aceitável.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "Nova configuração para controlar o AMAC em consultas de hash join."}]}]} />
+
+Controla o encadeamento assíncrono de acesso à memória (AMAC) nas consultas de hash join. O AMAC mantém várias consultas de linhas da tabela à esquerda em andamento e faz a pré-busca da próxima célula da tabela hash de cada consulta para ocultar a latência de memória.
+
+Valores possíveis:
+
+* `auto` usa AMAC quando a tabela hash excede o tamanho do cache L2.
+* `on` usa AMAC com qualquer tamanho de tabela.
+* `off` usa a consulta comum.
+
+Não se aplica a:
+
+* uma única chave numérica de 1 ou 2 bytes;
+* tabelas de array plano (`enable_join_fixed_hash_table_conversion`);
+* uma única chave `LowCardinality(String)` ou `LowCardinality(FixedString)` no layout `serial`;
+* tabelas com o mecanismo `Join` e `joinGet`;
+* junções com vários disjuntos `ON`.
+
+O AMAC faz a pré-busca das células da tabela hash independentemente de `enable_software_prefetch_in_join`.
+Para `INNER ANY JOIN` com um filtro `ON` adicional, `enable_software_prefetch_in_join` continua controlando se é feita a pré-busca das flags de correspondência após a filtragem.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -124,13 +149,13 @@ Habilita a otimização de consultas em que analisamos os resultados de funçõe
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "A integração com o Elasticsearch passou para Beta."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}]} />
 
-Habilita a integração experimental com o Elasticsearch: o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`.
+Habilita a integração com o Elasticsearch: o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`.
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -364,6 +389,16 @@ Habilita os Lazy Type Hints para o tipo [JSON](/pt-BR/reference/data-types/newjs
 Com essa configuração habilitada, `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)`, que apenas adiciona ou altera
 type hints, é uma operação somente de metadados: os type hints são aplicados no momento da consulta às partes existentes e
 materializados durante inserções e mesclagens em segundo plano, em vez de regravar os dados históricos.
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "A configuração recebeu backport para a versão 26.12."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração que controla a habilitação do modificador experimental `USING KEY` de uma CTE recursiva."}]}]} />
+
+Habilita o modificador experimental `USING KEY` de uma expressão de tabela comum recursiva (`WITH RECURSIVE name USING KEY (columns) AS (...)`), que faz a recursão passar a usar avaliação por chave (semi-naive).
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 
@@ -833,6 +868,16 @@ por meio de entradas `CODEC name (...)` em `CREATE TABLE` e de `ALTER TABLE ... 
 Tabelas que já possuem essas declarações funcionam independentemente desta configuração, e as declarações podem ser removidas a qualquer momento.
 Uma tabela com codecs de subcoluna não pode ser anexada por um servidor de versão mais antiga.
 
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nova configuração para habilitar a instrução experimental `EXPLAIN SUBSTRAIT`."}]}]} />
+
+Habilita a instrução experimental `EXPLAIN SUBSTRAIT`, que serializa o plano de consulta no formato Substrait.
+
 ## enable_sz3_codec {#enable_sz3_codec}
 
 <ExperimentalBadge />
@@ -960,19 +1005,22 @@ Permite a criação dos tipos de dados [Time](/pt-BR/reference/data-types/time) 
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "Nova configuração para habilitar o valor `trino` da configuração `dialect`, que traduz a sintaxe SQL do Trino e mapeia nomes de funções do Trino para seus equivalentes no ClickHouse."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "O dialeto `trino` passou para Beta."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "Nova configuração para habilitar o valor `trino` da configuração `dialect`, que traduz a sintaxe SQL do Trino e mapeia nomes de funções do Trino para seus equivalentes no ClickHouse."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "O dialect `trino` passou para Beta."}]}]} />
 
 Habilita o valor `trino` da configuração `dialect`.
 
 Quando `dialect` é definido como `trino`, as consultas são escritas em SQL do Trino: a sintaxe
 específica do Trino (literais `ARRAY[...]`, `TRY_CAST`, `UNNEST`, tipos `ROW`, `OFFSET` antes de `LIMIT`)
-é traduzida para ClickHouse SQL, e os nomes das funções do Trino são mapeados para seus
+é traduzida para SQL do ClickHouse, e os nomes das funções do Trino são mapeados para seus
 equivalentes no ClickHouse. A consulta `SET` ainda é interpretada como SQL comum para que o
-dialeto possa ser alterado novamente.
+dialect possa ser alterado novamente.
 
-O dialeto também alinha a semântica das consultas à do Trino: `join_use_nulls` é ativado,
-`use_variant_as_common_type` é desativado, e o analisador de consultas é ativado.
+O dialect também alinha a semântica das consultas à do Trino: `join_use_nulls` e (a partir
+da versão 26.12) `group_by_use_nulls` são ativados, `use_variant_as_common_type` é
+desativado, e o analisador de consultas é ativado.
 Uma cláusula `SETTINGS` explícita na consulta ainda tem precedência.
+A partir da versão 27.1, `sql_compatible_division_for_integers` também é ativado: a divisão de
+dois inteiros com `/` retorna o quociente truncado em direção a zero, como no Trino.
 
 ## enable_unaligned_array_join {#enable_unaligned_array_join}
 

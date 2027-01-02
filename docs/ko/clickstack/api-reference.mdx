@@ -28,24 +28,71 @@ ClickStack Open Source의 전체 API 사양은 [ClickStack UI 리포지토리](h
 
 ## 인증 {#authentication}
 
-ClickStack Open Source는 **Personal API Access Key**를 사용하는 **Bearer token** 방식으로 인증합니다.
+ClickStack Open Source에서는 API Key를 `Authorization` 헤더에 bearer 토큰으로 담아 전송합니다. 통합을 소유한 주체에 따라 키를 선택하십시오.
 
-API key를 발급받으려면 다음 단계를 수행하십시오.
+* **개인 액세스 키**: 대화형 요청과 로컬 스크립트에는 본인 계정의 키를 사용하십시오.
+* **조직 API Key**: CI 작업, 서비스, 공유 MCP 클라이언트에는 팀 소유 키를 사용하십시오. 각 키는 고유한 아이덴티티를 가지며, 키를 생성한 사용자가 팀을 떠나도 계속 유효합니다. 통합마다 별도의 키를 생성해 두면 다른 통합에 영향을 주지 않고 특정 키만 철회할 수 있습니다.
 
-1. ClickStack URL(예: http://localhost:8080)에서 ClickStack UI를 엽니다
-2. 필요한 경우 계정을 만들거나 로그인합니다
-3. **Team Settings → API Keys**로 이동합니다
-4. **Personal API Access Key**를 복사합니다
+**수집 API key**는 OpenTelemetry collector로 전송되는 텔레메트리를 인증하는 데 사용됩니다. REST API 또는 MCP 요청의 인증에는 사용할 수 없습니다.
 
-<div className="ch-image-lg">
-  <Frame>
-    ![ClickStack API Key](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
+### API Key 발급 {#create-organization-api-key}
 
-<Note>
-  이 키는 Team Settings에서 확인할 수 있는 **수집 API key**와 다릅니다. 수집 API key는 OpenTelemetry collector로 전송되는 텔레메트리 데이터의 인증에 사용됩니다.
-</Note>
+<Tabs>
+  <Tab title="조직 API Key">
+    1. ClickStack에서 **Team settings**를 열고 **Developer** 아래의 **API 키**를 선택하십시오.
+    2. **Organization API 키** 아래에서 **Create API key**를 클릭하십시오.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![조직 API Key를 생성하는 위치를 보여 주는 Team settings의 API 키 화면](/images/clickstack/api-keys.webp)
+      </Frame>
+    </div>
+
+    3. `Dashboard deployment`와 같이 통합을 식별할 수 있는 **Description**을 입력하십시오.
+    4. **Expires**를 **30 days**(기본값), **1 year**(365일) 또는 **Never** 중 하나로 설정하십시오.
+    5. 기본적으로 키는 REST API와 MCP 서버 모두에서 사용할 수 있습니다. 둘 중 하나로 제한하려면 **Restrict where this key can be used**를 선택하고 필요하지 않은 인터페이스의 체크박스를 해제하십시오.
+
+    <div className="ch-image-md">
+      <Frame>
+        ![만료 기간이 30일이고 External API로 액세스가 제한된 Create API key 대화 상자](/images/clickstack/create-organization-api-key.webp)
+      </Frame>
+    </div>
+
+    6. **Create**를 클릭하고 키를 시크릿 매니저에 복사한 다음 **Done**을 클릭하십시오. **키는 다시 확인할 수 없습니다.**
+
+    **액세스 범위 선택**
+
+    | 범위               | 선택 시점                                                                                                     |
+    | ---------------- | --------------------------------------------------------------------------------------------------------- |
+    | **External API** | 통합에서 `GET /api/v2/dashboards`와 같이 OpenAPI 명세에 정의된 REST 엔드포인트를 호출하는 경우입니다. 이 페이지의 예시를 따라 하려면 이 범위를 선택하십시오. |
+    | **MCP 서버**   | 클라이언트가 프론트엔드의 `/api/mcp`에 있는 [ClickStack MCP 서버](/ko/clickstack/mcp)에 연결하는 경우입니다.                            |
+
+    범위는 키를 사용할 수 있는 위치만 제어할 뿐, 개별 작업을 제한하거나 키를 읽기 전용으로 만들지는 않습니다. 예를 들어 MCP 전용 키로도 MCP 도구를 통해 대시보드를 생성할 수 있습니다. 단, 조직 키로는 팀 구성원을 초대할 수 없습니다.
+
+    키를 범위 밖의 인터페이스에서 사용하면 ClickStack은 `403 Forbidden`을 반환합니다. 만료되었거나 철회된 키를 사용하면 `401 Unauthorized`가 반환됩니다.
+
+    **조직 API Key 순환 또는 철회**
+
+    **Team settings → API 키**에서 각 키의 **Access**, **Last used**, **Expires** 컬럼을 확인하십시오. **Last used** 값은 최대 5분에 한 번씩 갱신됩니다.
+
+    키를 교체하거나 범위 또는 만료 기간을 변경하려면 대체 키를 생성하고 통합에 반영한 후 정상적으로 동작하는지 확인하십시오. 그런 다음 기존 키 옆의 **Revoke**를 클릭하고 확인하십시오. 철회는 즉시 적용됩니다.
+  </Tab>
+
+  <Tab title="개인 액세스 키">
+    ClickStack은 계정마다 개인 액세스 키를 자동으로 생성합니다. 이 키는 언제든지 복사할 수 있으며 REST API와 [MCP 서버](/ko/clickstack/mcp) 모두에서 사용할 수 있습니다.
+
+    1. ClickStack에서 **Team settings**를 열고 **Developer** 아래의 **API 키**를 선택하십시오.
+    2. **개인 액세스 키** 행에서 마스킹된 키 옆의 복사 아이콘을 클릭하십시오.
+
+    <Frame>
+      ![수집 API key 아래에 개인 액세스 키와 복사 아이콘이 표시된 Team settings 화면](/images/clickstack/api-keys.webp)
+    </Frame>
+
+    개인 키를 교체하려면 **개인 액세스 키** 행에서 **Rotate key**를 클릭하고 확인하십시오. 기존 키는 즉시 무효화됩니다. 새 키를 복사하여 해당 키를 사용하는 모든 스크립트와 클라이언트에 반영하십시오.
+  </Tab>
+</Tabs>
+
+### REST 요청 인증하기 {#authenticate-rest-request}
 
 API 서버는 기본적으로 `8000` 포트에서 실행됩니다(`8080` 포트에서 실행되는 UI와는 별도). all-in-one Docker image를 사용하는 경우 이 포트를 명시적으로 매핑하십시오.
 

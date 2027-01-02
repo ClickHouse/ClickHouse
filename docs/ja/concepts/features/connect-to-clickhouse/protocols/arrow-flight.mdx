@@ -113,12 +113,12 @@ options = flight.FlightCallOptions(headers=[token_pair])
 
 Arrow Flight インターフェイスは、カスタム gRPC メタデータヘッダーを介して ClickHouse のsessionをサポートします。
 
-| ヘッダー                           | 説明                                                                                        |
-| ------------------------------ | ----------------------------------------------------------------------------------------- |
-| `x-clickhouse-session-id`      | session識別子。指定すると、複数のリクエストで同じsession状態 (一時テーブル、設定) が共有されます。                                    |
-| `x-clickhouse-session-timeout` | sessionのタイムアウト (秒)。`max_session_timeout` を超えない値を指定する必要があります。                                |
-| `x-clickhouse-session-check`   | `1` に設定すると、sessionを作成せずに、その存在のみを確認します。                                                      |
-| `x-clickhouse-session-close`   | `1` に設定すると、リクエストの完了後にsessionを閉じます。サーバー設定で `enable_arrow_close_session` を `true` にする必要があります。 |
+| ヘッダー                           | 説明                                                                                                                              |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `x-clickhouse-session-id`      | session識別子。指定すると、複数のリクエストで同じsession状態 (一時テーブル、設定) が共有されます。                                                                      |
+| `x-clickhouse-session-timeout` | sessionのタイムアウト (秒)。`max_session_timeout` を超えない値を指定する必要があります。                                                                    |
+| `x-clickhouse-session-check`   | `1` に設定すると、sessionを作成せずに、その存在のみを確認します。                                                                                          |
+| `x-clickhouse-session-close`   | `1` に設定すると、リクエストの完了後にsessionを閉じます。サーバー設定で `enable_arrow_close_session` を `true` にする必要があります ([CloseSession](#closesession) を参照)。 |
 
 <Note>
   Arrow Flight は HTTP/2 上で gRPC を使用するため、メタデータヘッダー名は case-sensitive であり、記載どおりすべて小文字で指定する必要があります (例: `X-ClickHouse-Session-Id` ではなく `x-clickhouse-session-id`)。これは、HTTP/2 のフィールド名に小文字のみを使用するよう定めた [RFC 9113, Section 8.2](https://www.rfc-editor.org/rfc/rfc9113#section-8.2) の要件によるものです。ヘッダー名で大文字と小文字を区別しない HTTP/1.1 とは異なるため、注意してください。
@@ -128,21 +128,21 @@ sessionを使用すると、`SetSessionOptions` アクションで ClickHouse �
 
 ## サーバー構成リファレンス {#configuration-reference}
 
-| 設定                                                            | デフォルト   | 説明                                                                                                                                                                                                                                              |
-| ------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `arrowflight_port`                                            | —       | Arrow Flight サーバーのポート。この設定を指定した場合にのみサーバーが起動します。                                                                                                                                                                                                 |
-| `arrowflight.enable_ssl`                                      | `false` | TLS暗号化を有効化します。                                                                                                                                                                                                                                  |
-| `arrowflight.ssl_cert_file`                                   | —       | TLS証明書ファイルのパス。TLSが有効な場合は必須です。                                                                                                                                                                                                                   |
-| `arrowflight.ssl_key_file`                                    | —       | TLS秘密鍵ファイルのパス。TLSが有効な場合は必須です。                                                                                                                                                                                                                   |
-| `arrowflight.tickets_lifetime_seconds`                        | `600`   | Flightチケットの有効期限が切れて削除されるまでの時間 (秒) 。`0`に設定すると、チケットは自動的には期限切れになりません。                                                                                                                                                                              |
-| `arrowflight.cancel_ticket_after_do_get`                      | `false` | `true`の場合、`DoGet`で使用された直後にチケットがキャンセルされ、メモリが解放されます。                                                                                                                                                                                              |
-| `arrowflight.poll_descriptors_lifetime_seconds`               | `600`   | poll ディスクリプタの有効期限が切れるまでの時間 (秒) 。`0`に設定すると、自動的には期限切れになりません。                                                                                                                                                                                      |
-| `arrowflight.cancel_flight_descriptor_after_poll_flight_info` | `false` | `true`の場合、`PollFlightInfo`で使用された後にpoll ディスクリプタがキャンセルされます。                                                                                                                                                                                       |
-| `arrowflight.max_prepared_statements_per_user`                | `100`   | ユーザーごとに開いておけるプリペアドステートメントの最大数。`0`に設定すると、制限を無効化します。                                                                                                                                                                                              |
+| 設定                                                            | デフォルト   | 説明                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `arrowflight_port`                                            | —       | Arrow Flight サーバーのポート。この設定を指定した場合にのみサーバーが起動します。                                                                                                                                                                                                   |
+| `arrowflight.enable_ssl`                                      | `false` | TLS暗号化を有効化します。                                                                                                                                                                                                                                    |
+| `arrowflight.ssl_cert_file`                                   | —       | TLS証明書ファイルのパス。TLSが有効な場合は必須です。                                                                                                                                                                                                                     |
+| `arrowflight.ssl_key_file`                                    | —       | TLS秘密鍵ファイルのパス。TLSが有効な場合は必須です。                                                                                                                                                                                                                     |
+| `arrowflight.tickets_lifetime_seconds`                        | `600`   | Flightチケットの有効期限が切れて削除されるまでの時間 (秒) 。`0`に設定すると、チケットは自動的には期限切れになりません。                                                                                                                                                                                |
+| `arrowflight.cancel_ticket_after_do_get`                      | `false` | `true`の場合、`DoGet`で使用された直後にチケットがキャンセルされ、メモリが解放されます。                                                                                                                                                                                                |
+| `arrowflight.poll_descriptors_lifetime_seconds`               | `600`   | poll ディスクリプタの有効期限が切れるまでの時間 (秒) 。`0`に設定すると、自動的には期限切れになりません。                                                                                                                                                                                        |
+| `arrowflight.cancel_flight_descriptor_after_poll_flight_info` | `false` | `true`の場合、`PollFlightInfo`で使用された後にpoll ディスクリプタがキャンセルされます。                                                                                                                                                                                         |
+| `arrowflight.max_prepared_statements_per_user`                | `100`   | ユーザーごとに開いておけるプリペアドステートメントの最大数。`0`に設定すると、制限を無効化します。                                                                                                                                                                                                |
 | `arrowflight.prepared_statements_lifetime_seconds`            | `-1`    | プリペアドステートメントの存続期間を決めるモード。`> 0`：session-boundのステートメントとセッションレスのステートメントの両方で、この値を存続期間として使用し、リクエストごとに有効期限をリフレッシュします。`0`：自動的には期限切れになりません。`-1`：session-boundのステートメントでは、sessionのタイムアウトを存続期間として使用し、リクエストごとに有効期限をリフレッシュします。セッションレスのステートメントは自動的には期限切れになりません。 |
-| `enable_arrow_close_session`                                  | `true`  | クライアントが`x-clickhouse-session-close`ヘッダーを使ってsessionを終了できるようにします。                                                                                                                                                                                   |
-| `default_session_timeout`                                     | `60`    | sessionのデフォルトのタイムアウト時間 (秒) 。Bearerトークンの有効期限も制御します。                                                                                                                                                                                              |
-| `max_session_timeout`                                         | `3600`  | sessionに設定できるタイムアウト時間の上限 (秒) 。                                                                                                                                                                                                                  |
+| `enable_arrow_close_session`                                  | `true`  | クライアントが`x-clickhouse-session-close`ヘッダーおよび[CloseSession](#closesession) `DoAction`を使ってsessionを終了できるようにします。`false`に設定すると、ヘッダーは無視され、`CloseSession`はsessionを解放せずに`NOT_CLOSEABLE`を返します。                                                               |
+| `default_session_timeout`                                     | `60`    | sessionのデフォルトのタイムアウト時間 (秒) 。Bearerトークンの有効期限も制御します。                                                                                                                                                                                                |
+| `max_session_timeout`                                         | `3600`  | sessionに設定できるタイムアウト時間の上限 (秒) 。                                                                                                                                                                                                                    |
 
 ## サポートされている RPC メソッド {#rpc-methods}
 
@@ -291,6 +291,23 @@ result = client.cancel_flight_info(cancel_request, options)
 #### GetSessionOptions {#getsessionoptions}
 
 session における現在のすべての ClickHouse 設定とその値を返します。設定名をキー、文字列値を値とする Map を返します (内部的には `system.settings` に対してクエリを実行します) 。
+
+#### CloseSession {#closesession}
+
+Flight SQL の `CloseSession` アクションを使用して、`x-clickhouse-session-id` ヘッダーで識別される session を閉じます。アクションのボディは、シリアル化された空の `CloseSessionRequest` です。
+
+応答は `CloseSessionResult` で、ステータスは次のいずれかになります。
+
+* `CLOSED`: session が閉じられたか、名前付き session が使用されていなかったことを示します (後者の場合、アクションは no-op として成功します)。
+* `NOT_CLOSEABLE`: サーバー設定で `enable_arrow_close_session` が `false` に設定されているため、session のクローズが無効化されていることを示します。
+
+名前付き session は、`x-clickhouse-session-close` の場合と同様に、`CloseSession` RPC の完了時に解放されます。session が閉じられると、その session で作成されたプリペアドステートメントも解放されます ([ClosePreparedStatement](#closepreparedstatement) を参照)。以降のリクエストで同じ `x-clickhouse-session-id` を再利用すると、新しい名前付き session が作成されます。
+
+```python
+# Close the session from the current Flight call context
+results = list(client.do_action(flight.Action("CloseSession", b""), options))
+# results[0].body encodes CloseSessionResult; b"\x08\x01" means status=CLOSED
+```
 
 #### CreatePreparedStatement {#createpreparedstatement}
 

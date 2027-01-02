@@ -20,6 +20,8 @@ doc_type: 'reference'
 
 연결은 `clickhouse://<host>:<port>?<query_option>=<value>` 형식의 DSN 문자열과 `Open` 메서드를 사용하거나 `clickhouse.OpenDB` 메서드를 통해 설정할 수 있습니다. 후자는 `database/sql` 사양의 일부는 아니지만 `sql.DB` 인스턴스를 반환합니다. 이 메서드는 프로파일링과 같은 기능을 제공하며, 이러한 기능은 `database/sql` 사양만으로는 명확하게 노출하기 어렵습니다.
 
+이 예시들은 로컬 서버에 평문으로 연결합니다. 원격 서버에 연결할 때는 TLS를 사용하십시오. 자세한 내용은 [TLS](/ko/integrations/language-clients/go/configuration#using-tls)를 참조하십시오.
+
 ```go
 func Connect() error {
         env, err := GetStdTestEnvironment()
@@ -72,9 +74,11 @@ func ConnectDSN() error {
   * `deflate` - `-2` (최고 속도)부터 `9` (최고 압축)까지
   * `br` - `0` (최고 속도)부터 `11` (최고 압축)까지
   * `zstd`, `lz4` - 무시됩니다
-* `secure` - 보안 SSL 연결을 설정합니다 (기본값은 `false`)
-* `skip_verify` - 인증서 검증을 건너뜁니다 (기본값은 `false`)
-* `block_buffer_size` - block 버퍼 크기를 제어할 수 있습니다. [`BlockBufferSize`](/ko/integrations/language-clients/go/configuration#connection-settings)를 참조하십시오. (기본값은 `2`)
+* `secure` - 보안 SSL 연결을 설정합니다 (기본값은 `false`: 암호화와 키 교환이 없는 평문 통신). 로컬 머신이 아닌 서버에 연결할 때는 `secure=true`로 설정하십시오. [TLS](/ko/integrations/language-clients/go/configuration#using-tls)를 참조하십시오.
+* `skip_verify` - 인증서 검증을 건너뜁니다 (기본값은 `false`). `secure=true`가 필요하며, 이 설정이 없으면 클라이언트는 `skip_verify`를 무시하고 평문으로 연결합니다. 로컬 테스트에서만 사용하십시오.
+* `block_buffer_size` - 블록(Block) 버퍼 크기를 제어할 수 있습니다. [`BlockBufferSize`](/ko/integrations/language-clients/go/configuration#connection-settings)를 참조하십시오. (기본값은 `2`)
+
+이 예시는 로컬 서버에 평문으로 연결합니다. 원격 서버에 연결할 때는 TLS를 사용하십시오. 자세한 내용은 [TLS](/ko/integrations/language-clients/go/configuration#using-tls)를 참조하십시오.
 
 ```go
 func ConnectSettings() error {
@@ -95,6 +99,8 @@ func ConnectSettings() error {
 ### HTTP를 통한 연결 {#connecting-over-http}
 
 기본적으로 연결은 네이티브 프로토콜을 통해 설정됩니다. HTTP가 필요한 경우 DSN에 HTTP 프로토콜을 포함하도록 수정하거나, 연결 옵션에서 Protocol을 지정해 활성화할 수 있습니다.
+
+이 예시는 로컬 서버에 평문으로 연결합니다. 원격 서버에 연결할 때는 TLS를 사용하십시오. 자세한 내용은 [TLS](/ko/integrations/language-clients/go/configuration#using-tls)를 참조하십시오.
 
 ```go
 func ConnectHTTP() error {

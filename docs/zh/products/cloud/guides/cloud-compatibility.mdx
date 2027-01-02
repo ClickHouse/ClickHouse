@@ -53,6 +53,7 @@ ClickHouse Cloud 默认是一项高可用且具备副本能力的服务，构建
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/zh/reference/engines/table-engines/special/remote)
 * `IcebergS3` 和 `IcebergAzure`
 * Deltalake
 * Hudi
@@ -64,7 +65,7 @@ ClickHouse Cloud 默认是一项高可用且具备副本能力的服务，构建
 * S3
 * Kafka
 
-可在部分 ClickHouse Cloud 服务上启用 Experimental `PaimonS3` 和 `PaimonAzure` 表引擎。请联系 Support 确认可用性。
+可在部分 ClickHouse Cloud 服务上启用 Experimental `PaimonS3` 和 `PaimonAzure` 表引擎。请联系 技术支持 确认可用性。
 
 ### 接口 {#interfaces}
 
@@ -80,8 +81,9 @@ ClickHouse Cloud 支持 HTTPS、原生接口以及 [MySQL wire 协议](/zh/conce
 
 我们支持在云环境中通过联邦 ClickHouse 查询实现跨集群通信，也支持与外部自管理 ClickHouse 集群进行通信。ClickHouse Cloud 目前支持使用以下集成引擎的联邦查询：
 
+* [`RemoteSecure`](/zh/reference/engines/table-engines/special/remote) 表引擎，用于查询远程 ClickHouse 服务或包含分片的集群
 * `IcebergS3` 和 `IcebergAzure`
-* `PaimonS3` 和 `PaimonAzure` (实验性；请联系 Support 了解可用性)
+* `PaimonS3` 和 `PaimonAzure` (实验性；请联系 技术支持 了解可用性)
 * Deltalake
 * Hudi
 * MySQL
@@ -117,7 +119,7 @@ SQL 用户自定义函数和可执行用户自定义函数现已在 ClickHouse C
 
 ### 命名集合 {#named-collections}
 
-通过 DDL 创建的[命名集合](/zh/concepts/features/configuration/server-config/named-collections)目前在 ClickHouse Cloud 中处于私有预览阶段。请联系技术支持为您的服务启用该功能。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
+通过 DDL 创建的[命名集合](/zh/concepts/features/configuration/server-config/named-collections)目前在 ClickHouse Cloud 中处于私有预览阶段。该功能需按服务分别启用：每个新服务创建时，通过 DDL 创建的命名集合默认处于已禁用状态，即使同一组织中的其他服务已启用该功能也是如此。请联系技术支持，为每个需要该功能的服务分别启用。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
 
 备份目前尚不支持命名集合。如果备份中的表或字典使用了命名集合，恢复该备份将会失败。要检查您的服务是否使用了命名集合，请以能够查看所有命名集合的用户身份 (例如管理员) 运行 `SELECT name FROM system.named_collections`。如果查询返回了任何行，请在恢复备份之前联系技术支持。如果带作用域限制的 `SHOW NAMED COLLECTIONS` 特权隐藏了一个或多个集合，那么即使结果为空，也无法据此得出结论。此问题将在 ClickHouse 26.12 中修复。
 

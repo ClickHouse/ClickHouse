@@ -35,7 +35,7 @@ https://mcp.clickhouse.cloud/clickstack
 
 ### توصيل عميل MCP {#managed-connecting-a-client}
 
-افتح **Team Settings → API &amp; Agents** في خدمة ClickHouse Observability لنسخ تهيئة جاهزة لعميل MCP. تتضمن التهيئة المُنشأة معرّف الخدمة، بحيث تُوجَّه الطلبات إلى تلك الخدمة تحديدًا.
+افتح **Team Settings → AI agents** في خدمة ClickHouse Observability لنسخ تهيئة جاهزة لعميل MCP. تتضمن التهيئة المُنشأة معرّف الخدمة، بحيث تُوجَّه الطلبات إلى تلك الخدمة تحديدًا.
 
 ويمكنك بدلًا من ذلك استخدام أحد الأمثلة أدناه. سيطلب منك العميل إكمال المصادقة عبر OAuth عند الاتصال.
 
@@ -112,11 +112,9 @@ https://mcp.clickhouse.cloud/clickstack
 
 ### المصادقة باستخدام مفتاح API {#managed-api-key-authentication}
 
-<Warning>
-  المصادقة باستخدام مفتاح API غير مدعومة بعد لخدمات ClickHouse Observability المُدارة بالكامل، ومن المخطط دعمها لاحقاً. وإلى ذلك الحين، اتصل بالخدمات المُدارة بالكامل باستخدام [OAuth](#managed-connecting-a-client).
-</Warning>
-
 إذا كان عميل MCP لديك يعمل على مضيف بعيد أو غير تفاعلي يتعذّر فيه استخدام تدفق OAuth القائم على المتصفح، فتحقّق من الهوية باستخدام [مفتاح API لـ ClickHouse Cloud](/ar/cloud/manage/openapi) بدلاً من ذلك. وتعمل هذه الطريقة تماماً مثل [المصادقة باستخدام مفتاح API لخادم MCP الخاص بـ ClickHouse Cloud](/ar/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication).
+
+عند تفعيل خادم MCP البعيد، تعرض صفحة **Team Settings → AI agents** في خدمتك قسماً بعنوان **Connect with an API key** يرشدك خلال هذه الخطوات ويتضمن روابط إلى الصفحات التي تحتاجها.
 
 <Steps>
   <Step title="إنشاء مفتاح API" id="api-key-create">
@@ -130,25 +128,39 @@ https://mcp.clickhouse.cloud/clickstack
       لا تدعم مفاتيح API الخاصة بـ ClickStack MCP قوائم السماح المقتصرة على عناوين IP محددة. اضبط وصول IP للمفتاح على **Allow access from anywhere** (`0.0.0.0/0`).
     </Warning>
 
-    لإنشاء المفتاح باستخدام [`clickhousectl`](/ar/concepts/features/interfaces/cli) بدلاً من ذلك، ابحث عن معرّف دور، ثم أنشئ المفتاح مع السماح بالوصول من أي مكان. يحتاج `clickhousectl` إلى مفتاح API موجود مسبقاً يملك صلاحية إنشاء المفاتيح:
+    لإنشاء المفتاح باستخدام [`clickhousectl`](/ar/concepts/features/interfaces/cli) بدلاً من ذلك، ابحث عن معرّف دور، ثم أنشئ المفتاح مع السماح بالوصول من أي مكان. يحتاج `clickhousectl` إلى مفتاح API يملك صلاحية إنشاء المفاتيح (إما مفتاح موجود مسبقاً، أو مفتاح محدود النطاق تحصل عليه عبر `clickhousectl cloud access request --purpose "Create ClickStack MCP API key"`):
 
     ```bash
-    clickhousectl cloud org role list
-    clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+    clickhousectl cloud org role list --org <org_id_or_name>
+    clickhousectl cloud key create --org <org_id_or_name> --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
     ```
 
-    يعرض الأمر معرّف المفتاح الجديد والـ secret الخاص به مرة واحدة فقط، لذا احفظهما في مدير الأسرار لديك. وبدون `--ip-allow`، تبقى قائمة السماح لعناوين IP الخاصة بالمفتاح فارغة، فيُمنع أي وصول.
+    إذا كنت قد ثبّتّ مؤسسة للمشروع مسبقاً باستخدام `clickhousectl cloud use --org <org_id_or_name>`، فيمكنك حذف `--org`. يعرض الأمر معرّف المفتاح الجديد والـ secret الخاص به مرة واحدة فقط، لذا احفظهما في مدير الأسرار لديك. وبدون `--ip-allow`، تبقى قائمة السماح لعناوين IP الخاصة بالمفتاح فارغة، فيُمنع أي وصول.
   </Step>
 
   <Step title="تفعيل نقطة نهاية API العامة للاستعلام" id="api-key-query-endpoint">
-    ينفّذ خادم MCP الاستعلامات الخاصة بمفتاح API عبر نقطة نهاية API العامة للاستعلام في الخدمة. هيّئها مرة واحدة على الخدمة التي يستهدفها عميل MCP:
+    ينفّذ خادم MCP الاستعلامات الخاصة بمفتاح API عبر نقطة نهاية API العامة للاستعلام في الخدمة. هيّئها مرة واحدة على الخدمة التي يستهدفها عميل MCP. ويتوقف مكان تهيئتها على نوع النشر لديك.
 
-    1. تأكّد من أن الخدمة نشطة، ثم افتح **Settings** &gt; **Query API Endpoints**.
-    2. فعّل **Allow use of Query API Endpoints**.
-    3. إذا لم تكن هناك نقطة نهاية عامة، فاختر **Enable generic query API Endpoint**. اختر مفتاح API من الخطوة السابقة، وحدّد دور قاعدة بيانات يملك صلاحية القراءة على بيانات إمكانية المراقبة لديك، ثم أنشئ نقطة النهاية.
-    4. إذا كانت هناك نقطة نهاية عامة بالفعل، فعدّلها لإضافة مفتاح API إلى قائمة المفاتيح المسموح بها.
+    <Tabs>
+      <Tab title="مُدار بالكامل" id="api-key-query-endpoint-fully-managed">
+        لا تعرض وحدة تحكم ClickHouse Cloud إعدادات الخدمة لخدمات ClickHouse Observability المُدارة بالكامل، لذا تُدار نقطة النهاية من ClickStack:
 
-    تحدّد أدوار قاعدة البيانات الخاصة بنقطة النهاية ما يمكن لمفتاح API الاستعلام عنه. ولا تُغني صلاحيات المؤسسة والخدمة وحدها عن ربط مفتاح API بنقطة النهاية.
+        1. افتح **Team Settings → AI agents** في خدمتك وانتقل إلى **Connect with an API key**.
+        2. فعّل **Query API endpoint**.
+        3. اختر مفتاح API من الخطوة السابقة، ثم احفظ.
+
+        لا تظهر في القائمة إلا مفاتيح API التي تملك صلاحية **View and Manage ClickStack API** على الخدمة. ينشئ ClickStack نقطة النهاية دائمًا للقراءة فقط، لذا لا حاجة إلى اختيار دور قاعدة بيانات. ويجب أن يرتبط بنقطة النهاية مفتاح API واحد على الأقل. لإزالة نقطة النهاية، عطّل **Query API endpoint** وأكّد ذلك.
+      </Tab>
+
+      <Tab title="مُدار ذاتيًا" id="api-key-query-endpoint-self-managed">
+        1. تأكّد من أن الخدمة نشطة، ثم افتح **Settings** &gt; **Query API Endpoints** في وحدة تحكم ClickHouse Cloud.
+        2. فعّل **Allow use of Query API Endpoints**.
+        3. إذا لم تكن هناك نقطة نهاية عامة، فاختر **Enable generic query API Endpoint**. اختر مفتاح API من الخطوة السابقة، وحدّد دور قاعدة بيانات يملك صلاحية القراءة على بيانات إمكانية المراقبة لديك، ثم أنشئ نقطة النهاية.
+        4. إذا كانت هناك نقطة نهاية عامة بالفعل، فعدّلها لإضافة مفتاح API إلى قائمة المفاتيح المسموح بها.
+
+        تحدّد أدوار قاعدة البيانات الخاصة بنقطة النهاية ما يمكن لمفتاح API الاستعلام عنه. ولا تُغني صلاحيات المؤسسة والخدمة وحدها عن ربط مفتاح API بنقطة النهاية.
+      </Tab>
+    </Tabs>
   </Step>
 
   <Step title="إنشاء قيمة ترويسة التفويض" id="api-key-header">
@@ -174,7 +186,7 @@ https://mcp.clickhouse.cloud/clickstack
     * **الترويسة:** `Authorization: Basic <BASE64_KEY_ID_AND_SECRET>` (قيمة `CH_AUTH`)
     * **OAuth:** معطّل، إذا كان العميل يحاول استخدام OAuth افتراضياً
 
-    معرّف الخدمة إلزامي عند المصادقة باستخدام مفتاح API. فعلى خلاف OAuth، لا يُرجَع تلقائياً إلى خدمة افتراضية، لذا تفشل الطلبات التي لا تتضمن معرّف الخدمة. ويمكنك تمرير الترويسة `x-service-id: <YOUR_SERVICE_ID>` بدلاً من مَعلمة الاستعلام `serviceId`. انسخ معرّف الخدمة من **Team Settings → API &amp; Agents** في خدمتك، أو من عنوان URL الخاص بالخدمة في وحدة تحكم ClickHouse Cloud.
+    معرّف الخدمة إلزامي عند المصادقة باستخدام مفتاح API. فعلى خلاف OAuth، لا يُرجَع تلقائياً إلى خدمة افتراضية، لذا تفشل الطلبات التي لا تتضمن معرّف الخدمة. ويمكنك تمرير الترويسة `x-service-id: <YOUR_SERVICE_ID>` بدلاً من مَعلمة الاستعلام `serviceId`. لنسخ عنوان URL مع معرّف الخدمة مُدرجاً فيه مسبقاً، افتح **Team Settings → AI agents** في خدمتك وانتقل إلى **Connect with an API key**. ويمكنك أيضاً نسخ معرّف الخدمة من عنوان URL الخاص بالخدمة في وحدة تحكم ClickHouse Cloud.
   </Step>
 </Steps>
 
@@ -227,13 +239,12 @@ https://mcp.clickhouse.cloud/clickstack
   * تحقّق من أن دور المفتاح يتضمن صلاحية **View and Manage ClickStack API** للخدمة.
   * تحقّق من ضبط إعداد الوصول عبر IP للمفتاح على **Allow access from anywhere** (`0.0.0.0/0`)، إذ إن المفاتيح المقيّدة بعناوين IP محددة غير مدعومة.
   * تحقّق من أن المفتاح يملك صلاحية الوصول إلى المؤسسة والخدمة.
-  * تأكّد من أن الخدمة هي خدمة ClickHouse Cloud، وليست خدمة ClickHouse Observability مُدارة بالكامل، إذ لا تدعم الأخيرة مفاتيح API حتى الآن.
 </Accordion>
 
 <Accordion title="يتصل العميل باستخدام مفتاح API لكن الاستعلامات تفشل">
   * مرّر معرّف الخدمة عبر مَعلمة الاستعلام `serviceId` أو الترويسة `x-service-id`، فهو مطلوب عند استخدام مفاتيح API.
-  * تحقّق من تفعيل **Allow use of Query API Endpoints** للخدمة، ومن أن نقطة نهاية API للاستعلام العامة تتضمن مفتاح API نفسه.
-  * تحقّق من أن دور قاعدة البيانات الخاص بنقطة النهاية يملك صلاحية قراءة بيانات إمكانية المراقبة لديك.
+  * في ClickHouse Observability المُدارة بالكامل، تحقّق من تفعيل **نقطة نهاية API للاستعلام** في **Team Settings → AI agents** ضمن **Connect with an API key**، ومن تحديد مفتاح API نفسه. إذا لم يظهر المفتاح في القائمة، فأضف صلاحية **View and Manage ClickStack API** للخدمة إلى دوره.
+  * في Self-managed ClickHouse Observability، تحقّق من تفعيل **Allow use of Query API Endpoints** للخدمة، ومن أن نقطة نهاية API العامة للاستعلام تتضمن مفتاح API نفسه. وتحقّق من أن دور قاعدة البيانات الخاص بنقطة النهاية يملك صلاحية قراءة بيانات إمكانية المراقبة لديك.
 </Accordion>
 
 <Accordion title="MCP مفعّل لكن العميل لا يستطيع الاتصال">

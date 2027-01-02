@@ -7,7 +7,7 @@ keywords: ['asynchronous inserts', 'async_insert', 'insert select', 'async_inser
 doc_type: 'guide'
 ---
 
-Não é apenas um `INSERT ... VALUES` simples que pode passar pela fila de [insert assíncrono](/optimize/asynchronous-inserts): um `INSERT ... SELECT` também pode. Esta página descreve quando isso acontece, como o lado de escrita é contabilizado e o que ocorre quando a consulta é cancelada ou atinge o tempo limite.
+Não é apenas um `INSERT ... VALUES` simples que pode passar pela fila de [insert assíncrono](/pt-BR/optimize/asynchronous-inserts): um `INSERT ... SELECT` também pode. Esta página descreve quando isso acontece, como o lado de escrita é contabilizado e o que ocorre quando a consulta é cancelada ou atinge o tempo limite.
 
 ## Elegibilidade e roteamento {#eligibility-and-routing}
 
@@ -44,8 +44,8 @@ Para ajudar um `SELECT` a gerar o bloco único exigido pela rota assíncrona: [`
 A gravação é atribuída à consulta de flush, e não ao `INSERT ... SELECT` original:
 
 * A consulta de flush é dona dos `ProfileEvents` de gravação (`InsertedRows`, `InsertedBytes`) e recebe sua própria linha de gravação em `system.query_log`. Na linha do `INSERT ... SELECT` original, esses `ProfileEvents` aparecem com valor `0`. Para ver os números de gravação do próprio flush, consulte a linha correspondente em `system.query_log` e `system.asynchronous_insert_log`.
-* Com `wait_for_async_insert = 1` (o padrão), os valores `written_rows` e `written_bytes` da própria consulta (e o cabeçalho HTTP `X-ClickHouse-Summary`) informam as linhas e os bytes aceitos do `SELECT`, e não o total da própria consulta de flush. Uma falha no flush continua sendo reportada como erro ao cliente.
-* Com `wait_for_async_insert = 0`, esses números não são informados, pois a consulta retorna antes que o resultado do flush esteja disponível.
+* Com `wait_for_async_insert = 1` (o padrão), os valores `written_rows` e `written_bytes` da própria consulta (e o cabeçalho HTTP `X-ClickHouse-Summary`) informam as linhas e os bytes aceitos do `SELECT`, e não o total da própria consulta de flush. O resumo também inclui `async_accepted_rows` e `async_accepted_bytes`. Uma falha no flush continua sendo reportada como erro ao cliente.
+* Com `wait_for_async_insert = 0`, `written_rows` e `written_bytes` não são informados, pois a consulta retorna antes que o resultado do flush esteja disponível. O `X-ClickHouse-Summary` informa apenas `async_accepted_bytes`, o tamanho do bloco enfileirado.
 * A cota `WRITTEN_BYTES` é cobrada uma única vez, no caminho do flush, e não é revertida caso o flush falhe.
 
 ## Cancelamento e tempos limite {#cancellation-and-timeouts}
@@ -57,6 +57,6 @@ O bloco é enfileirado antes de começar a espera pelo flush; portanto, cancelar
 
 ## Quando as decisões são definidas {#when-decisions-are-bound}
 
-A elegibilidade para a rota assíncrona é decidida uma única vez, no início da consulta e antes de o bloco ser enfileirado. Além disso, uma verificação de acesso antecipada rejeita logo de início um insert não autorizado. Se um `INSERT ... SELECT` segue ou não a rota assíncrona depende do formato do bloco do resultado, e não apenas de `async_insert`.
+A elegibilidade para a rota assíncrona é decidida uma única vez no início da consulta, antes de o bloco ser enfileirado, e uma verificação de acesso prévia rejeita logo de início um insert não autorizado. Se um `INSERT ... SELECT` segue ou não a rota assíncrona depende da estrutura de bloco do resultado, e não apenas de `async_insert`.
 
-Em seguida, a busca do destino e a verificação de autorização definitiva são executadas no momento do flush, assim como em [qualquer insert assíncrono](/optimize/asynchronous-inserts). Portanto, se uma visão materializada for anexada ao destino ou uma concessão for revogada entre o enfileiramento e o flush, isso afetará o flush.
+Já a consulta ao destino e a autorização da vinculação são executadas no momento do flush, assim como em [qualquer INSERT assíncrono](/pt-BR/optimize/asynchronous-inserts): uma visão materializada anexada ao destino ou uma concessão revogada entre o enfileiramento e o flush afeta o flush.

@@ -40,6 +40,9 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`، يُخفَّض الحد إلى `max_bytes_to_merge_at_min_space_in_pool`
 (وكلاهما من قسم `merge_tree` في الإعداد).
 أما ملفات التقسيم التي تتجاوز هذا الحد فتُدمج في عمليات الدمج اللاحقة. ولا ينطبق هذا الإعداد على عمليات الدمج التي تطبّق ملفات الحذف حسب الموضع.
+وفي الجداول التي لها ترتيب فرز، يحدّ هذا الإعداد أيضًا من الحجم الإجمالي للتتابعات المرتّبة المدمجة معًا؛ إذ تُقسَّم عملية الدمج هذه إلى أجزاء وفق
+نطاقات مفتاح الفرز، يبلغ حجم كلٍّ منها نحو ضعف `iceberg_data_file_size_lower_threshold_compaction`، ويكتب كلُّ جزء ملفًا واحدًا، وتُنفَّذ الأجزاء
+بالتوازي ويُثبَّت كلٌّ منها على نحو مستقل.
 
 ## iceberg_compaction_max_rows_to_merge {#iceberg_compaction_max_rows_to_merge}
 

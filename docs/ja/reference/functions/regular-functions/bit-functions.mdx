@@ -75,7 +75,7 @@ FROM bits
 
 導入バージョン: v20.3.0
 
-数値のバイナリ表現において、1 であるビットの数を計算します。
+数値のバイナリ表現、または `String` もしくは `FixedString` 値のすべてのバイトにおいて、1 であるビットの数を計算します。
 
 **構文**
 
@@ -85,11 +85,16 @@ bitCount(x)
 
 **引数**
 
-* `x` — 整数または浮動小数点数。[`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float)
+* `x` — 整数、浮動小数点数、`String` または `FixedString` の値。[`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`String`](/ja/reference/data-types/string) または [`FixedString`](/ja/reference/data-types/fixedstring)
 
 **戻り値**
 
-`x` のうち、1 に設定されているビットの数を返します。[`UInt8`](/ja/reference/data-types/int-uint)。
+`x` のうち、1 に設定されているビットの数を返します。
+
+* 浮動小数点数または 128 ビット以下の整数の場合は [`UInt8`](/ja/reference/data-types/int-uint)。
+* 256 ビットまたは 512 ビットの整数の場合は [`UInt16`](/ja/reference/data-types/int-uint)。
+* `String` の場合は [`UInt64`](/ja/reference/data-types/int-uint)。
+* `FixedString` の場合は [`UInt32`](/ja/reference/data-types/int-uint) (バージョン 27.1 以降。それ以前のバージョンでは `UInt16` を返します)。
 
 <Note>
   この関数は、入力値をより大きい型に変換しません ([符号拡張](https://en.wikipedia.org/wiki/Sign_extension)) 。
@@ -131,7 +136,7 @@ bitHammingDistance(x, y)
 
 **戻り値**
 
-`x` と `y` のハミング距離を返します [`UInt8`](/ja/reference/data-types/int-uint)
+`x` と `y` のハミング距離を返します。`x` または `y` が 256 ビット以上の場合は `UInt16`、それ以外の場合は `UInt8` です。[`UInt8`](/ja/reference/data-types/int-uint) または [`UInt16`](/ja/reference/data-types/int-uint)
 
 **例**
 

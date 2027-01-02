@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются из [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="materialize_statistics_on_insert">
-  ## materialize_statistics_on_insert
-</div>
+## materialize_statistics_on_insert {#materialize_statistics_on_insert}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -23,9 +21,9 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Статистика строится и материализуется для вновь вставленных частей. Даже если отключено, статистика всё равно будет построена и сохранена во время слияний или с помощью явной команды MATERIALIZE STATISTICS. Затрагиваются только таблицы, текущий размер которых с учётом размера записываемого блока не превышает `materialize_statistics_on_insert_max_table_size`.
 
-<div id="materialize_statistics_on_insert_max_table_size">
-  ## materialize_statistics_on_insert_max_table_size
-</div>
+См. также [exclude&#95;materialize&#95;statistics&#95;on&#95;insert](/ru/reference/settings/session-settings/other#exclude_materialize_statistics_on_insert).
+
+## materialize_statistics_on_insert_max_table_size {#materialize_statistics_on_insert_max_table_size}
 
 <SettingsInfoBlock type="UInt64" default_value="26843545600" />
 

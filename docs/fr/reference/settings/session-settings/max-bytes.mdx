@@ -282,7 +282,7 @@ Rapport de la mémoire disponible pouvant être utilisé pour `ORDER BY`. Une fo
 
 Par exemple, s&#39;il est défini sur `0.6`, `ORDER BY` pourra utiliser `60%` de la mémoire disponible (dans la limite du `max_memory_usage` de la requête et des limites Serveur/user/fusions) au début de l&#39;exécution, puis il commencera à utiliser le tri externe. Le cache de pages en espace utilisateur au-delà de `page_cache_min_size` est comptabilisé comme mémoire disponible.
 
-Notez que `max_bytes_before_external_sort` reste pris en compte : le déversement sur disque n&#39;a lieu que si le bloc de tri est plus grand que `max_bytes_before_external_sort`.
+Notez que `max_bytes_before_external_sort` reste pris en compte : le déversement sur disque n&#39;a lieu que si le bloc de tri est plus grand que `max_bytes_before_external_sort`, sauf si `min_bytes_before_external_sort` est défini.
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

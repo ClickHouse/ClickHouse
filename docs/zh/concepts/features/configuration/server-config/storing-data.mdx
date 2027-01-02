@@ -272,6 +272,9 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 `disk` 的每个参数只能指定一次，但磁盘以列表形式读取的参数除外：
 `s3` 磁盘的 `header` 和 `access_header`，以及 `encrypted` 磁盘的 `key` 和 `key_hex`。
 
+参数值会按书写内容原样使用。`disk` 的参数不支持服务器配置文件中的替换机制
+(`include`、`from_env` 和 `from_zk`) ：使用了这些替换的定义会被拒绝。
+
 也可以将基于配置文件的配置与通过 SQL 定义的配置结合使用：
 
 ```sql highlight={20-25}
@@ -302,7 +305,7 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
   );
 ```
 
-其中，`web` 来自服务端配置文件：
+其中，`web` 来自服务器配置文件：
 
 ```xml
 <storage_configuration>
@@ -353,6 +356,8 @@ S3 默认值在不同发行版中有所变化：`use_environment_credentials` �
 | `s3_max_single_read_retries`                    | 读取因可重试错误而失败时，允许尝试读取的最大次数 (包括首次尝试) 。                                                                                                                                            | `4`                                                 |
 | `min_bytes_for_seek`                            | 磁盘配置读取器可识别此参数，但当前的 S3 读取缓冲区并不使用它。要配置该缓冲区，请使用 [`remote_read_min_bytes_for_seek`](/zh/reference/settings/session-settings/other#remote_read_min_bytes_for_seek)。                    | `1048576` (1 MiB)                                   |
 | `metadata_path`                                 | 本地元数据目录，在 `metadata_type=local` 时使用。                                                                                                                                           | `<path>/disks/<disk_name>/`，其中 `<path>` 为服务器的数据目录   |
+| `persistent_removal_log`                        | 若为 `true`，则将待后台移除的二进制大对象队列持久化到元数据磁盘上的 `.metadata/blobs_to_remove.log` 中，确保重启后已移除文件的二进制大对象仍会被删除。需配合 `metadata_type=local` 使用。                                                   | `true`                                              |
+| `metadata_removal_log_compaction_threshold`     | `.metadata/blobs_to_remove.log` 中已删除条目数达到该阈值后，将对该日志执行压缩。                                                                                                                       | `1000`                                              |
 | `skip_access_check`                             | 如果为 `true`，则在启动时跳过磁盘访问检查。                                                                                                                                                      | `false`                                             |
 | `header`                                        | 向请求添加指定的 HTTP 请求头。可多次指定。                                                                                                                                                       | *                                                   |
 | `request_payer`                                 | 设置为 `requester` 可访问请求者付费的桶：在请求中添加 `x-amz-request-payer: requester`。                                                                                                            | -                                                   |
@@ -620,11 +625,13 @@ Gen2 端点 (如 OneLake) 上，快照既不会被写入也不会被读取，
 
 #### 其他参数 {#azure-blob-storage-other-parameters}
 
-| 参数                               | 描述                                      | 默认值                                              |
-| -------------------------------- | --------------------------------------- | ------------------------------------------------ |
-| `metadata_path`                  | 本地元数据目录，仅在使用 `metadata_type=local` 时生效。 | `<path>/disks/<disk_name>/`，其中 `<path>` 为服务端数据目录 |
-| `skip_access_check`              | 跳过磁盘启动时的访问检查。不会禁用身份验证或容器初始化。            | `false`                                          |
-| `metadata_keep_free_space_bytes` | 本地元数据磁盘上需预留的可用空间，以字节为单位。                | `0`                                              |
+| 参数                                          | 描述                                                                                                   | 默认值                                              |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `metadata_path`                             | 本地元数据目录，仅在使用 `metadata_type=local` 时生效。                                                              | `<path>/disks/<disk_name>/`，其中 `<path>` 为服务端数据目录 |
+| `persistent_removal_log`                    | 若为 `true`，则将等待后台移除的二进制大对象队列持久化到元数据磁盘上的 `.metadata/blobs_to_remove.log` 中，以确保已删除文件对应的二进制大对象在重启后仍会被删除。 | `true`                                           |
+| `metadata_removal_log_compaction_threshold` | 当 `.metadata/blobs_to_remove.log` 中已移除的条目数达到该阈值时，对日志进行合并整理。                                          | `1000`                                           |
+| `skip_access_check`                         | 跳过磁盘启动时的访问检查。不会禁用身份验证或容器初始化。                                                                         | `false`                                          |
+| `metadata_keep_free_space_bytes`            | 本地元数据磁盘上需预留的可用空间，以字节为单位。                                                                             | `0`                                              |
 
 可在集成测试目录中找到可用的配置示例 (例如，[test&#95;merge&#95;tree&#95;azure&#95;blob&#95;storage](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_merge_tree_azure_blob_storage/configs/config.d/storage_conf.xml) 或 [test&#95;azure&#95;blob&#95;storage&#95;zero&#95;copy&#95;replication](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_azure_blob_storage_zero_copy_replication/configs/config.d/storage_conf.xml)) 。
 
@@ -674,7 +681,7 @@ SETTINGS disk = disk(
 
 #### 参数 {#native-gcs-storage-parameters}
 
-以下是在服务端配置中定义的磁盘参数。由用户 SQL 创建的动态 `disk(...)` 定义同样支持这些参数，但会导致服务端读取本地文件或以自身身份执行操作的凭证参数除外：`service_account_key_file` 会被直接拒绝 (请改用 `service_account_key` 以内联方式传递私钥) ，通过 `from_env` 或 `from_zk` 提供的凭证参数同样会被拒绝。以下参数可以使用：字面量形式的 `service_account_key`，字面量形式的 `google_adc_client_id`、`google_adc_client_secret` 和 `google_adc_refresh_token`，以及 `no_sign_request` 和 `use_environment_credentials = 0`。如果定义中未包含上述任何参数，则会回退到 Application Default Credentials，而它可能解析出服务端的身份，因此该行为受 [`s3_allow_server_credentials_in_user_queries`](/zh/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 设置的约束。
+以下是在服务端配置中定义的磁盘参数。由用户 SQL 创建的动态 `disk(...)` 定义同样支持这些参数，但会导致服务端读取本地文件或以自身身份执行操作的凭证参数除外：`service_account_key_file` 会被直接拒绝 (请改用 `service_account_key` 以内联方式传递私钥) 。以下参数可以使用：`service_account_key`，由 `google_adc_client_id`、`google_adc_client_secret` 和 `google_adc_refresh_token` 组成的三元组，以及 `no_sign_request` 和 `use_environment_credentials = 0`。如果定义中未包含上述任何参数，则会回退到 Application Default Credentials，而它可能解析出服务端的身份，因此该行为受 [`s3_allow_server_credentials_in_user_queries`](/zh/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 设置的约束。
 
 | 参数                                                                             | 描述                                                                                                                 | 默认值                                   |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
@@ -699,9 +706,11 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | 仅允许从该磁盘读取。                                                                                                         | `false`                               |
 | `proxy`                                                                        | 代理配置，格式与 `s3` 磁盘类型相同；服务端级的 `<proxy>` 部分以及代理相关环境变量同样适用。代理根据每个目标地址的协议选择，因此发往 `google_adc_token_uri` 的请求会使用与其协议对应的代理。 | -                                     |
 
-如果未设置任何显式凭证参数，且 `use_environment_credentials` 不为 `0`，客户端将回退到 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (即由 `GOOGLE_APPLICATION_CREDENTIALS` 环境变量引用的密钥文件，或 GCE/GKE 上的元数据服务端) 。
+如果未设置任何显式凭证参数，且 `use_environment_credentials` 不为 `0`，客户端将回退到 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)，并按顺序使用以下来源中第一个可用的来源：
 
-在查询元数据服务端之前，客户端会先在 `$HOME/.config/gcloud/` 下查找 `gcloud` 凭证文件。如果该目录存在但服务端进程无法读取 (例如 `HOME` 为 `/root`，而服务端以 `clickhouse` 用户身份运行) ，客户端会报错 `Cannot open credentials file`，而不会回退到元数据服务端。此时，请将 `HOME` 指向服务端可读取的目录 (例如 `/var/lib/clickhouse`) ，或显式设置 `GOOGLE_APPLICATION_CREDENTIALS`。
+1. `GOOGLE_APPLICATION_CREDENTIALS` 环境变量所指定的凭证文件。如果已设置该变量但无法读取该文件，请求将失败并报错 `Cannot open credentials file`。
+2. `gcloud` 的凭证文件 `$HOME/.config/gcloud/application_default_credentials.json`，前提是服务端进程能够看到该文件存在。如果服务端进程无权搜索某个 `HOME` 目录，那么对服务端而言，该文件并不存在。例如，当服务端以 `clickhouse` 用户身份运行时 (官方 Docker 镜像默认如此) ，`/root` 就属于这种情况。
+3. GCE/GKE 上的元数据服务端：即该实例的服务账号，或通过 Workload Identity 绑定到该 pod (容器组) 的服务账号。
 
 #### 原生 GCS 磁盘上的 Apache Iceberg {#native-gcs-storage-iceberg}
 

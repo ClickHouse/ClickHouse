@@ -16,17 +16,17 @@ import { ClickHouseSupportedBadge } from "/snippets/zh/components/ClickHouseSupp
 
 这是由 ClickHouse 官方支持的 [Apache Flink Sink Connector](https://github.com/ClickHouse/flink-connector-clickhouse)。它基于 Flink 的 [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink) 和官方 ClickHouse [Java 客户端](https://github.com/ClickHouse/clickhouse-java) 构建。
 
-该 连接器 支持 Apache Flink 的 DataStream API。对 Table API 的支持[计划在后续 release 中提供](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42)。
+该 连接器 支持 Apache Flink 的 DataStream API，并从 0.3.0 版本起支持 Table API 和 Flink SQL (仅支持插入) 。
 
 <div id="requirements">
-  ## 要求
+  ## 要求 {#requirements}
 </div>
 
 * Java 11+ (用于 Flink 1.17+) 或 17+ (用于 Flink 2.0+)
 * Apache Flink 1.17+
 
 <div id="flink-compatibility-matrix">
-  ## Flink 版本兼容性矩阵
+  ## Flink 版本兼容性矩阵 {#flink-compatibility-matrix}
 </div>
 
 该连接器分为两个制品，以同时支持 Flink 1.17+ 和 Flink 2.0+。请选择与所用 Flink 版本对应的制品：
@@ -46,15 +46,15 @@ import { ClickHouseSupportedBadge } from "/snippets/zh/components/ClickHouseSupp
 </Note>
 
 <div id="installation--setup">
-  ## 安装与设置
+  ## 安装与设置 {#installation--setup}
 </div>
 
 <div id="import-as-a-dependency">
-  ### 作为依赖引入
+  ### 作为依赖引入 {#import-as-a-dependency}
 </div>
 
 <div id="flink-2">
-  #### 对于 Flink 2.0+
+  #### 对于 Flink 2.0+ {#flink-2}
 </div>
 
 <Tabs>
@@ -85,7 +85,7 @@ import { ClickHouseSupportedBadge } from "/snippets/zh/components/ClickHouseSupp
 </Tabs>
 
 <div id="flink-117">
-  #### 适用于 Flink 1.17 及以上版本
+  #### 适用于 Flink 1.17 及以上版本 {#flink-117}
 </div>
 
 <Tabs>
@@ -116,7 +116,7 @@ import { ClickHouseSupportedBadge } from "/snippets/zh/components/ClickHouseSupp
 </Tabs>
 
 <div id="download-the-binary">
-  ### 下载二进制包
+  ### 下载二进制包 {#download-the-binary}
 </div>
 
 二进制 JAR 的命名规则如下：
@@ -133,11 +133,11 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 你可以在 [Maven Central 仓库](https://repo1.maven.org/maven2/com/clickhouse/flink/) 中找到所有已发布的 JAR 文件。
 
 <div id="using-the-datastream-api">
-  ## 使用 DataStream API
+  ## 使用 DataStream API {#using-the-datastream-api}
 </div>
 
 <div id="datastream-snippet">
-  ### 代码示例
+  ### 代码示例 {#datastream-snippet}
 </div>
 
 假设你想将原始 CSV 数据插入到 ClickHouse：
@@ -190,7 +190,7 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 * [flink-connector-clickhouse-2.0.0](https://github.com/ClickHouse/flink-connector-clickhouse/tree/main/flink-connector-clickhouse-2.0.0/src/test/java/org/apache/flink/connector/clickhouse/sink)
 
 <div id="datastream-quick-start">
-  ### 快速入门示例
+  ### 快速入门示例 {#datastream-quick-start}
 </div>
 
 我们提供了基于 Maven 的示例，方便您快速开始使用 ClickHouse Sink：
@@ -201,11 +201,11 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 如需更详细的说明，请参阅 [示例指南](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/examples/README.md)
 
 <div id="datastream-api-connection-options">
-  ### DataStream API 连接选项
+  ### DataStream API 连接选项 {#datastream-api-connection-options}
 </div>
 
 <div id="client-options">
-  #### ClickHouse 客户端选项
+  #### ClickHouse 客户端选项 {#client-options}
 </div>
 
 | Parameters                  | Description                                                                                | Default Value | Required |
@@ -258,7 +258,7 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 </Tabs>
 
 <div id="sink-options">
-  #### Sink 选项
+  #### Sink 选项 {#sink-options}
 </div>
 
 以下选项直接来自 Flink 的 `AsyncSinkBase`：
@@ -272,14 +272,148 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 | `maxTimeInBufferMS`    | 记录在被刷新前可在 sink 中停留的最长时间                   | N/A | 是  |
 | `maxRecordSizeInBytes` | sink 可接受的最大记录大小，超过该大小的记录会被自动拒绝            | N/A | 是  |
 
+## 使用 Table API 和 Flink SQL {#using-the-table-api}
+
+该连接器会将自身注册为 `clickhouse` SQL 连接器。可以创建一个配置了 `'connector' = 'clickhouse'` 的表，并在 Flink SQL 中通过 `INSERT INTO` 向其写入数据；也可以在 Table API 中使用 `TableDescriptor.forConnector("clickhouse")`。
+
+该数据接收端仅支持插入。追加类查询可以正常运行，但查询规划器会拒绝会产生更新的查询 (例如普通的 `GROUP BY` 聚合) 。
+
+<Note>
+  Table API / SQL 数据接收端要求连接器版本不低于 0.3.0，且 ClickHouse 版本不低于 23.10。
+</Note>
+
+### 代码片段 {#table-api-snippet}
+
+```sql
+CREATE TABLE ch_events (
+    event_id   BIGINT NOT NULL,
+    amount     DECIMAL(18, 4) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL
+) WITH (
+    'connector' = 'clickhouse',
+    'url'       = 'http://localhost:8123',
+    'username'  = 'default',
+    'password'  = '',
+    'database'  = 'analytics',
+    'table'     = 'events'
+);
+
+INSERT INTO ch_events SELECT event_id, amount, created_at FROM kafka_src;
+```
+
+如需查看基于真实 ClickHouse 服务器运行的完整 DDL 和 `INSERT INTO` 示例，请参阅集成测试 [`ClickHouseTableApiIntegrationTests`](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/flink-connector-clickhouse-table/src/integrationTest/java/org/apache/flink/connector/clickhouse/table/ClickHouseTableApiIntegrationTests.java)。
+
+### Schema 校验 {#table-api-schema-validation}
+
+在规划阶段，连接器会读取目标 ClickHouse 表的列类型，并据此校验 Flink schema。拼写错误、类型不匹配以及类型不受支持等问题会在提交作业时直接报错，并给出明确的错误消息，而不是等到第一次刷写时才暴露。
+
+* 列**按名称匹配，且区分大小写**。
+* 未包含在 Flink schema 中的 ClickHouse 列将使用其 `DEFAULT` 表达式；如果未定义该表达式，则使用该类型的默认值 (`0`、`''`、空值) 。后一种情况会在规划阶段以警告形式记录到日志。
+* 可为空的 Flink 列只能写入 `Nullable(...)` 类型的 ClickHouse 列。在 Flink SQL 中，除非另行声明，列和集合元素默认均可为空，因此当目标列不是 `Nullable` 时，请将列声明为 `NOT NULL`。
+* `INSERT INTO t (a, b)` 中指定的列列表会生效：省略的列不会参与插入，因此 ClickHouse 会为其应用 `DEFAULT`。此功能需要 Flink 1.18 或更高版本。在 Flink 1.17 上，部分列插入会向每个省略的列显式写入 `NULL`。
+* `MATERIALIZED`、`ALIAS` 和 `EPHEMERAL` 列不接受插入操作传入的值。只要每条语句都通过列列表省略这些列，就可以在 Flink schema 中声明它们。请将它们声明为可为空，因为 Flink 不允许在列列表中省略 `NOT NULL` 列。
+
+### Table API 连接器选项 {#table-api-connector-options}
+
+#### 连接选项 {#table-api-connection-options}
+
+| 选项         | 描述                   | 默认值  | 必填 |
+| ---------- | -------------------- | ---- | -- |
+| `url`      | 完全限定的 ClickHouse URL | 无    | 是  |
+| `username` | ClickHouse 数据库用户名    | 无    | 是  |
+| `password` | ClickHouse 数据库密码     | `''` | 否  |
+| `database` | ClickHouse 数据库名称     | 无    | 是  |
+| `table`    | ClickHouse 表名        | 无    | 是  |
+
+#### 批处理与背压选项 {#table-api-batching-options}
+
+| 选项                            | 描述                     | 默认值     | DataStream 等价项         |
+| ----------------------------- | ---------------------- | ------- | ---------------------- |
+| `sink.buffer-flush.max-rows`  | 单个批次中插入的最大记录数          | `500`   | `maxBatchSize`         |
+| `sink.buffer-flush.max-bytes` | 单个批次的最大大小              | `5mb`   | `maxBatchSizeInBytes`  |
+| `sink.buffer-flush.interval`  | 记录在刷写前可在数据接收端中停留的最长时间  | `5s`    | `maxTimeInBufferMS`    |
+| `sink.max-in-flight-requests` | 数据接收端触发背压前允许的最大处理中请求数  | `50`    | `maxInFlightRequests`  |
+| `sink.max-buffered-requests`  | 触发背压前数据接收端中可缓冲的最大记录数   | `10000` | `maxBufferedRequests`  |
+| `sink.record.max-bytes`       | 单条记录的最大大小；超过该大小的记录将被拒绝 | `1mb`   | `maxRecordSizeInBytes` |
+| `sink.parallelism`            | 数据接收端操作员的并行度           | 与其输入相同  | `setParallelism(n)`    |
+
+#### 可靠性选项 {#table-api-reliability-options}
+
+| 选项                            | 描述                                                                                                 | 默认值          | DataStream 等价配置                                    |
+| ----------------------------- | -------------------------------------------------------------------------------------------------- | ------------ | -------------------------------------------------- |
+| `sink.max-retries`            | 失败批次的最大重试次数；设为 `-1` 表示无限重试                                                                         | `-1`         | `ClickHouseClientConfig.setRetryPolicy()`          |
+| `sink.batch-failure-strategy` | 当 ClickHouse 因数据无法解析而拒绝某个批次时的处理方式：`stop-flink` 使作业失败，`drop-batch` 丢弃该批次。其他失败 (包括重试次数耗尽) 一律会导致作业失败。 | `stop-flink` | `ClickHouseClientConfig.setBatchFailureStrategy()` |
+
+#### 类型与兼容性选项 {#table-api-type-options}
+
+| 选项                                  | 描述                                                                              | 默认值     |
+| ----------------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `sink.timezone`                     | 用于解释 `TIMESTAMP` (不带时区) 挂钟时间值的时区。落在夏令时缺口中的挂钟时间会向后顺延；时钟回拨期间存在歧义的时间采用较早的偏移量。      | `UTC`   |
+| `sink.ignore-unknown-flink-columns` | 设为 `true` 时，ClickHouse 表中不存在的 Flink 列会被直接丢弃，而不会导致作业失败。                          | `false` |
+| `sink.strict-numeric-mapping`       | 设为 `true` 时，只要某个数值类型对的值可能无法全部容纳于目标列，就会在生成执行计划阶段被拒绝，而不是在写入时逐值进行范围检查。无损的类型拓宽仍然允许。 | `false` |
+
+#### 透传选项 {#table-api-passthrough-options}
+
+* `clickhouse.client.<key>` 选项会转发给 [Java 客户端](/zh/integrations/language-clients/java/client#configuration)。可用的键请参阅 [ClientConfigProperties.java](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/ClientConfigProperties.java)。
+* `clickhouse.server.<key>` 选项会作为查询级别的[服务器设置](/zh/reference/settings/session-settings)随每个查询发送。
+
+示例：
+
+```sql
+CREATE TABLE ch_events (
+    ...
+) WITH (
+    'connector' = 'clickhouse',
+    ...
+    'clickhouse.client.http_max_open_connections' = '5',
+    'clickhouse.server.insert_deduplicate'        = '1'
+);
+```
+
+连接器会自行管理以下设置，如果您手动设置这些项，连接器将予以拒绝：`input_format_null_as_default`、`input_format_defaults_for_omitted_fields`、`input_format_binary_read_json_as_string`，以及客户端选项 `async`。
+
+将 Flink `STRING` 写入 ClickHouse `JSON` 列无需额外配置：当映射了 `JSON` 列时，连接器会自动启用客户端的 JSON-as-string 模式。
+
+### Table API 类型映射 {#table-api-type-mapping}
+
+无损的类型拓宽会隐式进行。会导致数值被舍入的类型组合 (`DOUBLE` 写入 `Float32`、更小的 `Decimal` 标度或时间戳 precision) 会在规划阶段被拒绝。值可能无法全部容纳于该列的类型组合 (参见下方说明) 会被接受，并在写入时逐一检查每个值；一旦出现超出范围的值，作业即会失败，并报告列名、值及取值范围。设置 `'sink.strict-numeric-mapping' = 'true'` 后，其中的数值类型组合改为在规划阶段即被拒绝。其他任何类型组合都会在规划阶段失败，并报告列名及两种类型。
+
+| Flink SQL 类型                              | ClickHouse 列类型                                                                            | 说明                                                                                                                                                       |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BOOLEAN`                                 | `Bool`                                                                                    |                                                                                                                                                          |
+| `TINYINT` / `SMALLINT` / `INT` / `BIGINT` | 任意 `Int8..Int256` 或 `UInt8..UInt256`                                                      | 更窄或无符号的列会逐条记录进行范围检查                                                                                                                                      |
+| `DECIMAL(p, s)`                           | 可容纳该值的 `Decimal(p', s')`；当 `s = 0` 时，也可以是位数足以覆盖 `p` 的任意 `Int8..Int256` / `UInt8..UInt256` | 边界 precision (`DECIMAL(19, 0)` → `Int64`、`DECIMAL(20, 0)` → `UInt64`) 及无符号目标类型会逐条记录进行范围检查                                                                |
+| `FLOAT`                                   | `Float32`、`Float64`                                                                       |                                                                                                                                                          |
+| `DOUBLE`                                  | `Float64`                                                                                 | 写入 `Float32` 会导致舍入；如需显式舍入，请先 `CAST` 为 `FLOAT`                                                                                                            |
+| `CHAR` / `VARCHAR` / `STRING`             | `String`、`FixedString(n)`、`UUID`、`JSON`                                                   | `FixedString` 长度按 UTF-8 字节数逐条记录检查；`UUID` 文本逐条记录检查                                                                                                        |
+| `DATE`                                    | `Date`、`Date32`                                                                           | 逐条记录进行范围检查：`Date` 为 1970-01-01..2149-06-06，`Date32` 为 1900-01-01..2299-12-31                                                                             |
+| `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)`       | `DateTime` (`p = 0`) 、`DateTime64(s >= p)`                                                | 逐条记录进行范围检查。Flink 中 `TIMESTAMP` 的默认 precision 为 6，因此写入 `DateTime64(3)` 时请声明为 `TIMESTAMP(3)`。`TIMESTAMP` 表示 `sink.timezone` 时区下的挂钟时间；`TIMESTAMP_LTZ` 表示时间点 |
+| `ARRAY<t>`                                | `Array(T)`                                                                                | 元素可为空时需使用 `Array(Nullable(T))`                                                                                                                           |
+| `MAP<k, v>`                               | `Map(K, V)`                                                                               | 支持字符串、整数和 Decimal 键，`UInt64` 除外。值可为空时需使用 `Map(K, Nullable(V))`                                                                                           |
+| `MULTISET<t>`                             | `Map(T, I)`，其中 `I` 为任意整数类型                                                                | 计数作为 Map 的值。`Int8`、`Int16`、`UInt8` 和 `UInt16` 会逐条记录进行范围检查                                                                                                |
+| `ROW<...>`                                | `Tuple(...)`                                                                              | 按位置对应。字段可为空时需使用 `Nullable` 元素                                                                                                                            |
+
+* `LowCardinality` 对映射透明，`SimpleAggregateFunction(f, T)` 按 `T` 匹配 (仅限顶层) 。
+* 复合类型 (`ARRAY`、`MAP`、`MULTISET`、`ROW`) 必须为 `NOT NULL`。
+* 目前尚不支持顶层 `Nullable(UInt8/16/32/64)` 列 ([#144](https://github.com/ClickHouse/flink-connector-clickhouse/issues/144)) 。
+* 不支持的 Flink 类型：`BINARY`/`VARBINARY`、`TIME`、`TIMESTAMP WITH TIME ZONE`、`INTERVAL`。
+* 不支持的 ClickHouse 类型：`Enum` ([#43](https://github.com/ClickHouse/flink-connector-clickhouse/issues/43)) 、`Variant` ([#60](https://github.com/ClickHouse/flink-connector-clickhouse/issues/60)) 、`Time` ([#91](https://github.com/ClickHouse/flink-connector-clickhouse/issues/91)) 、`IPv4`/`IPv6`、`Dynamic` 以及地理类型。请勿在 Flink schema 中声明此类列，由 ClickHouse 自动填充其默认值。
+
+### SQL 用户须知 {#table-api-notes}
+
+* 操作员名称由查询规划器生成 (例如 `Sink: ch_events[3]`) ，这会影响指标标识符。
+* 已编译的执行计划不会固定 ClickHouse 映射：如果在规划与执行之间执行了 `ALTER TABLE`，作业会在首次刷写时失败。
+* 无法通过网络访问 ClickHouse 的 SQL 网关可以采用 application 模式部署，此时规划在 JobManager 上执行。
+* 只有 DataStream 数据接收端支持委托令牌；Table API / SQL 数据接收端使用用户名和密码进行认证。
+
 <div id="supported-data-types">
-  ## 支持的数据类型
+  ## 支持的数据类型 {#supported-data-types}
 </div>
 
-下表快速列出了将数据从 Flink 插入 ClickHouse 时的数据类型转换对应关系。
+下表快速列出了将数据从 DataStream API 插入 ClickHouse 时的 Java 类型转换对应关系。有关 Flink SQL 类型，请参阅 [Table API 类型映射](#table-api-type-mapping)。
 
 <div id="inserting-data-from-flink-into-clickhouse">
-  ### 将 Flink 中的数据插入 ClickHouse
+  ### 将 Flink 中的数据插入 ClickHouse {#inserting-data-from-flink-into-clickhouse}
 </div>
 
 [//]: # "TODO: 添加表 API 支持后，增加一个“Flink SQL 类型”列 "
@@ -335,7 +469,7 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 * 该 连接器 需要一个 `ElementConvertor`，用于将输入 DataStream 中的元素映射为 ClickHouse 载荷。为此，连接器 提供了 `ClickHouseConvertor` 和 `POJOConvertor`，你可以结合上述 `DataWriter` 序列化方法使用它们来实现这种映射。
 
 <div id="supported-input-formats">
-  ## 支持的输入格式
+  ## 支持的输入格式 {#supported-input-formats}
 </div>
 
 你可以在[此文档页面](/zh/reference/formats/index#formats-overview)和 [ClickHouseFormat.java](https://github.com/ClickHouse/clickhouse-java/blob/main/clickhouse-data/src/main/java/com/clickhouse/data/ClickHouseFormat.java) 中查看可用的 ClickHouse 输入格式列表。
@@ -361,7 +495,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 </Note>
 
 <div id="metrics">
-  ## 指标
+  ## 指标 {#metrics}
 </div>
 
 该连接器在 Flink 现有指标的基础上，还额外暴露了以下指标：
@@ -385,15 +519,15 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 [//]: # "| actualTimeInBuffer           | flush 前在 buffer 中实际停留时间分布的直方图 | 直方图 | ❌      |"
 
 <div id="limitations">
-  ## 局限性
+  ## 局限性 {#limitations}
 </div>
 
-* 该 sink 当前提供至少一次交付保证。实现精确一次语义的相关工作可在[此处](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106)跟踪。
-* 该 sink 目前尚不支持用于缓冲无法处理记录的死信队列 (DLQ) 。在此之前，连接器 会尝试重新 insert 失败的记录；如果仍然失败，则会将其丢弃。此功能可在[此处](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105)跟踪。
-* 该 sink 目前尚不支持通过 Flink 的 Table API 或 Flink SQL 创建。此功能可在[此处](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42)跟踪。
+* 该 数据接收端 当前提供至少一次交付保证。实现精确一次语义的相关工作可在[此处](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106)跟踪。
+* 该 数据接收端 目前尚不支持用于缓冲无法处理记录的死信队列 (DLQ) 。在此之前，连接器 会尝试重新 insert 失败的记录；如果仍然失败，则会将其丢弃。此功能可在[此处](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105)跟踪。
+* Table API / SQL 数据接收端 仅支持插入：会产生更新或删除操作的查询将被查询规划器拒绝。
 
 <div id="compatibility-and-security">
-  ## ClickHouse 版本兼容性与安全
+  ## ClickHouse 版本兼容性与安全 {#compatibility-and-security}
 </div>
 
 * 该连接器通过每日 CI 工作流针对一系列较新的 ClickHouse 版本进行测试，包括 latest 和 head。随着新的 ClickHouse 发行版进入活跃状态，测试版本也会定期更新。有关该连接器每日测试的版本，请参见[此处](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/.github/workflows/tests-nightly.yaml#L15)。
@@ -402,7 +536,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * 如果你在迁移过程中遇到问题，请创建 GitHub [issue](https://github.com/ClickHouse/flink-connector-clickhouse/issues)，我们会回复！
 
 <div id="advanced-and-recommended-usage">
-  ## 高级和推荐用法
+  ## 高级和推荐用法 {#advanced-and-recommended-usage}
 </div>
 
 * 为获得最佳性能，请确保你的 DataStream 元素类型**不是** Generic 类型——请参阅[这篇关于 Flink 类型区分的说明](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/datastream/fault-tolerance/serialization/types_serialization/#flinks-typeinformation-class)。非 Generic 元素可避免 Kryo 引入的序列化开销，并提升写入 ClickHouse 的吞吐量。
@@ -410,11 +544,11 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * 如需在 ClickHouse 中执行 OLTP 风格的去重或 upsert，请参阅[此文档页面](/zh/concepts/features/operations/insert/deduplication#options-for-deduplication)。*注意：不要将其与发生在 retries 时的批次去重混淆。*
 
 <div id="troubleshooting">
-  ## 故障排查
+  ## 故障排查 {#troubleshooting}
 </div>
 
 <div id="cannot_read_all_data">
-  ### CANNOT_READ_ALL_DATA
+  ### CANNOT_READ_ALL_DATA {#cannot_read_all_data}
 </div>
 
 可能会发生以下错误：
@@ -428,7 +562,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 **解决方案**：更新 ClickHouse 表 schema 或 连接器 输入数据类型中的 schema (或同时更新两者) ，使其相互兼容。如有需要，请参阅[type mapping](#inserting-data-from-flink-into-clickhouse)，了解如何将 Java 类型映射为 ClickHouse 类型。*注意：如果仍有记录在传输过程中，则在重启 连接器 时需要重置 Flink 状态。*
 
 <div id="low_throughput">
-  ### 吞吐量低
+  ### 吞吐量低 {#low_throughput}
 </div>
 
 将数据写入 ClickHouse 时，你可能会发现连接器的吞吐量不会随着作业并行度 (Flink task 数量) 提升而线性扩展。
@@ -466,7 +600,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 [//]: # "_注 2：`(non_)replicated_deduplication_window` 的值过大可能会拖慢 insert，因为需要比较更多 entries。_"
 
 <div id="missing_rows">
-  ### 我的 ClickHouse 表中有行缺失
+  ### 我的 ClickHouse 表中有行缺失 {#missing_rows}
 </div>
 
 **原因**：这些批次被丢弃了，原因可能是发生了不可重试的故障，或者在配置的重试次数内仍无法插入 (可通过 `ClickHouseClientConfig.setNumberOfRetries()` 设置) 。*注意：默认情况下，连接器会在丢弃某个批次之前最多尝试重新插入 3 次。*
@@ -474,7 +608,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 **解决方案**：检查 TaskManager 日志和/或堆栈跟踪，以定位根本原因。
 
 <div id="contributing-and-support">
-  ## 贡献与支持
+  ## 贡献与支持 {#contributing-and-support}
 </div>
 
 如果您想为该项目贡献力量或报告任何问题，欢迎向我们反馈！

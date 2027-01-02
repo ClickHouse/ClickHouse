@@ -11,9 +11,7 @@ integration:
 
 عند نسخ البيانات متماثلًا من PostgreSQL إلى ClickHouse، من المهم فهم القيود والاعتبارات الخاصة المرتبطة بأعمدة TOAST (تقنية تخزين السمات كبيرة الحجم). سيساعدك هذا الدليل على تحديد أعمدة TOAST والتعامل معها بشكل صحيح ضمن عملية النسخ المتماثل.
 
-<div id="what-are-toast-columns-in-postgresql">
-  ## ما هي أعمدة TOAST في PostgreSQL؟
-</div>
+## ما هي أعمدة TOAST في PostgreSQL؟ {#what-are-toast-columns-in-postgresql}
 
 تُعد TOAST ‏(The Oversized-Attribute Storage Technique) الآلية التي يستخدمها PostgreSQL للتعامل مع قيم الحقول الكبيرة. عندما يتجاوز الصف الحد الأقصى المسموح به لحجم الصف (عادةً 2KB، لكن قد يختلف ذلك حسب إصدار PostgreSQL والإعدادات الدقيقة)، ينقل PostgreSQL تلقائيًا قيم الحقول الكبيرة إلى جدول TOAST منفصل، ولا يحتفظ في الجدول الرئيسي إلا بمؤشر إليها.
 
@@ -23,9 +21,7 @@ integration:
 
 يمكنك قراءة المزيد عن TOAST وكيفية تنفيذها في PostgreSQL هنا: https://www.postgresql.org/docs/current/storage-toast.html
 
-<div id="identifying-toast-columns-in-a-table">
-  ## تحديد أعمدة TOAST في جدول
-</div>
+## تحديد أعمدة TOAST في جدول {#identifying-toast-columns-in-a-table}
 
 لتحديد ما إذا كان الجدول يحتوي على أعمدة TOAST، يمكنك استخدام استعلام SQL التالي:
 
@@ -41,9 +37,20 @@ WHERE c.relname = 'your_table_name'
 
 سيُرجع هذا الاستعلام أسماء الأعمدة وأنواع بياناتها التي قد تكون قابلة للتخزين باستخدام TOAST. ومع ذلك، من المهم ملاحظة أن هذا الاستعلام يحدّد فقط الأعمدة المؤهلة لتخزين TOAST استنادًا إلى نوع البيانات وسمات التخزين الخاصة بها. ولتحديد ما إذا كانت هذه الأعمدة تحتوي فعليًا على بيانات مخزنة باستخدام TOAST، ستحتاج إلى التحقق مما إذا كانت القيم في هذه الأعمدة تتجاوز الحجم المطلوب. ويعتمد تخزين البيانات فعليًا باستخدام TOAST على المحتوى الفعلي المخزَّن في هذه الأعمدة.
 
-<div id="ensuring-proper-handling-of-toast-columns">
-  ## ضمان التعامل الصحيح مع أعمدة TOAST
-</div>
+### العثور على الصفوف التي تحتوي على قيم مخزَّنة في TOAST (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+في PostgreSQL 17 والإصدارات الأحدث، تُبيّن الدالة `pg_column_toast_chunk_id` ما إذا كانت قيمة معيّنة مخزَّنة في جدول TOAST. يُعيد الاستعلام التالي ما يصل إلى 10 صفوف تكون فيها قيمة أحد الأعمدة مخزَّنة في TOAST:
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+استبدل `id` بالمفتاح الأساسي للجدول، وشغّل الاستعلام مرة واحدة لكل عمود أعاده الاستعلام السابق. إذا لم تكن أي قيمة في العمود مخزّنة عبر TOAST، فسيفحص الاستعلام الجدول بأكمله، ولذلك قد يكون بطيئًا في الجداول الكبيرة.
+
+## ضمان التعامل الصحيح مع أعمدة TOAST {#ensuring-proper-handling-of-toast-columns}
 
 لضمان التعامل مع أعمدة TOAST بشكل صحيح أثناء النسخ المتماثل، ينبغي ضبط `REPLICA IDENTITY` للجدول على `FULL`. يوجّه ذلك PostgreSQL إلى تضمين الصف القديم بالكامل في WAL لعمليات UPDATE وDELETE، مما يضمن توفّر جميع قيم الأعمدة (بما في ذلك أعمدة TOAST) لعملية النسخ المتماثل.
 
@@ -55,9 +62,36 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 راجِع [هذه التدوينة](https://xata.io/blog/replica-identity-full-performance) للتعرّف على اعتبارات الأداء عند ضبط `REPLICA IDENTITY FULL`.
 
-<div id="replication-behavior-when-replica-identity-full-is-not-set">
-  ## سلوك النسخ المتماثل عند عدم تعيين `REPLICA IDENTITY FULL`
-</div>
+### الجداول المقسّمة {#partitioned-tables}
+
+لا ينتقل `REPLICA IDENTITY FULL` تلقائيًا من الجدول المقسّم إلى أقسامه، لذا يجب تعيينه على الجدول وعلى كل قسم من أقسامه. تُنفّذ الكتلة البرمجية التالية ذلك على الجدول وجميع أقسامه (بما فيها الأقسام المتداخلة) وأي جداول فرعية موروثة:
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+  لا ترث الأقسام التي تُنشأ أو تُرفق بعد تشغيل كتلة الأوامر هذه الإعداد `REPLICA IDENTITY FULL`. لذا اضبطه ضمن المهمة التي تُنشئ الأقسام، أو أعد تشغيل الكتلة بعد إضافة أقسام جديدة.
+
+  تُستثنى من ذلك hypertables في TimescaleDB: إذ يكفي تنفيذ الأمر `ALTER TABLE ... REPLICA IDENTITY FULL` مرة واحدة على الـ hypertable ليُطبَّق على جميع المقاطع الحالية والجديدة.
+</Note>
+
+## سلوك النسخ المتماثل عند عدم تعيين `REPLICA IDENTITY FULL` {#replication-behavior-when-replica-identity-full-is-not-set}
 
 إذا لم يتم تعيين `REPLICA IDENTITY FULL` لجدول يحتوي على أعمدة TOAST، فقد تواجه المشكلات التالية عند النسخ المتماثل إلى ClickHouse:
 
@@ -71,8 +105,6 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 قد تؤدي هذه السلوكيات إلى عدم اتساق البيانات بين مصدر PostgreSQL ووجهة ClickHouse. لذلك، من الضروري تعيين `REPLICA IDENTITY FULL` للجداول التي تحتوي على أعمدة TOAST لضمان نسخ متماثل دقيق وكامل للبيانات.
 
-<div id="conclusion">
-  ## الخلاصة
-</div>
+## الخلاصة {#conclusion}
 
 تُعد المعالجة الصحيحة لأعمدة TOAST أمرًا أساسيًا للحفاظ على تكامل البيانات عند تكرارها من PostgreSQL إلى ClickHouse. ومن خلال تحديد أعمدة TOAST وضبط `REPLICA IDENTITY` المناسب، يمكنك ضمان تكرار بياناتك بدقة واكتمال.

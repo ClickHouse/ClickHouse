@@ -26,6 +26,36 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 analyzer 是自 v24.3 起默认启用的查询分析与查询计划基础设施。在 v26.9 中，该设置被固定为唯一受支持的值 `1`，`compatibility` 设置也不再使其恢复旧行为。在 v26.10 中，它原先所切换到的查询分析已被移除。出于向后兼容考虑，将其设为 `0` 仍会被接受，但会被替换为 `1`。因此，仍设置了 `enable_analyzer = 0` 的查询、会话设置、profile 及客户端配置可以继续正常运行，只是实际使用的仍是 analyzer。如需对比查询在旧查询分析下的行为或性能，请使用 v26.9 之前的 ClickHouse 版本。
 
+## allow_experimental_codecs_in_received_data {#allow_experimental_codecs_in_received_data}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新增设置，用于拒绝从客户端或其他服务器接收的已压缩数据中使用实验性和 Beta 压缩编解码器的数据。无论 `compatibility` 如何设置，均保持默认值。"}]}]} />
+
+接受从客户端或其他服务器接收的已压缩数据中，使用实验性和 Beta 压缩编解码器 (即通过 `enable_<codec>_codec` 设置启用的编解码器，以及 `T64` 的 `byte_mask` 和 `bit_mask` 变体) 的压缩块。此类已压缩数据包括：原生协议的 `Data` 数据包、带有 `decompress=1` 的 HTTP 请求体，以及向其他服务器发起查询所返回的结果。这些编解码器的解码器尚不足以安全处理来自不受信任数据源的数据。禁用此设置时，使用此类编解码器的块 (包括嵌套在 `Multiple` 中的块) 将被拒绝并抛出异常。ClickHouse 自身仅通过网络发送 `NONE`、`LZ4`、`LZ4HC` 和 `ZSTD` 编解码器的数据 (参见 `network_compression_method`) 。数据分区片段、复制、备份以及表定义中的 `CODEC` 子句均不受影响。
+
+## allow_experimental_gpu_aggregation {#allow_experimental_gpu_aggregation}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增实验性设置，用于在 GPU 上计算受支持的聚合。"}]}]} />
+
+在 CUDA GPU 上对 `MergeTree` 表执行 `GROUP BY` 计算：各列的压缩块被发送到设备，
+由设备完成解压缩、计算 `PREWHERE`、计算聚合表达式并对行进行分组，最终仅将
+分组结果传回。使用设备时，`EXPLAIN` 会显示 `ReadFromGPUCompressedColumns` 和 `GPUAggregating`。
+
+设备可处理数值列 (或基于数值列的表达式) 的 `sum`、`min`、`max`、`count` 和 `avg` (后两者仅在使用 `GROUP BY` 时支持) ，分组依据须为整数列或 `String` 列，且仅适用于宽格式数据分片。其余情况——其他聚合函数、
+`Nullable`、`Decimal` 和 `LowCardinality` 列、`Float32` 求和、浮点数的 `min` 和 `max`、`ROLLUP`、`CUBE`、
+`GROUPING SETS`、`FINAL`、采样、尚未物化的变更以及分布式查询——均在 CPU 上聚合。因此，该
+设置只改变查询的计算位置，不会改变查询结果。浮点数求和时，各值的累加顺序与 CPU
+不同，因此结果的最后几位可能存在差异。
+
+需要使用 `-DENABLE_GPU=1` 进行构建。在没有可用设备的机器上，原本由设备处理的查询将会失败。
+
 ## allow_experimental_hash_functions {#allow_experimental_hash_functions}
 
 <ExperimentalBadge />

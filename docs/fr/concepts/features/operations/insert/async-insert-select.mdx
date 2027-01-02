@@ -7,7 +7,7 @@ keywords: ['asynchronous inserts', 'async_insert', 'insert select', 'async_inser
 doc_type: 'guide'
 ---
 
-Un simple `INSERT ... VALUES` n’est pas le seul à pouvoir passer par la file d’attente d’[insertion asynchrone](/optimize/asynchronous-inserts) : `INSERT ... SELECT` le peut aussi. Cette page décrit dans quels cas cela se produit, comment la partie écriture est comptabilisée et ce qui se passe lorsque la requête est annulée ou dépasse le délai imparti.
+Un simple `INSERT ... VALUES` n’est pas le seul à pouvoir passer par la file d’attente d’[insertion asynchrone](/fr/optimize/asynchronous-inserts) : `INSERT ... SELECT` le peut aussi. Cette page décrit dans quels cas cela se produit, comment la partie écriture est comptabilisée et ce qui se passe lorsque la requête est annulée ou dépasse le délai imparti.
 
 ## Éligibilité et routage {#eligibility-and-routing}
 
@@ -41,11 +41,11 @@ Pour aider un `SELECT` à produire le bloc unique qu’exige le traitement async
 
 ## Comptabilisation des écritures et observability {#write-accounting-and-observability}
 
-Les écritures sont attribuées à la requête de vidage, et non à l’instruction `INSERT ... SELECT` initiale :
+Les écritures sont attribuées à la requête de vidage, et non à l’instruction `INSERT ... SELECT` initiale :
 
 * La requête de vidage comptabilise les `ProfileEvents` liés aux écritures (`InsertedRows`, `InsertedBytes`) et dispose de sa propre ligne dans `system.query_log` pour ces écritures. La ligne de l’instruction `INSERT ... SELECT` initiale indique `0` pour ces `ProfileEvents`. Pour connaître les volumes écrits par la requête de vidage, consultez les lignes qui lui correspondent dans `system.query_log` et `system.asynchronous_insert_log`.
-* Avec `wait_for_async_insert = 1` (valeur par défaut), les valeurs `written_rows` et `written_bytes` de la requête (ainsi que l’en-tête HTTP `X-ClickHouse-Summary`) indiquent le nombre de lignes et d’octets acceptés depuis l’instruction `SELECT`, et non le total écrit par la requête de vidage. Si le vidage échoue, une erreur est néanmoins renvoyée au client.
-* Avec `wait_for_async_insert = 0`, ces valeurs ne sont pas indiquées, car la requête se termine avant que le résultat du vidage soit disponible.
+* Avec `wait_for_async_insert = 1` (valeur par défaut), les valeurs `written_rows` et `written_bytes` de la requête (ainsi que l’en-tête HTTP `X-ClickHouse-Summary`) indiquent le nombre de lignes et d’octets acceptés depuis l’instruction `SELECT`, et non le total écrit par la requête de vidage. Le résumé contient également `async_accepted_rows` et `async_accepted_bytes`. Si le vidage échoue, une erreur est néanmoins renvoyée au client.
+* Avec `wait_for_async_insert = 0`, les valeurs `written_rows` et `written_bytes` ne sont pas indiquées, car la requête se termine avant que le résultat du vidage soit disponible. `X-ClickHouse-Summary` indique uniquement `async_accepted_bytes`, soit la taille du bloc placé en file d’attente.
 * Le quota `WRITTEN_BYTES` est décompté une seule fois, lors du vidage, et ce décompte n’est pas annulé si le vidage échoue.
 
 ## Annulation et dépassements de délai {#cancellation-and-timeouts}
@@ -57,6 +57,6 @@ Le bloc est placé dans la file d’attente avant que ne commence l’attente du
 
 ## Quand les décisions sont figées {#when-decisions-are-bound}
 
-L’éligibilité au traitement asynchrone est déterminée une seule fois, au démarrage de la requête, avant la mise en file d’attente du bloc, et une vérification préalable des droits d’accès rejette d’emblée toute insertion non autorisée. Le fait qu’un `INSERT ... SELECT` emprunte ou non le traitement asynchrone dépend de la forme du bloc de résultat, et pas uniquement de `async_insert`.
+L’éligibilité au traitement asynchrone est déterminée une seule fois, au démarrage de la requête, avant la mise en file d’attente du bloc, et une vérification d’accès préalable rejette d’emblée toute insertion non autorisée. Le fait qu’un `INSERT ... SELECT` emprunte ou non le traitement asynchrone dépend de la structure des blocs de l’ensemble de résultats, et pas uniquement de `async_insert`.
 
-La résolution de la table de destination et la vérification des autorisations s’effectuent ensuite au moment du vidage, comme pour [toute insertion asynchrone](/optimize/asynchronous-inserts) : si une vue matérialisée est attachée à la table de destination, ou si un privilège est révoqué, entre la mise en file d’attente et le vidage, ce changement s’applique lors du vidage.
+Le lookup de la destination et la vérification d’autorisation déterminante s’effectuent ensuite au moment du vidage, comme pour [toute insertion asynchrone](/fr/optimize/asynchronous-inserts) : une vue matérialisée attachée à la destination ou un grant révoqué entre la mise en file d’attente et le vidage est donc pris en compte lors du vidage.

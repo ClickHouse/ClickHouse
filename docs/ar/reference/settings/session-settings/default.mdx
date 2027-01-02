@@ -14,7 +14,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، وقد جرى توليدها تلقائيًا من [الشفرة المصدرية](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
 <div id="default_format">
-  ## default_format
+  ## default_format {#default_format}
 </div>
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "إعداد جديد للتنسيق الافتراضي عندما لا يتضمن الاستعلام عبارة FORMAT."}]}]} />
@@ -22,7 +22,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 يحدد تنسيق نتيجة الاستعلام عندما لا يتضمن الاستعلام عبارة `FORMAT` ولا يُطبَّق أي تجاوز آخر للتنسيق.
 
 <div id="default_materialized_view_sql_security">
-  ## default_materialized_view_sql_security
+  ## default_materialized_view_sql_security {#default_materialized_view_sql_security}
 </div>
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
@@ -34,7 +34,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 القيمة الافتراضية هي `DEFINER`.
 
 <div id="default_max_bytes_in_join">
-  ## default_max_bytes_in_join
+  ## default_max_bytes_in_join {#default_max_bytes_in_join}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="1000000000" />
@@ -42,7 +42,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 الحد الأقصى لحجم الجدول الموجود على الجانب الأيمن إذا كان من المطلوب فرض حد، ولكن لم يتم تعيين `max_bytes_in_join`.
 
 <div id="default_normal_view_sql_security">
-  ## default_normal_view_sql_security
+  ## default_normal_view_sql_security {#default_normal_view_sql_security}
 </div>
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="INVOKER" />
@@ -53,8 +53,26 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 القيمة الافتراضية هي `INVOKER`.
 
+## default_streaming_table_sql_security {#default_streaming_table_sql_security}
+
+<SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "DEFINER"},{"label": "إعداد جديد."}]}]} />
+
+قيمة SQL SECURITY الافتراضية للجدول الجديد الذي يستخدم محرك تدفق (`Kafka`، `RabbitMQ`، `NATS`، `Pulsar`، `FileLog`، `S3Queue`، `AzureQueue`)، إذ يحلّل هذا الجدول البيانات التي يستهلكها في الخلفية بصلاحيات المُعرِّف الخاص به. لا يسري هذا الإعداد إلا إذا كان إعداد الخادم [`apply_default_sql_security_to_streaming_tables`](/ar/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) مفعّلًا؛ وإلا فإن الجدول المُنشأ دون هذه العبارة يتصرف كما لو أُنشئ مع `INVOKER`. [المزيد حول أمان SQL](/ar/reference/statements/create/view#sql_security).
+
+لا يمكن أن يكون للجدول مُعرِّف إذا كان يأخذ مصدر البيانات أو الصيغة من [مجموعة مسمّاة](/ar/reference/statements/create/named-collection). ومع القيمة الافتراضية `DEFINER`، يفشل تنفيذ `CREATE TABLE` لمثل هذا الجدول؛ لذا اضبط هذا الإعداد على `INVOKER` لإنشائه، أو حدّد المصدر والصيغة في تعريف الجدول بدلًا من المجموعة المسمّاة.
+
+القيم الممكنة:
+
+* `DEFINER` — يُضاف إلى الجدول `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+* `INVOKER` — يُضاف إلى الجدول `SQL SECURITY INVOKER`، ويحلّل البيانات دون مستخدم، إذ لا أحد يستدعي عملية الاستهلاك التي تجري في الخلفية.
+* `NONE` — لا تُضاف إلى الجدول أي عبارة `SQL SECURITY`. ويحلّل البيانات كما في حالة `INVOKER`، شأنه شأن الجداول المُنشأة قبل ظهور هذه العبارة، ويمكن للخوادم ذات الإصدارات الأقدم تحميله. أما العبارة `SQL SECURITY NONE` نفسها فغير مدعومة في هذه المحركات.
+
+عند استخدام `ON CLUSTER`، يتحقق كل مضيف من وجود مُعرِّف الجدول الجديد، فيفشل الاستعلام بالخطأ `UNKNOWN_USER` على أي مضيف لا يوجد فيه ذلك المستخدم. ويحدث هذا مثلًا عندما يكون المستخدم معرّفًا فقط في ملف `users.xml` الخاص بالمضيف الذي يُشغّل الاستعلام. ولتجنّب ذلك، احتفظ بالمستخدمين في تخزين وصول متماثل أو عرّفهم على كل مضيف، أو حدّد `DEFINER` موجودًا على كل مضيف، أو اضبط الإعداد على `INVOKER` أو `NONE`.
+
 <div id="default_table_engine">
-  ## default_table_engine
+  ## default_table_engine {#default_table_engine}
 </div>
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="MergeTree" />
@@ -114,7 +132,7 @@ ENGINE = Log
 ```
 
 <div id="default_temporary_table_engine">
-  ## default_temporary_table_engine
+  ## default_temporary_table_engine {#default_temporary_table_engine}
 </div>
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="Memory" />
@@ -150,7 +168,7 @@ ENGINE = Log
 ```
 
 <div id="default_view_definer">
-  ## default_view_definer
+  ## default_view_definer {#default_view_definer}
 </div>
 
 <SettingsInfoBlock type="String" default_value="CURRENT_USER" />

@@ -29,7 +29,7 @@ spec:
 ```
 
 Lors d’une augmentation de la capacité, l’opérateur crée les nouveaux StatefulSets par réplique, synchronise le schéma sur les nouvelles répliques (voir [Synchronisation automatique du schéma](#automatic-schema-sync)), puis seulement ensuite autorise chaque nouveau groupe de conteneurs à passer à l’état prêt pour recevoir le trafic client.
-Lors d’une réduction de la capacité, il supprime les StatefulSets en trop et nettoie les enregistrements obsolètes des répliques de bases de données répliquées laissés par les répliques supprimées, sauf en cas de [mise à l’échelle à zéro](#scaling-to-zero).
+Lors d’une réduction de la capacité, il supprime les StatefulSets en trop ainsi que les enregistrements Keeper des répliques retirées — les entrées des bases de données `Replicated` et celles des tables `ReplicatedMergeTree` de ces bases de données — afin qu’une augmentation ultérieure de la capacité puisse réutiliser les mêmes noms de répliques, sauf en cas de [mise à l’échelle à zéro](#scaling-to-zero). Pour un shard retiré, seules les entrées des bases de données sont supprimées.
 
 ## Mise à l’échelle des shards {#scaling-shards}
 
@@ -60,7 +60,10 @@ Lorsque `spec.settings.enableDatabaseSync` vaut `true` (valeur par défaut), l&#
 
 * **Lors d&#39;une augmentation de la capacité** — l&#39;opérateur réplique les définitions de bases de données des répliques qui servent déjà le trafic client vers les répliques nouvellement créées, de sorte qu&#39;une nouvelle réplique rejoint le cluster avec les mêmes bases de données `Replicated` et d&#39;intégration que les autres. Avant qu&#39;une réplique ne serve du trafic, par exemple lors de la création du cluster, les définitions de toutes les répliques joignables sont fusionnées. Les répliques qui servent déjà du trafic ne sont jamais modifiées ; créez donc les bases de données avec `ON CLUSTER` pour qu&#39;elles existent sur chaque réplique.
   Tant qu&#39;il existe des répliques ayant servi du trafic mais qu&#39;aucune d&#39;entre elles n&#39;est joignable, les nouvelles répliques restent en attente.
-* **Lors d&#39;une réduction de la capacité** — une fois qu&#39;une réplique a disparu, l&#39;opérateur supprime son enregistrement de chaque base de données `Replicated` avec `SYSTEM DROP DATABASE REPLICA`, afin que le cluster réduit n&#39;attende pas une réplique de base de données `Replicated` qui n&#39;existe plus. La [mise à l&#39;échelle à zéro](#scaling-to-zero) conserve les enregistrements en vue de la reprise.
+  Une réplique qui rejoint le cluster est tenue à l&#39;écart du trafic client jusqu&#39;à ce qu&#39;elle ait rattrapé le schéma répliqué ; la réplication des données des tables se poursuit ensuite. Une réplique qui rejoint le cluster avec son volume précédent est réenregistrée via `SYSTEM RESTORE DATABASE REPLICA` et `SYSTEM RESTORE REPLICA`, en réutilisant les données qu&#39;elle détient déjà, sauf si la base de données ou la table a été supprimée du cluster entre-temps. Ces éléments résiduels restent en lecture seule sur la réplique, qui continue de servir le trafic client, et l&#39;opérateur journalise un avertissement qui les nomme ; supprimez-les sur cette réplique, car ils font échouer la synchronisation du shard qui précède une réduction de la capacité.
+  Ses parts locales que les autres répliques ne possèdent plus, par exemple des parts fusionnées, supprimées ou jamais répliquées, restent dans le répertoire `detached` de la table. L&#39;opérateur ne les supprime jamais, car elles peuvent contenir l&#39;unique copie de lignes qui n&#39;ont jamais été répliquées ; inspectez-les dans `system.detached_parts` et supprimez-les avec `ALTER TABLE ... DROP DETACHED PART` lorsqu&#39;elles ne sont plus nécessaires.
+* **Lors d&#39;une réduction de la capacité** — une fois qu&#39;une réplique a disparu, l&#39;opérateur supprime son enregistrement de chaque base de données `Replicated` ainsi que des tables `ReplicatedMergeTree` qu&#39;elle contient avec `SYSTEM DROP DATABASE REPLICA ... WITH TABLES`, afin que le cluster réduit n&#39;attende pas une réplique qui n&#39;existe plus et qu&#39;aucun élément obsolète n&#39;empêche ce nom d&#39;être de nouveau enregistré. La [mise à l&#39;échelle à zéro](#scaling-to-zero) conserve les enregistrements en vue de la reprise.
+  Les tables `ReplicatedMergeTree` situées dans d&#39;autres bases de données, comme les bases `Atomic`, conservent les entrées Keeper de la réplique supprimée ; supprimez-les avec `SYSTEM DROP REPLICA` si nécessaire.
 
 Ce mécanisme couvre les bases de données `Replicated` et les moteurs de base de données d&#39;intégration. Il ne déplace pas les données des tables : les lignes résident dans des tables `ReplicatedMergeTree` et sont répliquées via Keeper, indépendamment de cette synchronisation du schéma. Avec une seule réplique, il n&#39;y a rien à répliquer.
 
@@ -74,19 +77,20 @@ Suivez la progression de la ressource personnalisée pendant l’exécution d’
 kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 ```
 
-| Condition            | Raison                 | Signification                                                                                         |
-| -------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------- |
-| `ClusterSizeAligned` | `UpToDate`             | Le nombre de répliques en cours d’exécution correspond à la topologie demandée                        |
-| `ClusterSizeAligned` | `ScalingUp`            | L’opérateur ajoute des répliques                                                                      |
-| `ClusterSizeAligned` | `ScalingDown`          | L’opérateur supprime des répliques                                                                    |
-| `SchemaInSync`       | `ReplicasInSync`       | Les bases de données existent sur toutes les répliques et les métadonnées obsolètes ont été nettoyées |
-| `SchemaInSync`       | `DatabasesNotCreated`  | L’opérateur n’a pas encore terminé de créer les bases de données sur les nouvelles répliques          |
-| `SchemaInSync`       | `ReplicasNotCleanedUp` | Les métadonnées d’une réplique obsolète après une réduction de la capacité ne sont pas encore supprimées             |
-| `SchemaInSync`       | `SchemaSyncDisabled`   | `enableDatabaseSync` est `false`                                                                      |
-| `Ready`              | `AllShardsReady`       | Chaque shard a une réplique prête                                                                     |
-| `Ready`              | `SomeShardsNotReady`   | Au moins un shard n’a aucune réplique prête                                                           |
-| `Ready`              | `ScalingDown`          | Le cluster est réduit à zéro, mais des répliques sont encore en cours d’arrêt                         |
-| `Ready`              | `ScaledToZero`         | Le cluster est réduit à zéro et il ne reste plus aucun groupe de conteneurs de réplique               |
+| Condition            | Raison                  | Signification                                                                                                                                                             |
+| -------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ClusterSizeAligned` | `UpToDate`              | Le nombre de répliques en cours d’exécution correspond à la topologie demandée                                                                                            |
+| `ClusterSizeAligned` | `ScalingUp`             | L’opérateur ajoute des répliques                                                                                                                                          |
+| `ClusterSizeAligned` | `ScalingDown`           | L’opérateur supprime des répliques                                                                                                                                        |
+| `SchemaInSync`       | `ReplicasInSync`        | Les bases de données existent sur toutes les répliques et les métadonnées obsolètes ont été nettoyées                                                                     |
+| `SchemaInSync`       | `DatabasesNotCreated`   | L’opérateur n’a pas encore terminé de créer les bases de données sur les nouvelles répliques                                                                              |
+| `SchemaInSync`       | `ReplicasNotCleanedUp`  | Les métadonnées d’une réplique obsolète après une réduction de la capacité ne sont pas encore supprimées                                                                  |
+| `SchemaInSync`       | `ReplicaRestorePending` | Une réplique qui rejoint le cluster est en cours de réenregistrement dans Keeper ou rattrape le schéma répliqué ; le message indique l’erreur d’une restauration en échec |
+| `SchemaInSync`       | `SchemaSyncDisabled`    | `enableDatabaseSync` est `false`                                                                                                                                          |
+| `Ready`              | `AllShardsReady`        | Chaque shard a une réplique prête                                                                                                                                         |
+| `Ready`              | `SomeShardsNotReady`    | Au moins un shard n’a aucune réplique prête                                                                                                                               |
+| `Ready`              | `ScalingDown`           | Le cluster est réduit à zéro, mais des répliques sont encore en cours d’arrêt                                                                                             |
+| `Ready`              | `ScaledToZero`          | Le cluster est réduit à zéro et il ne reste plus aucun groupe de conteneurs de réplique                                                                                   |
 
 Une opération de mise à l’échelle est terminée lorsque `ClusterSizeAligned` indique `UpToDate`, `SchemaInSync` indique `ReplicasInSync` et `Ready` indique `AllShardsReady`, ou `ScaledToZero` après une réduction à zéro.
 

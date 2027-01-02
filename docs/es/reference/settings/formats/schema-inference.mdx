@@ -14,7 +14,8 @@ Estos ajustes se generan automáticamente a partir del [código fuente](https://
 
 ## schema_inference_hints {#schema_inference_hints}
 
-La lista de nombres de columnas y tipos que se usarán como pistas para la inferencia de esquemas en formatos sin esquema.
+La lista de nombres de columnas y tipos que se usarán como pistas para la inferencia de esquemas.
+Para `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` y `Native`, los tipos indicados en las pistas sustituyen a los tipos almacenados en los datos.
 
 Ejemplo:
 
@@ -33,7 +34,7 @@ z   IPv4
 ```
 
 <Note>
-  Si `schema_inference_hints` no tiene el formato correcto, o si contiene un error tipográfico, un tipo de dato incorrecto, etc., se ignorará por completo `schema&#95;inference&#95;hints`.
+  Si `schema_inference_hints` no tiene el formato correcto, o si contiene un error tipográfico, un tipo de dato incorrecto, etc., se ignorará por completo schema&#95;inference&#95;hints.
 </Note>
 
 ## schema_inference_make_columns_nullable {#schema_inference_make_columns_nullable}

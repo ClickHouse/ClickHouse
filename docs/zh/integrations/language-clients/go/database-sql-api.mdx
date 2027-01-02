@@ -20,6 +20,8 @@ doc_type: 'reference'
 
 可以通过格式为 `clickhouse://<host>:<port>?<query_option>=<value>` 的 DSN 字符串结合 `Open` 方法建立连接，也可以使用 `clickhouse.OpenDB` 方法。后者虽然不属于 `database/sql` 规范的一部分，但会返回一个 `sql.DB` 实例。该方法还提供了 profiling 等功能，而这些功能显然无法通过 `database/sql` 规范对外暴露。
 
+这些示例以明文方式连接到本地服务器。如需连接远程服务器，请使用 TLS，详见 [TLS](/zh/integrations/language-clients/go/configuration#using-tls)。
+
 ```go
 func Connect() error {
         env, err := GetStdTestEnvironment()
@@ -68,13 +70,15 @@ func ConnectDSN() error {
 * `debug` - 启用调试输出 (布尔值)
 * `compress` - 指定压缩算法 - `none` (默认) 、`zstd`、`lz4`、`gzip`、`deflate`、`br`。如果设置为 `true`，将使用 `lz4`。原生通信仅支持 `lz4` 和 `zstd`。
 * `compress_level` - 压缩级别 (默认值为 `0`) 。请参见压缩。该参数因算法而异：
-  * `gzip` - `-2` (最快速度) 到 `9` (最高压缩率)
-  * `deflate` - `-2` (最快速度) 到 `9` (最高压缩率)
-  * `br` - `0` (最快速度) 到 `11` (最高压缩率)
+  * `gzip` - `-2` (最快速度) 到 `9` (最佳压缩)
+  * `deflate` - `-2` (最快速度) 到 `9` (最佳压缩)
+  * `br` - `0` (最快速度) 到 `11` (最佳压缩)
   * `zstd`, `lz4` - 忽略
-* `secure` - 建立安全的 SSL 连接 (默认值为 `false`)
-* `skip_verify` - 跳过证书验证 (默认值为 `false`)
+* `secure` - 建立安全的 SSL 连接 (默认值为 `false`：明文传输，既不加密也不进行密钥交换) 。连接非本机服务器时，请设置 `secure=true`。请参见 [TLS](/zh/integrations/language-clients/go/configuration#using-tls)。
+* `skip_verify` - 跳过证书验证 (默认值为 `false`) 。需配合 `secure=true` 使用，否则客户端会忽略 `skip_verify` 并以明文方式连接。仅限本地测试使用。
 * `block_buffer_size` - 用于控制块缓冲区大小。请参见 [`BlockBufferSize`](/zh/integrations/language-clients/go/configuration#connection-settings)。 (默认值为 `2`)
+
+此示例以明文方式连接到本地服务器。连接远程服务器时请使用 TLS，详见 [TLS](/zh/integrations/language-clients/go/configuration#using-tls)。
 
 ```go
 func ConnectSettings() error {
@@ -95,6 +99,8 @@ func ConnectSettings() error {
 ### 通过 HTTP 连接 {#connecting-over-http}
 
 默认情况下，连接是通过原生协议建立的。对于需要使用 HTTP 的用户，可以通过修改 DSN 以包含 HTTP 协议，或在连接选项中指定 Protocol 来启用 HTTP。
+
+这些示例以明文方式连接到本地服务器。连接远程服务器时，请使用 TLS，详见 [TLS](/zh/integrations/language-clients/go/configuration#using-tls)。
 
 ```go
 func ConnectHTTP() error {

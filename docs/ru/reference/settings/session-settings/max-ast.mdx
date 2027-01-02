@@ -12,9 +12,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="max_ast_depth">
-  ## max_ast_depth
-</div>
+## max_ast_depth {#max_ast_depth}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
@@ -26,9 +24,9 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
   но запрос завершится ошибкой.
 </Note>
 
-<div id="max_ast_elements">
-  ## max_ast_elements
-</div>
+То же ограничение действует и после того, как вызовы пользовательских SQL-функций заменяются телами этих функций. Это происходит в запросах, которые сохраняют выражение, например `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` и `DELETE`. В результате такой замены глубина выражения может оказаться значительно больше, чем в тексте запроса.
+
+## max_ast_elements {#max_ast_elements}
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />
 

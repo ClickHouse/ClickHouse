@@ -14,7 +14,7 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 이러한 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며 [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)에서 자동으로 생성됩니다.
 
 <div id="default_format">
-  ## default_format
+  ## default_format {#default_format}
 </div>
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "쿼리에 FORMAT 절이 없을 때 사용할 기본 포맷에 대한 새로운 설정입니다."}]}]} />
@@ -22,7 +22,7 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 쿼리에 `FORMAT` 절이 없고 다른 포맷 재정의가 적용되지 않은 경우 쿼리 결과의 포맷을 지정합니다.
 
 <div id="default_materialized_view_sql_security">
-  ## default_materialized_view_sql_security
+  ## default_materialized_view_sql_security {#default_materialized_view_sql_security}
 </div>
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
@@ -34,7 +34,7 @@ materialized view를 생성할 때 SQL SECURITY 옵션의 기본값을 설정할
 기본값은 `DEFINER`입니다.
 
 <div id="default_max_bytes_in_join">
-  ## default_max_bytes_in_join
+  ## default_max_bytes_in_join {#default_max_bytes_in_join}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="1000000000" />
@@ -42,7 +42,7 @@ materialized view를 생성할 때 SQL SECURITY 옵션의 기본값을 설정할
 제한이 필요하지만 `max_bytes_in_join`이 설정되지 않은 경우 우측 테이블의 최대 크기입니다.
 
 <div id="default_normal_view_sql_security">
-  ## default_normal_view_sql_security
+  ## default_normal_view_sql_security {#default_normal_view_sql_security}
 </div>
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="INVOKER" />
@@ -53,8 +53,26 @@ materialized view를 생성할 때 SQL SECURITY 옵션의 기본값을 설정할
 
 기본값은 `INVOKER`입니다.
 
+## default_streaming_table_sql_security {#default_streaming_table_sql_security}
+
+<SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "DEFINER"},{"label": "새 설정입니다."}]}]} />
+
+스트리밍 엔진(streaming engine)(`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`)을 사용하는 새 테이블의 기본 SQL SECURITY입니다. 이러한 테이블은 백그라운드에서 소비하는 데이터를 정의자(Definer)의 권한으로 파싱합니다. 이 설정은 [`apply_default_sql_security_to_streaming_tables`](/ko/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 서버 설정이 활성화된 경우에만 적용되며, 그렇지 않으면 해당 절 없이 생성된 테이블은 `INVOKER`와 동일하게 동작합니다. [SQL 보안에 대해 자세히 알아보기](/ko/reference/statements/create/view#sql_security).
+
+데이터 소스 또는 포맷을 [명명된 컬렉션](/ko/reference/statements/create/named-collection)에서 가져오는 테이블은 정의자를 가질 수 없습니다. 기본값인 `DEFINER`에서는 이러한 테이블에 대한 `CREATE TABLE`이 실패합니다. 테이블을 생성하려면 이 설정을 `INVOKER`로 지정하거나, 명명된 컬렉션 대신 테이블 정의(table definition)에서 소스와 포맷을 지정하십시오.
+
+가능한 값:
+
+* `DEFINER` — 테이블에 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`가 지정됩니다.
+* `INVOKER` — 테이블에 `SQL SECURITY INVOKER`가 지정되며, 백그라운드 소비를 호출하는 사용자가 없으므로 사용자 없이 데이터를 파싱합니다.
+* `NONE` — 테이블에 `SQL SECURITY` 절이 지정되지 않습니다. 해당 절이 도입되기 전에 생성된 테이블과 마찬가지로 `INVOKER`와 동일하게 데이터를 파싱하며, 이전 버전의 서버에서도 이 테이블을 로드할 수 있습니다. `SQL SECURITY NONE` 절 자체는 이러한 엔진에서 지원되지 않습니다.
+
+`ON CLUSTER`를 사용하면 모든 호스트가 새 테이블의 정의자가 존재하는지 확인하므로, 해당 사용자가 없는 호스트에서는 쿼리가 `UNKNOWN_USER` 오류로 실패합니다. 예를 들어 사용자가 쿼리를 실행하는 호스트의 `users.xml`에만 정의되어 있으면 이 문제가 발생합니다. 이를 방지하려면 사용자를 복제된 액세스 저장소에 보관하거나 모든 호스트에 정의하십시오. 또는 모든 호스트에 존재하는 `DEFINER`를 지정하거나, 설정을 `INVOKER` 또는 `NONE`으로 지정하십시오.
+
 <div id="default_table_engine">
-  ## default_table_engine
+  ## default_table_engine {#default_table_engine}
 </div>
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="MergeTree" />
@@ -114,7 +132,7 @@ ENGINE = Log
 ```
 
 <div id="default_temporary_table_engine">
-  ## default_temporary_table_engine
+  ## default_temporary_table_engine {#default_temporary_table_engine}
 </div>
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="Memory" />
@@ -150,7 +168,7 @@ ENGINE = Log
 ```
 
 <div id="default_view_definer">
-  ## default_view_definer
+  ## default_view_definer {#default_view_definer}
 </div>
 
 <SettingsInfoBlock type="String" default_value="CURRENT_USER" />

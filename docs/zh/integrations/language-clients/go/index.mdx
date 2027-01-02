@@ -66,7 +66,7 @@ func main() {
         log.Printf("name: %s, uuid: %s", name, uuid)
     }
 
-    // 注意：不要跳过 rows.Err() 检查
+    // NOTE: Do not skip rows.Err() check
     if err := rows.Err(); err != nil {
         log.Fatal(err)
     }
@@ -94,9 +94,9 @@ func connect() (driver.Conn, error) {
             Debugf: func(format string, v ...interface{}) {
                 fmt.Printf(format, v)
             },
-            TLS: &tls.Config{
-                InsecureSkipVerify: true,
-            },
+            // Checks the server certificate with the root CAs of the system.
+            // A ClickHouse Cloud certificate passes this check.
+            TLS: &tls.Config{},
         })
     )
 
@@ -170,10 +170,10 @@ clickhouse-go 提供高级接口，允许用户以面向行的语义执行查询
 
 clickhouse-go 提供两个相互独立的选择：**使用哪种 API** 和 **使用哪种传输方式**。两者组合后共有四种连接模式：
 
-|                                                | **TCP** (原生协议，端口 9000/9440)  |    **HTTP** (端口 8123/8443)     |
-| :--------------------------------------------- | :--------------------------: | :----------------------------: |
-| **ClickHouse API** (`clickhouse.Open`)         |           默认——性能最佳           | 设置 `Protocol: clickhouse.HTTP` |
-| **`database/sql` API** (`OpenDB` / `sql.Open`) |   `clickhouse://host:9000`   |       `http://host:8123`       |
+|                                                |      **TCP** (原生协议，端口 9000/9440)     |     **HTTP** (端口 8123/8443)     |
+| :--------------------------------------------- | :----------------------------------: | :-----------------------------: |
+| **ClickHouse API** (`clickhouse.Open`)         |               默认——性能最佳               |  设置 `Protocol: clickhouse.HTTP` |
+| **`database/sql` API** (`OpenDB` / `sql.Open`) | `clickhouse://host:9440?secure=true` | `https://host:8443?secure=true` |
 
 **选择 API：** 如果你追求最高性能和完整功能集 (进度回调、列式插入、丰富的类型支持) ，请选择 ClickHouse API。如果需要与 ORM 或依赖标准 Go 数据库接口的工具集成，请选择 `database/sql`。
 

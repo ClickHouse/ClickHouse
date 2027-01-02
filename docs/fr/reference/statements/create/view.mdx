@@ -187,7 +187,7 @@ Pour supprimer une vue, utilisez [DROP VIEW](/fr/reference/statements/drop#drop-
 ## Sécurité SQL {#sql_security}
 
 `DEFINER` et `SQL SECURITY` permettent de spécifier quel utilisateur ClickHouse utiliser lors de l’exécution de la requête sous-jacente de la vue.
-`SQL SECURITY` a trois valeurs possibles : `DEFINER`, `INVOKER` ou `NONE`. Vous pouvez spécifier n’importe quel utilisateur existant ou `CURRENT_USER` dans la clause `DEFINER`.
+`SQL SECURITY` a trois valeurs possibles : `DEFINER`, `INVOKER` ou `NONE`. Vous pouvez spécifier n’importe quel utilisateur existant ou `CURRENT_USER` dans la clause `DEFINER`.
 
 Le tableau suivant indique quels droits sont requis pour quel utilisateur afin d’interroger la vue.
 Notez que, quelle que soit l’option de sécurité SQL, il est dans tous les cas nécessaire d’avoir `GRANT SELECT ON <view>` pour pouvoir la lire.
@@ -205,16 +205,16 @@ Notez que, quelle que soit l’option de sécurité SQL, il est dans tous les ca
 
 Si `DEFINER`/`SQL SECURITY` ne sont pas spécifiés, le résultat dépend du paramètre serveur [`ignore_empty_sql_security_in_create_view_query`](/fr/reference/settings/server-settings/settings/other#ignore_empty_sql_security_in_create_view_query).
 
-Avec sa valeur par défaut `true`, la requête est stockée telle quelle et la vue reçoit un type de sécurité SQL vide. Une vue normale s’exécute alors avec les permissions de l’invocateur et, pour une vue matérialisée avec une table cible explicitement spécifiée, les contrôles d’accès sur cette table cible sont ignorés : l’insertion dans la table source ne nécessite pas le privilège `INSERT` sur la table cible et la lecture de la vue ne nécessite pas le privilège `SELECT` sur celle-ci.
+Avec sa valeur par défaut `true`, la requête est stockée telle quelle et la vue reçoit un type de sécurité SQL vide. Une vue ordinaire s’exécute alors avec les permissions de l’invocateur et, pour une vue matérialisée avec une table cible explicitement spécifiée, les contrôles d’accès sur cette table cible sont ignorés : l’insertion dans la table source ne nécessite pas le privilège `INSERT` sur la table cible et la lecture de la vue ne nécessite pas le privilège `SELECT` sur celle-ci.
 
-Avec `false`, les valeurs par défaut suivantes sont écrites dans la définition de la vue au moment de sa création :
+Avec `false`, les valeurs par défaut suivantes sont écrites dans la définition de la vue au moment de sa création :
 
-* `SQL SECURITY` : `INVOKER` pour les vues normales (configurable par [`default_normal_view_sql_security`](/fr/reference/settings/session-settings/default#default_normal_view_sql_security)) et `DEFINER` pour les vues matérialisées (configurable par [`default_materialized_view_sql_security`](/fr/reference/settings/session-settings/default#default_materialized_view_sql_security))
-* `DEFINER` : `CURRENT_USER` (configurable par [`default_view_definer`](/fr/reference/settings/session-settings/default#default_view_definer))
+* `SQL SECURITY` : `INVOKER` pour les vues ordinaires (configurable par [`default_normal_view_sql_security`](/fr/reference/settings/session-settings/default#default_normal_view_sql_security)) et `DEFINER` pour les vues matérialisées (configurable par [`default_materialized_view_sql_security`](/fr/reference/settings/session-settings/default#default_materialized_view_sql_security))
+* `DEFINER` : `CURRENT_USER` (configurable par [`default_view_definer`](/fr/reference/settings/session-settings/default#default_view_definer))
 
 Les vues matérialisées actualisables reçoivent toujours ces valeurs par défaut, quel que soit le paramètre.
 
-Une vue conserve le type de sécurité SQL de sa définition stockée lorsqu’elle est attachée ou rechargée au démarrage du serveur ; ainsi, une vue stockée sans `DEFINER`/`SQL SECURITY` conserve le type de sécurité SQL vide.
+Une vue conserve le type de sécurité SQL de sa définition stockée lorsqu’elle est attachée ou rechargée au démarrage du serveur ; ainsi, une vue stockée sans `DEFINER`/`SQL SECURITY` conserve le type de sécurité SQL vide.
 
 Pour modifier la sécurité SQL d’une vue existante, utilisez
 
@@ -224,6 +224,13 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 
 Un `DEFINER` qui n’est pas l’utilisateur courant nécessite le grant `SET DEFINER` sur cet utilisateur, aussi bien lors de la création de la vue que lors d’un `MODIFY SQL SECURITY`.
 Pour modifier la requête d’une vue `SQL SECURITY DEFINER` ou `SQL SECURITY NONE` avec [`ALTER TABLE ... MODIFY QUERY`](/fr/reference/statements/alter/view#required-privileges), les grants nécessaires sont les mêmes que pour déclarer sa sécurité SQL.
+
+Depuis la version 26.10, une vue ordinaire avec `SQL SECURITY DEFINER` ou `SQL SECURITY NONE` est lue intégralement si elle ne se contente pas de sélectionner des colonnes stockées d’une seule table `MergeTree`.
+Par exemple, une vue comportant `FINAL`, `GROUP BY` ou une colonne calculée est lue intégralement.
+Les conditions de votre requête s’appliquent alors au résultat de la vue, si bien que la requête peut lire beaucoup plus de données.
+Depuis la version 26.10.5, le définisseur peut, sous certaines conditions, interroger une vue `SQL SECURITY DEFINER` sans la lire intégralement.
+Si le paramètre `compatibility` est défini sur une version antérieure à 26.10 dans les paramètres du définisseur (ou dans le profil par défaut pour une vue `SQL SECURITY NONE`), une telle vue est lue comme avant la version 26.10.
+Consultez [`sql_security_view_isolation`](/fr/reference/settings/session-settings/other#sql_security_view_isolation) pour connaître les conditions exactes et les solutions de contournement.
 
 ### Exemples {#examples}
 

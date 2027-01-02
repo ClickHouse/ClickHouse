@@ -459,16 +459,16 @@ SELECT mapContainsKeyLike(a, 'a%') FROM tab;
 
 ## mapContainsKeyValue {#mapContainsKeyValue}
 
-أُضيف في: v26.9.0
+أُضيف في: v26.10.0
 
-تُرجع ما إذا كانت الـ Map تحتوي على إدخال بالمفتاح والقيمة المحدَّدين.
+تُرجع ما إذا كانت الـ Map تحتوي على عنصر بالمفتاح والقيمة المحدَّدين.
 
 بالنسبة إلى الوسيطات غير `NULL`، تكافئ هذه الدالة
 `arrayExists((k, v) -> k = key AND v = value, mapKeys(map), mapValues(map))`.
 لا تتطابق القيمة `NULL` إلا مع `NULL` أخرى، كما هو الحال في `mapContainsKey` و`mapContainsValue`، بدلًا من
 معاملتها كقيمة مجهولة عند المقارنة كما يفعل المعامل `=`.
 
-تُؤخذ جميع الإدخالات في الحسبان، على خلاف `map[key] = value` الذي لا يقارن سوى قيمة أول
+تُؤخذ جميع العناصر في الحسبان، على خلاف `map[key] = value` الذي لا يقارن سوى قيمة أول
 ظهور للمفتاح `key`.
 
 يستطيع [الفهرس النصي](/ar/reference/engines/table-engines/mergetree-family/textindexes) المزوَّد بمُقسِّم الرموز `keyValuePairs`
@@ -480,7 +480,7 @@ SELECT mapContainsKeyLike(a, 'a%') FROM tab;
 mapContainsKeyValue(map, key, value)
 ```
 
-**الوسائط**
+**الوسيطات**
 
 * `map` — الخريطة التي سيُبحث فيها. [`Map(K, V)`](/ar/reference/data-types/map)
 * `key` — المفتاح المراد البحث عنه. يجب أن يطابق نوعه نوع مفاتيح الخريطة. [`Any`](/ar/reference/data-types/index)
@@ -488,7 +488,7 @@ mapContainsKeyValue(map, key, value)
 
 **القيمة المعادة**
 
-تُرجع `1` إذا احتوت الخريطة على إدخال يضم المفتاح والقيمة المحددين، و`0` خلاف ذلك. [`UInt8`](/ar/reference/data-types/int-uint)
+تُرجع `1` إذا احتوت الخريطة على عنصر يضم المفتاح والقيمة المحددين، و`0` خلاف ذلك. [`UInt8`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 

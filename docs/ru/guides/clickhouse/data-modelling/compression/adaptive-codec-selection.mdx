@@ -1,0 +1,276 @@
+---
+slug: /data-compression/adaptive-codec-selection
+title: 'Адаптивный выбор кодека'
+sidebarTitle: 'Адаптивный выбор кодека'
+description: 'Как ClickHouse самостоятельно выбирает кодек сжатия для каждого блока столбца'
+keywords: ['compression', 'codec', 'adaptive', 'T64', 'ALP']
+doc_type: 'guide'
+---
+
+Начиная с ClickHouse 26.12, адаптивный выбор кодека (ACS) включён по умолчанию (управляется настройкой [`enable_adaptive_codec_selection`](/ru/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection)). ClickHouse автоматически выбирает кодек сжатия для каждого блока столбца, и вносить изменения в таблицы не требуется.
+
+Легковесные кодеки, учитывающие тип данных, такие как `T64` и `ALP`, способны в разы уменьшить размер подходящих столбцов. Чтобы подобрать их вручную, нужно заранее хорошо знать свои данные, а один статический кодек по мере изменения данных часто перестаёт быть оптимальным. Адаптивный выбор кодека опробует их на ваших данных — блок за блоком. Основные преимущества:
+
+* Столбцы становятся меньше там, где помогает легковесный кодек, и остаются прежними там, где он бесполезен. [Таблица Cell Towers ниже](#worked-example) уменьшилась на 15.7%.
+* Запросы часто выполняются быстрее: блок меньшего размера быстрее читается, а легковесные кодеки обычно декодируются дешевле, чем используемые по умолчанию `LZ4` или `ZSTD`.
+* Скорость вставки не снижается.
+* Эту функцию можно отключить в любой момент, и все данные останутся доступными для чтения.
+
+## Как это работает на практике {#see-it-work}
+
+Создайте таблицу без секции `CODEC`, вставьте два пакета данных и выполните их слияние:
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
+
+OPTIMIZE TABLE adaptive;
+```
+
+Табличная функция [`mergeTreeCodecBlockCounts`](/ru/reference/functions/table-functions/mergeTreeCodecBlockCounts) показывает, какой кодек используют блоки каждого столбца. Для частей в формате `Compact` она не возвращает количество блоков, поэтому в таблице задано `min_bytes_for_wide_part = 0`: благодаря этому небольшие части тоже записываются в формате `Wide`. Сам ACS работает с обоими форматами.
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':123}   │
+2. │ user_id │ {'NONE':245}       │
+   └─────────┴────────────────────┘
+```
+
+`codec_block_counts` — это ассоциативный массив, который сопоставляет каждому кодеку число сжатых блоков, записанных с его помощью. Ключ с несколькими именами, например `'T64, LZ4'`, обозначает цепочку кодеков, применённых в указанном порядке. Так, `{'T64, LZ4':123}` означает, что все 123 блока столбца `time` были закодированы с помощью `T64`, а затем сжаты с помощью `LZ4`, а `{'NONE':245}` — что все 245 блоков столбца `user_id` сохранены без сжатия.
+
+Значения `time` монотонно возрастают, поэтому в пределах блока меняются лишь несколько битов. `T64` сохраняет только эти биты, а `LZ4` — кодек по умолчанию для столь небольшой части данных — дополнительно их сжимает. Вместе они на каждом блоке дают лучший результат, чем один `LZ4`. Столбец `user_id` содержит хеши, которые не способен уменьшить ни один кодек, поэтому его блоки сохраняются в необработанном виде.
+
+## Как это работает {#how-it-works}
+
+ACS применяется к столбцам, использующим кодек по умолчанию: к столбцам без секции `CODEC` или с `CODEC(Default)`. Столбцы с любым явно заданным кодеком, например `CODEC(ZSTD(3))` или `CODEC(Delta, Default)`, пропускаются.
+
+Для каждого блока такого столбца ClickHouse пробует до трёх кодеков и оставляет вариант с наименьшим результатом:
+
+1. Кодек таблицы по умолчанию, например `LZ4` или `ZSTD(3)`.
+2. Легковесный кодек для данного типа столбца.
+3. Легковесный кодек в сочетании с последующим кодеком по умолчанию.
+
+Если ни один из них не уменьшает размер блока, блок сохраняется без сжатия, что отображается как `NONE`.
+
+Легковесный кодек зависит от типа столбца:
+
+| Тип столбца                                                                          | Легковесный кодек                                                                |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Целые числа до 64 бит, перечисления, даты и время, `Decimal32`, `Decimal64` и `IPv4` | `T64`                                                                            |
+| `Float32` и `Float64`                                                                | `ALP`                                                                            |
+| Другие типы, например `String`                                                       | Нет. Пробуется только кодек по умолчанию. Переход на `NONE` действует и для них. |
+
+В [справочнике по `CODEC`](/ru/reference/statements/create/table/codec#specialized-codecs) `T64` и `ALP` перечислены среди специализированных кодеков.
+
+Чтобы слияния оставались быстрыми, не каждый блок проверяется всеми кодеками. В каждой серии из [`adaptive_codec_selection_period`](/ru/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) блоков (по умолчанию 8) проверяется один блок, и выбранный для него кодек запоминается для остальных. Если на каком-то блоке этот кодек перестаёт давать хороший результат, такой блок тоже проверяется. При значении периода 1 каждый блок проверяется всеми кодеками. В этом случае каждый блок получает наименьший результат, но слияния занимают больше времени.
+
+<Tip>
+  ACS работает во время слияний и мутаций, когда данные и так переписываются, поэтому вставки не замедляются.
+</Tip>
+
+Вставки всегда записывают данные с кодеком по умолчанию, поэтому у только что вставленной части отображается только кодек по умолчанию. Собственные кодеки её блоки получают при слиянии части. [`OPTIMIZE TABLE`](/ru/reference/statements/optimize) запускает слияние сразу, как в примере выше.
+
+Каждый блок хранит информацию о кодеке, с которым он был записан, поэтому для чтения никаких настроек не требуется.
+
+Кодеки, которые ACS не пробует, например `Delta`, по-прежнему нужно задавать вручную. См. [Выбор подходящего кодека сжатия для столбца](/ru/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec).
+
+## Обсервабилити {#observability}
+
+Чтобы увидеть ACS в действии, вставьте в таблицу из примера выше третий пакет данных. До следующего слияния он останется отдельной частью:
+
+```sql
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
+```
+
+[`mergeTreeCodecBlockCounts`](/ru/reference/functions/table-functions/mergeTreeCodecBlockCounts) показывает кодеки и размер каждого столбца во всех частях данных:
+
+```sql
+SELECT part_name, column, codec_block_counts,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+ORDER BY part_name, column;
+```
+
+```text
+   ┌─part_name─┬─column──┬─codec_block_counts─┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴────────────────────┴─────────────────┴───────────────────┘
+```
+
+У слитой части `all_1_2_1` собственные кодеки. Новая часть `all_3_3_0` по-прежнему использует для каждого блока стандартный `LZ4`. В слитой части два миллиона значений `time` занимают 392 КиБ. В новой части один миллион таких значений занимает 3.83 МиБ — и так будет, пока слияние не перепишет их.
+
+### Ограничения `mergeTreeCodecBlockCounts` {#limitations-of-mergetreecodecblockcounts}
+
+Это ограничения табличной функции [`mergeTreeCodecBlockCounts`](/ru/reference/functions/table-functions/mergeTreeCodecBlockCounts), а не самого ACS:
+
+* Она возвращает по одной строке на каждый поток каждого столбца в каждой части. У столбца типа `Nullable` или `String` больше одного потока. Чтобы получить одну строку на столбец, сгруппируйте результат по `column` и используйте `sumMap(codec_block_counts)`.
+* Она указывает только семейство кодека, без аргументов (например, уровня), поэтому `ZSTD(3)` отображается как `ZSTD`. В версиях до 27.1 он отображается как `ZSTD(1)`.
+* Для частей формата `Compact` она не возвращает число блоков.
+* Она не выводит проекции, хотя ACS работает и внутри них. Размеры их столбцов можно найти в [`system.projection_parts_columns`](/ru/reference/system-tables/projection_parts_columns) (только для частей формата `Wide`).
+* При выборке `codec_block_counts` считываются файлы данных, поэтому на большой таблице такой запрос выполняется долго.
+
+## Практический пример: Cell Towers {#worked-example}
+
+В этом примере используется набор данных [Cell Towers](/ru/get-started/sample-datasets/cell-towers) — 43 миллиона строк с целыми числами, датами и координатами. Загрузите таблицу из общедоступного файла:
+
+```sql
+CREATE TABLE cell_towers
+(
+    radio Enum8('' = 0, 'CDMA' = 1, 'GSM' = 2, 'LTE' = 3, 'NR' = 4, 'UMTS' = 5),
+    mcc UInt16,
+    net UInt16,
+    area UInt16,
+    cell UInt64,
+    unit Int16,
+    lon Float64,
+    lat Float64,
+    range UInt32,
+    samples UInt32,
+    changeable UInt8,
+    created DateTime,
+    updated DateTime,
+    averageSignal UInt8
+)
+ENGINE = MergeTree
+ORDER BY (radio, mcc, net, created);
+
+INSERT INTO cell_towers SELECT * FROM s3('https://datasets-documentation.s3.amazonaws.com/cell_towers/cell_towers.csv.xz', NOSIGN, 'CSVWithNames');
+```
+
+Чтобы оценить, какой вклад вносит ACS, создайте копию таблицы с отключённым ACS. Затем выполните слияние каждой из двух таблиц в одну часть, чтобы каждый блок прошёл через слияние:
+
+```sql
+CREATE TABLE cell_towers_off AS cell_towers SETTINGS enable_adaptive_codec_selection = 0;
+INSERT INTO cell_towers_off SELECT * FROM cell_towers;
+
+OPTIMIZE TABLE cell_towers FINAL;
+OPTIMIZE TABLE cell_towers_off FINAL;
+```
+
+Сравните размеры двух таблиц:
+
+```sql
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = currentDatabase() AND name IN ('cell_towers', 'cell_towers_off')
+ORDER BY name;
+```
+
+```text
+   ┌─name────────────┬─size───────┐
+1. │ cell_towers     │ 696.74 MiB │
+2. │ cell_towers_off │ 826.07 MiB │
+   └─────────────────┴────────────┘
+```
+
+С ACS таблица занимает на 15.7% меньше места. Основная часть экономии приходится на четыре столбца:
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+ORDER BY name, table;
+```
+
+```text
+   ┌─name────┬─table───────────┬─compressed_size─┐
+1. │ created │ cell_towers     │ 54.73 MiB       │
+2. │ created │ cell_towers_off │ 70.20 MiB       │
+3. │ lat     │ cell_towers     │ 164.29 MiB      │
+4. │ lat     │ cell_towers_off │ 210.36 MiB      │
+5. │ lon     │ cell_towers     │ 169.26 MiB      │
+6. │ lon     │ cell_towers_off │ 214.56 MiB      │
+7. │ samples │ cell_towers     │ 21.88 MiB       │
+8. │ samples │ cell_towers_off │ 31.16 MiB       │
+   └─────────┴─────────────────┴─────────────────┘
+```
+
+Столбец `samples` уменьшился на 30%. Столбцы `created`, `lat` и `lon` уменьшились примерно на 20% каждый. Какие кодеки для них выбраны, показывает `mergeTreeCodecBlockCounts`. Она выводит `ZSTD(3)` как `ZSTD`, о чём сказано в разделе [об ограничениях этой функции](#limitations-of-mergetreecodecblockcounts).
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'cell_towers')
+WHERE column IN ('lat', 'lon', 'created', 'samples')
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts───────────────────────┐
+1. │ created │ {'T64, ZSTD':2131,'ZSTD':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD':2230,'ZSTD':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD':2146,'ZSTD':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD':2627,'ZSTD':14}     │
+   └─────────┴──────────────────────────────────────────┘
+```
+
+* `samples` содержит небольшие значения счётчиков, а `created` входит в ключ сортировки. Значениям внутри блока требуется мало битов — именно их и сохраняет `T64`.
+* `ALP` хранит в виде целого числа число с плавающей точкой, которое на самом деле является десятичной дробью. Он выигрывает на тех блоках `lat` и `lon`, где почти все координаты имеют не более шести знаков после запятой.
+* В столбце `lat` выбранный кодек меняется более тысячи раз. Ни один кодек, заданный для всего столбца, не смог бы так подстраиваться под данные:
+
+<Frame>
+  ![Кодек каждого сжатого блока столбца lat; чёрным отмечены блоки, кодек которых не даёт наименьшего размера](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
+</Frame>
+
+Каждый прямоугольник — это один сжатый блок; блоки идут слева направо и сверху вниз. ACS проверяет лишь один блок из восьми, поэтому не всегда записывает наименьший результат. 447 чёрных блоков (8.5% столбца) — это те, для которых при периоде 1 был бы сделан другой выбор. Из-за них `lat` на 1.4% больше, чем мог бы быть. В целом по всем столбцам сэмплирование увеличивает таблицу на 1.2% по сравнению с периодом 1. Значение по умолчанию обеспечивает 94% возможной экономии, а период 1 даёт оставшуюся часть. Однако слияние этой таблицы в таком случае занимает примерно в полтора раза больше времени.
+
+## Часто задаваемые вопросы {#faq}
+
+### Замедляет ли это вставки? {#does-it-slow-down-inserts}
+
+Нет. При вставке данные записываются с кодеком по умолчанию. ACS применяется позже — во время слияний и мутаций.
+
+### Влияет ли это на результаты запросов? {#does-it-change-query-results}
+
+Нет. Считываются те же самые данные, причём зачастую быстрее.
+
+### Что произойдёт, если её отключить? {#what-happens-if-i-turn-it-off}
+
+Все данные по-прежнему доступны для чтения. Блоки сохраняют кодек, с которым они были записаны, пока при последующем слиянии или мутации они не будут переписаны с кодеком по умолчанию. Чтобы отключить её для таблицы:
+
+```sql
+ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
+```
+
+### Как исключить из этого один столбец? {#how-do-i-keep-one-column-out-of-it}
+
+Задайте для столбца явный кодек, например `CODEC(LZ4)`. Столбцы с явно заданным кодеком никогда не изменяются.
+
+### Какой кодек по умолчанию использует ACS? {#what-is-the-default-codec}
+
+По умолчанию для частей размером менее 100 МиБ используется `LZ4`, а для более крупных — `ZSTD(3)`. Кодек можно изменить для отдельной таблицы с помощью настройки [`default_compression_codec`](/ru/reference/settings/merge-tree-settings/other#default_compression_codec) или для всего сервера в конфигурации [`compression`](/ru/reference/settings/server-settings/settings/other#compression).
+
+### Работает ли это с `TTL ... RECOMPRESS`? {#does-it-work-with-ttl-recompress}
+
+Да. Правило [`RECOMPRESS CODEC(...)`](/ru/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) с явно указанным кодеком, например `ZSTD(17)`, имеет приоритет: части, переписанные по этому правилу, сжимаются именно этим кодеком. При `RECOMPRESS CODEC(Default)` ACS по-прежнему применяется.
+
+### Работает ли это с кодеками шифрования? {#does-it-work-with-encryption-codecs}
+
+Нет. Если кодек по умолчанию для таблицы включает кодек шифрования, например `AES_128_GCM_SIV`, ClickHouse не применяет ACS, поэтому все блоки остаются зашифрованными.
+
+### Может ли это замедлить запрос? {#can-it-make-a-query-slower}
+
+Редко. Большинство столбцов одновременно становятся компактнее и быстрее читаются. Данные, которые не поддаются никакому сжатию, хранятся в необработанном виде — в такой форме они читаются быстрее всего. Единственное исключение — почти несжимаемый столбец, для которого легковесный кодек экономит лишь несколько процентов. В этом случае при чтении добавляется шаг декодирования, который не понадобился бы при простом копировании. Если скорость запроса к такому столбцу важнее этих нескольких процентов, задайте для столбца `CODEC(NONE)`.
+
+## Связанные материалы {#related-content}
+
+* [Справочник по `CODEC`](/ru/reference/statements/create/table/codec#adaptive-codec-selection)
+* Настройки [`enable_adaptive_codec_selection`](/ru/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) и [`adaptive_codec_selection_period`](/ru/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)
+* Табличная функция [`mergeTreeCodecBlockCounts`](/ru/reference/functions/table-functions/mergeTreeCodecBlockCounts)

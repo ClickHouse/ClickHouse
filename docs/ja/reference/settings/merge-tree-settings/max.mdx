@@ -168,6 +168,16 @@ MergeTreeプロジェクションの最大数。
 バックグラウンドのクエリ設定の `max_rows_in_set` も適用されます。
 2 未満の値を指定すると、結合は無効になります。
 
+## max_shared_typed_paths_to_store_separately_in_compact_parts {#max_shared_typed_paths_to_store_separately_in_compact_parts}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "新しい設定。Compact パーツは JSON の SHARED 型指定されたパスを最大 256 個まで個別に保存します。0 の場合は、古いバージョンでも読み取れる従来のレイアウトを維持します"}]}]} />
+
+Compact パーツでは、JSON型で `SHARED` として宣言された型指定されたパスの数がこの値以下の場合、それらは通常の型指定されたパスと同様に、パスごとに専用のサブストリームに保存されます。この値を超える場合は、Wide パーツと同様にまとめて保存されます。Compact パーツはデータファイルを 1 つしか持たないため、サブストリームを分けてもファイル数は増えませんが、サブストリームごとにマークと、パーツのサブストリーム一覧へのエントリが追加されます。一方で、一部のパスのみを読み取る場合は、該当するパスだけを伸長すれば済みます。
+
+`0` - `SHARED` パスは常にまとめて保存されます。これらを個別に保存したパーツは、26.12 より前のバージョンでは読み取れません。
+
 ## max_table_size_bytes_compressed {#max_table_size_bytes_compressed}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

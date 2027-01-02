@@ -27,6 +27,7 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `with_minmax` | 結果に min-max 索引を含めるかどうか。 |
 
 `DESCRIBE` などで結果の構造を取得するには、ソーステーブルに対する `SHOW COLUMNS` 権限が必要です。また、データを読み取るには、読み取り対象のカラムに対する `SELECT` 権限が必要です。
+キー式のカラムには、その計算元となるカラムに対する `SELECT` 権限が必要です。また、マークのカラムには、テーブルのすべての物理カラムに対する `SELECT` 権限が必要です。
 
 ## 戻り値 {#returned-value}
 

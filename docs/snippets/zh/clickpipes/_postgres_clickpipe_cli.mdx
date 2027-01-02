@@ -2,7 +2,7 @@
 title: Postgres ClickPipe 命令行客户端
 ---
 
-本页介绍如何创建 Postgres 变更数据捕获 ClickPipe、持续监控其状态直至进入复制阶段，并验证 ClickHouse 中的数据，整个过程均通过 [clickhousectl](/zh/concepts/features/interfaces/cli) 在命令行中完成。除可选的 `--interactive` 登录外，这些命令均为非交互式。加上 `--json` 后，`clickhousectl` 会以 JSON 格式输出；检测到 coding agent 时，也会自动输出 JSON。如需获取纯文本值，可为 `cloud clickhouse query` 传入 `--format` 参数。
+本页介绍如何创建 Postgres 变更数据捕获 ClickPipe、持续监控其状态直至进入复制阶段，并验证 ClickHouse 中的数据，整个过程均通过 [clickhousectl](/zh/concepts/features/interfaces/cli) 在命令行中完成。除浏览器批准 (`cloud auth login` / `cloud access request`) 和可选的 `--interactive` 登录外，这些命令均为非交互式。加上 `--json` 后，`clickhousectl` 会以 JSON 格式输出；检测到 coding agent 时，也会自动输出 JSON。如需获取纯文本值，可为 `cloud clickhouse query` 传入 `--format` 参数。
 
 ## 前置条件 {#cli-prerequisites}
 
@@ -16,20 +16,33 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 验证步骤还需要 `jq` 和 `psql`。
 
-写操作 (创建、删除) 需要 [API key](/zh/products/cloud/features/admin-features/api/openapi)；OAuth 登录 (即不带任何标志运行 `clickhousectl cloud auth login`) 仅为只读。请使用你的 key 登录；使用 `--interactive` 时会提示你输入 key 和 secret，这样 secret 就不会留在命令行环境的历史记录中：
+写操作 (创建、删除) 需要 [API key](/zh/products/cloud/features/admin-features/api/openapi)；OAuth 登录 (即不带任何标志运行 `clickhousectl cloud auth login`) 仅为只读。请使用 `--interactive` 通过 API key 登录 (系统会提示你输入 key 和 secret，这样 secret 就不会留在命令行环境的历史记录中)：
 
 ```bash
 clickhousectl cloud auth login --interactive
 ```
 
-或者，通过 `--api-key` 和 `--api-secret` 将 key 和 secret 传给 `clickhousectl cloud auth login`，也可以设置 `CLICKHOUSE_CLOUD_API_KEY` 和 `CLICKHOUSE_CLOUD_API_SECRET` 环境变量。登录时会验证凭证并输出身份信息；之后可使用 `clickhousectl cloud auth whoami` 再次检查。如果你属于多个组织，请在每条命令中添加 `--org-id <id>` (或 `--org-name <name>`)。
+或者，通过 `--api-key` 和 `--api-secret` 将 key 和 secret 传给 `clickhousectl cloud auth login`，也可以设置 `CLICKHOUSE_CLOUD_API_KEY` 和 `CLICKHOUSE_CLOUD_API_SECRET` 环境变量。登录时会验证凭证并输出身份信息；之后可使用 `clickhousectl cloud auth whoami` 再次检查。
+
+Cloud 命令不会自动检测组织，即使你的凭证只能访问一个组织也是如此。请列出你的组织，并为当前项目固定其中一个 (或者在每条命令中传入 `--org <org-id-or-name>`)：
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+或者，通过 OAuth (`clickhousectl cloud auth login`) 登录并使用 `cloud use --org` 固定某个组织后，你可以申请一个经浏览器批准的短期限定作用域的 API 密钥，而无需管理长期有效的 secret：
+
+```bash
+clickhousectl cloud access request --purpose "Create Postgres CDC ClickPipe"
+```
 
 源 Postgres 数据库必须先完成 CDC (变更数据捕获) 准备工作：启用逻辑复制、创建复制用户，并在防火墙中放行 ClickPipes IP 地址。请按照对应提供商的设置指南操作 —— 例如 [亚马逊 RDS](/zh/integrations/clickpipes/postgres/source/rds)、[Supabase](/zh/integrations/clickpipes/postgres/source/supabase)、[Neon](/zh/integrations/clickpipes/postgres/source/neon-postgres)，自托管及其他提供商则可参考[通用 Postgres 数据源指南](/zh/integrations/clickpipes/postgres/source/generic)。请连接到实际的 Postgres 主机：CDC (变更数据捕获) 不支持 PgBouncer、RDS Proxy、Supabase Pooler 等代理和连接池器。
 
 你还需要一个正在运行的目标端 ClickHouse Cloud 服务。可通过 `clickhousectl cloud clickhouse list --json` 获取其 ID，或先按照 [Cloud 快速入门](/zh/get-started/setup/cloud)创建一个：
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
 将前置条件步骤中获取的源连接信息保存到变量中。本演练以复制单个表 `public.orders` 为例——请将该表名以及后文中对它的所有引用 (包括验证步骤中的列名) 替换为你自己的表：
@@ -47,7 +60,8 @@ PG_PASSWORD='<your-password>'
 在目标服务上创建管道，并保存返回的响应：
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -111,7 +125,8 @@ PIPE_ID=$(jq -r .id pipe.json)
 `--table-mapping` 仅用于重命名。若要使用可调整目标表结构的逐表选项，请改用 `--table-mapping-json` 以 JSON 对象形式传入映射，该参数会原样接受 API 的表映射对象。其中 `sourceSchemaName`、`sourceTable` 和 `targetTable` 为必填项；`excludedColumns`、`sortingKeys`、`useCustomSortingKey`、`partitionByExpr`、`partitionKey` 和 `tableEngine` 为可选项。这两个参数均可重复使用，也可在同一条命令中组合使用：
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -127,7 +142,7 @@ clickhousectl cloud clickpipe create postgres "$CH_ID" \
 该映射会将 `ssn` 完全排除在目标端之外，并按 `(created_at, customer_id)` 而非源端主键对 `customers` 进行排序：
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "SHOW CREATE TABLE customers" --format TSVRaw
 ```
 
@@ -162,7 +177,7 @@ SETTINGS index_granularity = 8192
 Postgres 变更数据捕获管道的设置保存在管道本身，因此可使用 `clickpipe get` 读取：
 
 ```bash
-clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json \
+clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json \
   | jq .source.postgres.settings
 ```
 
@@ -207,7 +222,7 @@ Hint: The source certificate chain is not publicly trusted. For a private or sel
 使用 `--ca-certificate` 以 PEM 格式传入源端 CA bundle。对于 ClickHouse Managed Postgres，`clickhousectl` 会自动为你拉取该 bundle：
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
 ```
 
 然后在创建命令中加上 `--ca-certificate pg-ca.pem` 后重新执行。
@@ -216,11 +231,11 @@ clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
 
 ## 等待管道进入 Running 状态 {#wait-for-running}
 
-管道会依次经历 `Provisioning`、`Setup`,以及(对于较大的表)`Snapshot` 阶段,最终进入 `Running`;在某个 服务 上首次创建管道时,预计需要数分钟。`Failed` 和 `InternalError` 为终态:
+管道会依次经历 `Provisioning`、`Setup`,以及(对于较大的表)`Snapshot` 阶段,最终进入 `Running`;在某个 服务 上首次创建管道时,预计需要数分钟。`Failed` 和 `InternalError` 为终态。(为 `create` 指定 `--wait` 时,命令会在管道进入 `Snapshot`、`Running` 或 `Completed` 后立即返回;因此,如果希望在查询行之前完成初始加载,请持续轮询 `clickpipe get`,直到状态变为 `Running`。)
 
 ```bash
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in
     Running) break ;;
     Failed|InternalError) echo "ClickPipe entered terminal state: $STATE" >&2; break ;;
@@ -234,7 +249,7 @@ done
 `clickpipe list` 会列出该服务上的所有管道；`clickpipe get` 则返回单个管道及其完整配置：
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID" --json \
+clickhousectl cloud clickpipe list --clickhouse "$CH_ID" --json \
   | jq -r '.[] | [.id, .name, .state] | @tsv'
 ```
 
@@ -249,7 +264,7 @@ e3d9a1f4-7b2c-4c58-9f6a-0d8b4e2c7a19	orders-sync	Running
 目标表使用 `ReplacingMergeTree` 引擎，因此源端的更新和删除会以新行版本的形式写入。使用 `FINAL` 读取当前状态，并通过 `WHERE _peerdb_is_deleted = 0` 排除已删除的行：
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT order_id, customer, amount FROM orders FINAL WHERE _peerdb_is_deleted = 0 ORDER BY order_id"
 ```
 
@@ -272,7 +287,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USERNAME" -d "$PG_DATABASE" \
   -c "INSERT INTO orders (customer, amount) VALUES ('Frank', 12.34);"
 
-while [ "$(clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+while [ "$(clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM orders FINAL WHERE _peerdb_is_deleted = 0")" != "6" ]; do
   sleep 10
 done
@@ -280,33 +295,30 @@ done
 
 ## 管理管道 {#manage-the-pipe}
 
-管道的生命周期通过 `clickhousectl cloud clickpipe stop`、`clickhousectl cloud clickpipe start` 和 `clickhousectl cloud clickpipe resync` (删除目标端表并重新执行快照) 进行管理，三者均接受相同的 `"$CH_ID" "$PIPE_ID"` 参数。
+管道的生命周期通过 `clickhousectl cloud clickpipe stop`、`clickhousectl cloud clickpipe start` 和 `clickhousectl cloud clickpipe resync` (删除目标端表并重新执行快照) 进行管理，三者均接受 `--clickhouse "$CH_ID" --clickpipe "$PIPE_ID"` 参数。
 
 如需修改管道，请先将其暂停：Postgres 变更数据捕获管道必须处于 `Paused` 状态才能更新。`clickpipe update` 接受一个 JSON 补丁文件，未包含在其中的字段将保持不变。例如，将 `{"name":"orders-sync-v2"}` 保存为 `patch.json`，然后运行：
 
 ```bash
-clickhousectl cloud clickpipe stop "$CH_ID" "$PIPE_ID" &&
-until [ "$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)" = "Paused" ]; do
-  sleep 10
-done
+clickhousectl cloud clickpipe stop --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --wait
 
 STATE=""
-clickhousectl cloud clickpipe update "$CH_ID" "$PIPE_ID" --file patch.json &&
+clickhousectl cloud clickpipe update --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --file patch.json &&
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in Paused|Running|Failed) break ;; esac
   sleep 10
 done
-[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start "$CH_ID" "$PIPE_ID"
+[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 更新成功时，服务可能会自动恢复管道；而对正在运行的管道执行 `start` 会以退出码 1 退出，并提示 `ClickPipe is already running`，因此仅当管道仍处于 `Paused` 状态时才需要启动它。如果更新失败，请让管道保持暂停状态，待检查完错误后再作处理。在 CDC 设置中，只有 `syncIntervalSeconds` 和 `pullBatchSize` 可以在创建后修改；补丁可接受的字段 (包括添加和移除表) 请参阅 [ClickPipe 配置参考文档](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md#update-a-pipe)。
 
-CDC 计算资源按服务而非按管道设置，由该服务上的所有数据库 CDC 管道共享。先读取当前设置，再修改每个副本的 CPU 或内存：
+CDC 计算资源按服务而非按管道设置，由该服务上的所有数据库 CDC 管道共享。先读取当前设置，再修改每个副本的 CPU 或内存 (`--wait` 会阻塞，直到新的资源分配生效)：
 
 ```bash
-clickhousectl cloud clickpipe cdc-scaling get "$CH_ID"
-clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 --memory-gb 16
+clickhousectl cloud clickpipe cdc-scaling get --clickhouse "$CH_ID"
+clickhousectl cloud clickpipe cdc-scaling update --clickhouse "$CH_ID" --cpu-millicores 4000 --memory-gb 16 --wait
 ```
 
 如果 source 仅可通过私网访问，则可使用 `clickhousectl cloud clickpipe reverse-private-endpoint` 管理 AWS PrivateLink 或 Google Private Service Connect 端点；创建管道时，将该命令返回的某个 DNS name 作为 `--host` 传入。目前通过 SSH 隧道连接的 Postgres source 仅支持在 UI 中配置：命令行客户端支持 direct 连接和反向私有端点，但无法配置 SSH 隧道。完整的子命令列表请参见 `clickhousectl cloud clickpipe --help`。
@@ -316,7 +328,7 @@ clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 
 删除该管道即会停止复制：
 
 ```bash
-clickhousectl cloud clickpipe delete "$CH_ID" "$PIPE_ID"
+clickhousectl cloud clickpipe delete --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 clickhousectl 会输出一行 `ClickPipe ... deleted`，其中包含该管道的名称或 ID。在 JSON 模式下 (使用 `--json` 时，或由 coding agent 运行时) ，则只输出管道 ID：

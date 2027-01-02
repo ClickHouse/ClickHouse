@@ -1,0 +1,276 @@
+---
+slug: /data-compression/adaptive-codec-selection
+title: '적응형 코덱 선택'
+sidebarTitle: '적응형 코덱 선택'
+description: 'ClickHouse가 컬럼의 모든 블록마다 압축 코덱을 스스로 선택하는 방식'
+keywords: ['compression', 'codec', 'adaptive', 'T64', 'ALP']
+doc_type: 'guide'
+---
+
+ClickHouse 26.12부터 적응형 코덱 선택(Adaptive Codec Selection, ACS)이 기본적으로 활성화됩니다([`enable_adaptive_codec_selection`](/ko/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection)으로 제어). 테이블을 전혀 변경하지 않아도 ClickHouse가 각 컬럼 블록마다 압축 코덱을 자동으로 선택합니다.
+
+`T64`, `ALP`와 같이 데이터 유형을 인식하는 경량 코덱은 적합한 컬럼의 크기를 몇 배나 줄일 수 있습니다. 하지만 이러한 코덱을 직접 선택하려면 데이터를 미리 파악하고 있어야 하며, 데이터가 변화하면서 하나의 정적 코덱이 더 이상 최선의 선택이 아니게 되는 경우도 많습니다. 적응형 코덱 선택은 실제 데이터에 이러한 코덱을 블록 단위로 적용해 봅니다. 주요 이점은 다음과 같습니다.
+
+* 경량 코덱이 효과가 있는 컬럼은 크기가 줄어들고, 효과가 없는 컬럼은 그대로 유지됩니다. [아래의 Cell Towers 테이블](#worked-example)은 크기가 15.7% 줄어듭니다.
+* 쿼리가 빨라지는 경우가 많습니다. 블록이 작을수록 읽어야 할 데이터가 줄어들고, 경량 코덱은 일반적으로 기본 코덱인 `LZ4`나 `ZSTD`보다 디코딩 비용이 낮습니다.
+* 삽입 속도는 이전과 동일하게 유지됩니다.
+* 언제든지 이 기능을 비활성화할 수 있으며, 비활성화하더라도 모든 데이터를 계속 읽을 수 있습니다.
+
+## 동작 확인하기 {#see-it-work}
+
+`CODEC` 절 없이 테이블을 생성하고, 배치 2개를 삽입한 다음 머지합니다:
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
+
+OPTIMIZE TABLE adaptive;
+```
+
+[`mergeTreeCodecBlockCounts`](/ko/reference/functions/table-functions/mergeTreeCodecBlockCounts) 테이블 함수는 각 컬럼의 블록이 어떤 코덱을 사용하는지 보여 줍니다. 이 함수는 `Compact` 파트에 대해서는 블록 수를 반환하지 않습니다. 이 때문에 이 테이블에서는 `min_bytes_for_wide_part = 0`을 설정하여 작은 데이터 파트(small parts)도 `Wide` 포맷으로 기록되도록 합니다. ACS 자체는 두 포맷 모두에서 동작합니다.
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':123}   │
+2. │ user_id │ {'NONE':245}       │
+   └─────────┴────────────────────┘
+```
+
+`codec_block_counts`는 각 코덱을 해당 코덱으로 기록된 압축 블록 수에 매핑하는 맵입니다. `'T64, LZ4'`처럼 여러 이름으로 이루어진 키는 그 순서대로 적용된 코덱 연쇄를 나타냅니다. 따라서 `{'T64, LZ4':123}`은 `time`의 블록 123개가 모두 `T64`로 인코딩된 다음 `LZ4`로 압축되었다는 뜻이고, `{'NONE':245}`는 `user_id`의 블록 245개가 모두 압축 없이 저장되었다는 뜻입니다.
+
+`time`은 꾸준히 증가하므로 한 블록 안에서 변하는 비트는 몇 개뿐입니다. `T64`는 이 비트만 저장하고, 이렇게 작은 데이터 파트(part)의 기본 코덱(Default Codec)인 `LZ4`가 이를 한 번 더 압축합니다. 두 코덱을 함께 사용하면 모든 블록에서 `LZ4`만 사용할 때보다 압축 효율이 높습니다. `user_id`에는 어떤 코덱으로도 크기를 줄일 수 없는 해시가 저장되어 있으므로 해당 블록은 원시 형태로 저장됩니다.
+
+## 작동 방식 {#how-it-works}
+
+ACS는 기본 코덱(Default Codec)을 사용하는 컬럼, 즉 `CODEC` 절이 없거나 `CODEC(Default)`가 지정된 컬럼에 적용됩니다. `CODEC(ZSTD(3))` 또는 `CODEC(Delta, Default)`처럼 코덱이 명시적으로 지정된 컬럼은 건너뜁니다.
+
+이러한 컬럼의 각 블록에 대해 ClickHouse는 최대 3개의 코덱을 시도하고 결과가 가장 작은 코덱을 채택합니다.
+
+1. `LZ4` 또는 `ZSTD(3)`과 같은 테이블의 기본 코덱(Default Codec)
+2. 컬럼 타입에 맞는 경량 코덱
+3. 경량 코덱 적용 후 기본 코덱(Default Codec) 적용
+
+어떤 코덱으로도 크기가 줄어들지 않는 블록은 원시 형태로 저장되며, `NONE`으로 표시됩니다.
+
+경량 코덱은 컬럼 타입에 따라 달라집니다.
+
+| 컬럼 타입                                                                | 경량 코덱                                           |
+| -------------------------------------------------------------------- | ----------------------------------------------- |
+| 최대 64비트 정수(integer), enum, 날짜 및 시간, `Decimal32`, `Decimal64`, `IPv4` | `T64`                                           |
+| `Float32` 및 `Float64`                                                | `ALP`                                           |
+| `String` 등 기타 타입                                                     | 없음. 기본 코덱(Default Codec)만 시도합니다. `NONE`으로의 폴백은 이러한 타입에도 적용됩니다. |
+
+[`CODEC` 참고 문서](/ko/reference/statements/create/table/codec#specialized-codecs)에서는 `T64`와 `ALP`를 특화된 코덱으로 분류합니다.
+
+머지 속도를 유지하기 위해 모든 블록에 모든 코덱을 시도하지는 않습니다. [`adaptive_codec_selection_period`](/ko/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)개(기본값 8)의 블록으로 이루어진 각 구간에서 블록 1개를 샘플링하고, 이때 선택된 코덱을 나머지 블록에도 그대로 사용합니다. 선택된 코덱의 효과가 떨어지는 블록도 샘플링 대상이 됩니다. 주기를 1로 설정하면 모든 블록에 모든 코덱을 시도합니다. 이 경우 모든 블록이 가장 작은 결과를 얻지만 머지 시간은 길어집니다.
+
+<Tip>
+  ACS는 어차피 데이터가 재작성되는 병합 및 뮤테이션(merges and mutations) 중에 실행됩니다. 따라서 삽입 속도에는 영향을 주지 않습니다.
+</Tip>
+
+삽입 시에는 항상 기본 코덱(Default Codec)으로 기록됩니다. 따라서 새로 삽입된 파트에는 기본 코덱(Default Codec)만 표시됩니다. 각 블록별 코덱은 파트가 머지될 때 적용됩니다. 위 예시처럼 [`OPTIMIZE TABLE`](/ko/reference/statements/optimize)을 사용하면 즉시 머지를 시작할 수 있습니다.
+
+모든 블록에는 기록 시 사용된 코덱 정보가 저장되므로, 읽을 때는 별도의 설정이 필요하지 않습니다.
+
+`Delta`처럼 ACS가 시도하지 않는 코덱은 여전히 직접 지정해야 합니다. [적절한 컬럼 압축 코덱 선택하기](/ko/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec)를 참고하십시오.
+
+## 관측성 {#observability}
+
+ACS가 실제로 동작하는 모습을 확인하려면 앞에서 사용한 테이블에 세 번째 배치를 삽입하십시오. 이 배치는 다음 머지가 수행될 때까지 별도의 파트로 유지됩니다.
+
+```sql
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
+```
+
+[`mergeTreeCodecBlockCounts`](/ko/reference/functions/table-functions/mergeTreeCodecBlockCounts)는 각 파트에 있는 모든 컬럼의 코덱과 크기를 보여줍니다:
+
+```sql
+SELECT part_name, column, codec_block_counts,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+ORDER BY part_name, column;
+```
+
+```text
+   ┌─part_name─┬─column──┬─codec_block_counts─┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴────────────────────┴─────────────────┴───────────────────┘
+```
+
+병합된 파트 `all_1_2_1`에는 자체 코덱이 적용되어 있습니다. 새 파트 `all_3_3_0`은 여전히 모든 블록에 기본 코덱인 `LZ4`를 사용합니다. 병합된 파트에서는 200만 개의 `time` 값이 392 KiB를 차지합니다. 반면 새 파트에서는 100만 개의 값이 3.83 MiB를 차지하며, 이 상태는 머지가 해당 값을 재작성할 때까지 유지됩니다.
+
+### `mergeTreeCodecBlockCounts`의 제한 사항 {#limitations-of-mergetreecodecblockcounts}
+
+다음은 ACS 자체가 아니라 [`mergeTreeCodecBlockCounts`](/ko/reference/functions/table-functions/mergeTreeCodecBlockCounts) 테이블 함수의 제한 사항입니다.
+
+* 각 파트에 있는 컬럼의 스트림마다 행을 하나씩 반환합니다. `Nullable` 또는 `String` 컬럼에는 스트림이 두 개 이상 있습니다. 컬럼당 하나의 행을 얻으려면 `column`으로 그룹화하고 `sumMap(codec_block_counts)`를 사용하십시오.
+* 코덱을 수준과 같은 인수 없이 계열 이름으로만 표시하므로 `ZSTD(3)`은 `ZSTD`로 표시됩니다. 27.1 이전 버전에서는 `ZSTD(1)`로 표시됩니다.
+* `Compact` 파트에 대해서는 블록 수를 반환하지 않습니다.
+* 프로젝션은 나열하지 않습니다. ACS는 프로젝션 내부에서도 동작합니다. 프로젝션 컬럼의 크기는 [`system.projection_parts_columns`](/ko/reference/system-tables/projection_parts_columns)에서 확인할 수 있습니다(`Wide` 파트에 한함).
+* `codec_block_counts`를 조회하면 데이터 파일을 읽으므로 큰 테이블에서는 시간이 오래 걸립니다.
+
+## 실습 예시: Cell Towers {#worked-example}
+
+이 예시에서는 정수(integer), 날짜, 좌표로 구성된 4,300만 개의 행(rows)을 담고 있는 [Cell Towers](/ko/get-started/sample-datasets/cell-towers) 데이터셋을 사용합니다. 퍼블릭 파일에서 테이블을 로드하십시오.
+
+```sql
+CREATE TABLE cell_towers
+(
+    radio Enum8('' = 0, 'CDMA' = 1, 'GSM' = 2, 'LTE' = 3, 'NR' = 4, 'UMTS' = 5),
+    mcc UInt16,
+    net UInt16,
+    area UInt16,
+    cell UInt64,
+    unit Int16,
+    lon Float64,
+    lat Float64,
+    range UInt32,
+    samples UInt32,
+    changeable UInt8,
+    created DateTime,
+    updated DateTime,
+    averageSignal UInt8
+)
+ENGINE = MergeTree
+ORDER BY (radio, mcc, net, created);
+
+INSERT INTO cell_towers SELECT * FROM s3('https://datasets-documentation.s3.amazonaws.com/cell_towers/cell_towers.csv.xz', NOSIGN, 'CSVWithNames');
+```
+
+ACS가 어떤 효과를 내는지 확인하려면 ACS를 끈 상태로 사본을 만드십시오. 그런 다음 모든 블록이 머지를 거치도록 두 테이블을 각각 하나의 파트로 머지하십시오.
+
+```sql
+CREATE TABLE cell_towers_off AS cell_towers SETTINGS enable_adaptive_codec_selection = 0;
+INSERT INTO cell_towers_off SELECT * FROM cell_towers;
+
+OPTIMIZE TABLE cell_towers FINAL;
+OPTIMIZE TABLE cell_towers_off FINAL;
+```
+
+두 테이블의 크기를 비교합니다.
+
+```sql
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = currentDatabase() AND name IN ('cell_towers', 'cell_towers_off')
+ORDER BY name;
+```
+
+```text
+   ┌─name────────────┬─size───────┐
+1. │ cell_towers     │ 696.74 MiB │
+2. │ cell_towers_off │ 826.07 MiB │
+   └─────────────────┴────────────┘
+```
+
+ACS를 사용하면 테이블 크기가 15.7% 줄어듭니다. 감소분의 대부분은 다음 4개 컬럼에서 나옵니다.
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+ORDER BY name, table;
+```
+
+```text
+   ┌─name────┬─table───────────┬─compressed_size─┐
+1. │ created │ cell_towers     │ 54.73 MiB       │
+2. │ created │ cell_towers_off │ 70.20 MiB       │
+3. │ lat     │ cell_towers     │ 164.29 MiB      │
+4. │ lat     │ cell_towers_off │ 210.36 MiB      │
+5. │ lon     │ cell_towers     │ 169.26 MiB      │
+6. │ lon     │ cell_towers_off │ 214.56 MiB      │
+7. │ samples │ cell_towers     │ 21.88 MiB       │
+8. │ samples │ cell_towers_off │ 31.16 MiB       │
+   └─────────┴─────────────────┴─────────────────┘
+```
+
+`samples`는 30% 작아집니다. `created`, `lat`, `lon`은 각각 약 20% 작아집니다. 이 컬럼들에 어떤 코덱이 선택되었는지는 `mergeTreeCodecBlockCounts`로 확인할 수 있습니다. [제한 사항](#limitations-of-mergetreecodecblockcounts)에서 설명한 대로, 이 함수는 `ZSTD(3)`을 `ZSTD`로 출력합니다.
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'cell_towers')
+WHERE column IN ('lat', 'lon', 'created', 'samples')
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts───────────────────────┐
+1. │ created │ {'T64, ZSTD':2131,'ZSTD':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD':2230,'ZSTD':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD':2146,'ZSTD':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD':2627,'ZSTD':14}     │
+   └─────────┴──────────────────────────────────────────┘
+```
+
+* `samples`에는 작은 발생 횟수 값이 저장되며, `created`는 정렬 키의 일부입니다. 따라서 블록 내의 값은 적은 비트만으로 표현할 수 있으며, `T64`는 바로 이 비트만 저장합니다.
+* `ALP`는 실질적으로 십진수인 float 값을 정수(integer)로 저장합니다. 거의 모든 좌표가 소수점 이하 6자리 이하인 `lat` 및 `lon` 블록에서 가장 좋은 결과를 냅니다.
+* `lat` 컬럼에서는 선택된 코덱이 1,000번 넘게 바뀝니다. 컬럼 전체에 하나의 코덱을 지정하는 방식으로는 이처럼 데이터 특성을 따라갈 수 없습니다.
+
+<Frame>
+  ![lat 컬럼의 각 압축 블록에 사용된 코덱. 코덱이 가장 작은 결과를 내지 않은 블록은 검은색으로 표시됨](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
+</Frame>
+
+각 상자는 하나의 압축 블록을 나타내며, 왼쪽에서 오른쪽으로, 위에서 아래로 읽습니다. ACS는 8개 블록 중 1개만 샘플링하므로 항상 가장 작은 결과를 쓰지는 않습니다. 검은색으로 표시된 447개 블록은 컬럼의 8.5%에 해당하며, 주기가 1이었다면 다른 코덱이 선택되었을 블록입니다. 이로 인해 `lat`은 가능한 최소 크기보다 1.4% 커집니다. 전체 컬럼 기준으로는 샘플링 때문에 테이블 전체가 주기 1일 때보다 1.2% 커집니다. 기본값만으로도 가능한 절감 효과의 94%를 얻을 수 있으며, 나머지는 주기를 1로 설정하면 얻을 수 있습니다. 다만 이 경우 이 테이블의 머지에 약 1.5배의 시간이 걸립니다.
+
+## 자주 묻는 질문 {#faq}
+
+### 삽입 속도가 느려집니까? {#does-it-slow-down-inserts}
+
+아닙니다. 삽입 시에는 기본 코덱(Default Codec)으로 데이터를 씁니다. ACS는 이후 병합 및 뮤테이션(merges and mutations) 과정에서 적용됩니다.
+
+### 쿼리 결과(query results)가 달라집니까? {#does-it-change-query-results}
+
+아니요. 읽어 들이는 데이터는 동일하며, 오히려 더 빠르게 읽히는 경우가 많습니다.
+
+### 비활성화하면 어떻게 됩니까? {#what-happens-if-i-turn-it-off}
+
+모든 데이터는 계속 읽을 수 있습니다. 블록(blocks)은 이후 병합(Merge) 또는 변형(Mutation)을 통해 기본 코덱(Default Codec)으로 재작성되기 전까지 기록 당시의 코덱을 그대로 유지합니다. 테이블에서 이 기능을 비활성화하려면 다음과 같이 하십시오.
+
+```sql
+ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
+```
+
+### 특정 컬럼을 적용 대상에서 제외하려면 어떻게 해야 합니까? {#how-do-i-keep-one-column-out-of-it}
+
+해당 컬럼에 `CODEC(LZ4)`와 같이 코덱을 명시적으로 지정하십시오. 코덱이 명시적으로 지정된 컬럼은 절대 변경되지 않습니다.
+
+### ACS에서 사용하는 기본 코덱(Default Codec)은 무엇입니까? {#what-is-the-default-codec}
+
+기본적으로 100 MiB 미만의 파트에는 `LZ4`가, 그보다 큰 파트에는 `ZSTD(3)`가 사용됩니다. 테이블 단위로는 [`default_compression_codec`](/ko/reference/settings/merge-tree-settings/other#default_compression_codec) 설정으로, 서버 전체는 [`compression`](/ko/reference/settings/server-settings/settings/other#compression) 구성으로 변경할 수 있습니다.
+
+### `TTL ... RECOMPRESS`와 함께 사용할 수 있습니까? {#does-it-work-with-ttl-recompress}
+
+예. `ZSTD(17)`과 같이 코덱을 명시적으로 지정한 [`RECOMPRESS CODEC(...)`](/ko/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) 규칙이 우선합니다. 이 규칙으로 재작성된 파트에는 지정한 코덱이 그대로 사용됩니다. `RECOMPRESS CODEC(Default)`를 사용하면 ACS가 그대로 적용됩니다.
+
+### 암호화 코덱에서도 작동합니까? {#does-it-work-with-encryption-codecs}
+
+아니요. 테이블의 기본 코덱(Default Codec)에 `AES_128_GCM_SIV` 같은 암호화 코덱이 포함되어 있으면 ClickHouse는 ACS를 건너뛰므로 모든 블록이 암호화된 상태로 유지됩니다.
+
+### 쿼리가 느려질 수 있습니까? {#can-it-make-a-query-slower}
+
+드뭅니다. 대부분의 컬럼은 크기가 작아지는 동시에 읽기 속도도 빨라집니다. 어떤 방식으로도 압축할 수 없는 데이터는 원시 상태로 저장되며, 이는 읽기 속도가 가장 빠른 형식입니다. 유일한 예외는 거의 압축 불가능한 컬럼으로, 이 경우 경량 코덱으로 절약되는 용량은 몇 퍼센트에 불과합니다. 그런데도 이 컬럼을 읽을 때는 단순 복사라면 필요 없는 디코딩 단계를 거쳐야 합니다. 이러한 컬럼에 대한 쿼리 성능이 몇 퍼센트의 용량 절약보다 중요하다면 해당 컬럼에 `CODEC(NONE)`을 지정하십시오.
+
+## 관련 콘텐츠 {#related-content}
+
+* [`CODEC` 참고](/ko/reference/statements/create/table/codec#adaptive-codec-selection)
+* [`enable_adaptive_codec_selection`](/ko/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) 및 [`adaptive_codec_selection_period`](/ko/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) 설정
+* [`mergeTreeCodecBlockCounts`](/ko/reference/functions/table-functions/mergeTreeCodecBlockCounts) 테이블 함수
