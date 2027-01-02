@@ -23,6 +23,8 @@
 #include <Poco/UnWindows.h>
 #endif
 
+#include <algorithm>
+#include <limits>
 #include <unordered_set>
 #include <string>
 #include <fmt/ranges.h>
@@ -349,7 +351,8 @@ void ClientApplicationBase::init(int argc, char ** argv)
     {
         UInt64 max_client_memory_usage_int = parseWithSizeSuffix<UInt64>(max_client_memory_usage.c_str(), max_client_memory_usage.length());
 
-        total_memory_tracker.setHardLimit(max_client_memory_usage_int);
+        total_memory_tracker.setHardLimit(static_cast<Int64>(
+            std::min<UInt64>(max_client_memory_usage_int, std::numeric_limits<Int64>::max())));
         total_memory_tracker.setDescription("Global");
         total_memory_tracker.setMetric(CurrentMetrics::MemoryTracking);
     }
