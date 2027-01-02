@@ -643,6 +643,7 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
             if (base_value.isNull())
             {
                 constraints[i] = null_row_ends_filling ? Field{} : descr.fill_to;
+                constraint_is_stalled_border[i] = false;
                 continue;
             }
 

@@ -83,3 +83,8 @@ SELECT '---';
 SELECT p, x FROM values('p Int32, x Nullable(Int32)', (0, 0), (1, NULL), (2, 10))
 ORDER BY p, x WITH FILL TO 3 STALENESS 2
 SETTINGS use_with_fill_by_sorting_prefix = 0;
+SELECT '---';
+-- The same after a row whose `STALENESS` border does not advance its value.
+SELECT p, x FROM values('p Int32, x Nullable(Int32)', (0, 0), (1, NULL), (2, 10))
+ORDER BY p, x WITH FILL TO 3 STALENESS 0
+SETTINGS use_with_fill_by_sorting_prefix = 0;
