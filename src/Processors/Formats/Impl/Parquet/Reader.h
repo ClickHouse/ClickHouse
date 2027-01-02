@@ -846,6 +846,8 @@ struct Reader
     /// The offset and column indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
+    /// After preparePrewhere(): tells the prefetcher which column chunks may be decoded only in part.
+    void markDataPagesThatMayBeReadPartially();
     /// Fills `file_steps` with the file's steps. If `file_steps.plan` is set, the PREWHERE steps are taken from it. Returns false if the
     /// PREWHERE isn't split into steps: there is none, or it runs as one step, as when the split's steps can't run on this file's
     /// columns.

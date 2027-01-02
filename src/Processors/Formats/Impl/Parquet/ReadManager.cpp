@@ -105,7 +105,10 @@ void ReadManager::init(
     reader.prefilterAndInitRowGroups(row_groups_to_read);
     /// The PREWHERE steps are used only to read row groups.
     if (!reader.row_groups.empty())
+    {
         reader.preparePrewhere();
+        reader.markDataPagesThatMayBeReadPartially();
+    }
 
     /// The row groups of other buckets of a split file are neither read nor pruned by this reader. Otherwise,
     /// the row groups not in the bucket count as pruned, e.g. the ones the query condition cache knows to

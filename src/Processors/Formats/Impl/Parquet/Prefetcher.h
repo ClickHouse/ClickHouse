@@ -14,6 +14,7 @@ namespace DB
 class ReadBuffer;
 class ReadBufferFromFileDescriptor;
 class SeekableReadBuffer;
+class MMapReadBufferFromFileDescriptor;
 }
 
 namespace DB::Parquet
@@ -59,6 +60,9 @@ public:
     /// If likely_to_be_used is true, Prefetcher will be more eager to piggy-back this range when
     /// reading other ranges.
     PrefetchHandle registerRange(size_t offset, size_t length, bool likely_to_be_used);
+
+    /// Marks a registered range that may be read only in part. Must be called before the range is prefetched.
+    void markMayBeReadPartially(const PrefetchHandle & handle);
 
     /// Already read bytes of the file at `offset`: finalizeRanges serves the registered ranges inside them from memory.
     void keepTail(size_t offset, PaddedPODArray<char> && data);
@@ -150,6 +154,8 @@ private:
         /// Whether this range can be piggy-backed to nearby other reads.
         std::atomic<bool> allow_incidental_read {true};
 
+        bool may_be_read_partially = false;
+
         /// Whether the data of this range was handed out by getRangeData. To count used bytes once (introspection only).
         std::atomic<bool> data_used {false};
 
@@ -190,6 +196,7 @@ private:
         size_t offset{};
         size_t length{};
         double memory_amplification = 1;
+        bool read_entirely = true;
 
         /// TODO [parquet]: If the range is long, it may make sense to have multiple subtasks reading parts of
         ///       the range in parallel (into subranges of one buffer). E.g. if there's a big column
@@ -239,6 +246,8 @@ private:
     SeekableReadBuffer * reader = nullptr;
     /// `reader` if it reads a local file with `pread`.
     const ReadBufferFromFileDescriptor * fd_reader = nullptr;
+    /// `reader` if it reads a local file with `mmap`.
+    const MMapReadBufferFromFileDescriptor * mmap_reader = nullptr;
     /// The whole file, when the input is not seekable (`ReadMode::EntireFileIsInMemory`).
     class InMemoryFile;
     std::unique_ptr<InMemoryFile> entire_file;
