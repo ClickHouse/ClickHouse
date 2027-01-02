@@ -505,6 +505,19 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryP
     const bool stops_reading_early = reading_in_order
         || (limit_above_reading && analyzed_result && limit_above_reading < analyzed_result->selected_rows);
 
+    /// The lazy true branch reads without the sampling filter, so it would return out-of-sample rows
+    /// with `_sample_factor` = 1. The full non-intersecting replacement cannot be used either: it re-analyzes
+    /// the ranges already narrowed by sampling, so an absolute `SAMPLE n` is normalized against fewer rows
+    /// and may turn into a full read with `_sample_factor` = 1. Keep the regular FINAL read.
+    /// Use the analyzed sampling state: `SAMPLE 1` or an absolute size covering all rows reads without sampling.
+    /// The sampling bounds may also round to the whole key domain (e.g. `SAMPLE 0.999 OFFSET 0.001` on a `UInt8` key):
+    /// then `use_sampling` is cleared, but `_sample_factor` keeps the reciprocal of the requested fraction.
+    const bool has_sampling = analyzed_result
+        ? (analyzed_result->sampling.use_sampling || analyzed_result->sampling.used_sample_factor != 1.0)
+        : reading_step->isQueryWithSampling();
+    if (has_sampling)
+        return;
+
     /// The set-building plan re-reads rows by address, which a table column `_part_offset` or `_part_starting_offset` hides.
     const auto & columns = metadata_snapshot->getColumns();
     const bool can_read_rows_again = !(columns.has("_part_offset") || columns.has("_part_starting_offset"));
