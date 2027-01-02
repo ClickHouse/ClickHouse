@@ -1,0 +1,7 @@
+query	table
+hidden_in_subquery	table
+hidden_in_session	table
+visible	cte
+attached again: hidden_in_subquery	table
+attached again: hidden_in_session	table
+attached again: visible	cte
