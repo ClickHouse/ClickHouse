@@ -10325,10 +10325,14 @@ void MergeTreeData::outdateRemovedPartsLocally(const DataPartsVector & parts, Da
 
 void MergeTreeData::removePartsFromWorkingSet(MergeTreeTransaction * txn, const MergeTreeData::DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock)
 {
+    storeRemovalOfParts(txn, remove);
+    outdatePartsWithStoredRemoval(remove, clear_without_timeout, acquired_lock);
+}
+
+void MergeTreeData::storeRemovalOfParts(MergeTreeTransaction * txn, const DataPartsVector & remove)
+{
     if (txn)
         transactions_enabled.store(true);
-
-    auto remove_time = clear_without_timeout ? 0 : time(nullptr);
 
     /// Write the removal metadata of the whole batch before touching the part states: without a
     /// transaction a partially applied batch cannot be rolled back, see NonTransactionalRemovalLocks.
@@ -10337,6 +10341,11 @@ void MergeTreeData::removePartsFromWorkingSet(MergeTreeTransaction * txn, const 
         if (part->version->getInfo().creation_csn != Tx::RolledBackCSN)
             MergeTreeTransaction::removeOldPart(shared_from_this(), part, txn, &removal_locks);
     removal_locks.store();
+}
+
+void MergeTreeData::outdatePartsWithStoredRemoval(const DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock)
+{
+    auto remove_time = clear_without_timeout ? 0 : time(nullptr);
 
     for (const DataPartPtr & part : remove)
     {
@@ -10646,6 +10655,13 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
         empty_covering_part->getDataPartStorage().commitTransaction();
         undo_empty_covering_part_guard.release();
 
+        /// Store the removal of the covered parts while the covering part is still in its temporary directory,
+        /// because storing it can throw (it writes the version metadata of every part). If it threw after the
+        /// covering part got its final name, the rollback below would only mark that part as rolled back in memory:
+        /// it was created without a transaction, so the loader would bring it back as `Active` after a restart,
+        /// covering the still-live parts of the failed query. A temporary directory is removed on startup instead.
+        storeRemovalOfParts(txn, parts_to_remove);
+
         MergeTreeData::Transaction transaction(*this, NO_TRANSACTION_RAW);
         scope_guard rollback_tx_guard = [&]() { transaction.rollback(&lock); };
 
@@ -10655,7 +10671,7 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
                 empty_covering_part->name, covered_parts.size(), parts_to_remove.size());
 
         /// FIXME refactor removePartsFromWorkingSet(...), do not remove parts twice
-        removePartsFromWorkingSet(txn, parts_to_remove, clear_without_timeout, lock);
+        outdatePartsWithStoredRemoval(parts_to_remove, clear_without_timeout, lock);
         rollback_tx_guard.reset();
 
         empty_covering_part->remove_time.store(0, std::memory_order_relaxed);

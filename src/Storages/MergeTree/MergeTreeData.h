@@ -1172,6 +1172,11 @@ public:
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout);
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock);
 
+    /// The two phases of `removePartsFromWorkingSet`: persist the removal metadata of the parts (can throw,
+    /// the part states are untouched), then move the parts to `Outdated` in the working set.
+    void storeRemovalOfParts(MergeTreeTransaction * txn, const DataPartsVector & remove);
+    void outdatePartsWithStoredRemoval(const DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock);
+
     /// Forgets the deduplication entries of a part whose transaction rolled back, so a retry of its INSERT is not a duplicate.
     virtual void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & /*part*/) {}
 
