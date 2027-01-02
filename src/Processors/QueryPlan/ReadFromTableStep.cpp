@@ -1,9 +1,9 @@
 #include <Processors/QueryPlan/ReadFromTableStep.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Core/QueryPlanProtocolDefines.h>
 #include <Storages/SelectQueryInfo.h>
 
 namespace DB
@@ -55,6 +55,9 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
                 "The peer cannot apply the row policy of table {}: upgrade all nodes", table_name);
         flags |= 16;
     }
+    const bool write_column_identifiers = ctx.step_version >= 2 && !column_identifiers.empty();
+    if (write_column_identifiers)
+        flags |= 32;
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers.hasSampleSizeRatio())
@@ -68,6 +71,9 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
 
     if (row_level_filter)
         row_level_filter->serialize(ctx);
+
+    if (write_column_identifiers)
+        serializeColumnIdentifiers(column_identifiers, ctx.out);
 }
 
 QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
@@ -99,9 +105,15 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
     if (flags & 16)
         row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
 
+    NameToNameVector column_identifiers;
+    if (flags & 32)
+        column_identifiers = deserializeColumnIdentifiers(ctx.in);
+
     TableExpressionModifiers table_expression_modifiers(has_final, sample_size_ratio, sample_offset_ratio);
-    return std::make_unique<ReadFromTableStep>(
+    auto step = std::make_unique<ReadFromTableStep>(
         ctx.output_header, table_name, table_expression_modifiers, std::move(row_level_filter), use_parallel_replicas);
+    step->setColumnIdentifiers(std::move(column_identifiers));
+    return step;
 }
 
 QueryPlanStepPtr ReadFromTableStep::clone() const
@@ -112,11 +124,14 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 void registerReadFromTableStep(QueryPlanStepRegistry & registry);
 void registerReadFromTableStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the row policy filter (bit 16 of the flags byte).
+    /// Version 1 carries the row policy filter (bit 16 of the flags byte). Version 2 carries the column identifiers of the
+    /// read (bit 32).
     registry.registerStep(
         "ReadFromTable",
         &ReadFromTableStep::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER}});
+        {{0, 0},
+         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER},
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_INDEX_HINT_ACTIONS}});
 }
 
 }

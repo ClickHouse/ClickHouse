@@ -537,6 +537,8 @@ namespace ErrorCodes
 
 /// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
 static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
+/// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::getColumnIdentifiers`.
+static constexpr UInt64 STEP_VERSION_WITH_COLUMN_IDENTIFIERS = 3;
 
 namespace FailPoints
 {
@@ -9057,6 +9059,9 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     if (query_info.prewhere_info)
         query_info.prewhere_info->serialize(ctx);
 
+    if (ctx.step_version >= STEP_VERSION_WITH_COLUMN_IDENTIFIERS)
+        serializeColumnIdentifiers(query_info.getColumnIdentifiers(), ctx.out);
+
     /// `join_runtime_filters_for_index_analysis` (the descriptors that drive left-side granule pruning
     /// for `enable_join_runtime_filters_index_analysis`) is not serialized, and does not need to be: the
     /// worker rebuilds a fresh `ReadFromMergeTree` in `deserialize` and then optimizes the plan it
@@ -9168,6 +9173,10 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (has_prewhere_info)
         query_info.prewhere_info = std::make_shared<PrewhereInfo>(PrewhereInfo::deserialize(ctx));
 
+    NameToNameVector column_identifiers;
+    if (ctx.step_version >= STEP_VERSION_WITH_COLUMN_IDENTIFIERS)
+        column_identifiers = deserializeColumnIdentifiers(ctx.in);
+
     /// The per-bucket marks travel in a per-read task parameter, so the step carries only the count and
     /// this read's parameter key.
     size_t distributed_read_bucket_count = 0;
@@ -9222,6 +9231,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const auto metadata_snapshot = table.getInMemoryMetadataPtr(ctx.context, false);
     StorageSnapshotPtr storage_snapshot = table.getStorageSnapshot(metadata_snapshot, ctx.context);
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
+    query_info.setColumnIdentifiers(column_identifiers, storage_snapshot);
 
     /// A column can be dropped or renamed after the plan was built. `getSampleBlockForColumns` would throw
     /// `NOT_FOUND_COLUMN_IN_BLOCK` for it below.
@@ -9316,10 +9326,13 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
     /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read.
+    /// Version 3 adds the column identifiers of the read.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{1, 0}, {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM}});
+        {{1, 0},
+         {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM},
+         {STEP_VERSION_WITH_COLUMN_IDENTIFIERS, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_INDEX_HINT_ACTIONS}});
 }
 
 }

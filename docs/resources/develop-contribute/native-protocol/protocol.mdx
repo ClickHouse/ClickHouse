@@ -1062,7 +1062,7 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 3 | concurrency_control | Bool | universal | Whether the plan participates in concurrency control. |
 | 4 | plan | versioned query-plan stream | universal | Serialized plan tree, step settings, headers, and prepared sets. Its internal layout is owned by the query-plan serialization version. |
 
-From `serialization_version` `23`, every `ActionsDAG` that a step writes starts with its own version (`VarUInt`, currently `1`). A DAG of a lambda inside another DAG has no version of its own.
+From `serialization_version` `23`, every `ActionsDAG` that a step writes starts with its own version (`VarUInt`, `1`, or `2` from `serialization_version` `24`). Version `2` also writes the predicate of `indexHint`, which is a DAG. A DAG inside another DAG (the body of a lambda or the predicate of `indexHint`) has no version of its own.
 
 The oldest supported serialization version is `21`. A sender does not serialize a plan for a peer whose `query_plan_serialization_version` is below `21`: the query fails with `NOT_IMPLEMENTED` (code `48`). A receiver rejects a `QueryPlan` packet with a `serialization_version` below `21` with the same exception before it decodes the plan. Older versions encoded the step settings in a binary form that is no longer supported, and a peer at such a version cannot exchange plans with a peer at version `21` or above.
 

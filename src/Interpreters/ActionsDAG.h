@@ -236,8 +236,8 @@ public:
         const ContextPtr & context,
         size_t max_type_complexity = 0);
 
-    /// The nodes of a DAG without the version: for a DAG inside another DAG (a lambda), which has the version of the
-    /// outer DAG. `nesting_depth` is the depth of lambda captures, it is used to limit the recursion.
+    /// The nodes of a DAG without the version: for a DAG inside another DAG (a lambda, the predicate of `indexHint`), which
+    /// has the version of the outer DAG. `nesting_depth` is the depth of these nested DAGs, it is used to limit the recursion.
     void serializeNodes(
         WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const;
     static ActionsDAG deserializeNodes(

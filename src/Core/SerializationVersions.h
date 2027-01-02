@@ -35,6 +35,7 @@ public:
 
     [[nodiscard]] constexpr UInt64 get() const { return value; }
     [[nodiscard]] constexpr bool isVersioned() const { return value != 0; }
+    [[nodiscard]] constexpr bool hasIndexHintActions() const { return value >= 2; }
 
     /// Every version of `ActionsDAG` encodes the types with the version 0.
     [[nodiscard]] constexpr DataTypeBinaryEncodingVersion dataTypeEncodingVersion() const
@@ -67,6 +68,8 @@ public:
     /// version in the stream.
     [[nodiscard]] constexpr ActionsDAGSerializationVersion actionsDAGVersion() const
     {
+        if (value >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_INDEX_HINT_ACTIONS)
+            return ActionsDAGSerializationVersion(2);
         if (value >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG_VERSION)
             return ActionsDAGSerializationVersion(1);
         return ActionsDAGSerializationVersion(0);

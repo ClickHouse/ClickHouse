@@ -5857,7 +5857,7 @@ static void checkDeserializedLambdaCapturedColumnType(const LambdaCapture & capt
             capture.captured_names[index], capture.captured_types[index]->getName(), type.getName());
 }
 
-/// The maximum nesting depth of lambda captures in a deserialized `ActionsDAG`.
+/// The maximum nesting depth of lambda captures and `indexHint` predicates in a deserialized `ActionsDAG`.
 /// The serialized data may come from a client, and the deserialization is recursive.
 static constexpr size_t MAX_ACTIONS_DAG_DESERIALIZATION_DEPTH = 1000;
 
@@ -5872,7 +5872,7 @@ static void checkActionsDAGDeserializationDepth(size_t nesting_depth)
     if (nesting_depth > MAX_ACTIONS_DAG_DESERIALIZATION_DEPTH)
         throw Exception(
             ErrorCodes::TOO_DEEP_RECURSION,
-            "Too deep nesting of lambda captures in deserialized ActionsDAG (more than {} levels)",
+            "Too deep nesting of lambda captures or indexHint in deserialized ActionsDAG (more than {} levels)",
             MAX_ACTIONS_DAG_DESERIALIZATION_DEPTH);
 }
 
@@ -6066,6 +6066,13 @@ void ActionsDAG::serializeNodes(
         if (function_capture)
             column_flags |= 4;
 
+        /// `indexHint` keeps its predicate in its own DAG, not in the children of the node.
+        const FunctionIndexHint * index_hint = nullptr;
+        if (node.type == ActionType::FUNCTION && version.hasIndexHintActions() && !registry.for_cache_key)
+            index_hint = FunctionIndexHint::tryGet(node.function_base);
+        if (index_hint)
+            column_flags |= 8;
+
         writeIntBinary(column_flags, out);
 
         /// A cache key (`registry.for_cache_key`) leaves out a large constant value (`isConstantValueInCacheKey`),
@@ -6125,6 +6132,8 @@ void ActionsDAG::serializeNodes(
                 serializeCapture(function_capture->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
                 function_capture->getActionsDAGForSemanticAnalysis().serializeNodes(out, version, registry, input_header);
             }
+            if (index_hint)
+                index_hint->getActions().serializeNodes(out, version, registry, input_header);
         }
         else if (type == ActionType::ARRAY_JOIN)
         {
@@ -6281,6 +6290,10 @@ ActionsDAG ActionsDAG::deserializeNodes(
             String function_name;
             readStringBinary(function_name, in);
 
+            const bool has_index_hint_actions = column_flags & 8;
+            if (has_index_hint_actions && (!version.hasIndexHintActions() || (column_flags & 4) || function_name != FunctionIndexHint::name))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized function {} cannot carry the predicate of indexHint", function_name);
+
             ColumnsWithTypeAndName arguments;
             arguments.reserve(node.children.size());
             for (const auto * child : node.children)
@@ -6318,7 +6331,15 @@ ActionsDAG ActionsDAG::deserializeNodes(
             }
             else
             {
-                auto function = getOrdinaryFunction(function_name, context);
+                FunctionOverloadResolverPtr function;
+                if (has_index_hint_actions)
+                {
+                    auto index_hint = std::make_shared<FunctionIndexHint>();
+                    index_hint->setActions(deserializeNodes(in, version, registry, context, max_type_complexity, nesting_depth + 1));
+                    function = std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(index_hint));
+                }
+                else
+                    function = getOrdinaryFunction(function_name, context);
 
                 node.function_base = function->build(arguments);
                 node.function = node.function_base->prepare(arguments);
