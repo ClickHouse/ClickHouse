@@ -1,0 +1,8 @@
+Without a filter the join takes the estimate of `fk` from its compressed size, about 128 distinct values.
+1
+A filter by the primary key gives a row estimate, but not the values of the rows it keeps: 0, `fk` gets no estimate from the size of all rows.
+0
+A filter that is not estimated gives no row estimate either: the join is taken as a join with the unique key of the 16 rows.
+16
+The same with the filter in a subquery.
+16

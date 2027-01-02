@@ -1,0 +1,3 @@
+The number of distinct values that the self-join on the key is estimated with.
+After the ALTER of the codec	100000
+After a mutation of another column	100000

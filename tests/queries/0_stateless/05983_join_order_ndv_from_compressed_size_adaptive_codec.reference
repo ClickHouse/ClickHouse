@@ -1,0 +1,4 @@
+The key takes less than 10 bits per row	1	in parts	1
+Self-joins on the key: 1 if the join is estimated with less than 1024 distinct values of the key, from its compressed size.
+The codec of the column is altered to ZSTD	0
+The setting of the table is switched off	0
