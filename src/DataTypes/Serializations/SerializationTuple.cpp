@@ -6,6 +6,7 @@
 #include <Core/Field.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Formats/JSONUtils.h>
 #include <Formats/ParseError.h>
@@ -827,6 +828,8 @@ void SerializationTuple::serializeBinaryBulkStatePrefix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     auto tuple_state = std::make_shared<SerializeBinaryBulkStateTuple>();
     tuple_state->states.resize(elems.size());
 
@@ -851,6 +854,8 @@ void SerializationTuple::deserializeBinaryBulkStatePrefix(
         DeserializeBinaryBulkStatePtr & state,
         SubstreamsDeserializeStatesCache * cache) const
 {
+    checkStackSize();
+
     auto tuple_state = std::make_shared<DeserializeBinaryBulkStateTuple>();
     tuple_state->states.resize(elems.size());
 
@@ -867,6 +872,8 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     if (elems.empty())
     {
         /// The stream of an empty tuple is enumerated by `ISerialization::enumerateStreams`, so its path ends with `Regular`.
@@ -902,6 +909,8 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsCache * cache) const
 {
+    checkStackSize();
+
     if (elems.empty())
     {
         /// As in `serializeBinaryBulkWithMultipleStreams`.

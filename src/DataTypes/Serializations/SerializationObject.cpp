@@ -23,6 +23,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadGroupSwitcher.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -343,6 +344,8 @@ void SerializationObject::serializeBinaryBulkStatePrefix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     const auto & column_object = assert_cast<const ColumnObject &>(column);
     const auto & typed_paths = column_object.getTypedPaths();
     const auto & dynamic_paths = column_object.getDynamicPaths();
@@ -563,6 +566,8 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsDeserializeStatesCache * cache) const
 {
+    checkStackSize();
+
     auto structure_state = deserializeObjectStructureStatePrefix(settings, cache);
     if (!structure_state)
         return;
@@ -884,6 +889,8 @@ void SerializationObject::serializeBinaryBulkWithMultipleStreams(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     auto * object_state = checkAndGetState<SerializeBinaryBulkStateObject>(state);
 
     if (object_state->serialization_version.value == SerializationVersion::STRING)
@@ -1090,6 +1097,8 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsCache * cache) const
 {
+    checkStackSize();
+
     if (!state)
         return;
 
