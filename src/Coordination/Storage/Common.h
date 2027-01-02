@@ -115,9 +115,9 @@ struct NodePath
     NodePath() = default; // lowest possible path
 
     /// `path` must be a normalized znode path: starts with '/', no trailing slash (except the
-    /// root path "/").
+    /// root path "/"). A child of the root can have a name that starts with '/': the depth of "//b" is 1.
     explicit NodePath(std::string_view path)
-        : NodePath(path, path.size() <= 1 ? 0 : static_cast<uint32_t>(std::count(path.begin(), path.end(), '/')))
+        : NodePath(path, path.size() <= 1 ? 0 : static_cast<uint32_t>(std::count(path.begin(), path.end(), '/') - path.starts_with("//")))
     {
     }
 

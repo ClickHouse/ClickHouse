@@ -458,6 +458,86 @@ TEST(KeeperStorage, BackgroundFlushAndMerge)
     storage.shutdown();
 }
 
+/// Sorted files list children by a range of (depth, path), so `//r` must have the depth of a child of `/`.
+TEST(KeeperStorage, ListNodeWithTwoLeadingSlashesAfterFlush)
+{
+    auto settings = std::make_shared<DB::CoordinationSettings>();
+    (*settings)[DB::CoordinationSetting::committed_memtable_size] = 2048;
+    (*settings)[DB::CoordinationSetting::memtable_block_size] = 256;
+    (*settings)[DB::CoordinationSetting::file_block_size] = 256;
+    (*settings)[DB::CoordinationSetting::sorted_file_uncompressed_size] = 512;
+    (*settings)[DB::CoordinationSetting::min_files_to_merge] = 2;
+    (*settings)[DB::CoordinationSetting::max_files_to_merge] = 8;
+    (*settings)[DB::CoordinationSetting::max_size_ratio] = 1.0f; // always merge, so it converges to one run
+
+    auto keeper_context = std::make_shared<DB::KeeperContext>(/*standalone_keeper*/ true, settings);
+    DB::SharedMutex storage_mutex;
+    StorageState storage(keeper_context, &storage_mutex);
+    storage.memory_only = true;
+    storage.startup();
+
+    {
+        std::lock_guard lock(storage_mutex);
+        const auto append = [&](const std::string & path)
+        {
+            FullNode node;
+            node.action = NodeAction::Create;
+            node.path = NodePath(path);
+            storage.appendCommittedNode(node);
+        };
+        append("/r");
+        append("//r");
+        append("//r/c");
+        /// Enough nodes to push the ones above out of the memtable.
+        for (int i = 0; i < 500; ++i)
+            append(fmt::format("/r/k{:05}", i));
+    }
+
+    bool converged = false;
+    for (int attempt = 0; attempt < 4000 && !converged; ++attempt)
+    {
+        {
+            std::shared_lock lock(storage_mutex);
+            converged = storage.immutable_memtables.empty() && storage.sorted_runs.size() == 1;
+        }
+        if (!converged)
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    ASSERT_TRUE(converged);
+
+    {
+        std::shared_lock lock(storage_mutex);
+        const auto to_names = [](const ChildrenSet2 & children)
+        {
+            std::set<std::string> names;
+            for (const auto & entry : children.set)
+                names.emplace(entry.str());
+            return names;
+        };
+        const auto list = [&](const std::string & path)
+        {
+            DB::Arena arena;
+            ChildrenSet2 children;
+            storage.listCommittedChildrenNames(NodePath(path).withCalculatedHash(), children, arena);
+            return to_names(children);
+        };
+
+        if (storage.mutable_memtable)
+        {
+            DB::Arena arena;
+            ChildrenSet2 children;
+            storage.mutable_memtable->listChildrenNames(NodePath("/").withCalculatedHash(), children, arena);
+            ASSERT_EQ(to_names(children), std::set<std::string>{});
+        }
+
+        EXPECT_EQ(list("/"), (std::set<std::string>{"r", "/r"}));
+        EXPECT_EQ(list("//r"), (std::set<std::string>{"c"}));
+        EXPECT_EQ(list("/r").size(), 500u);
+    }
+
+    storage.shutdown();
+}
+
 /// Same flush/merge pipeline as above, but on disk: sorted files are written to a local disk in
 /// compressed block groups, the tiny block cache forces reads to load groups back from disk, and
 /// files that became obsolete after merges are deleted from disk.
