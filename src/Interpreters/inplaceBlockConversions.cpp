@@ -694,9 +694,12 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
-ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns)
+ResolvedExpressionList resolveExpressionList(
+    const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns, bool prefer_aliases_to_column_names = false)
 {
     auto execution_context = Context::createCopy(context);
+    if (prefer_aliases_to_column_names)
+        execution_context->setSetting("prefer_column_name_to_alias", false);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
@@ -725,12 +728,13 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     ASTPtr expr_list,
     bool save_unneeded_columns,
     ContextPtr context,
-    const ColumnsDescription & columns)
+    const ColumnsDescription & columns,
+    bool prefer_aliases_to_column_names = false)
 {
     if (!expr_list)
         return {};
 
-    auto resolved = resolveExpressionList(header, expr_list, context, columns);
+    auto resolved = resolveExpressionList(header, expr_list, context, columns, prefer_aliases_to_column_names);
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
 
@@ -763,18 +767,40 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
 }
 }
 
-void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context, const ColumnsDescription & columns, bool forbid_default_defaults)
+void performRequiredConversions(
+    Block & block,
+    const NamesAndTypesList & required_columns,
+    ContextPtr context,
+    const ColumnsDescription & columns,
+    bool forbid_default_defaults,
+    const Block & row_columns)
 {
     ASTPtr conversion_expr_list = convertRequiredExpressions(block, required_columns, columns, forbid_default_defaults);
     if (conversion_expr_list->children.empty())
         return;
 
-    std::optional<ActionsDAG> dag = createExpressionsAnalyzer(block, conversion_expr_list, true, context, columns);
+    Block block_with_row_columns;
+    if (!row_columns.empty())
+    {
+        block_with_row_columns = block;
+        for (const auto & column : row_columns)
+            if (!block_with_row_columns.has(column.name))
+                block_with_row_columns.insert(column);
+    }
+    Block & header = row_columns.empty() ? block : block_with_row_columns;
+
+    /// A column referenced by a DEFAULT is the converted one when it is converted too.
+    std::optional<ActionsDAG> dag = createExpressionsAnalyzer(
+        header, conversion_expr_list, true, context, columns, /*prefer_aliases_to_column_names=*/ true);
 
     if (dag)
     {
         auto expression = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context));
-        expression->execute(block);
+        expression->execute(header);
+
+        if (&header != &block)
+            for (auto & column : block)
+                column = header.getByName(column.name);
     }
 }
 
