@@ -18,6 +18,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/DumpASTNode.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
@@ -666,6 +667,11 @@ private:
     {
         if (function.name == "currentDatabase")
         {
+            /// A string literal at the root of a dictionary attribute `EXPRESSION` is the text of the expression, not a value.
+            const auto * attribute = parent ? parent->as<ASTDictionaryAttributeDeclaration>() : nullptr;
+            if (attribute && attribute->expression == node)
+                return;
+
             /// The `updatePointerToChild` function replaces the old address with the new one without access, so it is safe to invalidate it in place.
             /// However, just for safety, let's store the old node for a little longer.
             ASTPtr old_node = node;
