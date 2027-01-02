@@ -207,7 +207,8 @@ StorageSet::StorageSet(
     const ColumnsDescription & columns_,
     const ConstraintsDescription & constraints_,
     const String & comment,
-    bool persistent_)
+    bool persistent_,
+    const ContextPtr & local_context)
     : StorageSetOrJoinBase{disk_, relative_path_, table_id_, columns_, constraints_, comment, persistent_}
     , set(std::make_shared<Set>(SizeLimits(), 0, true))
 {
@@ -215,7 +216,7 @@ StorageSet::StorageSet(
     Block header = metadata_snapshot->getSampleBlock();
     set->setHeader(header.getColumnsWithTypeAndName());
 
-    restore();
+    restore(local_context);
 }
 
 
@@ -363,7 +364,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 }
 
 
-void StorageSetOrJoinBase::restore()
+void StorageSetOrJoinBase::restore(const ContextPtr & local_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
     if (!disk->existsDirectory(pathToGenericString(fs::path(path) / "tmp")))
@@ -400,18 +401,21 @@ void StorageSetOrJoinBase::restore()
     /// but after restart we may have different order of blocks in memory.
     while (!backup_files.empty())
     {
-        restoreFromFile(backup_files.top().second);
+        restoreFromFile(backup_files.top().second, local_context);
         backup_files.pop();
     }
 }
 
 
-void StorageSetOrJoinBase::restoreFromFile(const String & file_path)
+void StorageSetOrJoinBase::restoreFromFile(const String & file_path, const ContextPtr & local_context)
 {
     ContextPtr ctx = nullptr;
     auto read_settings = getReadSettings();
-    /// A cancellation exception only fails the table load, so a killed query may stop the read.
-    if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && query_context->getProcessListElementSafe())
+    /// An explicit `ATTACH` can be cancelled by its query. A lazy load runs on the first reader's
+    /// thread but uses a separate context, and cancelling it would discard the shared load.
+    const auto load_query = local_context->getProcessListElementSafe();
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    if (load_query && query_context && query_context->getProcessListElementSafe() == load_query)
         read_settings.remote_fs_settings.interruptible_reads = true;
     auto backup_buf = disk->readFile(file_path, read_settings);
     CompressedReadBuffer compressed_backup_buf(*backup_buf);
@@ -463,7 +467,9 @@ void registerStorageSet(StorageFactory & factory)
 
         DiskPtr disk = args.getDisk(set_settings[SetSetting::disk]);
         return std::make_shared<StorageSet>(
-            disk, args.relative_data_path, args.table_id, args.columns, args.constraints, args.comment, set_settings[SetSetting::persistent]);
+            disk, args.relative_data_path, args.table_id, args.columns, args.constraints, args.comment,
+            set_settings[SetSetting::persistent],
+            args.getLocalContext());
     }, SecretArgumentsSpec{}, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, .stores_data_on_disk = true, .supports_temporary = true, },
     Documentation{
         .description = R"DOCS_MD(
