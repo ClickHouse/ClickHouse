@@ -1,0 +1,32 @@
+--- client: --param_f
+2	3
+--- client: SET param_f, an alias of String
+4	10
+--- client: SETTINGS param_f in the statement
+6	13
+--- client: a glob
+10	23
+--- client: the format and the compression from the name, and COMPRESSION
+5	e
+5	e
+--- client: errors
+UNKNOWN_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+--- local: --param_f, SET param_f and RETURNING
+2	7
+1
+2
+3
+4
+8	20
+--- local: errors
+UNKNOWN_QUERY_PARAMETER
+BAD_QUERY_PARAMETER
+--- a table named infile, with a parameterized alias
+7	from the table
+7	from the table
+--- the placeholder is kept by formatting and by the AST in JSON
+INSERT INTO t FROM INFILE {f:String} COMPRESSION 'gzip' FORMAT CSV
+INSERT INTO t FROM INFILE {f:String} FORMAT CSV
