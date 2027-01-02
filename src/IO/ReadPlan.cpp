@@ -96,14 +96,14 @@ ReadPlan::PlanRun ReadPlan::runAt(size_t offset, size_t fetch_limit) const
     return Fetch{ByteRange{fetch_start, fetch_end - fetch_start}};
 }
 
-VectorWithMemoryTracking<CacheWriter *> ReadPlan::writersFor(ByteRange range) const
+VectorWithMemoryTracking<ReadPlan::TierWriter> ReadPlan::writersFor(ByteRange range) const
 {
-    VectorWithMemoryTracking<CacheWriter *> writers;
-    for (const auto & tier : tiers)
+    VectorWithMemoryTracking<TierWriter> writers;
+    for (size_t i = 0; i < tiers.size(); ++i)
     {
-        for (const auto & cell : tier.cells)
+        for (const auto & cell : tiers[i].cells)
             if (cell.kind == CacheResolution::Kind::Miss && cell.writer && cell.range.overlaps(range))
-                writers.push_back(cell.writer.get());
+                writers.push_back({cell.writer.get(), i});
     }
     return writers;
 }
