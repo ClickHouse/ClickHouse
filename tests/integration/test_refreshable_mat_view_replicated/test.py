@@ -870,7 +870,7 @@ def test_wait_view_covers_refresh_requested_on_another_replica(fn3_setup_tables)
     node.query(
         CREATE_RMV.render(
             table_name="test_rmv",
-            refresh_interval="EVERY 1 YEAR",
+            refresh_interval="AFTER 1 YEAR",
             to_clause="tgt1",
             # 5 rows, one second each: every refresh takes ~5s and appends 5 rows.
             select_query="SELECT now() + sleepEachRow(1) a FROM numbers(5) SETTINGS max_block_size = 1, insert_deduplicate = 0",
