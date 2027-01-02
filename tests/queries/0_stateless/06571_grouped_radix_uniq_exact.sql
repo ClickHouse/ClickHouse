@@ -1,7 +1,8 @@
 SET enable_analyzer = 1, enable_parallel_replicas = 0, optimize_syntax_fuse_functions = 0, max_threads = 2,
     enable_adaptive_aggregator = 0, optimize_uniq_exact_radix_partitioning = 1, max_untracked_memory = 0,
     collect_hash_table_stats_during_aggregation = 1, max_bytes_ratio_before_external_group_by = 0,
-    max_bytes_before_external_group_by = 0, max_block_size = 65536;
+    max_bytes_before_external_group_by = 0, max_block_size = 65536,
+    max_rows_to_group_by = 0, max_rows_to_read = 0;
 
 -- Each value occurs in every group. The second copy of a pair can arrive on a different stream.
 DROP TABLE IF EXISTS grouped_pairs;
