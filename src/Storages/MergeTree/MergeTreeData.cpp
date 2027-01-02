@@ -10597,15 +10597,39 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
     auto inactive_parts_to_remove_immediately = getDataPartsVectorInPartitionForInternalUsage(
         {DataPartState::Outdated, DataPartState::Deleting}, drop_range.getPartitionId(), lock);
 
+    VectorWithMemoryTracking<std::pair<DataPartPtr, DataPartStoragePtr>> clones_in_detached;
+
+    /// If the operation fails while a part is still active, its retry clones the part again.
+    scope_guard remove_clones_of_active_parts = [&]
+    {
+        for (const auto & [part, clone] : clones_in_detached)
+        {
+            if (part->getState() != DataPartState::Active)
+                continue;
+
+            try
+            {
+                getStoragePolicy()->getDiskByName(clone->getDiskName())->removeRecursive(clone->getRelativePath());
+                LOG_DEBUG(log, "Removed {}, the copy of a part that is still active", clone->getFullPath());
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("while removing {}, the copy of a part that is still active", clone->getFullPath()));
+            }
+        }
+    };
+
     if (clone_to_detached)
     {
         auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+        clones_in_detached.reserve(parts_to_remove.size());
         for (const auto & part : parts_to_remove)
         {
             String part_dir = part->getDataPartStorage().getPartDirectory();
             LOG_INFO(log, "Detaching {}", part_dir);
             auto holder = getTemporaryPartDirectoryHolder(pathToGenericString(fs::path(DETACHED_DIR_NAME) / part_dir));
-            part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction*/ {});
+            if (auto clone = part->makeCloneInDetached("", metadata_snapshot, /*disk_transaction*/ {}))
+                clones_in_detached.emplace_back(part, std::move(clone));
         }
     }
 
