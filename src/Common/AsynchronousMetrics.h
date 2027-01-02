@@ -152,6 +152,10 @@ private:
 protected:
     static const AsynchronousMetricValue * getAsynchronousMetricValue(const AsynchronousMetricValues & values, std::string_view name);
 
+#if defined(OS_LINUX)
+    void setCgroupV1MemoryPathForTest(const std::string & dir, const std::string & mount_point);
+#endif
+
 private:
     ProtocolServerMetricsFunc protocol_server_metrics_func;
 
@@ -198,9 +202,10 @@ private:
 
     std::unordered_map<String /* PSI stall type */, uint64_t> prev_pressure_vals TSA_GUARDED_BY(data_mutex);
 
-    std::optional<ReadBufferFromFilePRead> cgroupmem_limit_in_bytes TSA_GUARDED_BY(data_mutex);
+    std::vector<std::unique_ptr<ReadBufferFromFilePRead>> cgroupmem_limit_in_bytes TSA_GUARDED_BY(data_mutex);
     std::shared_ptr<ICgroupsReader> cgroupmem_reader;
     std::optional<std::string> cgroupmem_dir TSA_GUARDED_BY(data_mutex);
+    std::optional<ICgroupsReader::CgroupsVersion> cgroupmem_version TSA_GUARDED_BY(data_mutex);
     /// Where the last reader open failed: the open is retried on every update, the failure is logged once.
     std::optional<std::string> cgroupmem_failed_dir TSA_GUARDED_BY(data_mutex);
     std::optional<ReadBufferFromFilePRead> cgroupcpu_cfs_period TSA_GUARDED_BY(data_mutex);
@@ -321,6 +326,7 @@ private:
     Stopwatch block_devices_rescan_delay TSA_GUARDED_BY(data_mutex);
 
     void openSensors();
+    void openCgroupv1MemoryFiles(const std::string & dir, const std::string & mount_point);
     void openCgroupv2MemoryFiles(const std::optional<std::string> & dir);
     void openBlockDevices();
     void openSensorsChips();

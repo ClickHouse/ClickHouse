@@ -8,6 +8,7 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <base/cgroupsv1.h>
 #include <base/cgroupsv2.h>
 #include <base/getMemoryAmount.h>
 #include <Common/Jemalloc.h>
@@ -277,29 +278,22 @@ private:
 ///   If this is not the case, then other processe's memory consumption may affect the internal
 ///   memory tracker ...
 /// - Cgroups v1 and v2 allow nested cgroup hierarchies. As v1 is deprecated for over half a
-///   decade and will go away at some point, hierarchical detection is only implemented for v2.
+///   decade and will go away at some point, hierarchical memory-limit detection is only implemented
+///   for v2; on v1 the process's own cgroup directory is resolved from `/proc/self/cgroup`.
 /// - I did not test what happens if a host has v1 and v2 simultaneously enabled. I believe such
 ///   systems existed only for a short transition period.
 
-std::optional<std::string> getCgroupsV1Path()
-{
-    auto path = std::filesystem::path(default_cgroups_mount) / "memory/memory.stat";
-    if (!fs::exists(path))
-        return {};
-    return {std::filesystem::path(default_cgroups_mount) / "memory"};
 }
 
-}
-
-std::pair<std::string, ICgroupsReader::CgroupsVersion> ICgroupsReader::getCgroupsPath()
+ICgroupsReader::CgroupsPath ICgroupsReader::getCgroupsPath()
 {
     auto v2_path = getCgroupsV2PathContainingFile("memory.current");
     if (v2_path.has_value())
-        return {*v2_path, ICgroupsReader::CgroupsVersion::V2};
+        return {*v2_path, std::string(default_cgroups_mount), ICgroupsReader::CgroupsVersion::V2};
 
-    auto v1_path = getCgroupsV1Path();
+    auto v1_path = getCgroupsV1MemoryPathContainingFile("memory.stat");
     if (v1_path.has_value())
-        return {*v1_path, ICgroupsReader::CgroupsVersion::V1};
+        return {v1_path->path, v1_path->mount_point, ICgroupsReader::CgroupsVersion::V1};
 
     throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Cannot find cgroups v1 or v2 current memory file");
 }
@@ -474,7 +468,7 @@ MemoryWorker::MemoryWorker(
         {
             static constexpr uint64_t cgroups_memory_usage_tick_ms{50};
 
-            const auto [cgroup_path, version] = ICgroupsReader::getCgroupsPath();
+            const auto [cgroup_path, cgroup_mount_point, version] = ICgroupsReader::getCgroupsPath();
             LOG_INFO(
                 getLogger("CgroupsReader"),
                 "Will create cgroup reader from '{}' (cgroups version: {})",
@@ -487,8 +481,8 @@ MemoryWorker::MemoryWorker(
                 rss_update_period_ms = cgroups_memory_usage_tick_ms;
 
             /// Open files for the cgroup memory limit so the dynamic hard-limit
-            /// adjustment can read them cheaply on each tick. v1 and v2 use different
-            /// file names and v2 uses a hierarchy.
+            /// adjustment can read them cheaply on each tick. Both v1 and v2 walk
+            /// ancestors up to the mount point so inherited container limits remain enforced.
             if (version == ICgroupsReader::CgroupsVersion::V2)
             {
                 cgroup_memory_levels = openCgroupsV2MemoryLevels(cgroup_path);
@@ -497,26 +491,7 @@ MemoryWorker::MemoryWorker(
             }
             else
             {
-                fs::path memory_max_path = fs::path(cgroup_path) / "memory.limit_in_bytes";
-                if (fs::exists(memory_max_path))
-                {
-                    CgroupMemoryLevel level;
-                    level.max_path = memory_max_path.string();
-                    /// v1 has no per-level `memory.current` analogue we use here;
-                    /// leaf usage comes from `cgroups_reader` in `readAvailableForDynamicLimit`,
-                    /// so `current_path` is left empty.
-                    try
-                    {
-                        level.max_buf = std::make_unique<ReadBufferFromFile>(level.max_path);
-                    }
-                    catch (...)
-                    {
-                        /// Keep the level for a later reopen attempt; see the v2 branch above.
-                        level.max_buf.reset();
-                        tryLogCurrentException(log, "Cannot open cgroup memory limit file");
-                    }
-                    cgroup_memory_levels.push_back(std::move(level));
-                }
+                cgroup_memory_levels = openCgroupsV1MemoryLevels(cgroup_path, cgroup_mount_point);
             }
 
             return;
@@ -556,6 +531,49 @@ MemoryWorker::MemoryWorker(
 }
 
 #if defined(OS_LINUX)
+std::vector<MemoryWorker::CgroupMemoryLevel> MemoryWorker::openCgroupsV1MemoryLevels(
+    const std::string & cgroup_path, const std::string & mount_point)
+{
+    /// Walk from the process's cgroup v1 directory up to its mount point so an inherited
+    /// container or ancestor `memory.limit_in_bytes` is still enforced when the service
+    /// cgroup itself has no local limit (`PAGE_COUNTER_MAX`).
+    std::vector<CgroupMemoryLevel> levels;
+    fs::path current = fs::path(cgroup_path).lexically_normal();
+    const fs::path stop = fs::path(mount_point).lexically_normal();
+
+    while (true)
+    {
+        fs::path memory_max_path = current / "memory.limit_in_bytes";
+        if (fs::exists(memory_max_path))
+        {
+            CgroupMemoryLevel level;
+            level.max_path = memory_max_path.string();
+            /// v1 leaf usage comes from `cgroups_reader` in `readAvailableForDynamicLimit`,
+            /// so `current_path` is left empty.
+            try
+            {
+                level.max_buf = std::make_unique<ReadBufferFromFile>(level.max_path);
+            }
+            catch (...)
+            {
+                /// Keep the level for a later reopen attempt; see `openCgroupsV2MemoryLevels`.
+                level.max_buf.reset();
+                tryLogCurrentException(log, "Cannot open cgroup memory limit file");
+            }
+            levels.push_back(std::move(level));
+        }
+
+        if (current == stop)
+            break;
+        fs::path parent = current.parent_path();
+        if (parent == current)
+            break;
+        current = std::move(parent);
+    }
+
+    return levels;
+}
+
 std::vector<MemoryWorker::CgroupMemoryLevel> MemoryWorker::openCgroupsV2MemoryLevels(const std::string & cgroup_path)
 {
     /// In cgroup v2, every ancestor cgroup has its own `memory.max` and
