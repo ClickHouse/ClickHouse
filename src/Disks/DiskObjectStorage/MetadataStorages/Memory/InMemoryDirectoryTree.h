@@ -75,7 +75,7 @@ private:
     using NodePtr = std::shared_ptr<Node>;
 
     /// The node at `path`, or nullptr if any component is missing or a file stands in the way.
-    [[nodiscard]] NodePtr resolve(const NormalizedPath & path) const;
+    [[nodiscard]] Node * resolve(const NormalizedPath & path) const [[clang::lifetimebound]];
 
     /// The directory that holds `path`'s last component, plus the leaf name; throws unless
     /// every parent component exists and is a directory, or if `path` is the root.

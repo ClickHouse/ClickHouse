@@ -11,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Paimon type declarations that carry no precision, and precision lists that are malformed.
 # The defaults are the ones the type table of
 # docs/reference/engines/table-engines/integrations/paimon.mdx ("Data Types supported") gives:
-# CHAR -> FixedString(1), BINARY(n) -> FixedString(n), DECIMAL(P,S) -> Decimal(P,S) and
+# CHAR -> String, BINARY(n) -> FixedString(n), DECIMAL(P,S) -> Decimal(P,S) and
 # TIMESTAMP(p) -> DateTime64(p, 'UTC'), with the SQL defaults n = 1, (P,S) = (10,0) and p = 6.
 # Blanks inside a precision list are insignificant, so `DECIMAL(10, 2 )` is `Decimal(10, 2)`.
 # A precision that is not a list of decimal numbers, a type the reader does not support and a

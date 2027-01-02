@@ -11,6 +11,7 @@
 
 #include <FuzzerDefs.h>
 #include <FuzzerExtFunctions.h>
+#include <Fuzzers/LogicalErrorReporter.h>
 
 #define FUZZER_TARGET(NAME) \
     extern "C" int NAME##_LLVMFuzzerTestOneInput(const uint8_t * data, size_t size); \
@@ -71,6 +72,12 @@ const Target * findTarget(const char * argv0)
     return nullptr;
 }
 
+int testOneInput(const uint8_t * data, size_t size)
+{
+    DB::LogicalErrorReporter::setInput(data, size);
+    return selected_target->test_one_input(data, size);
+}
+
 }
 
 /// libFuzzer calls it before it reads its flags and creates its mutator, which take the custom mutator and crossover
@@ -84,7 +91,9 @@ extern "C" int LLVMFuzzerInitialize(int * argc, char *** argv)
     }
     fuzzer::EF->LLVMFuzzerCustomMutator = selected_target->custom_mutator;
     fuzzer::EF->LLVMFuzzerCustomCrossOver = selected_target->custom_cross_over;
-    return selected_target->initialize ? selected_target->initialize(argc, argv) : 0;
+    int res = selected_target->initialize ? selected_target->initialize(argc, argv) : 0;
+    DB::LogicalErrorReporter::install();
+    return res;
 }
 
 int main(int argc, char ** argv)
@@ -98,5 +107,5 @@ int main(int argc, char ** argv)
             fprintf(stderr, "  %.*s\n", static_cast<int>(target.name.size()), target.name.data());
         return 1;
     }
-    return LLVMFuzzerRunDriver(&argc, &argv, selected_target->test_one_input);
+    return LLVMFuzzerRunDriver(&argc, &argv, testOneInput);
 }

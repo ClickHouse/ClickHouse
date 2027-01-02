@@ -13,6 +13,7 @@
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Cached/CachedObjectStorage.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/Context.h>
@@ -22,6 +23,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Common/typeid_cast.h>
 
 namespace fs = std::filesystem;
 
@@ -281,7 +283,8 @@ bool SystemRemoteDataPathsSource::nextDisk()
         current_metadata_type_name = String{magic_enum::enum_name(metadata_type)};
 
         const auto metadata_storage = disk->getMetadataStorage();
-        current_disk_reports_last_modified = !metadata_storage->isReadOnly() && !metadata_storage->isWriteOnce();
+        /// `plain_rewritable` keeps real modification times in its loaded metadata even when the disk is read-only.
+        current_disk_reports_last_modified = !metadata_storage->isWriteOnce() && (metadata_storage->isPlain() || !metadata_storage->isReadOnly());
 
         auto & current = paths_stack.emplace_back();
 
@@ -496,7 +499,9 @@ Chunk SystemRemoteDataPathsSource::generate()
 
             if (cache)
             {
-                auto cache_paths = cache->tryGetCachePaths(FileCacheKey::fromPath(object.remote_path));
+                const auto object_storage = disk->getObjectStorage();
+                const auto cache_key = typeid_cast<const CachedObjectStorage &>(*object_storage).getCacheKey(object.remote_path);
+                auto cache_paths = cache->tryGetCachePaths(cache_key);
                 col_cache_paths->insert(Array(cache_paths.begin(), cache_paths.end()));
             }
             else

@@ -45,8 +45,8 @@ public:
     /// mark range starting with a NULL known to be NULL up to the end of the part.
     [[nodiscard]] bool nullsAreStoredLast(size_t column) const { return !isReversed(column); }
 
-    /// Debug helper for the `checkInRange` contract: boundary tuples must be points of storage order,
-    /// left before right.
+    /// Compares boundary tuples in storage order. `checkInRange` requires left not after right, i.e. a result <= 0.
+    /// Returns 0 also where the order of the values cannot be concluded.
     int compareTuples(const FieldRef * left, const FieldRef * right, size_t size) const;
 
     [[nodiscard]] bool matchesPrefix(const std::vector<bool> & flags, size_t num_columns) const

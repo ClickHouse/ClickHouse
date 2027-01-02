@@ -798,7 +798,22 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         else if (!s_next.ignore(pos, expected))
             return false;
 
-        if (!exp_elem.parse(pos, limit_length, expected))
+        /// SQL standard allows omitting the fetch row count; it defaults to 1.
+        /// Only recognize the omitted form when ROW[S] is followed by ONLY/WITH TIES,
+        /// so an identifier named row/rows can still be used as an explicit count.
+        bool fetch_row_count_omitted = false;
+        {
+            auto test_pos = pos;
+            Expected test_expected;
+            if ((s_row.ignore(test_pos, test_expected) || s_rows.ignore(test_pos, test_expected))
+                && (s_only.checkWithoutMoving(test_pos, test_expected)
+                    || s_with_ties.checkWithoutMoving(test_pos, test_expected)))
+                fetch_row_count_omitted = true;
+        }
+
+        if (fetch_row_count_omitted)
+            limit_length = make_intrusive<ASTLiteral>(Field{static_cast<UInt8>(1)});
+        else if (!exp_elem.parse(pos, limit_length, expected))
             return false;
 
         if (s_row.ignore(pos, expected))
@@ -852,14 +867,20 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             if (!exp_elem.parse(pos, limit_length, expected))
                 return false;
 
+            /// `OFFSET k` before this `LIMIT` is the query-level offset (`DISTINCT ON (x) ... OFFSET k LIMIT n`),
+            /// and a second one would replace it.
             if (s_comma.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 limit_offset = limit_length;
                 if (!exp_elem.parse(pos, limit_length, expected))
                     return false;
             }
             else if (s_offset.ignore(pos, expected))
             {
+                if (limit_offset)
+                    return false;
                 if (!exp_elem.parse(pos, limit_offset, expected))
                     return false;
             }
@@ -2234,6 +2255,8 @@ SELECT year, month, day, count(*) FROM t GROUP BY year, month, day WITH CUBE;
 
 If the `WITH TOTALS` modifier is specified, another row will be calculated. This row will have key columns containing default values (zeros or empty lines), and columns of aggregate functions with the values calculated across all the rows (the "total" values).
 
+With [group_by_use_nulls](/reference/settings/session-settings/group-by#group_by_use_nulls) `= 1`, the real `GROUP BY` key columns whose types can be wrapped in [Nullable](/reference/data-types/nullable) are converted to `Nullable` and are reported as `NULL` (instead of their default value) in the totals row. Keys whose types cannot be made `Nullable` (for example `Array` or `Map`) keep their default value. A constant key that is folded away before aggregation is not a real key column, so it also keeps its constant value in the totals row. This requires [group_by_use_nulls_with_totals](/reference/settings/session-settings/group-by#group_by_use_nulls_with_totals), which is enabled by default.
+
 This extra row is only produced in `JSON*`, `TabSeparated*`, and `Pretty*` formats, separately from the other rows:
 
 - In `XML` and `JSON*` formats, this row is output as a separate 'totals' field.
@@ -2321,9 +2344,9 @@ Example:
 ```sql
 SELECT
     count(),
-    median(FetchTiming > 60 ? 60 : FetchTiming),
+    median(least(FetchTiming, 60)),
     count() - sum(Refresh)
-FROM hits
+FROM datasets.metrica_hits
 ```
 
 As opposed to MySQL (and conforming to standard SQL), you can't get some value of some column that is not in a key or aggregate function (except constant expressions). To work around this, you can use the 'any' aggregate function (get the first encountered value) or 'min/max'.
@@ -2335,8 +2358,10 @@ SELECT
     domainWithoutWWW(URL) AS domain,
     count(),
     any(Title) AS title -- getting the first occurred page header for each domain.
-FROM hits
+FROM datasets.metrica_hits
 GROUP BY domain
+ORDER BY count() DESC
+LIMIT 10
 ```
 
 For every different key value encountered, `GROUP BY` calculates a set of aggregate function values.
@@ -3140,10 +3165,6 @@ It returns the same result as `ORDER BY rand()`, but works in O(n) time instead 
 
 `SHUFFLE` can be used without `LIMIT`, to randomize the order of all rows, or with `LIMIT n`, to take a uniformly random sample of `n` rows (also returned in a random order). With `LIMIT n`, every stream keeps only `n` rows, so the memory usage is O(n) regardless of the number of rows in the query result. `OFFSET` and `LIMIT BY` can be used as with `ORDER BY`.
 
-<Note>
-This is an experimental feature. Enable it with the setting [`allow_experimental_shuffle_query`](/reference/settings/session-settings#allow_experimental_shuffle_query).
-</Note>
-
 ## Implementation details {#implementation-details}
 
 The random choices are made just in time: no random values are generated or stored for the rows in advance. Without `LIMIT`, every row is sent to a random one of `max_threads` streams, every stream is shuffled in parallel with the Fisher-Yates algorithm (in parts that fit in the CPU cache), and the streams are concatenated. With `LIMIT n`, every stream keeps a uniformly random sample of `n` rows by reservoir sampling, which skips the rows that cannot get into the sample without looking at them, and the samples are merged: the number of rows taken from every stream is drawn as sampling without replacement from the numbers of rows of the streams. In a distributed query, the remote servers shuffle their data and attach sorted random keys to the rows, and the initiator merges the shuffled streams by the keys, which takes O(1) memory.
@@ -3155,8 +3176,6 @@ Without `LIMIT`, `SHUFFLE` keeps all rows in memory. Unlike `ORDER BY`, it does 
 ## Examples {#examples}
 
 ```sql
-SET allow_experimental_shuffle_query = 1;
-
 SELECT number FROM numbers(5) SHUFFLE;
 ```
 
@@ -3638,10 +3657,10 @@ The following query returns the top 5 referrers for each `domain, device_type` p
 ```sql
 SELECT
     domainWithoutWWW(URL) AS domain,
-    domainWithoutWWW(REFERRER_URL) AS referrer,
-    device_type,
+    domainWithoutWWW(Referer) AS referrer,
+    if(IsMobile, 'mobile', 'desktop') AS device_type,
     count() cnt
-FROM hits
+FROM datasets.metrica_hits
 GROUP BY domain, referrer, device_type
 ORDER BY cnt DESC
 LIMIT 5 BY domain, device_type
@@ -3846,7 +3865,7 @@ SELECT ... LIMIT n OFFSET offset_value BY expressions ...
 
 ```sql
 -- SQL Standard style:
-[OFFSET offset_row_count {ROW | ROWS}] [FETCH {FIRST | NEXT} fetch_row_count {ROW | ROWS} {ONLY | WITH TIES}]
+[OFFSET offset_row_count {ROW | ROWS}] [FETCH {FIRST | NEXT} [fetch_row_count] {ROW | ROWS} {ONLY | WITH TIES}]
 
 -- MySQL/PostgreSQL style:
 [LIMIT [n, ]m] [OFFSET offset_row_count]
@@ -3941,7 +3960,7 @@ SELECT * FROM test_fetch ORDER BY a OFFSET 3 ROW FETCH FIRST 3 ROWS WITH TIES;
 ```
 )DOCS_MD",
         .syntax = R"(
-SELECT ... [OFFSET offset_row_count {ROW | ROWS}] [FETCH {FIRST | NEXT} fetch_row_count {ROW | ROWS} {ONLY | WITH TIES}]
+SELECT ... [OFFSET offset_row_count {ROW | ROWS}] [FETCH {FIRST | NEXT} [fetch_row_count] {ROW | ROWS} {ONLY | WITH TIES}]
 SELECT ... [LIMIT [n, ]m] [OFFSET offset_row_count]
 )",
         .parent = "SELECT",

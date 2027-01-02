@@ -165,6 +165,7 @@ public:
         size_t max_rows_)
         : IMergeTreeIndex(std::move(metadata_snapshot_), index_)
         , max_rows(max_rows_)
+        , sample_block(materializeBlock(index_.sample_block))
     {}
 
     ~MergeTreeIndexSet() override = default;
@@ -182,6 +183,10 @@ public:
         const ActionsDAG::Node * predicate, ContextPtr context) const override;
 
     size_t max_rows = 0;
+
+    /// `index.sample_block` with full columns: a stored definition can have constants,
+    /// and a constant column cannot hold the values of a granule.
+    const Block sample_block;
 };
 
 }

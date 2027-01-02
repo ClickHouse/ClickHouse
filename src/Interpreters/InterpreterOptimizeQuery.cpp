@@ -16,6 +16,7 @@
 #include <Access/ContextAccess.h>
 #include <Planner/Utils.h>
 #include <Common/typeid_cast.h>
+#include <Common/FailPoint.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -37,6 +38,11 @@ namespace ErrorCodes
     extern const int THERE_IS_NO_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int UNKNOWN_TABLE;
+}
+
+namespace FailPoints
+{
+    extern const char optimize_query_pause_before_storage_call[];
 }
 
 
@@ -171,7 +177,7 @@ BlockIO InterpreterOptimizeQuery::execute()
 
     if (ast.dry_run)
     {
-        auto * merge_tree_data = castStorage<MergeTreeData>(table, DeferredTable::Load).get();
+        auto merge_tree_data = castStorage<MergeTreeData>(table, DeferredTable::Load);
         if (!merge_tree_data)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "OPTIMIZE DRY RUN is only supported for MergeTree family tables");
 
@@ -197,6 +203,7 @@ BlockIO InterpreterOptimizeQuery::execute()
     }
 
     getContext()->onQueryExecutionStarted();
+    FailPointInjection::pauseFailPoint(FailPoints::optimize_query_pause_before_storage_call);
     table->optimize(query_ptr, metadata_snapshot, ast.partition, ast.final, ast.deduplicate, column_names, ast.cleanup, getContext());
     return {};
 }

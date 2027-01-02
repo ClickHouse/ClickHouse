@@ -627,8 +627,8 @@ QueryPipeline::QueryPipeline(std::shared_ptr<IOutputFormat> format)
         extremes = &source_ptr->getPort();
     }
 
-    output_format = format.get();
     processors->emplace_back(std::move(format));
+    output_format = static_cast<IOutputFormat *>(processors->back().get());
 
     connect(*totals, format_totals);
     connect(*extremes, format_extremes);
@@ -805,8 +805,8 @@ void QueryPipeline::complete(std::shared_ptr<IOutputFormat> format)
         extremes = &source_ptr->getPort();
     }
 
-    auto * format_ptr = format.get();
     processors->emplace_back(std::move(format));
+    auto * format_ptr = static_cast<IOutputFormat *>(processors->back().get());
 
     connect(*output, format_main);
     connect(*totals, format_totals);
@@ -900,6 +900,14 @@ bool QueryPipeline::tryGetResultRowsAndBytes(UInt64 & result_rows, UInt64 & resu
     result_rows = output_format->getResultRows();
     result_bytes = output_format->getResultBytes();
     return true;
+}
+
+std::optional<UInt64> QueryPipeline::tryGetRowsBeforeLimitAtLeast() const
+{
+    if (!output_format)
+        return {};
+
+    return output_format->getRowsBeforeLimitAtLeast();
 }
 
 void QueryPipeline::writeResultIntoQueryResultCache(std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer)

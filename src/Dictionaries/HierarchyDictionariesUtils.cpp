@@ -54,7 +54,7 @@ namespace
             null_value = hierarchical_attribute.null_value.safeGet<UInt64>();
 
         ColumnPtr key_to_request_column = ColumnVector<UInt64>::create();
-        auto * key_to_request_column_typed = static_cast<ColumnVector<UInt64> *>(key_to_request_column->assumeMutable().get());
+        auto * key_to_request_column_typed = static_cast<ColumnVector<UInt64> *>(&key_to_request_column->assumeMutableRef());
 
         UInt64 key_not_in_storage_value = std::numeric_limits<UInt64>::max();
         ColumnPtr key_not_in_storage_default_value_column = ColumnVector<UInt64>::create(initial_keys_to_request.size(), key_not_in_storage_value);

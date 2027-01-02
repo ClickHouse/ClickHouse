@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import subprocess
-from subprocess import PIPE
+import time
 import psutil
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -24,6 +24,11 @@ DEFAULT_INPUT_TIMEOUT = 1200 # libFuzzer default value for '-timeout' option
 # between inputs, and it then still has to parse the merge control file and write out the
 # whole minimized corpus - work proportional to the corpus size, not to a single input.
 MERGE_FINALIZATION_TIMEOUT = 600
+# After a timeout libFuzzer saves the input, prints the stack and exits. If the timeout interrupted a UBSan report
+# that waits for the symbolizer, printing the stack waits for the same symbolizer lock on the same thread forever,
+# so a process still running this long after it saved a timeout unit is killed.
+# Printing a legitimate stack can take a minute on a busy runner: the first symbolization of a process loads the debug info.
+STALLED_TIMEOUT_KILL_DELAY = 180
 SKIP_MERGE = int(os.getenv("SKIP_MERGE", "0"))
 MINIMIZE_ONLY = int(os.getenv("MINIMIZE_ONLY", "0"))
 
@@ -36,9 +41,9 @@ INPUT_TIMEOUT = 0 # for debugging, set 0 when not debugging
 # of `<target>.options` and the `UBSAN_OPTIONS` of the environment are appended and override these.
 DEFAULT_UBSAN_OPTIONS = "print_stacktrace=1:report_error_type=1:halt_on_error=0"
 
-# A UBSan report starts with "<file>:<line>:<column>: runtime error: <message>". The reports that the fuzzer
-# continues after are collected into this file of the results directory of the target: the output of a target
-# that did not fail is truncated (`truncate_output`), so they could not be found in it later.
+# A UBSan report starts with "<file>:<line>:<column>: runtime error: <message>". All of them are collected into
+# this file of the results directory of the target: the output of a target that did not fail is truncated
+# (`truncate_output`), so the reports that the fuzzer continues after could not be found in it later.
 UBSAN_REPORTS_FILE = "ubsan_reports.tsv"
 # The same for the corpus minimization, which replays the whole corpus with the same binary.
 UBSAN_REPORTS_MINI_FILE = "ubsan_reports_mini.tsv"
@@ -48,6 +53,15 @@ UBSAN_FATAL_TEST_UNIT = re.compile(r"^artifact_prefix=.*; Test unit written to .
 # A report of another sanitizer or of libFuzzer itself (ASan, MSan, LSan, deadly signal, timeout, OOM): the input saved
 # after it is its finding, not one of the UBSan reports printed before it.
 OTHER_ERROR_REPORT = re.compile(r"^==\d+==\s*ERROR: (?!UndefinedBehaviorSanitizer)")
+
+# The reports of the LOGICAL_ERRORs that a target continues after (`src/Fuzzers/LogicalErrorReporter.cpp`), collected
+# for the same reason. A report is this line with the format string, a line with the input and the stack of the throw,
+# which ends with an empty line.
+LOGICAL_ERRORS_FILE = "logical_errors.txt"
+LOGICAL_ERRORS_MINI_FILE = "logical_errors_mini.txt"
+LOGICAL_ERROR_REPORT = "LOGICAL_ERROR, the fuzzer continues: "
+LOGICAL_ERROR_FRAME = re.compile(r"^    #\d+ (0x[0-9a-f]+) \((.+)\+(0x[0-9a-f]+)\)$")
+SYMBOLIZER_TIMEOUT = 1200
 
 # The fuzzer output is only useful if somebody can read it. Keep the whole file
 # when the run produced findings, otherwise keep the head and the tail so that a
@@ -113,7 +127,11 @@ def parse_libfuzzer_output(output_log: Path):
 
 
 def collect_ubsan_reports(output_log: Path, reports_path: Path):
-    """Count the UBSan reports that did not stop the fuzzer by location, check and message, and write them as TSV."""
+    """Count all UBSan reports by location, state, check and message, and write them as TSV.
+
+    The state is `interrupted` for a report that another error (a timeout) cut before its summary, `fatal` for a report
+    that stopped the process (the input that libFuzzer saved follows it), else `recovered`.
+    """
     reports = {}
     last_report = None
 
@@ -128,29 +146,96 @@ def collect_ubsan_reports(output_log: Path, reports_path: Path):
             match = UBSAN_RUNTIME_ERROR.match(line)
             if match:
                 # A report without a summary line (`print_summary=0`) has an empty check.
-                last_report = (match.group(1), match.group(2).replace("\t", " "), "")
+                last_report = (match.group(1), match.group(2).replace("\t", " "), "", "recovered")
                 add(last_report, 1)
                 continue
             match = UBSAN_SUMMARY.match(line)
             if match and last_report and not last_report[2]:
                 add(last_report, -1)
-                last_report = (last_report[0], last_report[1], match.group(1))
+                last_report = (last_report[0], last_report[1], match.group(1), last_report[3])
                 add(last_report, 1)
                 continue
             if OTHER_ERROR_REPORT.match(line):
+                if last_report and not last_report[2]:
+                    add(last_report, -1)
+                    add((last_report[0], last_report[1], last_report[2], "interrupted"), 1)
                 last_report = None
                 continue
-            # The report that stopped the fuzzer is followed by the input that libFuzzer saved; it is a finding of the run.
+            # The report that stopped the process is followed by the input that libFuzzer saved.
             if UBSAN_FATAL_TEST_UNIT.match(line) and last_report:
                 add(last_report, -1)
+                add((last_report[0], last_report[1], last_report[2], "fatal"), 1)
                 last_report = None
 
     if not reports:
         return
     with open(reports_path, "w", encoding="utf-8") as file:
-        file.write("location\tcheck\tmessage\tcount\n")
-        for (location, message, check), count in sorted(reports.items()):
-            file.write(f"{location}\t{check}\t{message}\t{count}\n")
+        file.write("location\tstate\tcheck\tmessage\tcount\n")
+        for (location, message, check, state), count in sorted(reports.items()):
+            file.write(f"{location}\t{state}\t{check}\t{message}\t{count}\n")
+
+
+def collect_logical_errors(output_log: Path, reports_path: Path):
+    """Copy the reports of the LOGICAL_ERRORs that the target continued after."""
+    lines = []
+    in_report = False
+    with open(output_log, "r", encoding="utf-8", errors="replace") as file:
+        for line in file:
+            in_report = in_report or line.startswith(LOGICAL_ERROR_REPORT)
+            if in_report:
+                lines.append(line)
+                in_report = line != "\n"
+    if lines:
+        reports_path.write_text("".join(lines), encoding="utf-8")
+
+
+def symbolize_logical_errors():
+    """Symbolize the stacks in the reports of all targets at once, so that the debug info is loaded only once."""
+    reports = {
+        path: path.read_text(encoding="utf-8").splitlines()
+        for name in (LOGICAL_ERRORS_FILE, LOGICAL_ERRORS_MINI_FILE)
+        for path in Path(OUTPUT).glob(f"*.results/{name}")
+    }
+    matches = [LOGICAL_ERROR_FRAME.match(line) for lines in reports.values() for line in lines]
+    places = list(dict.fromkeys(match.group(2, 3) for match in matches if match))
+    if not places:
+        return
+    try:
+        output = subprocess.run(
+            [os.getenv("ASAN_SYMBOLIZER_PATH", "llvm-symbolizer")],
+            input="".join(f'CODE "{module}" {offset}\n' for module, offset in places),
+            stdout=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=SYMBOLIZER_TIMEOUT,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        logging.info("The LOGICAL_ERRORs are not symbolized: %s", e)
+        return
+
+    # The answer for an address: a line with the function and a line with the place in the source, first for the
+    # functions inlined there, then an empty line. The sanitizers print the places without the `./` too.
+    functions = {}
+    for place, answer in zip(places, output.split("\n\n")):
+        lines = answer.splitlines()
+        functions[place] = [
+            f"{function} {source.removeprefix('./')}" for function, source in zip(lines[::2], lines[1::2])
+        ]
+
+    for path, lines in reports.items():
+        symbolized = []
+        number = 0
+        for line in lines:
+            match = LOGICAL_ERROR_FRAME.match(line)
+            if not match:
+                symbolized.append(line)
+                number = 0
+                continue
+            for function in functions.get(match.group(2, 3), []):
+                symbolized.append(f"    #{number} {match.group(1)} in {function}")
+                number += 1
+        path.write_text("\n".join(symbolized) + "\n", encoding="utf-8")
 
 
 def write_stats(stats_path: str, stats: dict):
@@ -179,6 +264,98 @@ def truncate_output(output_log: Path):
         file.write(tail)
 
 
+class TimeoutUnitWatch:
+    """Kills the process that saved a timeout unit if it is still running `STALLED_TIMEOUT_KILL_DELAY` seconds later.
+
+    With `in_child`, the inputs run in a child process with the name of `process` (the inner process of a merge),
+    and only that child is killed: the merge then runs the remaining inputs in a new one.
+    """
+
+    def __init__(self, process, results_dir, unit_glob, log, in_child, input_timeout):
+        self.process = process
+        self.results_dir = Path(results_dir)
+        self.unit_glob = unit_glob
+        self.log = log
+        self.in_child = in_child
+        # A unit is saved after its input ran for the whole input timeout, so the process that saved it was already
+        # running at the previous check, and a process started after that one (the next attempt of a merge) was not.
+        self.interval = min(5, input_timeout / 2)
+        self.seen = self.units()
+        self.last_runner = self.runner()
+        self.pending = []  # (process, unit, unit mtime)
+        self.killed = 0
+
+    def units(self):
+        # libFuzzer names a unit by the hash of the input, so the same path is written again for the same input.
+        units = set()
+        for path in self.results_dir.glob(self.unit_glob):
+            try:
+                units.add((path, path.stat().st_mtime_ns))
+            except OSError:
+                pass
+        return units
+
+    def runner(self):
+        """The process that runs the inputs, if there is one."""
+        try:
+            process = psutil.Process(self.process.pid)
+            if not self.in_child:
+                return process
+            name = process.name()
+            children = process.children(recursive=True)
+        except psutil.Error:
+            return None
+        runner = None
+        for child in children:
+            try:
+                if child.name() == name and (runner is None or child.create_time() > runner.create_time()):
+                    runner = child
+            except psutil.Error:
+                pass
+        return runner
+
+    def check(self, delay=STALLED_TIMEOUT_KILL_DELAY):
+        runner = self.runner()
+        units = self.units()
+        for path, mtime in sorted(units - self.seen):
+            if self.last_runner is not None:
+                self.pending.append((self.last_runner, path, mtime))
+        self.seen |= units
+        self.last_runner = runner
+
+        pending = []
+        for process, path, mtime in self.pending:
+            seconds = (time.time_ns() - mtime) // 1_000_000_000
+            if not process.is_running():
+                continue
+            if seconds < delay:
+                pending.append((process, path, mtime))
+                continue
+            os.write(
+                self.log.fileno(),
+                f"SUMMARY: runner.py: killed process {process.pid}, still running {seconds} seconds after it saved {path.name}\n".encode(),
+            )
+            logging.info("Killed process %d, still running %d seconds after it saved %s", process.pid, seconds, path)
+            try:
+                process.kill()
+                self.killed += 1
+            except psutil.NoSuchProcess:
+                pass
+        self.pending = pending
+
+
+def wait_watching(process, timeout, watch):
+    """`process.wait(timeout)` that calls `watch.check()` every `watch.interval` seconds."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return process.wait(timeout=max(0, min(watch.interval, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            watch.check()
+
+
 # Run merge fuzzer process with timeout. On timeout send SIGUSR1 graceful termination signal.
 # If process does not exit, SIGKILL is issued after additional kill_timeout time.
 # If process exits on SIGUSR1 signal it is treated as a normal exit.
@@ -187,24 +364,11 @@ def truncate_output(output_log: Path):
 # has to go to that child: the parent checks for a graceful exit between child processes and
 # would not look at the flag until the child had finished the whole corpus anyway.
 def run_merge_fuzzer(*popenargs,
-        input=None, capture_output=False, timeout=None, check=False, kill_timeout=10, **kwargs):
-    if input is not None:
-        if kwargs.get('stdin') is not None:
-            raise ValueError('stdin and input arguments may not both be used.')
-        kwargs['stdin'] = PIPE
-
-    if capture_output:
-        if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
-            raise ValueError('stdout and stderr arguments may not be used '
-                             'with capture_output.')
-        kwargs['stdout'] = PIPE
-        kwargs['stderr'] = PIPE
-
-    stdout = None
-    stderr = None
+        timeout, results_dir, unit_glob, input_timeout, check=False, kill_timeout=10, **kwargs):
     with subprocess.Popen(*popenargs, **kwargs) as process:
+        watch = TimeoutUnitWatch(process, results_dir, unit_glob, kwargs["stderr"], True, input_timeout)
         try:
-            stdout, stderr = process.communicate(input, timeout=timeout)
+            wait_watching(process, timeout, watch)
         except subprocess.TimeoutExpired:
             current_process = psutil.Process(process.pid)
             for child in current_process.children(recursive=True):
@@ -217,15 +381,14 @@ def run_merge_fuzzer(*popenargs,
                 process.kill()
                 process.wait()
                 raise
-        except:  # Including KeyboardInterrupt, communicate handled that.
+        except:  # Including KeyboardInterrupt.
             process.kill()
             # We don't call process.wait() as .__exit__ does that for us.
             raise
         retcode = process.poll()
         if check and retcode:
-            raise subprocess.CalledProcessError(retcode, process.args,
-                                     output=stdout, stderr=stderr)
-    return subprocess.CompletedProcess(process.args, retcode, stdout, stderr)
+            raise subprocess.CalledProcessError(retcode, process.args)
+    return subprocess.CompletedProcess(process.args, retcode)
 
 class Stopwatch:
     def __init__(self):
@@ -310,6 +473,8 @@ def run_fuzzer(fuzzer: str, timeout: int):
 
     env_common = {
         "UBSAN_OPTIONS": ":".join(filter(None, [DEFAULT_UBSAN_OPTIONS, os.environ.get("UBSAN_OPTIONS", "")])),
+        # One LOGICAL_ERROR does not hide the others. The job fails for each of them.
+        "FUZZER_CONTINUE_AFTER_LOGICAL_ERROR": "1",
     }
 
     path = Path(options_file)
@@ -369,6 +534,8 @@ def run_fuzzer(fuzzer: str, timeout: int):
     if INPUT_TIMEOUT:
         libfuzzer_options += f" -timeout={INPUT_TIMEOUT}"
         libfuzzer_merge_options += f" -timeout={INPUT_TIMEOUT}"
+    if input_timeout <= 0:
+        input_timeout = DEFAULT_INPUT_TIMEOUT
 
     results_path = f"{OUTPUT}/{fuzzer}.results/"
     if not os.path.exists(results_path):
@@ -420,8 +587,10 @@ def run_fuzzer(fuzzer: str, timeout: int):
                     shell=False,
                     errors="replace",
                     timeout=timeout,
-                    kill_timeout= (input_timeout if input_timeout > 0 else DEFAULT_INPUT_TIMEOUT)
-                        + MERGE_FINALIZATION_TIMEOUT,
+                    results_dir=results_path,
+                    unit_glob="mini-timeout-*",
+                    input_timeout=input_timeout,
+                    kill_timeout=input_timeout + MERGE_FINALIZATION_TIMEOUT,
                     env= os.environ | env_common | env_fuzzer,
                 )
         except subprocess.CalledProcessError as e:
@@ -468,6 +637,7 @@ def run_fuzzer(fuzzer: str, timeout: int):
         # Before `truncate_output` below can cut them out of the output.
         if Path(out_path).exists():
             collect_ubsan_reports(Path(out_path), Path(results_path) / UBSAN_REPORTS_MINI_FILE)
+            collect_logical_errors(Path(out_path), Path(results_path) / LOGICAL_ERRORS_MINI_FILE)
 
         if merge_ok:
             with open(status_path, "w", encoding="utf-8") as status:
@@ -588,18 +758,33 @@ def run_fuzzer(fuzzer: str, timeout: int):
     stopwatch = Stopwatch()
     try:
         with open(out_path, "wb") as out, open(stdout_path, "wb") as stdout:
-            subprocess.run(
+            with subprocess.Popen(
                 cmd_line.split(),
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=out,
                 text=True,
-                check=True,
                 shell=False,
                 errors="replace",
-                timeout=timeout,
                 env= os.environ | env_common | env_fuzzer,
-            )
+            ) as process:
+                watch = TimeoutUnitWatch(process, results_path, "timeout-*", out, False, input_timeout)
+                try:
+                    wait_watching(process, timeout, watch)
+                except subprocess.TimeoutExpired:
+                    try:
+                        # A timeout unit saved shortly before the end of the run: its report is not waited for.
+                        watch.check(delay=0)
+                    finally:
+                        process.kill()
+                    process.wait()
+                    if not watch.killed:
+                        raise
+                except:  # Including KeyboardInterrupt.
+                    process.kill()
+                    raise
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, process.args)
     except subprocess.CalledProcessError:
         logging.info("Fail found while running %s", fuzzer)
         with open(status_path, "w", encoding="utf-8") as status:
@@ -635,6 +820,7 @@ def run_fuzzer(fuzzer: str, timeout: int):
         write_stats(f"{results_path}/stats.txt", stats)
         logging.info("Fuzzing statistics for %s: %s", fuzzer, json.dumps(stats, sort_keys=True))
         collect_ubsan_reports(output_log, Path(results_path) / UBSAN_REPORTS_FILE)
+        collect_logical_errors(output_log, Path(results_path) / LOGICAL_ERRORS_FILE)
         if read_status_line(status_path) == "OK":
             truncate_output(output_log)
 
@@ -670,6 +856,8 @@ def main():
             except Exception as exc:
                 logging.info("Thread for %s generated an exception: %s", fuzzer, exc)
                 traceback.print_exc()
+
+    symbolize_logical_errors()
 
     subprocess.check_call(f"ls -al {OUTPUT}", shell=True)
 

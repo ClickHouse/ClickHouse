@@ -101,7 +101,10 @@ void PredicateRewriteVisitorData::visitOtherInternalSelect(ASTSelectQuery & sele
             && !ref_select->as<ASTColumnsRegexpMatcher>() && !ref_select->as<ASTIdentifier>())
         {
             if (const auto & alias = ref_select->tryGetAlias(); alias.empty())
-                ref_select->setAlias("--predicate_optimizer_" + toString(alias_index++));
+            {
+                ref_select->setAlias("--predicate_optimizer_" + toString(alias_index));
+                ++alias_index;
+            }
         }
     }
 

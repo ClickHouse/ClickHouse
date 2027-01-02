@@ -552,7 +552,8 @@ IProcessor::Status MergingShuffledTransform::prepare()
     size_t input_index = 0;
     for (auto & input : inputs)
     {
-        auto & state = inputs_state[input_index++];
+        auto & state = inputs_state[input_index];
+        ++input_index;
         if (state.finished)
             continue;
 
@@ -740,7 +741,8 @@ IProcessor::Status ShuffleConcatTransform::prepare()
     size_t input_index = 0;
     for (auto & input : inputs)
     {
-        auto & queue = queues[input_index++];
+        auto & queue = queues[input_index];
+        ++input_index;
         if (input.isFinished())
             continue;
         input.setNeeded();
