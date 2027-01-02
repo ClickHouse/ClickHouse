@@ -280,6 +280,11 @@ public:
         return delegate->isRemote();
     }
 
+    [[nodiscard]] bool cachesObjectMetadata() const override
+    {
+        return delegate->cachesObjectMetadata();
+    }
+
     [[nodiscard]] bool isPlain() const override
     {
         return delegate->isPlain();

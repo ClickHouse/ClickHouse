@@ -333,6 +333,13 @@ public:
         return false;
     }
 
+    /// Whether the sizes and modification times of objects are cached in memory. Such a cache
+    /// is not invalidated by changes made through another server sharing the same storage.
+    [[nodiscard]] virtual bool cachesObjectMetadata() const
+    {
+        return false;
+    }
+
     /// Whether this process publishes a snapshot of the whole metadata of the disk to the object storage for the readers of
     /// the disk (see `metadata_snapshot_enabled` of `plain_rewritable`). The publication is not coordinated with other
     /// processes that write to the same disk.

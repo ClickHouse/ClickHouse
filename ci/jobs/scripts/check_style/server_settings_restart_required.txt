@@ -15,3 +15,4 @@ listen_backlog	Applied when listeners and their connection queues are created at
 listen_reuse_port	A socket option set when the listening socket is created; it cannot be changed for an already-bound socket.
 mlock_executable	Only acts during startup (locking the executable into memory); there is nothing to apply after startup.
 remap_executable	Only acts during startup (remapping the executable to huge pages); there is nothing to apply after startup.
+user_files_policy	The user files volume is resolved from the storage policy once at startup and the `user_files_path` root is bound to it; `File` tables, dictionaries and other objects already opened on that disk would point to the old location if it changed at runtime.
