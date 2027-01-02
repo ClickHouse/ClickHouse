@@ -2531,6 +2531,47 @@ def test_environment_credentials(started_cluster):
         assert "HTTP response code: 403" in ei.value.stderr
 
 
+def test_s3_server_credentials_anonymous_on_reload_with_client_rebuild(started_cluster):
+    # The client built at load is built again when `<s3>` and the session give different values of a setting that it is
+    # built from. The new client must be anonymous too: the table loads and the storage refuses its requests.
+    instance = started_cluster.instances["s3_environment_credentials_restricted"]
+    bucket = started_cluster.minio_restricted_bucket
+    url = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}/{bucket}/server_credentials_rebuild.jsonl"
+    allow = {"s3_allow_server_credentials_in_user_queries": 1, "s3_truncate_on_insert": 1}
+    server_config = "/etc/clickhouse-server/config.d/s3_retry_attempts.xml"
+    user_config = "/etc/clickhouse-server/users.d/s3_retry_attempts.xml"
+
+    instance.query("DROP TABLE IF EXISTS t_server_credentials_rebuild")
+    instance.query(
+        f"CREATE TABLE t_server_credentials_rebuild (number UInt64) ENGINE = S3('{url}', 'JSONEachRow')",
+        settings=allow,
+    )
+    instance.query("INSERT INTO t_server_credentials_rebuild SELECT * FROM numbers(100)", settings=allow)
+
+    try:
+        instance.replace_config(
+            server_config,
+            "<clickhouse><s3><s3_retry_attempts>3</s3_retry_attempts></s3></clickhouse>",
+        )
+        instance.replace_config(
+            user_config,
+            "<clickhouse><profiles><default><s3_retry_attempts>5</s3_retry_attempts></default></profiles></clickhouse>",
+        )
+        instance.restart_clickhouse()
+
+        # The second query changes one more setting of the client, so the client is built again by the query.
+        for settings in ({}, {"s3_max_get_rps": 1000}):
+            error = instance.query_and_get_error(
+                "SELECT count() FROM t_server_credentials_rebuild", settings=settings
+            )
+            assert "HTTP response code: 403" in error and "(S3_ERROR)" in error, error
+            assert "(ACCESS_DENIED)" not in error, error
+    finally:
+        instance.exec_in_container(["rm", "-f", server_config, user_config])
+        instance.restart_clickhouse()
+        instance.query("DROP TABLE IF EXISTS t_server_credentials_rebuild")
+
+
 def test_s3_server_credentials_anonymous_on_reload(started_cluster):
     # A stored `S3` table whose definition resolves the server's own (environment) credentials must, after a
     # restart, be loaded with an anonymous client instead of silently regaining the server identity -- and
