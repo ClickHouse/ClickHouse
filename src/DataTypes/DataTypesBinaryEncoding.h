@@ -78,11 +78,14 @@ enum class BinaryTypeIndex : uint8_t
     QBitWithStride = 0x37,
     UInt512 = 0x38,
     Int512 = 0x39,
-    Decimal512 = 0x3A
+    Decimal512 = 0x3A,
+    /// Only in a serialized query plan. The time zone is not explicit, but not the default of the writer either.
+    DateTimeWithImplicitTimezone = 0x3B,
+    DateTime64WithImplicitTimezone = 0x3C
 };
 
 /// Maximum value of BinaryTypeIndex + 1, used for sizing the index array in SimpleDataTypesCache.
-inline constexpr size_t BINARY_TYPE_INDEX_SIZE = 0x3B;
+inline constexpr size_t BINARY_TYPE_INDEX_SIZE = 0x3D;
 
 /**
 
@@ -147,6 +150,8 @@ Binary encoding for ClickHouse data types:
 | UInt512                                                                                                 | 0x38                                                                                                                                                                                                                                                                                                                                                                     |
 | Int512                                                                                                  | 0x39                                                                                                                                                                                                                                                                                                                                                                     |
 | Decimal512(P, S)                                                                                        | 0x3A<uint8_precision><uint8_scale>                                                                                                                                                                                                                                                                                                                                       |
+| DateTime with an implicit time zone, only in a serialized query plan                                    | 0x3B<var_uint_time_zone_name_size><time_zone_name_data>                                                                                                                                                                                                                                                                                                                  |
+| DateTime64(P) with an implicit time zone, only in a serialized query plan                               | 0x3C<uint8_precision><var_uint_time_zone_name_size><time_zone_name_data>                                                                                                                                                                                                                                                                                                 |
 |---------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 
 For type QBit the 0x37 encoding is used only when stride differs from the dimension N. When stride == N (including when the third argument is written explicitly, as in QBit(Float32, 4, 4)) the type is canonicalized to the two-argument QBit(T, N) form and encoded as 0x36 above, so its binary encoding stays byte-identical to a non-strided QBit.
@@ -202,8 +207,8 @@ Aggregate function parameter binary encoding (binary encoding of a Field, see sr
 |------------------------|------------------------------------------------------------------------------------------------------------------------------|
 */
 
-/// Encode a type with the last version of the encoding (`DBMS_DATA_TYPE_BINARY_ENCODING_VERSION`). For data that stays
-/// in this binary or is stored on disk.
+/// Encode a type with version 0 of the encoding, which every release reads. For data that does not carry a version of the
+/// encoding, e.g. files and the `Native` and `RowBinary` formats.
 String encodeDataType(const DataTypePtr & type);
 void encodeDataType(const DataTypePtr & type, WriteBuffer & buf);
 /// Encode a type for a reader that decodes the `version` of the encoding. A change of the encoding must keep the bytes of

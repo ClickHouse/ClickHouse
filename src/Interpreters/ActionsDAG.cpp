@@ -6321,8 +6321,6 @@ ActionsDAG ActionsDAG::deserializeNodes(
                 auto function = getOrdinaryFunction(function_name, context);
 
                 node.function_base = function->build(arguments);
-                node.function = node.function_base->prepare(arguments);
-                node.is_function_compiled = false;
 
                 auto lhs_type = node.result_type;
                 if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get()))
@@ -6338,6 +6336,12 @@ ActionsDAG ActionsDAG::deserializeNodes(
                         function_name,
                         rhs_type->getName(),
                         lhs_type->getName());
+
+                if (auto cast = tryBuildCastTo(*function, arguments, node.result_type))
+                    node.function_base = std::move(cast);
+
+                node.function = node.function_base->prepare(arguments);
+                node.is_function_compiled = false;
             }
         }
         else if (node.type == ActionType::ARRAY_JOIN)

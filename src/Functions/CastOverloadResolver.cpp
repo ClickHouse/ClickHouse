@@ -284,6 +284,14 @@ public:
             getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type, nulls_from_source_only);
     }
 
+    FunctionBasePtr buildTo(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    {
+        auto base = buildImpl(arguments, result_type);
+        if (const auto * factory_handle = getFactoryHandle())
+            base->setFactoryHandle(factory_handle);
+        return base;
+    }
+
 protected:
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
@@ -598,6 +606,13 @@ SELECT accurateCastOrNull('abc', 'UInt32')
 FunctionOverloadResolverPtr createCastOverloadResolver(ContextPtr context, CastType cast_type, std::optional<CastDiagnostic> diagnostic)
 {
     return CastOverloadResolverImpl::create(context, cast_type, false, std::move(diagnostic));
+}
+
+FunctionBasePtr tryBuildCastTo(
+    const IFunctionOverloadResolver & resolver, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type)
+{
+    const auto * cast_resolver = typeid_cast<const CastOverloadResolverImpl *>(&resolver);
+    return cast_resolver ? cast_resolver->buildTo(arguments, result_type) : nullptr;
 }
 
 }

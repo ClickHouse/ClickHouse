@@ -142,8 +142,16 @@ TEST(QueryPlanSerializationCapabilities, ComponentVersions)
     EXPECT_FALSE(QueryPlanSerializationVersion(21).actionsDAGVersion().isVersioned());
     EXPECT_FALSE(QueryPlanSerializationVersion(22).actionsDAGVersion().isVersioned());
     EXPECT_EQ(QueryPlanSerializationVersion(23).actionsDAGVersion().get(), 1u);
+    EXPECT_EQ(QueryPlanSerializationVersion().actionsDAGVersion().get(), ActionsDAGSerializationVersion::max);
+
     EXPECT_EQ(QueryPlanSerializationVersion(21).dataTypeEncodingVersion().get(), 0u);
+    EXPECT_EQ(QueryPlanSerializationVersion(23).dataTypeEncodingVersion().get(), 0u);
     EXPECT_EQ(QueryPlanSerializationVersion().dataTypeEncodingVersion().get(), DataTypeBinaryEncodingVersion::max);
+
+    for (const UInt64 version : {UInt64{21}, UInt64{23}, QueryPlanSerializationVersion::max})
+        EXPECT_EQ(
+            QueryPlanSerializationVersion(version).actionsDAGVersion().dataTypeEncodingVersion().get(),
+            QueryPlanSerializationVersion(version).dataTypeEncodingVersion().get()) << version;
 }
 
 TEST(QueryPlanSerializationCapabilities, UnsupportedChoiceWritesNothing)

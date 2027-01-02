@@ -83,13 +83,15 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// `QueryPlanSerializationVersion::actionsDAGVersion`. Version 0 means unversioned: the version is not written.
 /// Version 1 writes the version at the start of a top-level DAG. A lambda DAG inside it has the version of the outer DAG
 /// and writes no version.
-static constexpr auto DBMS_ACTIONS_DAG_SERIALIZATION_VERSION = 1;
+/// Version 2 encodes the types with version 1 of `DBMS_DATA_TYPE_BINARY_ENCODING_VERSION`.
+static constexpr auto DBMS_ACTIONS_DAG_SERIALIZATION_VERSION = 2;
 /// The version of the binary encoding of data types (`encodeDataType`). The reader needs no version: a type identifier and
 /// the inline versions of some types (`JSON`, `AggregateFunction`) describe the bytes. So the version is only for a
 /// writer, which must not write what the reader cannot decode, such as a new type identifier. A container chooses it from
 /// its own version, e.g. a query plan in `QueryPlanSerializationVersion::dataTypeEncodingVersion`.
 /// Version 0 is the encoding that every release writes.
-static constexpr auto DBMS_DATA_TYPE_BINARY_ENCODING_VERSION = 0;
+/// Version 1 writes the time zone of a `DateTime` or `DateTime64` without an explicit one, if it is not the default of the writer.
+static constexpr auto DBMS_DATA_TYPE_BINARY_ENCODING_VERSION = 1;
 
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.

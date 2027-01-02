@@ -3,7 +3,7 @@
 #include <memory>
 #include <optional>
 #include <Interpreters/Context_fwd.h>
-#include <Core/ColumnWithTypeAndName.h>
+#include <Core/ColumnsWithTypeAndName.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -84,5 +84,10 @@ std::optional<VectorWithMemoryTracking<std::optional<size_t>>> tryGetTupleCastEl
     const DataTypeTuple & from, const DataTypeTuple & to, TupleElementsMatching matching = TupleElementsMatching::Default);
 
 FunctionOverloadResolverPtr createCastOverloadResolver(ContextPtr context, CastType cast_type, std::optional<CastDiagnostic> diagnostic);
+
+/// The cast that `resolver` builds for `arguments`, but to the given `result_type`, or nullptr if `resolver` is not of a cast. A
+/// cast takes its target by name, and the name does not tell the time zone of a `DateTime` without an explicit one.
+FunctionBasePtr tryBuildCastTo(
+    const IFunctionOverloadResolver & resolver, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type);
 
 }
