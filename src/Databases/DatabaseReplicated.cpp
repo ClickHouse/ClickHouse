@@ -3215,6 +3215,10 @@ void DatabaseReplicated::detachTablePermanently(ContextPtr local_context, const 
     }
 
     std::lock_guard lock{metadata_mutex};
+    {
+        std::lock_guard tables_lock{mutex};
+        assertNoUnfinishedExchangeUnlocked();
+    }
     UInt64 new_digest = tables_metadata_digest;
     new_digest = common::subIgnoreOverflow(new_digest, getMetadataHash(table_name));
     if (txn && !is_recovering)
