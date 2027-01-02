@@ -13,7 +13,7 @@ struct SelectQueryDescription
     StorageID select_table_id = StorageID::createEmpty();
     /// Select query itself (ASTSelectWithUnionQuery)
     ASTPtr select_query;
-    /// First query from select_query list
+    /// The query to run on INSERT: the only SELECT, or the whole union
     ASTPtr inner_query;
 
     /// Parse description from select query for materialized view. Also
