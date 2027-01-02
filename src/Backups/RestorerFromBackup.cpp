@@ -48,6 +48,7 @@
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -372,8 +373,9 @@ void RestorerFromBackup::setStage(const String & new_stage, const String & messa
 void RestorerFromBackup::schedule(std::function<void()> && task_, ThreadName thread_name_)
 {
     BackupMetadataFinder::schedule(
-        [this, task = std::move(task_)]() mutable
+        [this, task = std::move(task_), current_component = Coordination::getCurrentComponent()]() mutable
         {
+            auto component_guard = Coordination::setCurrentComponent(current_component);
             std::move(task)();
 
             if (after_task_callback)
