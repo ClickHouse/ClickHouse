@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Common/Logger.h>
 #include <Common/ZooKeeper/Common.h>
 #include <Common/ZooKeeperNodeVersion.h>
 
@@ -13,6 +14,8 @@
 
 namespace DB
 {
+
+class IcebergRESTCatalogKeeperRetries;
 
 /// Support multi-level namespace names.
 using IcebergNamespaceName = std::vector<String>;
@@ -40,6 +43,8 @@ struct IcebergTablePointer
     String metadata_location;
     /// Znode version of the uuid node. Set by `getTable`, checked by `updateTables` and `unregisterTable`.
     ZooKeeperNodeVersion version{};
+    /// Creation id of the uuid node. Set by `getTable`. A node created again under the same uuid has another one.
+    int64_t czxid = 0;
 };
 
 struct UpdateNamespacePropertiesResult
@@ -198,16 +203,18 @@ public:
     };
 
     /// Moves every table pointer in one multi, so either every table moves or none does.
-    /// Throws `KeeperException` for session or hardware errors. The caller must treat those as an unknown outcome.
+    /// Throws `KeeperException` when the outcome is unknown.
     UpdateTablesResult updateTables(const std::vector<TableUpdate> & updates);
 
 private:
     /// Returns the current session. Syncs the root once per new session.
     zkutil::ZooKeeperPtr getZooKeeper() const;
 
+    IcebergRESTCatalogKeeperRetries makeRetries(const char * name) const;
+
     /// One attempt of `createTable`. nullopt means another create ran in between and the attempt must be repeated.
     std::optional<CreateTableOutcome> createTableAttempt(
-        const zkutil::ZooKeeperPtr & zookeeper,
+        IcebergRESTCatalogKeeperRetries & retries,
         const IcebergNamespaceName & ns,
         const String & namespace_uuid,
         const String & table,
@@ -238,6 +245,7 @@ private:
     /// Parent of one child per table location, used for the overlap check.
     const String locations_path;
     const zkutil::GetZooKeeper get_zookeeper;
+    const LoggerPtr log;
 
     /// The session that was synced. Requests wait here while a new session is synced.
     mutable std::mutex mutex;

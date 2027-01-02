@@ -1,0 +1,9 @@
+<clickhouse>
+    <zookeeper replace="replace">
+        <node>
+            <host>sts.amazonaws.com</host>
+            <port>2181</port>
+        </node>
+        <session_timeout_ms>15000</session_timeout_ms>
+    </zookeeper>
+</clickhouse>

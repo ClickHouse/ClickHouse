@@ -1,0 +1,89 @@
+#include <Server/IcebergRESTCatalog/IcebergRESTCatalogKeeperRetries.h>
+
+#include <Common/Exception.h>
+#include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/logger_useful.h>
+#include <base/EnumReflection.h>
+
+namespace DB
+{
+
+namespace
+{
+
+constexpr UInt64 MAX_RETRIES = 10;
+constexpr UInt64 INITIAL_BACKOFF_MS = 100;
+constexpr UInt64 MAX_BACKOFF_MS = 1000;
+constexpr UInt64 MAX_RETRY_TIME_MS = 8000;
+
+}
+
+IcebergRESTCatalogKeeperRetries::IcebergRESTCatalogKeeperRetries(
+    const char * name, LoggerPtr log_, zkutil::GetZooKeeper get_zookeeper_)
+    : log(std::move(log_))
+    , get_zookeeper(std::move(get_zookeeper_))
+    , retries(name, log, ZooKeeperRetriesInfo(MAX_RETRIES, INITIAL_BACKOFF_MS, MAX_BACKOFF_MS, /*query_status_=*/ nullptr))
+{
+}
+
+void IcebergRESTCatalogKeeperRetries::stopIfOutOfTime()
+{
+    if (watch.elapsedMilliseconds() >= MAX_RETRY_TIME_MS)
+        retries.stopRetries();
+}
+
+Coordination::Error IcebergRESTCatalogKeeperRetries::tryMulti(
+    const Coordination::Requests & ops, Coordination::Responses & responses, const ReadBack & read_back)
+{
+    std::exception_ptr lost_session;
+    auto code = Coordination::Error::ZOK;
+
+    const auto attempt = [&]
+    {
+        const auto zookeeper = get_zookeeper();
+        if (lost_session)
+        {
+            const auto state = read_back(zookeeper);
+            LOG_INFO(log, "Outcome of a lost Keeper transaction: {}", state);
+            if (state == LostWrite::Unclear)
+            {
+                retries.stopRetries();
+                std::rethrow_exception(lost_session);
+            }
+            if (state == LostWrite::Applied)
+            {
+                code = Coordination::Error::ZOK;
+                return;
+            }
+        }
+
+        try
+        {
+            /// Keeper refuses this transaction once the server has started a newer session.
+            /// So a lost attempt cannot be applied after the read-back.
+            code = zookeeper->tryMulti(ops, responses, /*check_session_valid=*/ true);
+        }
+        catch (const zkutil::KeeperException & e)
+        {
+            if (Coordination::isHardwareError(e.code))
+                lost_session = std::current_exception();
+            throw;
+        }
+    };
+
+    try
+    {
+        retries.retryLoop(attempt, [&] { stopIfOutOfTime(); });
+    }
+    catch (...)
+    {
+        if (!lost_session)
+            throw;
+        tryLogCurrentException(log, "The outcome of a Keeper transaction is unknown because its session was lost", LogsLevel::warning);
+        std::rethrow_exception(lost_session);
+    }
+    return code;
+}
+
+}

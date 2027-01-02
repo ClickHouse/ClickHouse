@@ -8,6 +8,7 @@
 #include <Core/UUID.h>
 #include <base/unit.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogJSON.h>
+#include <Server/IcebergRESTCatalog/IcebergRESTCatalogKeeperRetries.h>
 
 #include <Poco/JSON/Stringifier.h>
 
@@ -118,6 +119,29 @@ TableNode tableNodeFromJSON(const String & data, const String & path)
     return TableNode{.uuid = json->getValue<String>("uuid"), .location = json->getValue<String>("location")};
 }
 
+/// Read-back of a lost set of `data` at `path`.
+LostWrite readBackSet(
+    const zkutil::ZooKeeperPtr & zookeeper, const String & path, const String & data, int32_t expected_version, int64_t expected_czxid)
+{
+    String current_data;
+    Coordination::Stat stat;
+    if (!zookeeper->tryGet(path, current_data, &stat) || stat.czxid != expected_czxid)
+        return LostWrite::Unclear;
+    if (current_data == data)
+        return LostWrite::Applied;
+    /// With the next version, another write took the only version that the lost set could match.
+    if (stat.version == expected_version || stat.version == expected_version + 1)
+        return LostWrite::NotApplied;
+    return LostWrite::Unclear;
+}
+
+/// A node created again at the same path has another `czxid`.
+bool isSameNode(const zkutil::ZooKeeperPtr & zookeeper, const String & path, int64_t czxid)
+{
+    Coordination::Stat stat;
+    return zookeeper->exists(path, &stat) && stat.czxid == czxid;
+}
+
 }
 
 bool locationsOverlap(const String & a, const String & b)
@@ -133,6 +157,7 @@ KeeperIcebergRESTCatalogStore::KeeperIcebergRESTCatalogStore(zkutil::GetZooKeepe
     : root_path(std::move(root_path_))
     , locations_path(root_path + "/locations")
     , get_zookeeper(std::move(get_zookeeper_))
+    , log(getLogger("KeeperIcebergRESTCatalogStore"))
 {
 }
 
@@ -148,6 +173,11 @@ zkutil::ZooKeeperPtr KeeperIcebergRESTCatalogStore::getZooKeeper() const
         synced_zookeeper = zookeeper;
     }
     return zookeeper;
+}
+
+IcebergRESTCatalogKeeperRetries KeeperIcebergRESTCatalogStore::makeRetries(const char * name) const
+{
+    return IcebergRESTCatalogKeeperRetries(name, log, [this] { return getZooKeeper(); });
 }
 
 String KeeperIcebergRESTCatalogStore::namespacePath(const IcebergNamespaceName & name) const
@@ -207,11 +237,14 @@ KeeperIcebergRESTCatalogStore::createNamespace(const IcebergNamespaceName & name
     /// Validates the whole name before any parent is created.
     const auto path = namespacePath(name);
     checkPropertiesSize(properties);
-    auto zookeeper = getZooKeeper();
+    auto retries = makeRetries("createNamespace");
 
     /// Each namespace is four nodes. Create them atomically so a crash cannot leave a partial namespace.
-    const auto try_create = [&](const String & node_path, const std::map<String, String> & props)
+    const auto try_create = [&](const String & node_path, const String & siblings_path, const std::map<String, String> & props)
     {
+        Coordination::Stat siblings_stat;
+        const bool had_parent = retries.read([&](const auto & zookeeper) { return zookeeper->exists(siblings_path, &siblings_stat); });
+
         /// The uuid is in the path of the properties node, so a property update cannot target a namespace re-created under the same name.
         const auto uuid = toString(UUIDHelpers::generateV4());
         Coordination::Requests ops;
@@ -219,8 +252,24 @@ KeeperIcebergRESTCatalogStore::createNamespace(const IcebergNamespaceName & name
         ops.emplace_back(zkutil::makeCreateRequest(node_path + "/" + uuid, propertiesToJSON(props), zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(node_path + "/namespaces", "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(node_path + "/tables", "", zkutil::CreateMode::Persistent));
+
+        const auto read_back = [&](const zkutil::ZooKeeperPtr & zookeeper)
+        {
+            String current_uuid;
+            if (zookeeper->tryGet(node_path, current_uuid) && current_uuid == uuid)
+                return LostWrite::Applied;
+            /// Keeper increments `cversion` on each create and each remove of a child, so one change cannot be both.
+            Coordination::Stat stat;
+            const bool has_parent = zookeeper->exists(siblings_path, &stat);
+            if (had_parent != has_parent)
+                return LostWrite::Unclear;
+            if (has_parent && (stat.czxid != siblings_stat.czxid || stat.cversion > siblings_stat.cversion + 1))
+                return LostWrite::Unclear;
+            return LostWrite::NotApplied;
+        };
+
         Coordination::Responses responses;
-        const auto code = zookeeper->tryMulti(ops, responses);
+        const auto code = retries.tryMulti(ops, responses, read_back);
         if (code == Coordination::Error::ZNODEEXISTS)
             return CreateNamespaceResult::NamespaceExists;
         if (code == Coordination::Error::ZNONODE)
@@ -234,26 +283,27 @@ KeeperIcebergRESTCatalogStore::createNamespace(const IcebergNamespaceName & name
     for (size_t level = 1; level < name.size(); ++level)
     {
         const auto parent_path = namespacePath(IcebergNamespaceName(name.begin(), name.begin() + level));
-        if (!zookeeper->exists(parent_path))
-            try_create(parent_path, {});
+        if (!retries.read([&](const auto & zookeeper) { return zookeeper->exists(parent_path); }))
+            try_create(parent_path, childNamespacesPath(IcebergNamespaceName(name.begin(), name.begin() + level - 1)), {});
     }
 
-    return try_create(path, properties);
+    return try_create(path, childNamespacesPath(IcebergNamespaceName(name.begin(), name.end() - 1)), properties);
 }
 
 bool KeeperIcebergRESTCatalogStore::namespaceExists(const IcebergNamespaceName & name) const
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::namespaceExists");
-    return getZooKeeper()->exists(namespacePath(name));
+    const auto path = namespacePath(name);
+    return makeRetries("namespaceExists").read([&](const auto & zookeeper) { return zookeeper->exists(path); });
 }
 
 KeeperIcebergRESTCatalogStore::DropNamespaceResult KeeperIcebergRESTCatalogStore::dropNamespace(const IcebergNamespaceName & name)
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::dropNamespace");
     const auto path = namespacePath(name);
-    auto zookeeper = getZooKeeper();
+    auto retries = makeRetries("dropNamespace");
     String uuid;
-    if (!zookeeper->tryGet(path, uuid))
+    if (!retries.read([&](const auto & zookeeper) { return zookeeper->tryGet(path, uuid); }))
         return DropNamespaceResult::NamespaceMissing;
 
     /// Keeper refuses to remove a node with children, so a concurrent create under this namespace makes the multi fail.
@@ -262,8 +312,16 @@ KeeperIcebergRESTCatalogStore::DropNamespaceResult KeeperIcebergRESTCatalogStore
     ops.emplace_back(zkutil::makeRemoveRequest(tablesPath(name), -1));
     ops.emplace_back(zkutil::makeRemoveRequest(childNamespacesPath(name), -1));
     ops.emplace_back(zkutil::makeRemoveRequest(path, -1));
+
+    const auto read_back = [&](const zkutil::ZooKeeperPtr & zookeeper)
+    {
+        String current_uuid;
+        const bool is_same_namespace = zookeeper->tryGet(path, current_uuid) && current_uuid == uuid;
+        return is_same_namespace ? LostWrite::NotApplied : LostWrite::Applied;
+    };
+
     Coordination::Responses responses;
-    const auto code = zookeeper->tryMulti(ops, responses);
+    const auto code = retries.tryMulti(ops, responses, read_back);
     if (code == Coordination::Error::ZNONODE)
         return DropNamespaceResult::NamespaceMissing;
     if (code == Coordination::Error::ZNOTEMPTY)
@@ -275,38 +333,40 @@ KeeperIcebergRESTCatalogStore::DropNamespaceResult KeeperIcebergRESTCatalogStore
 std::optional<IcebergNamespaceState> KeeperIcebergRESTCatalogStore::getNamespace(const IcebergNamespaceName & name) const
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::getNamespace");
-    auto zookeeper = getZooKeeper();
-    IcebergNamespaceState state;
-    if (!zookeeper->tryGet(namespacePath(name), state.uuid))
-        return std::nullopt;
-    /// Missing here means the namespace was dropped between the two reads.
-    const auto path = namespaceUuidPath(name, state.uuid);
-    String data;
-    if (!zookeeper->tryGet(path, data))
-        return std::nullopt;
-    state.properties = propertiesFromJSON(data, path);
-    return state;
+    return makeRetries("getNamespace").read([&](const auto & zookeeper) -> std::optional<IcebergNamespaceState>
+    {
+        IcebergNamespaceState state;
+        if (!zookeeper->tryGet(namespacePath(name), state.uuid))
+            return std::nullopt;
+        /// Missing here means the namespace was dropped between the two reads.
+        const auto path = namespaceUuidPath(name, state.uuid);
+        String data;
+        if (!zookeeper->tryGet(path, data))
+            return std::nullopt;
+        state.properties = propertiesFromJSON(data, path);
+        return state;
+    });
 }
 
 std::optional<UpdateNamespacePropertiesResult> KeeperIcebergRESTCatalogStore::updateNamespaceProperties(
     const IcebergNamespaceName & name, const std::map<String, String> & updates, const std::set<String> & removals)
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::updateNamespaceProperties");
-    auto zookeeper = getZooKeeper();
+    auto retries = makeRetries("updateNamespaceProperties");
 
     /// The version check keeps concurrent updates from losing keys.
     /// The uuid in the path keeps the write away from a namespace re-created under the same name.
     for (size_t attempt = 0; attempt < MAX_UPDATE_RETRIES; ++attempt)
     {
         String uuid;
-        if (!zookeeper->tryGet(namespacePath(name), uuid))
+        if (!retries.read([&](const auto & zookeeper) { return zookeeper->tryGet(namespacePath(name), uuid); }))
             return std::nullopt;
 
         const auto path = namespaceUuidPath(name, uuid);
         Coordination::Stat stat;
         String data;
         /// Missing here means the namespace was dropped between the two reads. The next attempt sees the current state.
-        if (!zookeeper->tryGet(path, data, &stat))
+        if (!retries.read([&](const auto & zookeeper) { return zookeeper->tryGet(path, data, &stat); }))
             continue;
 
         auto properties = propertiesFromJSON(data, path);
@@ -326,7 +386,14 @@ std::optional<UpdateNamespacePropertiesResult> KeeperIcebergRESTCatalogStore::up
 
         checkPropertiesSize(properties);
 
-        const auto code = zookeeper->trySet(path, propertiesToJSON(properties), stat.version);
+        const auto new_data = propertiesToJSON(properties);
+        Coordination::Requests ops;
+        ops.emplace_back(zkutil::makeSetRequest(path, new_data, stat.version));
+        Coordination::Responses responses;
+        const auto code = retries.tryMulti(
+            ops,
+            responses,
+            [&](const auto & zookeeper) { return readBackSet(zookeeper, path, new_data, stat.version, stat.czxid); });
         if (code == Coordination::Error::ZOK)
             return result;
         if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
@@ -339,12 +406,13 @@ std::optional<UpdateNamespacePropertiesResult> KeeperIcebergRESTCatalogStore::up
 std::vector<IcebergNamespaceName> KeeperIcebergRESTCatalogStore::listNamespaces(const IcebergNamespaceName & parent) const
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::listNamespaces");
+    const auto path = childNamespacesPath(parent);
     Strings children;
-    const auto code = getZooKeeper()->tryGetChildren(childNamespacesPath(parent), children);
+    const auto code = makeRetries("listNamespaces").read([&](const auto & zookeeper) { return zookeeper->tryGetChildren(path, children); });
     if (code == Coordination::Error::ZNONODE)
         return {};
     if (code != Coordination::Error::ZOK)
-        throw zkutil::KeeperException::fromPath(code, childNamespacesPath(parent));
+        throw zkutil::KeeperException::fromPath(code, path);
 
     /// Keeper returns children in an unspecified order.
     std::sort(children.begin(), children.end());
@@ -368,14 +436,14 @@ KeeperIcebergRESTCatalogStore::CreateTableOutcome KeeperIcebergRESTCatalogStore:
     const String & table_root)
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::createTable");
-    auto zookeeper = getZooKeeper();
+    auto retries = makeRetries("createTable");
 
     /// Every table location is a child of the `locations` node.
     /// All children are read first. Then one transaction writes the table and bumps the version of `locations`.
     /// The version check fails if another create ran in between. Then the children are read again.
     for (size_t attempt = 0; attempt < MAX_UPDATE_RETRIES; ++attempt)
     {
-        if (auto outcome = createTableAttempt(zookeeper, ns, namespace_uuid, table, pointer, table_root))
+        if (auto outcome = createTableAttempt(retries, ns, namespace_uuid, table, pointer, table_root))
             return *outcome;
     }
 
@@ -384,7 +452,7 @@ KeeperIcebergRESTCatalogStore::CreateTableOutcome KeeperIcebergRESTCatalogStore:
 }
 
 std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRESTCatalogStore::createTableAttempt(
-    const zkutil::ZooKeeperPtr & zookeeper,
+    IcebergRESTCatalogKeeperRetries & retries,
     const IcebergNamespaceName & ns,
     const String & namespace_uuid,
     const String & table,
@@ -392,10 +460,14 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
     const String & table_root)
 {
     const auto table_path = tablePath(ns, table);
+    const auto table_node = tableNodeToJSON({.uuid = pointer.uuid, .location = table_root});
+    const auto location_path = locationPath(table_root);
+    const auto uuid_path = tableUuidPath(pointer.uuid);
 
     /// Step 1. Check all table locations for a conflict and remember the version of `locations`.
     Coordination::Stat stat;
-    if (auto conflict = checkForLocationConflict(zookeeper, table_path, table_root, &stat))
+    if (auto conflict = retries.read(
+            [&](const auto & zookeeper) { return checkForLocationConflict(zookeeper, table_path, table_root, &stat); }))
         return conflict;
 
     /// Step 2. Write everything in one transaction.
@@ -409,20 +481,37 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
 
     /// Location node. Named after the table location. Holds no data.
     const size_t location_op = ops.size();
-    ops.emplace_back(zkutil::makeCreateRequest(locationPath(table_root), "", zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(location_path, "", zkutil::CreateMode::Persistent));
 
     /// Table node. Holds the uuid and the table location.
-    ops.emplace_back(zkutil::makeCreateRequest(
-        table_path, tableNodeToJSON({.uuid = pointer.uuid, .location = table_root}), zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(table_path, table_node, zkutil::CreateMode::Persistent));
 
     /// Guard child. Binds the name to the uuid.
     ops.emplace_back(zkutil::makeCreateRequest(tableGuardPath(ns, table, pointer.uuid), "", zkutil::CreateMode::Persistent));
 
     /// Uuid node. Holds the full path of the current `metadata.json`.
-    ops.emplace_back(zkutil::makeCreateRequest(tableUuidPath(pointer.uuid), pointer.metadata_location, zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(uuid_path, pointer.metadata_location, zkutil::CreateMode::Persistent));
+
+    const auto read_back = [&](const zkutil::ZooKeeperPtr & zookeeper)
+    {
+        /// Rename and commit keep the location node, so it tells if the create was applied even when the table has changed since.
+        if (zookeeper->exists(location_path))
+        {
+            String current_table_node;
+            String current_metadata_location;
+            const bool is_created_table = zookeeper->tryGet(table_path, current_table_node) && current_table_node == table_node
+                && zookeeper->tryGet(uuid_path, current_metadata_location) && current_metadata_location == pointer.metadata_location
+                && zookeeper->exists(namespaceUuidPath(ns, namespace_uuid));
+            return is_created_table ? LostWrite::Applied : LostWrite::Unclear;
+        }
+        /// Keeper increments `cversion` on each create and each remove of a child, so one change cannot be both.
+        Coordination::Stat current_stat;
+        const bool is_not_applied = zookeeper->exists(locations_path, &current_stat) && current_stat.cversion <= stat.cversion + 1;
+        return is_not_applied ? LostWrite::NotApplied : LostWrite::Unclear;
+    };
 
     Coordination::Responses responses;
-    const auto multi_code = zookeeper->tryMulti(ops, responses);
+    const auto multi_code = retries.tryMulti(ops, responses, read_back);
     if (multi_code == Coordination::Error::ZOK)
         return CreateTableOutcome{.result = CreateTableResult::Created, .conflicting_location = {}};
 
@@ -452,7 +541,9 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
     const IcebergNamespaceName & ns, const String & table, const String & table_root) const
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::checkForLocationConflict");
-    return checkForLocationConflict(getZooKeeper(), tablePath(ns, table), table_root);
+    const auto table_path = tablePath(ns, table);
+    return makeRetries("checkForLocationConflict")
+        .read([&](const auto & zookeeper) { return checkForLocationConflict(zookeeper, table_path, table_root); });
 }
 
 std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRESTCatalogStore::checkForLocationConflict(
@@ -487,27 +578,31 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
 std::optional<IcebergTablePointer> KeeperIcebergRESTCatalogStore::getTable(const IcebergNamespaceName & ns, const String & table) const
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::getTable");
-    auto zookeeper = getZooKeeper();
-    /// The table node holds the uuid and the table location. Only the uuid is needed here.
     const auto path = tablePath(ns, table);
-    String data;
-    if (!zookeeper->tryGet(path, data))
-        return std::nullopt;
-    const auto uuid = tableNodeFromJSON(data, path).uuid;
+    return makeRetries("getTable").read([&](const auto & zookeeper) -> std::optional<IcebergTablePointer>
+    {
+        /// The table node holds the uuid and the table location. Only the uuid is needed here.
+        String data;
+        if (!zookeeper->tryGet(path, data))
+            return std::nullopt;
+        const auto uuid = tableNodeFromJSON(data, path).uuid;
 
-    /// The uuid node holds the current `metadata.json` path. Missing here means the table was dropped between the two reads.
-    String metadata_location;
-    Coordination::Stat stat;
-    if (!zookeeper->tryGet(tableUuidPath(uuid), metadata_location, &stat))
-        return std::nullopt;
+        /// The uuid node holds the current `metadata.json` path. Missing here means the table was dropped between the two reads.
+        String metadata_location;
+        Coordination::Stat stat;
+        if (!zookeeper->tryGet(tableUuidPath(uuid), metadata_location, &stat))
+            return std::nullopt;
 
-    return IcebergTablePointer{.uuid = uuid, .metadata_location = metadata_location, .version = ZooKeeperNodeVersion(stat.version)};
+        return IcebergTablePointer{
+            .uuid = uuid, .metadata_location = metadata_location, .version = ZooKeeperNodeVersion(stat.version), .czxid = stat.czxid};
+    });
 }
 
 bool KeeperIcebergRESTCatalogStore::tableExists(const IcebergNamespaceName & ns, const String & table) const
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::tableExists");
-    return getZooKeeper()->exists(tablePath(ns, table));
+    const auto path = tablePath(ns, table);
+    return makeRetries("tableExists").read([&](const auto & zookeeper) { return zookeeper->exists(path); });
 }
 
 std::optional<Strings> KeeperIcebergRESTCatalogStore::listTables(const IcebergNamespaceName & ns) const
@@ -515,7 +610,7 @@ std::optional<Strings> KeeperIcebergRESTCatalogStore::listTables(const IcebergNa
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::listTables");
     const auto path = tablesPath(ns);
     Strings children;
-    const auto code = getZooKeeper()->tryGetChildren(path, children);
+    const auto code = makeRetries("listTables").read([&](const auto & zookeeper) { return zookeeper->tryGetChildren(path, children); });
     if (code == Coordination::Error::ZNONODE)
         return std::nullopt;
     if (code != Coordination::Error::ZOK)
@@ -546,12 +641,13 @@ KeeperIcebergRESTCatalogStore::RemoveTableResult KeeperIcebergRESTCatalogStore::
 KeeperIcebergRESTCatalogStore::RemoveTableResult KeeperIcebergRESTCatalogStore::removeTable(
     const IcebergNamespaceName & ns, const String & table, const std::optional<IcebergTablePointer> & expected)
 {
-    auto zookeeper = getZooKeeper();
+    auto retries = makeRetries("removeTable");
 
     /// The table node holds the uuid and the table location. Both are needed to find the other nodes.
     const auto path = tablePath(ns, table);
     String data;
-    if (!zookeeper->tryGet(path, data))
+    Coordination::Stat stat;
+    if (!retries.read([&](const auto & zookeeper) { return zookeeper->tryGet(path, data, &stat); }))
         return RemoveTableResult::TableMissing;
     const auto node = tableNodeFromJSON(data, path);
 
@@ -583,8 +679,19 @@ KeeperIcebergRESTCatalogStore::RemoveTableResult KeeperIcebergRESTCatalogStore::
     /// Location node. This frees the location for other tables.
     ops.emplace_back(zkutil::makeRemoveRequest(locationPath(node.location), -1));
 
+    const auto read_back = [&](const zkutil::ZooKeeperPtr & zookeeper)
+    {
+        if (isSameNode(zookeeper, path, stat.czxid))
+            return LostWrite::NotApplied;
+        /// The caller of unregister reports `expected` as the final pointer.
+        /// If the table is gone, another client may have committed to it and then dropped it.
+        if (expected)
+            return LostWrite::Unclear;
+        return zookeeper->exists(tableUuidPath(uuid_to_remove)) ? LostWrite::Unclear : LostWrite::Applied;
+    };
+
     Coordination::Responses responses;
-    const auto code = zookeeper->tryMulti(ops, responses);
+    const auto code = retries.tryMulti(ops, responses, read_back);
     if (code == Coordination::Error::ZOK)
         return RemoveTableResult::Removed;
 
@@ -605,14 +712,16 @@ KeeperIcebergRESTCatalogStore::RenameTableResult KeeperIcebergRESTCatalogStore::
     const IcebergNamespaceName & source_ns, const String & source, const IcebergNamespaceName & dest_ns, const String & dest)
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::renameTable");
-    auto zookeeper = getZooKeeper();
+    auto retries = makeRetries("renameTable");
 
     const auto source_path = tablePath(source_ns, source);
+    const auto dest_path = tablePath(dest_ns, dest);
     for (size_t attempt = 0; attempt < MAX_UPDATE_RETRIES; ++attempt)
     {
         /// The table node holds the uuid and the table location. It moves as is, so the table keeps its location.
         String data;
-        if (!zookeeper->tryGet(source_path, data))
+        Coordination::Stat stat;
+        if (!retries.read([&](const auto & zookeeper) { return zookeeper->tryGet(source_path, data, &stat); }))
             return RenameTableResult::TableMissing;
         const auto uuid = tableNodeFromJSON(data, source_path).uuid;
 
@@ -623,11 +732,23 @@ KeeperIcebergRESTCatalogStore::RenameTableResult KeeperIcebergRESTCatalogStore::
         ops.emplace_back(zkutil::makeRemoveRequest(tableGuardPath(source_ns, source, uuid), -1));
         ops.emplace_back(zkutil::makeRemoveRequest(source_path, -1));
         const size_t dest_table_op = ops.size();
-        ops.emplace_back(zkutil::makeCreateRequest(tablePath(dest_ns, dest), data, zkutil::CreateMode::Persistent));
+        ops.emplace_back(zkutil::makeCreateRequest(dest_path, data, zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(tableGuardPath(dest_ns, dest, uuid), "", zkutil::CreateMode::Persistent));
 
+        const auto read_back = [&](const zkutil::ZooKeeperPtr & zookeeper)
+        {
+            if (isSameNode(zookeeper, source_path, stat.czxid))
+                return LostWrite::NotApplied;
+            /// A rename keeps the uuid node. A newer uuid node belongs to a table registered again under the same uuid.
+            String current_data;
+            Coordination::Stat uuid_stat;
+            const bool is_renamed = zookeeper->tryGet(dest_path, current_data) && current_data == data
+                && zookeeper->exists(tableUuidPath(uuid), &uuid_stat) && uuid_stat.czxid <= stat.czxid;
+            return is_renamed ? LostWrite::Applied : LostWrite::Unclear;
+        };
+
         Coordination::Responses responses;
-        const auto code = zookeeper->tryMulti(ops, responses);
+        const auto code = retries.tryMulti(ops, responses, read_back);
         if (code == Coordination::Error::ZOK)
             return RenameTableResult::Renamed;
         if (code == Coordination::Error::ZNODEEXISTS)
@@ -655,7 +776,7 @@ KeeperIcebergRESTCatalogStore::RenameTableResult KeeperIcebergRESTCatalogStore::
 KeeperIcebergRESTCatalogStore::UpdateTablesResult KeeperIcebergRESTCatalogStore::updateTables(const std::vector<TableUpdate> & updates)
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::updateTables");
-    auto zookeeper = getZooKeeper();
+    auto retries = makeRetries("updateTables");
     /// The uuid node pins the table identity. A table re-created under the same name has another uuid, so the set misses it.
     Coordination::Requests ops;
     ops.reserve(updates.size());
@@ -669,8 +790,25 @@ KeeperIcebergRESTCatalogStore::UpdateTablesResult KeeperIcebergRESTCatalogStore:
             ops.emplace_back(zkutil::makeSetRequest(path, update.new_pointer.metadata_location, version));
     }
 
+    const auto read_back = [&](const zkutil::ZooKeeperPtr & zookeeper)
+    {
+        /// The multi is atomic, so the first table with a clear answer decides. Checks alone change nothing.
+        auto state = LostWrite::NotApplied;
+        for (const auto & update : updates)
+        {
+            const auto & new_location = update.new_pointer.metadata_location;
+            if (new_location.empty())
+                continue;
+            state = readBackSet(
+                zookeeper, tableUuidPath(update.expected.uuid), new_location, update.expected.version.toInt32(), update.expected.czxid);
+            if (state != LostWrite::Unclear)
+                break;
+        }
+        return state;
+    };
+
     Coordination::Responses responses;
-    const auto code = zookeeper->tryMulti(ops, responses);
+    const auto code = retries.tryMulti(ops, responses, read_back);
     if (code == Coordination::Error::ZOK)
         return {};
 

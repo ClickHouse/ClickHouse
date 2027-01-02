@@ -1,4 +1,5 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogWarehouseRegistry.h>
+#include <Server/IcebergRESTCatalog/IcebergRESTCatalogKeeperRetries.h>
 
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
@@ -53,9 +54,12 @@ IcebergRESTCatalogWarehousePtr IcebergRESTCatalogWarehouseRegistry::tryGet(const
     Coordination::Stat stat;
     /// A plain read may lag behind a write from another catalog server.
     /// TODO: Set a watch on the node, so a cached warehouse needs no Keeper request.
-    auto zookeeper = keeper_config.getZooKeeper(*context);
-    zookeeper->sync(path);
-    const bool exists = zookeeper->tryGet(path, data, &stat);
+    IcebergRESTCatalogKeeperRetries retries("tryGet", log, [this] { return keeper_config.getZooKeeper(*context); });
+    const bool exists = retries.read([&](const auto & zookeeper)
+    {
+        zookeeper->sync(path);
+        return zookeeper->tryGet(path, data, &stat);
+    });
 
     if (!exists)
     {
