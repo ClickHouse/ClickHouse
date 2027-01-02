@@ -3,6 +3,7 @@
 #include <IO/ReadBufferFromString.h>
 
 #include <Columns/IColumn.h>
+#include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -16,6 +17,11 @@
 #include <Processors/Formats/DelimitedTextBatchReader.h>
 #include <Processors/Formats/Impl/TabSeparatedRowInputFormat.h>
 #include <Formats/FormatSettings.h>
+
+namespace ProfileEvents
+{
+    extern const Event TextFormatRowsSkippedInBatches;
+}
 
 namespace DB
 {
@@ -77,6 +83,7 @@ void TabSeparatedRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
     buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
     RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
+    format_reader->resetState();
 }
 
 void TabSeparatedRowInputFormat::resetReadBuffer()
@@ -228,7 +235,7 @@ void TabSeparatedFormatReader::setDataTypes(const DataTypes & types)
 {
     null_as_default_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+        null_as_default_for_field[i] = format_settings.null_as_default && !canContainNull(*types[i]);
 }
 
 template <typename Buffer>
@@ -462,7 +469,6 @@ void TabSeparatedFormatReader::setReadBuffer(ReadBuffer & in_)
 {
     buf = assert_cast<PeekableReadBuffer *>(&in_);
     FormatWithNamesAndTypesReader::setReadBuffer(*buf);
-    first_row = true;
 }
 
 bool TabSeparatedFormatReader::checkForSuffix()
@@ -664,8 +670,10 @@ The `TabSeparated` format is convenient for processing data using custom program
 The `TabSeparated` format supports outputting total values (when using WITH TOTALS) and extreme values (when 'extremes' is set to 1). In these cases, the total values and extremes are output after the main data. The main result, total values, and extremes are separated from each other by an empty line. Example:
 
 ```sql
-SELECT EventDate, count() AS c FROM test.hits GROUP BY EventDate WITH TOTALS ORDER BY EventDate FORMAT TabSeparated
+SELECT EventDate, count() AS c FROM datasets.metrica_hits GROUP BY EventDate WITH TOTALS ORDER BY EventDate FORMAT TabSeparated
+```
 
+```response
 2014-03-17      1406958
 2014-03-18      1383658
 2014-03-19      1405797
@@ -1302,19 +1310,26 @@ static std::pair<bool, size_t> fileSegmentationEngineTabSeparatedImpl(ReadBuffer
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
+    const auto skip_rows = [is_raw](const char * begin, const char * end, size_t rows)
+    {
+        return DelimitedTextFieldIndex::skipRowsTSV(begin, end, rows, /*escaped=*/ !is_raw);
+    };
     RowSkipper row_skipper;
+    bool at_row_start = true;
+
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
+        if (at_row_start)
+        {
+            if (const size_t skipped_rows = row_skipper.skip(in, memory, pos, number_of_rows, min_bytes, max_rows, skip_rows))
+                ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped_rows);
+            at_row_start = false;
+        }
+
         if (is_raw)
-        {
-            row_skipper.skip<'\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
             pos = find_first_symbols<'\r', '\n'>(pos, in.buffer().end());
-        }
         else
-        {
-            row_skipper.skip<'\\', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
             pos = find_first_symbols<'\\', '\r', '\n'>(pos, in.buffer().end());
-        }
 
         if (pos > in.buffer().end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
@@ -1345,6 +1360,7 @@ static std::pair<bool, size_t> fileSegmentationEngineTabSeparatedImpl(ReadBuffer
         }
 
         ++number_of_rows;
+        at_row_start = true;
         if ((number_of_rows >= min_rows)
             && ((memory.size() + static_cast<size_t>(pos - in.position()) >= min_bytes) || (number_of_rows == max_rows)))
             need_more_data = false;

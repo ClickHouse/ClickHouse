@@ -7,6 +7,7 @@
 #include <numeric>
 #include <utility>
 
+#include <base/arithmeticOverflow.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Arena.h>
@@ -55,6 +56,26 @@ namespace
 {
     using BlockKind = DB::AdaptiveSpillStreams::BlockKind;
 
+    /// Records already contain the key bytes. Methods that differ only in how they read or serialize
+    /// input columns can share a reader as long as they use the same table and hash.
+    template <typename Method>
+    struct StagedRecordMethod
+    {
+        using Type = Method;
+    };
+
+    template <typename Table, bool nullable, bool prealloc>
+    struct StagedRecordMethod<AggregationMethodSerialized<Table, nullable, prealloc>>
+    {
+        using Type = AggregationMethodSerialized<Table>;
+    };
+
+    template <typename Table, bool nullable>
+    struct StagedRecordMethod<AggregationMethodFixedStringNoCache<Table, nullable>>
+    {
+        using Type = AggregationMethodStringNoCache<Table, nullable>;
+    };
+
     /// Applies `f` to the two-level method the variant currently holds. The destination of the adaptive merge is
     /// two-level, so any other type is a logical error.
     template <typename F>
@@ -65,7 +86,7 @@ namespace
         f(*variants.NAME);
 
         if (false) {} /// NOLINT
-        APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
         else
             throw DB::Exception(
@@ -121,7 +142,7 @@ namespace
     /// the cache, or for string keys, whose emplace compares key bytes behind the slot. Prefetching a cache-resident slot
     /// is pure overhead.
     template <typename Key, typename Table>
-    bool prefetchesStagedKeys(const Table & table)
+    bool constexpr prefetchesStagedKeys(const Table & table)
     {
         return DB::adaptive_key_stages_bytes<Key> || table.getBufferSizeInBytes() > DB::adaptive_drain_prefetch_min_table_bytes;
     }
@@ -140,30 +161,40 @@ namespace
         [[nodiscard]] bool ALWAYS_INLINE takes(UInt64 hash) const { return alive_bins[DB::bucketCountBin(hash)]; }
     };
 
-    /// The filter of the best groups of a count-first unit: their hashes, sorted, and a bitset on 12 bits of them. A
-    /// walk tests every record, so the bitset answers for nearly all of them with one predictable branch, before the
-    /// search that would mispredict on random hashes. A group that shares the hash of a best one passes as well, and the
-    /// conversion ranks it by its count with the others.
+    /// A count-first pass tests each record against a bitmap of the qualifying hashes. For a small
+    /// list, a binary search checks each hit. With many ties, a larger bitmap alone avoids sorting
+    /// and searching the list. Collisions only add groups that the conversion ranks by their counts.
     class BestHashFilter
     {
     public:
-        /// Sorts `hashes_`, which must outlive the filter.
-        explicit BestHashFilter(DB::PaddedPODArray<UInt64> & hashes_)
-            : hashes(hashes_)
+        /// The caller keeps both buffers alive. The exact check sorts `keys` in place.
+        BestHashFilter(PaddedPODArray<UInt64> & keys, PaddedPODArray<UInt64> & bitmap, bool allow_false_positives)
         {
-            std::sort(hashes_.begin(), hashes_.end());
-            for (const UInt64 hash : hashes)
-                bits[(hash >> 6) & 63] |= UInt64{1} << (hash & 63);
+            /// A word per hash keeps the small bitmap sparse. The larger one fits in the L1 cache.
+            constexpr size_t small_words = 64;
+            constexpr size_t large_words = 1024;
+            const bool bitmap_only = allow_false_positives && keys.size() > small_words;
+            bitmap.clear();
+            bitmap.resize_fill(bitmap_only ? large_words : small_words);
+            for (const UInt64 hash : keys)
+                bitmap[(hash >> 6) & (bitmap.size() - 1)] |= UInt64{1} << (hash & 63);
+            bits = bitmap;
+            if (!bitmap_only)
+            {
+                std::sort(keys.begin(), keys.end());
+                hashes = keys;
+            }
         }
 
         [[nodiscard]] bool ALWAYS_INLINE takes(UInt64 hash) const
         {
-            return ((bits[(hash >> 6) & 63] >> (hash & 63)) & 1) && std::binary_search(hashes.begin(), hashes.end(), hash);
+            return ((bits[(hash >> 6) & (bits.size() - 1)] >> (hash & 63)) & 1)
+                && (hashes.empty() || std::binary_search(hashes.begin(), hashes.end(), hash));
         }
 
     private:
-        const DB::PaddedPODArray<UInt64> & hashes;
-        std::array<UInt64, 64> bits{};
+        std::span<const UInt64> bits;
+        std::span<const UInt64> hashes;
     };
 
     /// How many records a walk took and how many it skipped.
@@ -180,10 +211,11 @@ namespace
     /// and `apply` run once per record, so all of them are inlined into the loop.
     template <typename Format, typename Table, typename Filter, typename Apply>
     StagedRecordWalk ALWAYS_INLINE walkStagedRecords(
-        Format format, Table & table, const DB::AdaptiveRecordRanges & ranges, const Filter & filter, bool prefetch, Apply && apply)
+        Format format, Table & table, const DB::AdaptiveRecordRanges & partition, const Filter & filter, bool prefetch, Apply && apply)
     {
         using Key = StagedRecordKey<Format>;
         StagedRecordWalk walk;
+        const auto [ranges, bucket] = partition;
 
         /// The first cursor to reach a spilled group checks it before hashing its key. The prefetch
         /// cursor always runs ahead of the walk, so the walk can reuse the checked record.
@@ -195,7 +227,7 @@ namespace
                 return pos + format.bytes(pos);
         };
 
-        const auto walk_ranges = [&]<bool with_prefetch>() ALWAYS_INLINE
+        [&](bool with_prefetch)
         {
             /// A range is cold until its records are read, and the hardware prefetchers start a new stream
             /// only after its first misses. So whichever reader enters a range first, the prefetch cursor or
@@ -228,27 +260,27 @@ namespace
                     request_range(ahead_range);
                 }
                 const char * next = next_record(ahead, ahead_end);
-                const UInt64 hash = format.hash(table, ahead);
+                const UInt64 hash = DB::stagedRecordHash(format, table, ahead, bucket);
                 if (filter.takes(hash))
                     prefetchStagedKey<Key>(table, format, ahead, hash);
                 ahead = next;
             };
-            if constexpr (with_prefetch)
+            if (with_prefetch)
                 for (size_t i = 0; i < DB::adaptive_drain_prefetch_look_ahead; ++i)
                     prefetch_next();
 
             for (size_t range_index = 0; range_index < ranges.size(); ++range_index)
             {
-                if constexpr (!with_prefetch)
+                if (!with_prefetch)
                     request_range(range_index + 1);
                 const char * record = ranges[range_index].data();
                 const char * const end = record + ranges[range_index].size();
                 while (record < end)
                 {
-                    if constexpr (with_prefetch)
+                    if (with_prefetch)
                         prefetch_next();
                     const char * next = with_prefetch ? record + format.bytes(record) : next_record(record, end);
-                    const UInt64 hash = format.hash(table, record);
+                    const UInt64 hash = DB::stagedRecordHash(format, table, record, bucket);
                     if (filter.takes(hash))
                     {
                         apply(record, hash);
@@ -261,11 +293,7 @@ namespace
                     record = next;
                 }
             }
-        };
-        if (prefetch)
-            walk_ranges.template operator()<true>();
-        else
-            walk_ranges.template operator()<false>();
+        }(prefetch);
         return walk;
     }
 
@@ -275,7 +303,7 @@ namespace
     /// metadata in the high bits of the counts. With `copy_keys`, the next block overwrites the records,
     /// so the counting table copies its new keys into `arena` and the top keeps copies of its own.
     template <bool copy_keys, typename Table, typename Filter, typename Format, typename TopK>
-    size_t NO_INLINE countPartitionGroups(
+    size_t countPartitionGroups(
         Table & counting_table,
         Arena * arena,
         const AdaptiveRecordRanges & ranges,
@@ -307,6 +335,68 @@ namespace
                     top_k->template update<copy_keys>(group_count, key, hash);
             }).skipped;
     }
+
+    /// When most keys occur once, keep only a tag and a one-based group index in the randomly
+    /// accessed slots. Append the counts in order and borrow the keys until the end of the pass.
+    /// A tag match still needs a comparison of the entire key, even for identical routing hashes.
+    class CompactCountTable
+    {
+        struct Group
+        {
+            const char * key;
+            UInt64 count;
+        };
+
+    public:
+        /// Twenty bits cover a typical unit with room to spare. Even at the largest size the
+        /// slot number uses only the low 21 hash bits, below the partition bits.
+        static constexpr UInt32 index_mask = (1U << 20) - 1;
+
+        void reset(size_t inputs)
+        {
+            chassert(inputs > 0 && inputs <= index_mask);
+            slots.clear();
+            slots.resize_fill(std::bit_ceil(2 * inputs));
+            groups.resize(inputs);
+            num_groups = 0;
+        }
+
+        [[nodiscard]] size_t size() const { return num_groups; }
+        void prefetchByHash(UInt64 hash) const { __builtin_prefetch(&slots[position(hash)], /*rw=*/1); }
+
+        template <typename Key>
+        UInt64 & ALWAYS_INLINE add(const StagedFixedKey<Key> & format, const char * key, UInt64 hash, UInt64 rows)
+        {
+            /// The upper hash bits select the partition. Mix the remaining bits into the tag.
+            const UInt32 tag = common::mulIgnoreOverflow(static_cast<UInt32>(hash), 0x9E3779B1U) & ~index_mask;
+            size_t pos = position(hash);
+            while (const UInt32 slot = slots[pos])
+            {
+                if ((slot & ~index_mask) == tag)
+                {
+                    auto & group = groups[(slot & index_mask) - 1];
+                    if (format.read(group.key) == format.read(key))
+                    {
+                        group.count += rows;
+                        return group.count;
+                    }
+                }
+                pos = position(pos + 1);
+            }
+            auto & group = groups[num_groups];
+            ++num_groups;
+            group = {key, rows};
+            slots[pos] = tag | num_groups;
+            return group.count;
+        }
+
+    private:
+        [[nodiscard]] size_t position(UInt64 hash) const { return hash & (slots.size() - 1); }
+
+        PODArray<UInt32> slots;
+        PODArray<Group> groups;
+        UInt32 num_groups = 0;
+    };
 
     /// Counts the records of a claim before the merge splits it into units. Each producer stores the
     /// counts of consecutive partitions together, so the loop visits one producer at a time.
@@ -388,7 +478,11 @@ template <typename Method>
 class Aggregator::AdaptiveMergeUnit
 {
     using Table = AdaptiveBucketTable<Method>;
-    using TopK = GrowingCountTopK<typename Table::key_type, Params::max_bucket_top_k>;
+    using RecordMethod = typename StagedRecordMethod<Method>::Type;
+    using TopK = GrowingCountTopK<typename Table::key_type, BucketTopK::max_limit>;
+
+    /// Both passes must copy keys that point into a spill block before the reader reuses the buffer.
+    static constexpr bool copy_spilled_keys = adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>;
 
 public:
     /// Splits the claimed buckets into equal runs of partitions, aiming for
@@ -481,8 +575,10 @@ public:
         template <typename F>
         size_t withFilter(F && f) const
         {
-            if (alive_bins)
-                return f(AliveBinRecords{*alive_bins});
+            /// A set has no aggregate to rank by, so all its records reach the merge.
+            if constexpr (MapAggregationMethod<Method>)
+                if (alive_bins)
+                    return f(AliveBinRecords{*alive_bins});
             return f(AllStagedRecords{});
         }
     };
@@ -497,14 +593,14 @@ public:
             return Selection{nullptr, owns_null_key};
 
         const auto & threshold = *session.top_k_threshold;
-        const bool pruning = session.top_k_pruning != nullptr;
+        const auto * pruning = session.top_k_pruning.get();
         const bool skip = skips_bucket || threshold.settled();
         const bool keep_null = owns_null_key && session.top_k_null_key.canReachTop(threshold, pruning);
 
         using Bins = AdaptiveTopKPruning::BinSelection;
         Bins bins = skip ? Bins::Skip : Bins::KeepAll;
         if (pruning && !skip)
-            bins = AdaptiveTopKPruning::selectBins(bounds, session.layout, first_partition, end_partition, threshold.current(), alive);
+            bins = AdaptiveTopKPruning::selectBins(bounds, session.layout, first_partition, end_partition, threshold.forPruning(), alive);
 
         if (bins == Bins::Skip)
         {
@@ -521,12 +617,17 @@ public:
     {
         explicit CountFirst(const Params & params_)
         {
-            if (!params_.bucket_top_k_ascending)
-                top_k.emplace(params_.bucket_top_k);
+            if (!params_.bucket_top_k.rankAscending())
+                top_k.emplace(params_.bucket_top_k.getLimit());
         }
 
         Table table;
         std::optional<TopK> top_k;
+        CompactCountTable compact;
+
+        /// The compact pass of `walkStagedRecords` uses the same routing hash as the second pass.
+        [[nodiscard]] size_t hash(const typename Table::key_type & key) const { return table.hash(key); }
+        void prefetchByHash(UInt64 hash_value) const { compact.prefetchByHash(hash_value); }
     };
 
     /// The group count precedes top-K truncation. A count-first merge counts pruned records in
@@ -550,10 +651,12 @@ public:
         {
             if (count_first)
             {
-                const auto [filter, result] = selectBestGroups(selection, *count_first, arena);
-                mergeSelected(table, arena, filter, result.keeps_null_key, parallel_merge);
-                ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCountFirstUnits);
-                return result;
+                if (auto best = selectBestGroups(selection, *count_first, arena))
+                {
+                    mergeSelected(table, arena, best->filter, best->result.keeps_null_key, parallel_merge);
+                    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCountFirstUnits);
+                    return best->result;
+                }
             }
         }
 
@@ -615,7 +718,7 @@ private:
 
     struct RoutedCell
     {
-        typename Table::key_type key;
+        Table::key_type key;
         AggregateDataPtr * mapped;
         size_t hash;
     };
@@ -663,33 +766,45 @@ private:
             task.ranges.clear();
             for (const auto & producer : session.producer_buffers)
                 producer->forEachChunk(partition, [&](std::string_view chunk) { task.ranges.push_back(chunk); });
-            f(task.ranges);
+            f(AdaptiveRecordRanges{task.ranges, session.layout.bucketOf(partition)});
         }
+    }
+
+    /// Out of line, so that the callers of `forEachSpilledBlock` share one copy per method.
+    void NO_INLINE checkStagedBlock(std::string_view block) const
+    {
+        visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(aggregator.adaptive_argument_layout.get(),
+            aggregator.is_simple_count, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
+            [&](const auto & format) { checkStagedRecords(format, block); });
     }
 
     /// Visits each partition's blocks in write order until cancelled. A block stays valid only
     /// during its callback because the next read reuses its buffer. The read stays out of line
     /// to keep the code for units that did not spill small.
     template <typename F>
-    void NO_INLINE forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
+    void forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
     {
         const auto group_format = aggregator.spilledGroupRecordFormat<Method>();
-        const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
-        {
-            if (is_cancelled.load(std::memory_order_seq_cst))
-                return false;
-            if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
-                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
-            task.ranges.clear();
-            task.ranges.emplace_back(block.data(), block.size());
-            if (kind == BlockKind::NullGroup || streamed)
-                static_cast<void>(group_format.checkedEnd(task.ranges.front(), kind == BlockKind::NullGroup, streamed != nullptr));
-            f(kind, task.ranges, group_format, streamed);
-            return true;
-        };
         for (size_t partition = first_partition; partition < end_partition; ++partition)
+        {
+            const size_t bucket = session.layout.bucketOf(partition);
+            const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
+            {
+                if (is_cancelled.load(std::memory_order_seq_cst))
+                    return false;
+                if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
+                const std::string_view chunk(block.data(), block.size());
+                if (kind == BlockKind::StagedRecords)
+                    checkStagedBlock(chunk);
+                if (kind == BlockKind::NullGroup || streamed)
+                    static_cast<void>(group_format.checkedEnd(chunk, kind == BlockKind::NullGroup, streamed != nullptr));
+                f(kind, AdaptiveRecordRanges{{&chunk, 1}, bucket}, group_format, streamed);
+                return true;
+            };
             if (!session.spill_streams.ofPartition(partition).readBack(read_block, read_ahead))
                 return;
+        }
     }
 
     [[nodiscard]] size_t largeStateBytes() const
@@ -727,6 +842,9 @@ private:
     template <typename Filter>
     size_t countGroups(CountFirst & counts, Arena * arena, const Filter & filter, bool keep_null_key) const;
 
+    /// When the heap alone selects the winners, the compact pass needs to return only the group count.
+    std::optional<size_t> countCompact(CountFirst & counts) const;
+
     /// The hashes in the filter belong to the task and stay valid until its next count-first pass.
     struct CountFirstSelection
     {
@@ -736,7 +854,8 @@ private:
 
     /// The NULL group competes with the counted groups using the exact count reported by the
     /// producers, including their spilled tables. The counting table is empty on return.
-    CountFirstSelection selectBestGroups(const Selection & selection, CountFirst & counts, Arena * arena) const;
+    /// If too many groups tie, the unit merges the original selection without a hash filter.
+    std::optional<CountFirstSelection> selectBestGroups(const Selection & selection, CountFirst & counts, Arena * arena) const;
 
     /// Merges selected groups into the bucket table and returns the number of skipped records.
     /// A count-first unit already accounted for skipped records in its first pass.
@@ -752,7 +871,7 @@ private:
 };
 
 template <typename Method, bool copy_keys, typename Table, typename Filter>
-size_t NO_INLINE Aggregator::drainAdaptivePartition(
+size_t Aggregator::drainAdaptivePartition(
     Table & table,
     Arena * arena,
     const AdaptiveRecordRanges & ranges,
@@ -897,14 +1016,11 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                     /// multiplicity. The walk has just read the record's key, which follows the multiplicity,
                     /// so the multiplicity costs no wait on memory here, while a pass over the records
                     /// afterwards would wait on each of them once more.
-                    if constexpr (Record::with_multiplicity)
+                    const UInt32 further_rows = format.multiplicity(record) - 1;
+                    if (further_rows)
                     {
-                        const UInt32 further_rows = format.multiplicity(record) - 1;
-                        if (further_rows)
-                        {
-                            for (const size_t aggregate : adaptive_row_selection->count_aggregates)
-                                getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
-                        }
+                        for (const size_t aggregate : adaptive_row_selection->count_aggregates)
+                            getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
                     }
                 });
 
@@ -918,7 +1034,7 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
 }
 
 template <typename KeyFormat, typename Table, typename Filter>
-size_t NO_INLINE Aggregator::drainSpilledGroups(
+size_t Aggregator::drainSpilledGroups(
     const SpilledGroupRecord<KeyFormat> & format,
     Table & table,
     Arena * arena,
@@ -927,7 +1043,7 @@ size_t NO_INLINE Aggregator::drainSpilledGroups(
     AdaptiveMergeTask & task,
     SpilledGroupStream * streamed) const
 {
-    using Key = typename SpilledGroupRecord<KeyFormat>::RecordKey;
+    using Key = SpilledGroupRecord<KeyFormat>::RecordKey;
     return walkStagedRecords(
         format,
         table,
@@ -946,13 +1062,13 @@ size_t NO_INLINE Aggregator::drainSpilledGroups(
 
 template <typename Method>
 template <typename Filter>
-size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
+size_t Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
     Table & table, Arena * arena, const Filter & filter, bool keep_null_key, const ParallelMergeThreshold & parallel_merge) const
 {
     /// A unit gets a batch proportional to its share of the work. Small units merge in place.
     /// Flush at block boundaries so the reader never has to retain a whole partition.
     const size_t bytes = largeStateBytes();
-    const size_t shares = std::min(aggregator.params.max_threads, bytes / std::max<size_t>(parallel_merge.large_state_bytes, 1));
+    const size_t shares = std::min(aggregator.params.settings.max_threads, bytes / std::max<size_t>(parallel_merge.large_state_bytes, 1));
     task.large_state_batch_bytes = bytes > parallel_merge.large_state_bytes
         ? std::max(adaptive_group_buffer_bytes, shares * adaptive_large_states_job_bytes) : 0;
     const auto flush = [&]
@@ -968,7 +1084,7 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                skipped += aggregator.drainAdaptivePartition<Method, adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>>(
+                skipped += aggregator.drainAdaptivePartition<RecordMethod, copy_spilled_keys>(
                     table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
                 break;
             case BlockKind::Groups:
@@ -982,7 +1098,7 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
                         const bool inserted = !std::exchange(table.hasNullKeyData(), true);
                         if constexpr (MapAggregationMethod<Method>)
                         {
-                            const char * record = ranges.front().data();
+                            const char * record = ranges.chunks.front().data();
                             const auto states = group_format.states_field.read(record);
                             aggregator.takeSpilledStates(table.getNullKeyData(), inserted, states, streamed, arena, task);
                         }
@@ -993,7 +1109,7 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
                 break;
         }
         if (!task.large_states.empty()
-            && (task.large_state_bytes >= task.large_state_batch_bytes || task.large_states.size() >= aggregator.params.max_threads))
+            && (task.large_state_bytes >= task.large_state_batch_bytes || task.large_states.size() >= aggregator.params.settings.max_threads))
             flush();
     }, task.large_state_batch_bytes ? aggregator.thread_pool.get() : nullptr);
     if (!task.large_states.empty())
@@ -1044,7 +1160,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::mergeSelected(
 
     forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
     {
-        skipped += aggregator.drainAdaptivePartition<Method, /*copy_keys=*/false>(
+        skipped += aggregator.drainAdaptivePartition<RecordMethod, /*copy_keys=*/false>(
             table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
     });
 
@@ -1061,10 +1177,9 @@ template <typename Filter>
 size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     CountFirst & counts, Arena * arena, const Filter & filter, bool keep_null_key) const
 {
-    using Key = AdaptiveRecordKey<Method>;
     auto & counting_table = counts.table;
     auto * top_k = counts.top_k ? &*counts.top_k : nullptr;
-    const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k_rank_index];
+    const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()];
     size_t pruned_records = 0;
 
     /// Each mapped value holds the count, as for a lone `count`. A source cell adds its count
@@ -1108,16 +1223,15 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     if (!session.spill_streams.hasSpilled())
         return pruned_records;
 
-    constexpr bool copy_keys = adaptive_key_stages_bytes<Key>;
     forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format, SpilledGroupStream *)
     {
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                count_staged.template operator()<copy_keys>(ranges);
+                count_staged.template operator()<copy_spilled_keys>(ranges);
                 break;
             case BlockKind::Groups:
-                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, filter, group_format, top_k);
+                pruned_records += countPartitionGroups<copy_spilled_keys>(counting_table, arena, ranges, filter, group_format, top_k);
                 break;
             case BlockKind::NullGroup:
                 if (!keep_null_key)
@@ -1129,34 +1243,138 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
 }
 
 template <typename Method>
-auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
-    const Selection & selection, CountFirst & counts, Arena * arena) const -> CountFirstSelection
+auto Aggregator::AdaptiveMergeUnit<Method>::countCompact(CountFirst & counts) const -> std::optional<size_t>
 {
-    const size_t pruned_records = selection.withFilter([&](const auto & filter)
+    using Key = AdaptiveRecordKey<Method>;
+    const auto & layout = *aggregator.adaptive_argument_layout;
+    /// Reserve by input size only for large units where even the K-th count is still at most one.
+    /// With frequent repeats the ordinary table grows with the much smaller number of groups.
+    if (record_count < adaptive_merge_unit_records || session.top_k_threshold->current() > 1
+        || session.spill_streams.hasSpilled() || !layout.variable_fields.empty() || layout.divergence_offset)
+        return std::nullopt;
+
+    size_t inputs = record_count + routed.size();
+    for (const auto & source : sources)
+        if (!source->isTwoLevel())
+            inputs += source->cellIndex().cellCount(first_partition, end_partition);
+    auto & table = counts.compact;
+    if (inputs > CompactCountTable::index_mask)
+        return std::nullopt;
+
+    table.reset(inputs);
+    auto & top = *counts.top_k;
+    top.clear();
+    const StagedFixedKeyFixedArgumentRecord<Key, StagedMultiplicity::from_layout, NoStagedRecordSlots> format(
+        layout, stagedFixedKeyBytes<Method>(aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys));
+    const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()];
+    /// The indexed cells and the routed copies both own their fixed-width keys through this pass.
+    using IteratedKey = decltype(Table::template iteratedKey<0>(std::declval<const typename Table::cell_type &>()));
+    static_assert(std::is_same_v<IteratedKey, const Key &>);
+    forEachCell([&](const Key & key, AggregateDataPtr * mapped, size_t hash)
+    {
+        auto & count = table.add(format.fixed_key, reinterpret_cast<const char *>(&key), hash, getCountState(*mapped + rank_offset));
+        top.template update</*copy_key=*/false>(count, key, hash);
+    });
+    forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
+    {
+        walkStagedRecords(format, counts, ranges, AllStagedRecords{}, /*prefetch=*/true, [&](const char * record, UInt64 hash) ALWAYS_INLINE
+        {
+            auto & count = table.add(format.fixed_key, record + format.key_offset, hash, format.multiplicity(record));
+            top.template update</*copy_key=*/false>(count, format.readKey(record, hash), hash);
+        });
+    });
+    return table.size();
+}
+
+template <typename Method>
+auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
+    const Selection & selection, CountFirst & counts, Arena * arena) const -> std::optional<CountFirstSelection>
+{
+    auto & counting_table = counts.table;
+    auto & top_k = counts.top_k;
+    const auto & order = aggregator.params.bucket_top_k;
+    std::optional<size_t> compact_groups;
+    if constexpr (std::is_same_v<AdaptiveRecordKey<Method>, UInt128> || std::is_same_v<AdaptiveRecordKey<Method>, UInt256>)
+    {
+        if (top_k && !order.keepsTies() && !selection.alive_bins)
+            compact_groups = countCompact(counts);
+    }
+
+    const size_t pruned_records = compact_groups ? 0 : selection.withFilter([&](const auto & filter)
     {
         return countGroups(counts, arena, filter, selection.keeps_null_key);
     });
-    auto & [counting_table, top_k] = counts;
-    const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound()} : std::nullopt;
-    const size_t limit = aggregator.params.bucket_top_k;
-    const auto & threshold = *session.top_k_threshold;
-    bool keeps_null_key = false;
+    const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound(BucketTopK::Bound::Count)} : std::nullopt;
+    const size_t limit = order.getLimit();
+    const UInt64 threshold = session.top_k_threshold->current();
+    const size_t group_count = compact_groups.value_or(counting_table.size()) + null_key_count.has_value();
 
-    /// The counts are exact because the unit holds every contribution to its groups.
+    const auto by_count = [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; };
+    auto & best = task.best_counts_and_hashes;
+    if (!top_k)
+    {
+        /// A pass over the final counts keeps the smallest ones in a heap with the largest kept count
+        /// at the front. Only cells that enter the heap need hashing. A count above the current
+        /// threshold cannot reach the top.
+        best.clear();
+        forEachMappedCellWithHashOnDemand(
+            counting_table,
+            [&](AggregateDataPtr & mapped, const auto & hash_of)
+            {
+                const UInt64 count = getInlineCountState(mapped);
+                if (count > threshold)
+                    return;
+                if (best.size() < limit)
+                {
+                    best.emplace_back(count, hash_of());
+                    std::push_heap(best.begin(), best.end(), by_count);
+                }
+                else if (count < best.front().first)
+                {
+                    std::pop_heap(best.begin(), best.end(), by_count);
+                    best.back() = {count, hash_of()};
+                    std::push_heap(best.begin(), best.end(), by_count);
+                }
+            });
+    }
+
+    bool keeps_null_key = false;
     auto & best_hashes = task.best_hashes;
     best_hashes.clear();
-    if (top_k)
+    if (order.keepsTies())
     {
-        /// A count below the current threshold cannot reach the top.
-        const UInt64 min_count = threshold.current();
+        /// Each heap gives the cutoff, but it can omit groups tied at that count. Scan the final
+        /// counts before clearing the table. The separate NULL key can only tighten this cutoff.
+        const UInt64 cutoff = top_k ? std::max(threshold, top_k->minCount())
+                                   : best.size() == limit ? best.front().first : threshold;
+        const auto qualifies = [&](UInt64 count) { return top_k ? count >= cutoff : count <= cutoff; };
+        keeps_null_key = null_key_count && qualifies(*null_key_count);
+        const size_t max_hashes = order.candidateLimit(group_count);
+        forEachMappedCellWithHashOnDemand(
+            counting_table,
+            [&](AggregateDataPtr & mapped, const auto & hash_of)
+            {
+                const UInt64 word = getInlineCountState(mapped);
+                if (best_hashes.size() <= max_hashes && qualifies(top_k ? TopK::countOf(word) : word))
+                    best_hashes.push_back(hash_of());
+            });
+        if (best_hashes.size() > max_hashes)
+        {
+            counting_table.clear();
+            aggregator.recordDenseTopKTies(group_count);
+            return std::nullopt;
+        }
+    }
+    else if (top_k)
+    {
         const auto & groups = top_k->getGroups();
         for (const auto & group : groups)
-            if (group.count >= min_count)
+            if (group.count >= threshold)
                 best_hashes.push_back(group.hash);
 
         /// The NULL key, which the counting table does not hold, joins the best groups by its count. A full
         /// top gives up its group of the smallest count when the NULL key's count beats it.
-        if (null_key_count && *null_key_count >= min_count)
+        if (null_key_count && *null_key_count >= threshold)
         {
             if (best_hashes.size() < limit)
             {
@@ -1175,35 +1393,8 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
     }
     else
     {
-        /// A pass over the final counts keeps the smallest ones in a heap with the largest kept count
-        /// at the front. Only cells that enter the heap need hashing. A count above the current
-        /// threshold cannot reach the top.
-        const UInt64 max_count = threshold.current();
-        auto & best = task.best_counts_and_hashes;
-        best.clear();
-        const auto by_count = [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; };
-        forEachMappedCellWithHashOnDemand(
-            counting_table,
-            [&](AggregateDataPtr & mapped, const auto & hash_of)
-            {
-                const UInt64 count = getInlineCountState(mapped);
-                if (count > max_count)
-                    return;
-                if (best.size() < limit)
-                {
-                    best.emplace_back(count, hash_of());
-                    std::push_heap(best.begin(), best.end(), by_count);
-                }
-                else if (count < best.front().first)
-                {
-                    std::pop_heap(best.begin(), best.end(), by_count);
-                    best.back() = {count, hash_of()};
-                    std::push_heap(best.begin(), best.end(), by_count);
-                }
-            });
-
         /// The NULL key joins the smallest counts as a group would.
-        if (null_key_count && *null_key_count <= max_count)
+        if (null_key_count && *null_key_count <= threshold)
         {
             if (best.size() < limit)
             {
@@ -1219,9 +1410,14 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
         for (const auto & [count, hash] : best)
             best_hashes.push_back(hash);
     }
-    const size_t groups = counting_table.size() + null_key_count.has_value();
+
     counting_table.clear();
-    return {BestHashFilter(best_hashes), {groups, pruned_records, keeps_null_key}};
+
+    /// A bitmap collision must not bring back a record from a bin the first pass skipped.
+    /// Such a record already counts as pruned and its group is absent from `group_count`.
+    const bool allow_false_positives = order.keepsTies() && !selection.alive_bins;
+    return CountFirstSelection{
+        BestHashFilter(best_hashes, task.best_hash_bits, allow_false_positives), {group_count, pruned_records, keeps_null_key}};
 }
 
 template <typename Record>
@@ -1392,7 +1588,7 @@ void Aggregator::executeStagedSlotArguments(
 
 size_t Aggregator::collectAdaptiveTableStatistics(
     AggregatedDataVariants & variants,
-    AdaptiveTopKCountBins * bins,
+    AdaptiveTopKBins * bins,
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
     AdaptiveTopKThreshold * table_threshold) const
 {
@@ -1402,8 +1598,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         work = collectAdaptiveTableStatistics(*variants.NAME, variants.aggregates_pool, bins, max_rank_per_bucket, table_threshold);
 
     if (variants.empty()) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
-    APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
     else
         throw Exception(
@@ -1416,16 +1612,14 @@ template <typename Method>
 size_t Aggregator::collectAdaptiveTableStatistics(
     Method & method,
     Arena * arena,
-    AdaptiveTopKCountBins * bins,
+    AdaptiveTopKBins * bins,
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
     AdaptiveTopKThreshold * table_threshold) const
 {
     size_t work = 0;
     if constexpr (MapAggregationMethod<Method>)
     {
-        /// A positive-sum rank adds the magnitude of the cell's sum, and its bins that the producer gave up take nothing.
-        const bool positive_sum = bucket_top_k_rank == BucketTopKRank::PositiveSum;
-        if (bins && positive_sum && bins->positiveSumsGivenUp())
+        if (bins && bins->positiveSumsGivenUp())
             bins = nullptr;
         const bool ranks_groups = bins || max_rank_per_bucket || table_threshold;
 
@@ -1435,7 +1629,6 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         MutableColumnPtr scratch;
         if (ranks_groups && bucketTopKRankNeedsFinalization())
             scratch = createBucketTopKRankScratch();
-        const bool extremum_bins = bins && bins->isExtremum();
 
         /// The states lie in the arenas in the order in which the groups were created, which is unrelated to
         /// the order of the cells, so reading them misses the cache for almost every group of a large table.
@@ -1449,8 +1642,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
             for (size_t line = 0; line < aggregate_functions[aggregate]->sizeOfData(); line += CH_CACHE_LINE_SIZE)
                 read_offsets.push_back(offsets_of_aggregate_states[aggregate] + line);
         };
-        if (ranks_groups && bucket_top_k_rank != BucketTopKRank::InlineCount)
-            add_read_offsets(params.bucket_top_k_rank_index);
+        if (ranks_groups && !is_simple_count)
+            add_read_offsets(params.bucket_top_k.getAggregateIndex());
         for (size_t aggregate : adaptive_parallel_merge_indices)
             add_read_offsets(aggregate);
 
@@ -1486,13 +1679,9 @@ size_t Aggregator::collectAdaptiveTableStatistics(
 
                 for (size_t i = 0; i < batch_size; ++i)
                 {
-                    const UInt64 bound = positive_sum ? positiveSumMagnitude(batch_ranks[i], *scratch, i) : batch_ranks[i];
-                    if (extremum_bins)
-                        bins->addExtreme(batch[i].hash, batch_ranks[i]);
-                    else if (bins && positive_sum)
-                        bins->addSum(batch[i].hash, bound);
-                    else if (bins)
-                        bins->add(batch[i].hash, batch_ranks[i]);
+                    const UInt64 bound = params.bucket_top_k.contribution(batch_ranks[i], scratch.get(), i);
+                    if (bins)
+                        bins->addGroup(batch[i].hash, bound);
                     if (max_rank_per_bucket)
                     {
                         UInt64 & maximum = (*max_rank_per_bucket)[adaptiveCountBin(batch[i].hash) / adaptive_count_bins_per_bucket];
@@ -1549,7 +1738,7 @@ size_t Aggregator::collectAdaptiveTableStatistics(
 }
 
 template <typename Method>
-void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
+void Aggregator::addMergeCountedTablesToBounds(
     std::span<const AggregatedDataVariantsPtr> sources,
     const AdaptivePartitionLayout & layout,
     Int32 bucket,
@@ -1560,7 +1749,6 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
     if constexpr (MapAggregationMethod<Method>)
     {
         MutableColumnPtr scratch;
-        const bool extremum = pruning.isExtremum();
         for (const auto & source : sources)
         {
             if (!pruning.isMergeCounted(*source))
@@ -1571,12 +1759,7 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
             const auto add_to_bounds = [&](const auto &, AggregateDataPtr & mapped, size_t hash)
             {
                 const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
-                if (extremum)
-                    AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
-                else if (pruning.isPositiveSum())
-                    AdaptiveTopKPruning::addToBounds(bounds, hash, positiveSumMagnitude(rank, *scratch));
-                else
-                    AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
+                pruning.addToBounds(bounds, hash, params.bucket_top_k.contribution(rank, scratch.get()));
             };
             if (source->isTwoLevel())
                 forEachBucketCell(getDataVariant<Method>(*source).data.impls[bucket], add_to_bounds);
@@ -1619,7 +1802,7 @@ size_t Aggregator::adaptiveMergeBucketsPerClaim(
         return 1;
     /// A claim converts to one chunk, so it takes at most `max_block_size` records.
     size_t claim_records = std::min<size_t>(
-        params.max_block_size,
+        params.settings.max_block_size,
         max_merge_threads > adaptive_merge_few_threads ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
     claim_records = std::min(claim_records, std::max<size_t>(1, adaptive_merge_claim_bytes / adaptiveMergeBytesPerGroup(session)));
     const size_t work = std::max<size_t>(1, session.records + session.table_cells);
@@ -1636,7 +1819,7 @@ size_t Aggregator::adaptiveMergeBytesPerGroup(const AdaptiveAggregationSession &
 
 size_t Aggregator::adaptiveMergeRowsPerChunk(const AdaptiveAggregationSession & session) const
 {
-    return std::clamp<size_t>(adaptive_merge_block_bytes / adaptiveMergeBytesPerGroup(session), 1, params.max_block_size);
+    return std::clamp<size_t>(adaptive_merge_block_bytes / adaptiveMergeBytesPerGroup(session), 1, params.settings.max_block_size);
 }
 
 Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
@@ -1653,8 +1836,7 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
 
     /// A top-K or a `HAVING` filter can remove keys from the output. The statistics need the bytes of
     /// all keys and a sample for a chunk that kept none. Both statistics and top-K use one chunk per unit.
-    /// A group ranked worse than the threshold already has `bucket_top_k` groups ahead of it.
-    /// Without a known floor the threshold admits every rank until the first selection.
+    /// The threshold discards groups that fail `HAVING` or already have K groups ahead.
     UntruncatedAggregationKeys untruncated_keys;
     auto * threshold = session.top_k_threshold.get();
     auto chunks = convertOneBucketToChunks(
@@ -1679,15 +1861,18 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
     /// Each group belongs to one unit, so its rank is exact. A kept NULL group comes first
     /// (see `convertOneBucketToChunkTopKImpl`). Replace any rank offered for it before the merge
     /// so that the threshold counts the group only once.
-    if (threshold)
+    if (threshold && !dense_top_k_ties.load(std::memory_order_relaxed))
     {
         const auto & chunk = chunks.front().chunk;
         PaddedPODArray<UInt64> rank_keys;
-        auto ranks = bucketTopKRanks(*chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index], rank_keys);
+        auto ranks = params.bucket_top_k.ranks(*chunk.getColumns()[params.keys_size + params.bucket_top_k.getAggregateIndex()], rank_keys);
         if (may_output_null_key && !ranks.empty() && chunk.getColumns()[0]->isNullAt(0)
             && session.top_k_null_key.replaceOffer(*threshold, ranks.front()))
             ranks = ranks.subspan(1);
-        threshold->offer(ranks);
+
+        /// Offering a subset only makes the threshold looser. Bound the work under its lock when
+        /// many groups tie, including when a small unit left all of them to the final sort.
+        threshold->offer(ranks.first(std::min(ranks.size(), params.bucket_top_k.getLimit())));
     }
 
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationMergeUnits);
@@ -1722,18 +1907,17 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     auto & arena_slot = dest.adaptive_merge_bucket_arenas[bucket];
     const size_t rows_per_chunk = adaptiveMergeRowsPerChunk(session);
 
-    /// Every bucket merge of a top-K has a threshold but that of a positive-sum rank without the pruning (see
-    /// `prepareAdaptiveMerge`).
+    /// Without pruning, `avg` and positive sums use the selection by result (see `prepareAdaptiveMerge`).
     const auto * threshold = session.top_k_threshold.get();
     const auto * pruning = session.top_k_pruning.get();
-    chassert(threshold || !params.bucket_top_k || bucket_top_k_rank == BucketTopKRank::PositiveSum);
+    chassert(threshold || !params.bucket_top_k.hasRank() || params.bucket_top_k.usesResult());
     chassert(!pruning || threshold);
     chassert(std::has_single_bit(buckets) && static_cast<size_t>(bucket) + buckets <= ADAPTIVE_AGGREGATION_NUM_BUCKETS);
     chassert(buckets == 1 || (final && !threshold && !updater));
 
     /// Buckets with the largest bounds merge first. Once the threshold exceeds a bucket's bound,
     /// no group there can reach the top, so skip summing the 1,024 bins of every producer.
-    const bool skips_bucket = pruning && pruning->bucketBound(bucket) < threshold->current();
+    const bool skips_bucket = pruning && pruning->bucketBound(bucket) < threshold->forPruning();
     const auto units = Unit::split(*this, sources, session, task, is_cancelled, bucket, buckets, skips_bucket);
     AdaptiveTopKPruning::BucketBounds bin_bounds{};
     AdaptiveTopKPruning::AliveBins alive{};
@@ -1747,7 +1931,8 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     /// A top-K by `count` among other aggregates needs the other states only for the best groups.
     /// A merge collecting statistics needs every group.
     std::optional<typename Unit::CountFirst> count_first;
-    if (MapAggregationMethod<Method> && final && ranksByCountState() && !updater)
+    if (MapAggregationMethod<Method> && final && ranks_by_count_state && !updater
+        && !dense_top_k_ties.load(std::memory_order_relaxed))
     {
         /// The counting table takes the retained buffer because it holds all groups. Integer counts
         /// stay outside `AggregatedDataVariants`, whose destructor treats mapped values as state pointers.
@@ -1846,13 +2031,13 @@ void Aggregator::releaseAdaptiveMergeSources(ManyAggregatedDataVariants & data, 
         buffers = std::exchange(session.producer_buffers, {});
     }
 
-    std::vector<AdaptiveTopKCountBins> bins;
+    std::vector<AdaptiveTopKBins> bins;
     if (session.top_k_pruning)
         bins = session.top_k_pruning->takeProducerBins();
 
     /// Each item frees what one producer left in the sources.
     const size_t items = std::max({data.size() - 1, pools.size(), buffers.size(), bins.size()});
-    const size_t jobs = std::min<size_t>(params.max_threads, items / adaptive_release_producers_per_job);
+    const size_t jobs = std::min<size_t>(params.settings.max_threads, items / adaptive_release_producers_per_job);
     forEachOnPool(*thread_pool, items, jobs, [&](size_t i)
     {
         if (i + 1 < data.size())
@@ -1887,8 +2072,7 @@ AggregatedDataVariantsPtr Aggregator::createAdaptiveMergeDestination() const
 }
 
 Aggregator::ParallelMergeThreshold
-Aggregator::parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) const
-{
+Aggregator::parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) {
     /// While the workers are busy, a group larger than a worker's share can hold up the merge, and very large states
     /// amortize the pool even when other groups are busy. Without the producers' estimate of the merge work, only a group
     /// of very large states takes the pool then. Small states do not justify its setup even with idle workers.

@@ -71,10 +71,13 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_json_lazy_type_hints;
     extern const SettingsBool allow_metadata_only_named_tuple_alter;
+    extern const SettingsBool allow_default_expressions_that_always_fail;
     extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool allow_statistics;
+    extern const SettingsBool allow_suspicious_codecs;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool flatten_nested;
@@ -173,7 +176,10 @@ bool isSameSetting(const String & left, const String & right)
 }
 
 /// Removes the settings with the given names from the `SETTINGS` clause of a table definition.
-void resetSettings(SettingsChanges & settings_from_storage, const std::set<String> & settings_resets)
+/// With `settings_defaults` (a `MergeTree` engine), a reset immutable setting stays stated with its default,
+/// as every `MergeTree` definition states it.
+void resetSettings(
+    SettingsChanges & settings_from_storage, const std::set<String> & settings_resets, const MergeTreeSettings * settings_defaults)
 {
     for (const auto & setting_name : settings_resets)
     {
@@ -190,6 +196,9 @@ void resetSettings(SettingsChanges & settings_from_storage, const std::set<Strin
             LOG_TEST(getLogger("AlterCommands"), "No such setting name {}, will ignore", setting_name);
         }
     }
+
+    if (settings_defaults)
+        settings_defaults->addImmutableSettingsIfAbsent(settings_from_storage);
 }
 
 /// Splits a parsed `SETTINGS` clause into changes and resets.
@@ -1384,7 +1393,8 @@ void AlterCommand::apply(
             context,
             metadata.primary_key,
             context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                 : TTLValidationMode::Validate);
+                                                                                 : TTLValidationMode::Validate,
+            /*trust_recompression_codec=*/ isSecondaryDDLReplay(context));
     }
     else if (type == REMOVE_TTL)
     {
@@ -1421,7 +1431,7 @@ void AlterCommand::apply(
         }
 
         auto & settings_from_storage = settings_changes_ast->as<ASTSetQuery &>().changes;
-        resetSettings(settings_from_storage, settings_resets);
+        resetSettings(settings_from_storage, settings_resets, settings_defaults);
 
         for (const auto & change : settings_changes)
         {
@@ -1452,7 +1462,7 @@ void AlterCommand::apply(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot reset settings, because table does not have settings changes");
 
         auto settings_changes_ast = metadata.getSettingsChanges();
-        resetSettings(settings_changes_ast->as<ASTSetQuery &>().changes, settings_resets);
+        resetSettings(settings_changes_ast->as<ASTSetQuery &>().changes, settings_resets, settings_defaults);
         metadata.setSettingsChanges(settings_changes_ast);
         refreshSettingsDerivedMetadata(metadata, settings_defaults, context);
     }
@@ -1628,10 +1638,7 @@ bool isJSONTypeHintOnlyChange(const IDataType * from_type, const IDataType * to_
     if (from_json->getMaxDynamicTypes() != to_json->getMaxDynamicTypes())
         return false;
 
-    if (from_json->getPathsToSkip() != to_json->getPathsToSkip())
-        return false;
-
-    if (from_json->getPathRegexpsToSkip() != to_json->getPathRegexpsToSkip())
+    if (*from_json->getPathsToSkip() != *to_json->getPathsToSkip())
         return false;
 
     return true;
@@ -2269,6 +2276,37 @@ void AlterCommands::apply(
         try
         {
             validateColumnCodecs(metadata_copy.columns, CodecValidationSettings::trusted());
+
+            /// The codecs of a column that this `ALTER` adds or gives a type are checked with its final type, as `CREATE` checks
+            /// them: an earlier command may have set them for another type. The codecs of any other column are stored definitions.
+            if (!is_secondary_ddl_replay && !context->getSettingsRef()[Setting::allow_suspicious_codecs])
+            {
+                NameSet columns_typed_by_alter;
+                for (const AlterCommand & command : *this)
+                    if (!command.ignore
+                        && (command.type == AlterCommand::ADD_COLUMN || (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)))
+                        columns_typed_by_alter.insert(command.column_name);
+
+                const auto & factory = CompressionCodecFactory::instance();
+                for (const auto & column : metadata_copy.columns)
+                {
+                    if (!columns_typed_by_alter.contains(column.name))
+                        continue;
+                    try
+                    {
+                        if (column.codec)
+                            factory.checkCodecIsApplicableToDataTypesKnownAtInsert(column.codec, *column.type);
+                        for (const auto & [subcolumn_name, subcolumn_codec] : column.subcolumn_codecs)
+                            if (auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name))
+                                factory.checkCodecIsApplicableToDataTypesKnownAtInsert(subcolumn_codec, *subcolumn_type);
+                    }
+                    catch (Exception & exception)
+                    {
+                        exception.addMessage("while validating the codecs of column {}", backQuote(column.name));
+                        throw;
+                    }
+                }
+            }
         }
         catch (const Exception & exception)
         {
@@ -2520,7 +2558,8 @@ void validateSubcolumnCodecCommand(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 
     CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
-        command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
+        command.codec, subcolumn.type,
+        isSecondaryDDLReplay(context) ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef()));
 }
 
 void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
@@ -2545,8 +2584,12 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
     /// Load the table before taking its metadata: a table that is not loaded yet has no virtual columns.
     const auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
     const bool reject_reserved_names = (table_merge_tree || table->isMergeTree())
-        && !context->getSettingsRef()[Setting::allow_reserved_column_names] && !isSecondaryDDLReplay(context);
+        && !context->getSettingsRef()[Setting::allow_reserved_column_names] && !is_secondary_replay;
+    /// Only on the initiator, like the constraint check: a replay applies what the initiator committed.
+    const bool reject_always_failing_defaults
+        = !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail] && !is_secondary_replay;
 
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     const auto virtuals = metadata->virtuals;
@@ -2556,10 +2599,22 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         share_nested = (*table_merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
     auto all_columns = metadata->columns;
-    /// Default expressions that the query defines for added/modified columns
-    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
-    /// Existing default expressions of the columns whose type the query modifies
-    ASTPtr stored_default_expr_list = make_intrusive<ASTExpressionList>();
+    struct DefaultToCheck
+    {
+        String column_name;
+        ASTPtr expression;
+        DataTypePtr type;
+        ColumnDefaultKind kind;
+        /// The expression comes from this `ALTER`, so it is checked with the settings of the query, not the stored ones.
+        bool from_query;
+    };
+    VectorWithMemoryTracking<DefaultToCheck> defaults_to_check;
+    const auto erase_default_to_check = [&](const String & column_name)
+    {
+        std::erase_if(
+            defaults_to_check, [&](const DefaultToCheck & default_to_check) { return default_to_check.column_name == column_name; });
+    };
+
     /// Columns whose default is evaluated at insert time (DEFAULT, MATERIALIZED); their expressions
     /// must not reference virtual columns. An external-target (`TO`) materialized view forwards inserts
     /// to its target using the target metadata and never evaluates its own column defaults, so a default
@@ -2573,7 +2628,11 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet modified_columns;
     NameSet cleared_columns;
     NameSet renamed_columns;
-    const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
+    NameSet new_default_columns;
+    NameSet columns_with_new_ttl;
+    /// A secondary replay re-executes what its initiator already validated.
+    const CodecValidationSettings codec_validation_settings = isSecondaryDDLReplay(context)
+        ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
     auto check_codec_is_applied = [&](const AlterCommand & command)
     {
         if (isSecondaryDDLReplay(context))
@@ -2627,8 +2686,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Only on the initiating execution: a secondary replay of a committed `Replicated` database entry
         /// (e.g. one accepted by an older server during a rolling upgrade) must not fail on it, like the
         /// fresh-definition check of `CREATE TABLE`.
-        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT)
-            && !isSecondaryDDLReplay(context))
+        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT) && !is_secondary_replay)
             ConstraintsDescription::validateNoSubqueries({command.constraint_decl}, context);
 
         const auto & column_name = command.column_name;
@@ -2677,12 +2735,22 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 checkQuantizedCodecIsSupported(command, table, context);
             }
 
-            /// Advance the working snapshot with the exact columns apply() would materialize
+            ColumnDescription column(column_name, command.data_type);
+
+            if (command.default_expression)
+            {
+                column.default_desc.expression = command.default_expression->clone();
+                column.default_desc.ephemeral_default = command.ephemeral_default;
+                column.default_desc.kind = command.default_kind;
+            }
+
+            /// Advance the working snapshot with the exact columns, defaults included, that `apply` would materialize
             /// (flatten_nested expansion), not a synthetic top-level `n`, so a later command in the
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
-            for (auto & col : columnsAddedByAlter(all_columns, ColumnDescription(column_name, command.data_type),
-                                                  context, command.if_not_exists, share_nested))
+            for (auto & col : columnsAddedByAlter(all_columns, column, context, command.if_not_exists, share_nested))
             {
+                if (col.default_desc.expression)
+                    new_default_columns.insert(col.name);
                 validateDataType(col.type, type_name_depth_settings);
                 all_columns.add(std::move(col));
             }
@@ -2817,6 +2885,27 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         backQuote(column_name));
             }
 
+            /// Keep `all_columns` as `apply` leaves it, so that a later type change in this `ALTER` checks the current default.
+            if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+                || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
+                || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
+            {
+                all_columns.modify(column_name, [](ColumnDescription & column) { column.default_desc = ColumnDefault{}; });
+                erase_default_to_check(column_name);
+            }
+            else if (command.default_expression)
+            {
+                all_columns.modify(
+                    column_name,
+                    [&command](ColumnDescription & column)
+                    {
+                        column.default_desc.kind = command.default_kind;
+                        column.default_desc.expression = command.default_expression->clone();
+                        column.default_desc.ephemeral_default = command.ephemeral_default;
+                    });
+                new_default_columns.insert(column_name);
+            }
+
             modified_columns.emplace(column_name);
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
@@ -2834,18 +2923,25 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         auto execution_context = Context::createCopy(context);
                         /// Column defaults are stored SQL: read table names in them as written.
                         execution_context->setAllowCompoundTableIdentifierQualification(false);
+                        if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                            execution_context->setSetting("enable_case_insensitive_syntax", false);
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
+                        /// The analyzer expands an `ALIAS`: one set by this `ALTER` can read a column that a later command adds.
+                        ColumnsDescription checked_columns = all_columns;
+                        for (const auto & checked_column : all_columns)
+                            if (new_default_columns.contains(checked_column.name) && checked_column.default_desc.kind == ColumnDefaultKind::Alias)
+                                checked_columns.modify(checked_column.name, [](ColumnDescription & description) { description.default_desc = {}; });
                         /// An expression evaluated on insert (`DEFAULT`, `MATERIALIZED`) can read `EPHEMERAL` columns. An `ALIAS` is
                         /// evaluated on read, where a name of an `EPHEMERAL` column means the stored subcolumn of the same name. If
                         /// there is no such subcolumn, the name can only mean the `EPHEMERAL` column, which the `ALIAS` depends on.
-                        auto insert_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns.withEphemeralColumnsAsOrdinary());
+                        auto insert_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, checked_columns.withEphemeralColumnsAsOrdinary());
                         auto insert_table_expression = std::make_shared<TableNode>(insert_storage, execution_context);
-                        ColumnsDescription read_columns = all_columns;
-                        for (const auto & ephemeral : all_columns.getEphemeral())
+                        ColumnsDescription read_columns = checked_columns;
+                        for (const auto & ephemeral : checked_columns.getEphemeral())
                         {
-                            auto readable = all_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, ephemeral.name);
+                            auto readable = checked_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, ephemeral.name);
                             if (!readable || !readable->isSubcolumn())
                                 read_columns.modify(ephemeral.name, [](ColumnDescription & description) { description.default_desc = {}; });
                         }
@@ -2866,6 +2962,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         };
                         for (const ColumnDescription & column : all_columns)
                         {
+                            /// The final check resolves new defaults against the columns that this `ALTER` leaves.
+                            if (new_default_columns.contains(column.name))
+                                continue;
+
                             const auto & default_expression = column.default_desc.expression;
                             if (!default_expression)
                                 continue;
@@ -2895,7 +2995,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                                         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.column_name), backQuote(column.name));
                                     if (is_alias || !followed_aliases.insert(name_in_storage).second)
                                         continue;
-                                    const auto & used_column = all_columns.get(name_in_storage);
+                                    const auto & used_column = checked_columns.get(name_in_storage);
                                     if (used_column.default_desc.kind == ColumnDefaultKind::Alias && used_column.default_desc.expression)
                                         to_analyze.push_back(used_column.default_desc.expression);
                                 }
@@ -2918,7 +3018,14 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     }
                 }
                 if (!command.clear && !command.partition)
+                {
                     all_columns.remove(command.column_name);
+                    const auto column_is_gone = [&](const String & name) { return !all_columns.has(name) && !all_columns.hasNested(name); };
+                    std::erase_if(new_default_columns, column_is_gone);
+                    std::erase_if(
+                        defaults_to_check,
+                        [&](const DefaultToCheck & default_to_check) { return column_is_gone(default_to_check.column_name); });
+                }
             }
             else if (!command.if_exists)
             {
@@ -3029,6 +3136,13 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 }
             }
 
+            if (new_default_columns.erase(command.column_name))
+                new_default_columns.insert(command.rename_to);
+
+            if (auto it = std::ranges::find(defaults_to_check, command.column_name, &DefaultToCheck::column_name);
+                it != defaults_to_check.end())
+                it->column_name = command.rename_to;
+
             if (from_nested && to_nested)
             {
                 if (from_nested_table_name != to_nested_table_name)
@@ -3060,15 +3174,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Collect default expressions for MODIFY and ADD commands
         if (command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::ADD_COLUMN)
         {
-            /// A column TTL resets the column to its existing default in merges.
-            if (command.ttl && !command.default_expression && all_columns.has(column_name))
-            {
-                const auto & default_desc = all_columns.get(column_name).default_desc;
-                if (default_desc.expression
-                    && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
-                    background_default_expr_list->children.emplace_back(
-                        setAlias(default_desc.expression->clone(), column_name + "_tmp_ttl_default"));
-            }
+            if (command.ttl)
+                columns_with_new_ttl.insert(column_name);
 
             if (command.default_expression)
             {
@@ -3079,25 +3186,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 else
                     data_type_ptr = command.data_type;
 
-                const auto & final_column_name = column_name;
-                const auto tmp_column_name = final_column_name + "_tmp_alter" + toString(randomSeed());
-
-                /// The conversion holds its own copy of the default expression rather than referring to the
-                /// alias of the expression below, for the reason explained in `getDefaultExpressionInfoInto`:
-                /// referring to it made every error inside the default expression surface as a failure to
-                /// resolve a synthetic name the user has never seen.
-                default_expr_list->children.emplace_back(setAlias(
-                    addTypeConversionToAST(command.default_expression->clone(), data_type_ptr->getName()),
-                    final_column_name));
-
-                default_expr_list->children.emplace_back(setAlias(command.default_expression->clone(), tmp_column_name));
-
-                if (defaults_evaluated_at_insert_time
-                    && (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized))
-                    insert_time_default_columns.insert(final_column_name);
-
-                if (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized)
-                    background_default_expr_list->children.emplace_back(setAlias(command.default_expression->clone(), tmp_column_name));
+                erase_default_to_check(column_name);
+                defaults_to_check.emplace_back(
+                    column_name, command.default_expression, data_type_ptr, command.default_kind, /*from_query=*/true);
             } /// if we change data type for column with default
             else if (all_columns.has(column_name) && command.data_type)
             {
@@ -3106,21 +3197,55 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 if (!column_in_table.default_desc.expression)
                     continue;
 
-                const auto & final_column_name = column_name;
-                const auto tmp_column_name = final_column_name + "_tmp_alter" + toString(randomSeed());
-                const auto data_type_ptr = command.data_type;
-
-                stored_default_expr_list->children.emplace_back(setAlias(
-                    addTypeConversionToAST(column_in_table.default_desc.expression->clone(), data_type_ptr->getName()),
-                    final_column_name));
-
-                stored_default_expr_list->children.emplace_back(setAlias(column_in_table.default_desc.expression->clone(), tmp_column_name));
-
-                if (defaults_evaluated_at_insert_time
-                    && (column_in_table.default_desc.kind == ColumnDefaultKind::Default || column_in_table.default_desc.kind == ColumnDefaultKind::Materialized))
-                    insert_time_default_columns.insert(final_column_name);
+                erase_default_to_check(column_name);
+                defaults_to_check.emplace_back(
+                    column_name,
+                    column_in_table.default_desc.expression,
+                    command.data_type,
+                    column_in_table.default_desc.kind,
+                    /*from_query=*/new_default_columns.contains(column_name));
             }
         }
+    }
+
+    /// Default expressions that the query defines for added/modified columns
+    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
+    /// Existing default expressions of the columns whose type the query modifies
+    ASTPtr stored_default_expr_list = make_intrusive<ASTExpressionList>();
+
+    for (const auto & default_to_check : defaults_to_check)
+    {
+        auto & list = default_to_check.from_query ? default_expr_list : stored_default_expr_list;
+        const auto tmp_column_name = default_to_check.column_name + "_tmp_alter" + toString(randomSeed());
+
+        /// The conversion holds its own copy of the default expression rather than referring to the
+        /// alias of the expression below, for the reason explained in `getDefaultExpressionInfoInto`:
+        /// referring to it made every error inside the default expression surface as a failure to
+        /// resolve a synthetic name the user has never seen.
+        list->children.emplace_back(setAlias(
+            addTypeConversionToAST(default_to_check.expression->clone(), default_to_check.type->getName()), default_to_check.column_name));
+
+        list->children.emplace_back(setAlias(default_to_check.expression->clone(), tmp_column_name));
+
+        const bool computed_at_insert
+            = default_to_check.kind == ColumnDefaultKind::Default || default_to_check.kind == ColumnDefaultKind::Materialized;
+        if (default_to_check.from_query && computed_at_insert)
+            background_default_expr_list->children.emplace_back(setAlias(default_to_check.expression->clone(), tmp_column_name));
+        if (defaults_evaluated_at_insert_time && computed_at_insert)
+            insert_time_default_columns.insert(default_to_check.column_name);
+    }
+
+    /// A column TTL resets the column to its final default in merges.
+    for (const auto & column_name : columns_with_new_ttl)
+    {
+        if (!all_columns.has(column_name))
+            continue;
+
+        const auto & default_desc = all_columns.get(column_name).default_desc;
+        if (default_desc.expression
+            && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
+            background_default_expr_list->children.emplace_back(
+                setAlias(default_desc.expression->clone(), column_name + "_tmp_ttl_default"));
     }
 
     /// Parameterized views do not have 'columns' in their metadata
@@ -3129,14 +3254,24 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
-    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
+    validateColumnsDefaultsAndGetSampleBlock(
+        default_expr_list,
+        all_columns.getAll(),
+        context,
+        insert_time_default_columns,
+        reject_always_failing_defaults);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
     /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
     if (!stored_default_expr_list->children.empty())
     {
         auto stored_defaults_context = createContextForStoredDefinition(context);
-        validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
+        validateColumnsDefaultsAndGetSampleBlock(
+            stored_default_expr_list,
+            all_columns.getAll(),
+            stored_defaults_context,
+            insert_time_default_columns,
+            reject_always_failing_defaults);
     }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.

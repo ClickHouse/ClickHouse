@@ -968,7 +968,13 @@ static void splitAndModifyMutationCommands(
     {
         NameSet mutated_columns;
         NameSet dropped_columns;
-        NameSet extra_columns_for_indices_and_projections;
+        NameSet extra_columns_for_rebuild;
+        auto addColumnIfMissingInPart = [&](const String & column)
+        {
+            auto column_in_storage = getColumnNameInStorage(column);
+            if (column_in_storage && !part_columns.has(*column_in_storage))
+                extra_columns_for_rebuild.emplace(*column_in_storage);
+        };
 
         if (clears_block_columns)
         {
@@ -1053,13 +1059,8 @@ static void splitAndModifyMutationCommands(
                     {
                         if (index.name == command.index_name)
                         {
-                            auto required_columns = index.expression->getRequiredColumns();
-                            for (const auto & column : required_columns)
-                            {
-                                auto column_in_storage = getColumnNameInStorage(column);
-                                if (column_in_storage && !part_columns.has(*column_in_storage))
-                                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
-                            }
+                            for (const auto & column : index.expression->getRequiredColumns())
+                                addColumnIfMissingInPart(column);
                             break;
                         }
                     }
@@ -1083,9 +1084,7 @@ static void splitAndModifyMutationCommands(
                                 if (projection.with_block_offset && column == BlockOffsetColumn::name)
                                     continue;
 
-                                auto column_in_storage = getColumnNameInStorage(column);
-                                if (column_in_storage && !part_columns.has(*column_in_storage))
-                                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
+                                addColumnIfMissingInPart(column);
                             }
                             break;
                         }
@@ -1184,7 +1183,13 @@ static void splitAndModifyMutationCommands(
             }
         }
 
-        /// Packed parts rebuild stored indices/projections and must read absent dependencies.
+        /// Packed parts rebuild the primary index, the partition min-max index and stored indices/projections,
+        /// and must read absent dependencies.
+        for (const auto & column : metadata_snapshot->getColumnsRequiredForPrimaryKey())
+            addColumnIfMissingInPart(column);
+        for (const auto & column : metadata_snapshot->getColumnsRequiredForPartitionKey())
+            addColumnIfMissingInPart(column);
+
         NameSet indices_being_dropped;
         for (const auto & command : commands)
             if (command.type == MutationCommand::Type::DROP_INDEX)
@@ -1198,11 +1203,7 @@ static void splitAndModifyMutationCommands(
                 continue;
 
             for (const auto & column : index.expression->getRequiredColumns())
-            {
-                auto column_in_storage = getColumnNameInStorage(column);
-                if (column_in_storage && !part_columns.has(*column_in_storage))
-                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
-            }
+                addColumnIfMissingInPart(column);
         }
 
         NameSet projections_being_dropped;
@@ -1228,9 +1229,7 @@ static void splitAndModifyMutationCommands(
                 if (projection.with_block_offset && column == BlockOffsetColumn::name)
                     continue;
 
-                auto column_in_storage = getColumnNameInStorage(column);
-                if (column_in_storage && !part_columns.has(*column_in_storage))
-                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
+                addColumnIfMissingInPart(column);
             }
         }
 
@@ -1294,12 +1293,9 @@ static void splitAndModifyMutationCommands(
             }
         }
 
-        for (const auto & column_name : extra_columns_for_indices_and_projections)
+        for (const auto & column_name : extra_columns_for_rebuild)
         {
             if (mutated_columns.contains(column_name))
-                continue;
-
-            if (column_name == "_part_offset")
                 continue;
 
             auto data_type = metadata_snapshot->getColumns().getColumn(
@@ -2474,11 +2470,11 @@ static NameToNameVector collectFilesForRenames(
     NameSet surviving_index_owned_files;
     {
         const auto & index_factory = MergeTreeIndexFactory::instance();
-        const auto & data_settings = *source_part->storage.getSettings();
+        const auto data_settings = source_part->storage.getSettings();
 
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
         {
-            auto surviving_index = index_factory.get(metadata_snapshot, index, data_settings);
+            auto surviving_index = index_factory.get(metadata_snapshot, index, *data_settings);
             const String index_file_name = surviving_index->getFileName();
 
             for (const auto & substream : surviving_index->getSubstreams())
@@ -3756,9 +3752,7 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
         build_text_index_transform->finalize();
         temporary_text_index_storage->commitTransaction();
 
-        auto read_settings = ctx->context->getReadSettings();
-        setMergeCachePolicy(read_settings, *ctx->data->getSettings());
-        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(std::move(read_settings));
+        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(getMutationReadSettings(ctx->context, *ctx->data->getSettings()));
 
         const auto & indexes = build_text_index_transform->getIndexes();
 
@@ -4058,6 +4052,23 @@ private:
         bool is_full_wide_part = is_per_file_compatible_part_storage && isWidePart(ctx->source_part);
         const auto & indices = ctx->metadata_snapshot->getSecondaryIndices();
 
+        /// The new part keeps no data for such a column, so the index can be neither carried nor rebuilt.
+        auto reads_column_removed_by_mutation = [&](const IndexDescription & index)
+        {
+            if (!ctx->mutating_pipeline_builder.initialized())
+                return false;
+
+            const Block & pipeline_header = ctx->mutating_pipeline_builder.getHeader();
+            for (const auto & name : index.expression->getRequiredColumns())
+            {
+                auto column = ctx->metadata_snapshot->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+                const String name_in_storage = column ? column->getNameInStorage() : name;
+                if (ctx->source_part->getColumns().contains(name_in_storage) && !pipeline_header.has(name_in_storage))
+                    return true;
+            }
+            return false;
+        };
+
         /// Source skp_idx.packed bundles several indices into one file: hardlinking it would
         /// inherit data for every contained index, including ones we're about to drop or that
         /// were rebuilt elsewhere. Force every surviving in-archive index to be recomputed so
@@ -4069,6 +4080,9 @@ private:
                 continue;
 
             if (ctx->indices_to_drop_names.contains(idx.name))
+                continue;
+
+            if (reads_column_removed_by_mutation(idx))
                 continue;
 
             auto index_ptr = MergeTreeIndexFactory::instance().get(ctx->metadata_snapshot, idx, *ctx->data->getSettings());
@@ -5719,10 +5733,6 @@ bool MutateTask::prepare()
         bool copy_checksumns = ctx->data->supportsReplication() && (*settings_ptr)[MergeTreeSetting::allow_remote_fs_zero_copy_replication] && ctx->source_part->isStoredOnRemoteDiskWithZeroCopySupport();
         if (copy_checksumns)
             files_to_copy_instead_of_hardlinks.insert(IMergeTreeDataPart::FILE_FOR_REFERENCES_CHECK);
-
-        /// The UNIQUE KEY commit rewrites it in place.
-        if (ctx->metadata_snapshot->hasUniqueKey())
-            files_to_copy_instead_of_hardlinks.insert("checksums.txt");
 
         LOG_TRACE(ctx->log, "Part {} doesn't change up to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
 
