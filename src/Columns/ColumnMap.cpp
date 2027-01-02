@@ -1,7 +1,12 @@
+#include <algorithm>
+#include <type_traits>
+
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnCompressed.h>
+#include <Columns/IColumnImpl.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Common/typeid_cast.h>
@@ -17,6 +22,91 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// Compares rows in the same order as `ColumnArray` over `ColumnTuple`. If `Column` is `ColumnString`, no call is virtual.
+template <typename Column>
+struct MapRows
+{
+    const Column & keys;
+    const Column & values;
+    ColumnArray::OffsetsView offsets;
+
+    explicit MapRows(const ColumnMap & map)
+        : keys(castColumn(map.getNestedData().getColumn(0)))
+        , values(castColumn(map.getNestedData().getColumn(1)))
+        , offsets(map.getNestedColumn().getOffsets())
+    {
+    }
+
+    /// `assert_cast` needs the exact type, so it cannot cast to `IColumn`.
+    static const Column & castColumn(const IColumn & column)
+    {
+        if constexpr (std::is_same_v<Column, IColumn>)
+            return column; /// NOLINT(bugprone-return-const-ref-from-parameter)
+        else
+            return assert_cast<const Column &>(column);
+    }
+
+    [[nodiscard]] ALWAYS_INLINE int compare(size_t n, const MapRows & rhs, size_t m, int nan_direction_hint) const
+    {
+        const size_t begin = offsets[static_cast<ssize_t>(n) - 1];
+        const size_t rhs_begin = rhs.offsets[static_cast<ssize_t>(m) - 1];
+        const size_t size = offsets[n] - begin;
+        const size_t rhs_size = rhs.offsets[m] - rhs_begin;
+        const size_t min_size = std::min(size, rhs_size);
+
+        for (size_t i = 0; i < min_size; ++i)
+        {
+            if (int res = keys.compareAt(begin + i, rhs_begin + i, rhs.keys, nan_direction_hint))
+                return res;
+            if (int res = values.compareAt(begin + i, rhs_begin + i, rhs.values, nan_direction_hint))
+                return res;
+        }
+
+        return size < rhs_size ? -1 : static_cast<int>(size > rhs_size);
+    }
+};
+
+template <typename Column>
+struct MapComparatorBase
+{
+    MapRows<Column> rows;
+    int nan_direction_hint;
+
+    MapComparatorBase(const ColumnMap & map, int nan_direction_hint_) : rows(map), nan_direction_hint(nan_direction_hint_) { }
+
+    [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const { return rows.compare(lhs, rows, rhs, nan_direction_hint); }
+};
+
+ALWAYS_INLINE bool isMapOfStrings(const ColumnMap & map)
+{
+    const auto & data = map.getNestedData();
+    return typeid_cast<const ColumnString *>(&data.getColumn(1)) && typeid_cast<const ColumnString *>(&data.getColumn(0));
+}
+
+/// Calls `f` with the comparator for the sorting and the comparator for equality.
+template <typename Column, typename F>
+void dispatchMapComparator(
+    const ColumnMap & map, IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability, int nan_direction_hint, F && f)
+{
+    using Base = MapComparatorBase<Column>;
+    const ComparatorEqualImpl<Base> equal(map, nan_direction_hint);
+    const bool ascending = direction == IColumn::PermutationSortDirection::Ascending;
+    const bool stable = stability == IColumn::PermutationSortStability::Stable;
+    if (ascending && stable)
+        f(ComparatorAscendingStableImpl<Base>(map, nan_direction_hint), equal);
+    else if (ascending)
+        f(ComparatorAscendingUnstableImpl<Base>(map, nan_direction_hint), equal);
+    else if (stable)
+        f(ComparatorDescendingStableImpl<Base>(map, nan_direction_hint), equal);
+    else
+        f(ComparatorDescendingUnstableImpl<Base>(map, nan_direction_hint), equal);
+}
+
 }
 
 ColumnMap::Ptr ColumnMap::create(const ColumnPtr & keys, const ColumnPtr & values, const ColumnPtr & offsets, const StatisticsPtr & statistics_)
@@ -284,19 +374,34 @@ int ColumnMap::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_dire
 #endif
 {
     const auto & rhs_map = assert_cast<const ColumnMap &>(rhs);
-    return nested->compareAt(n, m, rhs_map.getNestedColumn(), nan_direction_hint);
+    if (isMapOfStrings(*this))
+        return MapRows<ColumnString>(*this).compare(n, MapRows<ColumnString>(rhs_map), m, nan_direction_hint);
+    return MapRows<IColumn>(*this).compare(n, MapRows<IColumn>(rhs_map), m, nan_direction_hint);
 }
 
 void ColumnMap::getPermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                             size_t limit, int nan_direction_hint, IColumn::Permutation & res) const
 {
-    nested->getPermutation(direction, stability, limit, nan_direction_hint, res);
+    auto sort = [&](const auto & less, const auto &) { getPermutationImpl(limit, res, less, DefaultSort(), DefaultPartialSort()); };
+
+    if (isMapOfStrings(*this))
+        dispatchMapComparator<ColumnString>(*this, direction, stability, nan_direction_hint, sort);
+    else
+        dispatchMapComparator<IColumn>(*this, direction, stability, nan_direction_hint, sort);
 }
 
 void ColumnMap::updatePermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                                 size_t limit, int nan_direction_hint, IColumn::Permutation & res, EqualRanges & equal_ranges) const
 {
-    nested->updatePermutation(direction, stability, limit, nan_direction_hint, res, equal_ranges);
+    auto sort = [&](const auto & less, const auto & equal)
+    {
+        updatePermutationImpl(limit, res, equal_ranges, less, equal, DefaultSort(), DefaultPartialSort());
+    };
+
+    if (isMapOfStrings(*this))
+        dispatchMapComparator<ColumnString>(*this, direction, stability, nan_direction_hint, sort);
+    else
+        dispatchMapComparator<IColumn>(*this, direction, stability, nan_direction_hint, sort);
 }
 
 void ColumnMap::reserve(size_t n)
