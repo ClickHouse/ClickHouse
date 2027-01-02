@@ -208,14 +208,20 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeIntegerFloatText(Int64(x), buffer) - buffer;
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         else if (exp > 53 && exp <= 62)
         {
             result = detail::writeFloatTextFastPathFloat64Rounded(x, exp, buffer);
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         else
@@ -254,7 +260,10 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeIntegerFloatText(Int32(f32), buffer) - buffer;
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         /// Extended fast path: exp 25..30, round to "roundest" decimal then itoa.
@@ -262,7 +271,10 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeFloatTextFastPathFloat32Rounded(f32, exp, buffer);
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         /// Not an integer, or exp out of range: use zmij.
@@ -984,24 +996,28 @@ static const char digits100[201] =
     "80818283848586878889"
     "90919293949596979899";
 
+/// Writes exactly 10 bytes in YYYY-MM-DD format. `Date` is `LocalDate` or `LocalDateTime`.
+template <char delimiter, typename Date>
+inline void writeDateTextUnchecked(const Date & date, char * pos)
+{
+    memcpy(pos, &digits100[date.year() / 100 * 2], 2);
+    memcpy(pos + 2, &digits100[date.year() % 100 * 2], 2);
+    pos[4] = delimiter;
+    memcpy(pos + 5, &digits100[date.month() * 2], 2);
+    pos[7] = delimiter;
+    memcpy(pos + 8, &digits100[date.day() * 2], 2);
+}
+
 /// in YYYY-MM-DD format
 template <char delimiter = '-'>
 inline void writeDateText(const LocalDate & date, WriteBuffer & buf)
 {
     if (reinterpret_cast<intptr_t>(buf.position()) + 10 <= reinterpret_cast<intptr_t>(buf.buffer().end()))
     {
-        memcpy(buf.position(), &digits100[date.year() / 100 * 2], 2);
-        buf.position() += 2;
-        memcpy(buf.position(), &digits100[date.year() % 100 * 2], 2);
-        buf.position() += 2;
-        *buf.position() = delimiter;
-        ++buf.position();
-        memcpy(buf.position(), &digits100[date.month() * 2], 2);
-        buf.position() += 2;
-        *buf.position() = delimiter;
-        ++buf.position();
-        memcpy(buf.position(), &digits100[date.day() * 2], 2);
-        buf.position() += 2;
+        /// `char` may alias `buf`, so updating the position after every byte would go through memory each time.
+        char * pos = buf.position();
+        writeDateTextUnchecked<delimiter>(date, pos);
+        buf.position() = pos + 10;
     }
     else
     {
@@ -1032,30 +1048,16 @@ inline void writeDateTimeText(const LocalDateTime & datetime, WriteBuffer & buf)
 {
     if (reinterpret_cast<intptr_t>(buf.position()) + 19 <= reinterpret_cast<intptr_t>(buf.buffer().end()))
     {
-        memcpy(buf.position(), &digits100[datetime.year() / 100 * 2], 2);
-        buf.position() += 2;
-        memcpy(buf.position(), &digits100[datetime.year() % 100 * 2], 2);
-        buf.position() += 2;
-        *buf.position() = date_delimeter;
-        ++buf.position();
-        memcpy(buf.position(), &digits100[datetime.month() * 2], 2);
-        buf.position() += 2;
-        *buf.position() = date_delimeter;
-        ++buf.position();
-        memcpy(buf.position(), &digits100[datetime.day() * 2], 2);
-        buf.position() += 2;
-        *buf.position() = between_date_time_delimiter;
-        ++buf.position();
-        memcpy(buf.position(), &digits100[datetime.hour() * 2], 2);
-        buf.position() += 2;
-        *buf.position() = time_delimeter;
-        ++buf.position();
-        memcpy(buf.position(), &digits100[datetime.minute() * 2], 2);
-        buf.position() += 2;
-        *buf.position() = time_delimeter;
-        ++buf.position();
-        memcpy(buf.position(), &digits100[datetime.second() * 2], 2);
-        buf.position() += 2;
+        /// See the comment in `writeDateText`.
+        char * pos = buf.position();
+        writeDateTextUnchecked<date_delimeter>(datetime, pos);
+        pos[10] = between_date_time_delimiter;
+        memcpy(pos + 11, &digits100[datetime.hour() * 2], 2);
+        pos[13] = time_delimeter;
+        memcpy(pos + 14, &digits100[datetime.minute() * 2], 2);
+        pos[16] = time_delimeter;
+        memcpy(pos + 17, &digits100[datetime.second() * 2], 2);
+        buf.position() = pos + 19;
     }
     else
     {
@@ -1325,11 +1327,6 @@ inline void writeTimeTextISO(Time64 time64, UInt32 scale, WriteBuffer & buf, con
 {
     writeTime64Text(time64, scale, buf);
     buf.write('Z');
-}
-
-inline void writeTimeTextCutTrailingZerosAlignToGroupOfThousands(Time64 time64, UInt32 scale, WriteBuffer & buf, [[maybe_unused]]const DateLUTImpl & time_zone = DateLUT::instance())
-{
-    writeTime64Text<':', '.', true>(time64, scale, buf);
 }
 
 /// Methods for output in binary format.
