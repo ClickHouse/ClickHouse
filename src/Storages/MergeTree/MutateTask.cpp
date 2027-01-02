@@ -2978,7 +2978,7 @@ static void finalizeMutatedPart(
         /// Write a file with ttl infos in json format.
         auto out_ttl = new_data_part->getDataPartStorage().writeFile("ttl.txt", 4096, context->getWriteSettings());
         HashingWriteBuffer out_hashing(*out_ttl);
-        new_data_part->ttl_infos.setRowsTTLDataChecksum(new_data_part->checksums);
+        new_data_part->ttl_infos.setRowsTTLDataChecksum(new_data_part->checksums, new_data_part->getColumns());
         new_data_part->ttl_infos.write(out_hashing);
         out_hashing.finalize();
         new_data_part->checksums.files["ttl.txt"].file_size = out_hashing.count();
@@ -5899,7 +5899,7 @@ bool MutateTask::prepare()
             part->getDataPartStorage().removeFile("ttl.txt");
             auto out_ttl = part->getDataPartStorage().writeFile("ttl.txt", 4096, ctx->context->getWriteSettings());
             HashingWriteBuffer out_hashing(*out_ttl);
-            part->ttl_infos.setRowsTTLDataChecksum(part->checksums);
+            part->ttl_infos.setRowsTTLDataChecksum(part->checksums, part->getColumns());
             part->ttl_infos.write(out_hashing);
             out_hashing.finalize();
             part->checksums.files["ttl.txt"].file_size = out_hashing.count();

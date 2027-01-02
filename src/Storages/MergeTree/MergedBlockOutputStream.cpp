@@ -539,7 +539,7 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
     if (new_part->ttl_infos.needWriteTTLFile())
     {
         /// The data files of all columns are already in `checksums`.
-        new_part->ttl_infos.setRowsTTLDataChecksum(checksums);
+        new_part->ttl_infos.setRowsTTLDataChecksum(checksums, new_part->getColumns());
         write_hashed_file("ttl.txt", [&](auto & buffer)
         {
             new_part->ttl_infos.write(buffer);

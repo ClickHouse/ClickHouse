@@ -11,6 +11,8 @@
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Common/SipHash.h>
 #include <Common/Hex.h>
+#include <Core/NamesAndTypes.h>
+#include <DataTypes/IDataType.h>
 
 #include <base/JSON.h>
 
@@ -167,7 +169,7 @@ void MergeTreeDataPartTTLInfos::resetBounds()
 }
 
 
-String MergeTreeDataPartTTLInfos::getRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums)
+String MergeTreeDataPartTTLInfos::getRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns)
 {
     SipHash hash;
     for (const auto & [name, checksum] : checksums.files)
@@ -176,25 +178,38 @@ String MergeTreeDataPartTTLInfos::getRowsTTLDataChecksum(const MergeTreeDataPart
             continue;
         hash.update(name.size());
         hash.update(name.data(), name.size());
-        hash.update(checksum.file_hash);
+        /// Use the hash of the uncompressed data: replicas may compress the same data with different codecs,
+        /// and `ttl.txt` must be byte-identical on all replicas.
+        hash.update(checksum.is_compressed ? checksum.uncompressed_hash : checksum.file_hash);
+    }
+    /// The same bytes can have another meaning after a type conversion that keeps them as is,
+    /// for example `DateTime` (seconds) to `UInt32` to `Date32` (days).
+    hash.update(columns.size());
+    for (const auto & column : columns)
+    {
+        hash.update(column.name.size());
+        hash.update(column.name.data(), column.name.size());
+        const String type_name = column.type->getName();
+        hash.update(type_name.size());
+        hash.update(type_name.data(), type_name.size());
     }
     return getHexUIntLowercase(getSipHash128AsPair(hash));
 }
 
-void MergeTreeDataPartTTLInfos::setRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums)
+void MergeTreeDataPartTTLInfos::setRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns)
 {
     if (table_ttl_expression.empty())
         table_ttl_data_checksum.clear();
     else
-        table_ttl_data_checksum = getRowsTTLDataChecksum(checksums);
+        table_ttl_data_checksum = getRowsTTLDataChecksum(checksums, columns);
 }
 
-void MergeTreeDataPartTTLInfos::dropRowsTTLFingerprintIfDataChanged(const MergeTreeDataPartChecksums & checksums)
+void MergeTreeDataPartTTLInfos::dropRowsTTLFingerprintIfDataChanged(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns)
 {
     if (table_ttl_expression.empty() && table_ttl_timezone.empty())
         return;
 
-    if (table_ttl_data_checksum.empty() || table_ttl_data_checksum != getRowsTTLDataChecksum(checksums))
+    if (table_ttl_data_checksum.empty() || table_ttl_data_checksum != getRowsTTLDataChecksum(checksums, columns))
     {
         table_ttl_expression.clear();
         table_ttl_timezone.clear();

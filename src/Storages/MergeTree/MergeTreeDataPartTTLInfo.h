@@ -15,6 +15,7 @@ class ReadBuffer;
 class WriteBuffer;
 struct TTLDescription;
 struct MergeTreeDataPartChecksums;
+class NamesAndTypesList;
 using TTLDescriptions = std::vector<TTLDescription>;
 
 /// Minimal and maximal ttl for column or table
@@ -76,24 +77,25 @@ struct MergeTreeDataPartTTLInfos
     /// the merged part eligible for the metadata-only `MATERIALIZE TTL` path.
     bool has_unknown_rows_ttl_provenance = false;
 
-    /// The checksum of the compressed data files of the part the rows-TTL fingerprint was written for, as
+    /// The checksum of the data files and column types of the part the rows-TTL fingerprint was written for, as
     /// computed by `getRowsTTLDataChecksum`. It is written to `ttl.txt` next to the fingerprint, and the
     /// fingerprint is trusted on load only if the part still has the same data. A mutation that does not
     /// write `ttl.txt` hardlinks it from the source part, including a mutation that changed the columns the
     /// bounds were computed from: by a server that did not load `ttl.txt` (the table had no TTL then), or by
-    /// a server that does not know about the fingerprint at all. Such a part has other data files, so its
-    /// stale fingerprint is dropped instead of letting a metadata-only `MATERIALIZE TTL` shift its bounds.
+    /// a server that does not know about the fingerprint at all. Such a part has other data files or column
+    /// types, so its stale fingerprint is dropped instead of letting a metadata-only `MATERIALIZE TTL` shift its bounds.
     String table_ttl_data_checksum;
 
-    /// The checksum of all compressed data (`.bin`) files of the part with the given checksums.
-    static String getRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums);
+    /// The checksum of the uncompressed contents of all data (`.bin`) files and of the column names and
+    /// types of the part with the given checksums and columns.
+    static String getRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns);
 
-    /// Set `table_ttl_data_checksum` for a part with the given checksums before writing `ttl.txt`.
-    void setRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums);
+    /// Set `table_ttl_data_checksum` for a part with the given checksums and columns before writing `ttl.txt`.
+    void setRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns);
 
     /// Called after `read` with the checksums of the loaded part: drop the rows-TTL fingerprint if it
     /// was written for other data (see `table_ttl_data_checksum`).
-    void dropRowsTTLFingerprintIfDataChanged(const MergeTreeDataPartChecksums & checksums);
+    void dropRowsTTLFingerprintIfDataChanged(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns);
 
     /// `part_min_ttl` and `part_max_ttl` are TTLs which are used for selecting parts
     /// to merge in order to remove expired rows.
