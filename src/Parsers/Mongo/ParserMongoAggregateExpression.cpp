@@ -1383,10 +1383,42 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     {
         auto arguments = parseArguments(argument);
         requireArgumentCount(name, arguments, 3);
-        /// Mongo counts the offset from zero, ClickHouse from one.
-        auto offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
         /// Mongo returns an empty string for a `null` or a missing value.
         auto input = makeASTFunction("ifNull", arguments[0], makeLiteral(Field(String())));
+        /** Mongo counts the offset from zero, ClickHouse from one. A negative start is an error for
+          * `$substrCP` and gives an empty string for `$substr` and `$substrBytes`, while a negative
+          * offset of `substring` counts from the end; so a negative start is replaced by an offset
+          * past the end of the string, which the length of the string in bytes plus one always is.
+          */
+        ASTPtr offset;
+        if (const auto * start = arguments[1]->as<ASTLiteral>())
+        {
+            if (isNegativeNumber(start->value))
+            {
+                if (name == "$substrCP")
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The starting index of '$substrCP' must not be negative");
+                return makeLiteral(Field(String()));
+            }
+            offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
+        }
+        else
+        {
+            auto start_is_negative = makeASTFunction("less", arguments[1]->clone(), makeLiteral(Field(UInt64(0))));
+            auto from_start = makeASTFunction("plus", makeASTFunction("toInt64", arguments[1]->clone()), makeLiteral(Field(UInt64(1))));
+            if (name == "$substrCP")
+            {
+                /// `throwIf` answers `0` for a start that is not negative and, as an argument of `plus`, is always evaluated.
+                auto check = makeASTFunction(
+                    "throwIf", std::move(start_is_negative), makeLiteral(Field(String("The starting index of '$substrCP' must not be negative"))));
+                offset = makeASTFunction("plus", std::move(from_start), std::move(check));
+            }
+            else
+            {
+                auto past_end = makeASTFunction(
+                    "plus", makeASTFunction("toInt64", makeASTFunction("length", input->clone())), makeLiteral(Field(UInt64(1))));
+                offset = makeASTFunction("if", std::move(start_is_negative), std::move(past_end), std::move(from_start));
+            }
+        }
         if (name == "$substrCP")
         {
             /// The count of code points of `$substrCP` must not be negative, unlike the length of `$substr`.
