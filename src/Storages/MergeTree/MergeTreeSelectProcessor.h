@@ -167,13 +167,13 @@ using LazyMaterializingRowsPtr = std::shared_ptr<LazyMaterializingRows>;
 class MergeTreeSelectProcessor : private boost::noncopyable
 {
 public:
+    /// `row_level_filter_` and `prewhere_info_` must be the ones the pool was created with:
+    /// the `PREWHERE` steps and the result header are taken from the pool.
     MergeTreeSelectProcessor(
         MergeTreeReadPoolPtr pool_,
         MergeTreeSelectAlgorithmPtr algorithm_,
         const FilterDAGInfoPtr & row_level_filter_,
         const PrewhereInfoPtr & prewhere_info_,
-        const IndexReadTasks & index_read_tasks_,
-        const ExpressionActionsSettings & actions_settings_,
         const MergeTreeReaderSettings & reader_settings_,
         MergeTreeIndexBuildContextPtr merge_tree_index_build_context_ = {},
         LazyMaterializingRowsPtr lazy_materializing_rows_ = {});
@@ -244,7 +244,6 @@ private:
 
     const FilterDAGInfoPtr row_level_filter;
     const PrewhereInfoPtr prewhere_info;
-    const ExpressionActionsSettings actions_settings;
     const PrewhereExprInfo prewhere_actions;
     SetSpillables set_spillables;
 

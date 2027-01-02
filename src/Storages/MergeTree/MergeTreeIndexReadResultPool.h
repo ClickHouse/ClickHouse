@@ -247,7 +247,6 @@ public:
     SingleProjectionIndexReader(
         std::shared_ptr<MergeTreeReadPoolProjectionIndex> pool,
         PrewhereInfoPtr prewhere_info,
-        const ExpressionActionsSettings & actions_settings,
         const MergeTreeReaderSettings & reader_settings);
 
     /// Reads the mark ranges of the projection part `ranges` and keeps the offsets that fall into `parent_ranges`.

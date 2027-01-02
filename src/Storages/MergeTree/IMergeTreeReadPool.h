@@ -16,7 +16,13 @@ class IMergeTreeReadPool : private boost::noncopyable
 public:
     virtual ~IMergeTreeReadPool() = default;
     [[nodiscard]] virtual String getName() const = 0;
+    /// The columns read from the parts, before the row-level filter and `PREWHERE` are applied.
     [[nodiscard]] virtual Block getHeader() const = 0;
+    /// The header of the chunks returned by the processors of the pool, after the row-level filter and `PREWHERE`.
+    [[nodiscard]] virtual const Block & getResultHeader() const = 0;
+    /// The steps of the row-level filter, index reads and `PREWHERE`. All processors of the pool execute them
+    /// concurrently, so their `ExpressionActions` must be thread-safe.
+    [[nodiscard]] virtual const PrewhereExprInfo & getPrewhereActions() const = 0;
 
     /// Returns true if tasks are returned in the same order as the order of ranges passed to pool
     [[nodiscard]] virtual bool preservesOrderOfRanges() const = 0;

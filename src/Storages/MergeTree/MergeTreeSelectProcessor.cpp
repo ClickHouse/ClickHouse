@@ -352,8 +352,6 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     MergeTreeSelectAlgorithmPtr algorithm_,
     const FilterDAGInfoPtr & row_level_filter_,
     const PrewhereInfoPtr & prewhere_info_,
-    const IndexReadTasks & index_read_tasks_,
-    const ExpressionActionsSettings & actions_settings_,
     const MergeTreeReaderSettings & reader_settings_,
     MergeTreeIndexBuildContextPtr merge_tree_index_build_context_,
     LazyMaterializingRowsPtr lazy_materializing_rows_)
@@ -361,18 +359,10 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     , algorithm(std::move(algorithm_))
     , row_level_filter(row_level_filter_)
     , prewhere_info(prewhere_info_)
-    , actions_settings(actions_settings_)
-    , prewhere_actions(getPrewhereActions(
-          row_level_filter,
-          prewhere_info,
-          index_read_tasks_,
-          actions_settings,
-          reader_settings_.enable_multiple_prewhere_read_steps,
-          reader_settings_.force_short_circuit_execution,
-          reader_settings_.read_ahead_prewhere_columns))
+    , prewhere_actions(pool->getPrewhereActions())
     , reader_settings(reader_settings_)
     , prewhere_filters_by_top_k_threshold(prewhereFiltersByTopKThreshold(prewhere_info, reader_settings))
-    , result_header(transformHeader(pool->getHeader(), row_level_filter, prewhere_info))
+    , result_header(pool->getResultHeader())
     , merge_tree_index_build_context(std::move(merge_tree_index_build_context_))
     , lazy_materializing_rows(std::move(lazy_materializing_rows_))
 {

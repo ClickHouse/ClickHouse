@@ -800,7 +800,6 @@ template void ProjectionIndexBitmap::addBulk<UInt64>(const UInt64 * values, size
 SingleProjectionIndexReader::SingleProjectionIndexReader(
     std::shared_ptr<MergeTreeReadPoolProjectionIndex> pool,
     PrewhereInfoPtr prewhere_info,
-    const ExpressionActionsSettings & actions_settings,
     const MergeTreeReaderSettings & reader_settings)
     : projection_index_read_pool(std::move(pool))
     , processor(std::make_unique<MergeTreeSelectProcessor>(
@@ -808,8 +807,6 @@ SingleProjectionIndexReader::SingleProjectionIndexReader(
           std::make_unique<MergeTreeProjectionIndexSelectAlgorithm>(),
           nullptr /*row_level_filter*/,
           std::move(prewhere_info),
-          IndexReadTasks{} /*index_read_tasks*/,
-          actions_settings,
           reader_settings))
 {
 }

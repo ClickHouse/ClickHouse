@@ -75,6 +75,8 @@ public:
         const ContextPtr & context_);
 
     Block getHeader() const override { return header; }
+    const Block & getResultHeader() const override { return result_header; }
+    const PrewhereExprInfo & getPrewhereActions() const override { return prewhere_actions; }
 
     /// Build the descriptions list for the initial parallel-replicas announcement: same as
     /// `parts_ranges.getDescriptions()` but with per-part `min_marks_per_task` filled in from
@@ -95,10 +97,10 @@ protected:
     const MutationsSnapshotPtr mutations_snapshot;
     const VirtualFields shared_virtual_fields;
     const IndexReadTasks index_read_tasks;
-    const FilterDAGInfoPtr row_level_filter;
-    const PrewhereInfoPtr prewhere_info;
-    const ExpressionActionsSettings actions_settings;
     const MergeTreeReaderSettings reader_settings;
+    /// Not specific to a part or a stream: built once here, reused for every part in `buildReadTaskInfo`
+    /// and by every `MergeTreeSelectProcessor` of the pool.
+    const PrewhereExprInfo prewhere_actions;
     const Names column_names;
     const PoolSettings pool_settings;
     const MergeTreeReadTask::BlockSizeParams block_size_params;
@@ -107,6 +109,7 @@ protected:
     const ColumnsCachePtr owned_columns_cache;
     const PatchJoinCachePtr patch_join_cache;
     const Block header;
+    const Block result_header;
 
     MergeTreeReadTaskInfo buildReadTaskInfo(const RangesInDataPart & part_with_ranges, const Settings & settings) const;
 
