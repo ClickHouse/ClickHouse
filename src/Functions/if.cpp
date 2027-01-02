@@ -1003,16 +1003,20 @@ private:
         return result_column;
     }
 
-    /// Cast `arg` to `result_type`. Differs from `castColumn` only for `FixedString` -> `String`:
+    /// Cast `arg` to `result_type`. For `FixedString` -> `String`,
     /// `castColumn` trims the `FixedString`'s trailing NUL padding, but the non-const dispatch
     /// in `executeString` (which uses `FixedStringSource` -> `StringSink`) copies all `N` bytes
     /// verbatim and keeps the padding. The const-cond fast path uses this helper so it matches
-    /// the non-const path and the constness of the condition cannot flip the result. Other
-    /// conversions go through `castColumn` unchanged.
+    /// the non-const path and the constness of the condition cannot flip the result.
     static ColumnPtr castForIf(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
     {
         const auto src_inner = removeNullable(arg.type);
         const auto dst_inner = removeNullable(result_type);
+        /// The numeric path selects the original UInt8 bytes. Adding nullability via CAST
+        /// would also normalize them to 0 or 1 when the other branch is Nullable(Bool).
+        if (result_type->isNullable() && isUInt8(*arg.type) && isBool(dst_inner))
+            return makeNullable(arg.column);
+
         if (!isFixedString(src_inner) || !isString(dst_inner))
             return castColumn(arg, result_type);
 
