@@ -948,6 +948,37 @@ static const ActionsDAG::Node * rewriteClonedCondition(
     std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
     const ContextPtr & context);
 
+/// Index analysis finds an input by its name, and no column has an empty name.
+static bool hasUnknownValue(const ActionsDAG::Node * node)
+{
+    if (node->type == ActionsDAG::ActionType::INPUT)
+        return node->result_name.empty();
+
+    return node->type == ActionsDAG::ActionType::FUNCTION && isLogicalOperator(node->function_base->getName())
+        && std::ranges::any_of(node->children, hasUnknownValue);
+}
+
+/// A function can throw for constants that the query never evaluates: `id < 100 OR toUInt32(materialize('abc')) = 1`.
+/// A function of an unknown value is unknown too, because its name, e.g. `plus(, 1)`, can be the name of a column.
+/// A logical operator is kept: index analysis still uses its other arguments.
+static const ActionsDAG::Node & addFunctionOrUnknown(
+    ActionsDAG & dag, const auto & function, ActionsDAG::NodeRawConstPtrs children, const DataTypePtr & result_type)
+{
+    if (!isLogicalOperator(function->getName()) && std::ranges::any_of(children, hasUnknownValue))
+        return dag.addInput("", result_type);
+
+    try
+    {
+        return dag.addFunction(function, std::move(children), "");
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return dag.addInput("", result_type);
+    }
+}
+
 /// Rewrite `<op>(coalesce(a_1, ..., a_N), const)` (or with `ifNull`, or with the constant on the
 /// left) into
 ///     `(y_1 <op> const)`
@@ -1069,7 +1100,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     auto op_func = FunctionFactory::instance().get(canonical_op_str, context);
     auto make_cmp = [&](const ActionsDAG::Node * lhs) -> const ActionsDAG::Node &
     {
-        const auto & cmp_node = inverted_dag.addFunction(op_func, {lhs, &const_cloned}, "");
+        const auto & cmp_node = addFunctionOrUnknown(inverted_dag, op_func, {lhs, &const_cloned}, node.result_type);
         /// The built comparison goes through the whole rewrite chain too, so a later pass keeps the template's RPN layout.
         return *rewriteClonedCondition(&cmp_node, canonical_op_str, inverted_dag, inputs_mapping, context);
     };
@@ -1088,7 +1119,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     std::vector<const ActionsDAG::Node *> is_null_nodes;
     is_null_nodes.reserve(total - 1);
     for (size_t i = 0; i + 1 < total; ++i)
-        is_null_nodes.push_back(&inverted_dag.addFunction(is_null_func, {cloned_args[i]}, ""));
+        is_null_nodes.push_back(&addFunctionOrUnknown(inverted_dag, is_null_func, {cloned_args[i]}, node.result_type));
 
     ActionsDAG::NodeRawConstPtrs or_children;
     or_children.reserve(total);
@@ -1438,7 +1469,7 @@ static const ActionsDAG::Node * tryRewriteNullIfComparison(
     const auto & cloned_const = cloneDAGWithInversionPushDown(*const_node, inverted_dag, inputs_mapping, context, false, false);
 
     ActionsDAG::NodeRawConstPtrs args = {&cloned_col, &cloned_const};
-    const auto & cmp_node = inverted_dag.addFunction(function_builder, args, "");
+    const auto & cmp_node = addFunctionOrUnknown(inverted_dag, function_builder, args, node.result_type);
     /// Normalize the generated comparison through rewriteClonedCondition so that
     /// the template KeyCondition and each skip-index KeyCondition produce the same RPN atoms.
     /// Without this, nullIf(coalesce(a, b), sentinel) = const can expand coalesce differently
@@ -1673,23 +1704,6 @@ static const ActionsDAG::Node * tryRemoveRepeatedConjunct(const ActionsDAG::Node
         return nullptr;
 
     return &nested;
-}
-
-/// A function can throw for constants that the query never evaluates: `id < 100 OR toUInt32(materialize('abc')) = 1`.
-/// Index analysis finds an input by its name, and no column has an empty name.
-static const ActionsDAG::Node & addFunctionOrUnknown(
-    ActionsDAG & dag, const auto & function, ActionsDAG::NodeRawConstPtrs children, const DataTypePtr & result_type)
-{
-    try
-    {
-        return dag.addFunction(function, std::move(children), "");
-    }
-    catch (const Exception & e)
-    {
-        if (isQueryOuterGuardError(e.code()))
-            throw;
-        return dag.addInput("", result_type);
-    }
 }
 
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
