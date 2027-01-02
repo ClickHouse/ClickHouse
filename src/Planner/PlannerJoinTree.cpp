@@ -4144,8 +4144,10 @@ std::shared_ptr<const StorageDistributed> getDistributedStorageFromTableExpressi
 }
 
 /// Returns true if the sides were swapped.
-bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPtr & context)
+bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const PlannerContextPtr & planner_context)
 {
+    const auto & context = planner_context->getQueryContext();
+
     /** Join trees are left deep, so the join that reads the leftmost table is the deepest one, and it is
       * the only one whose sides can be swapped without moving a join into the right table expression.
       */
@@ -4178,6 +4180,13 @@ bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
     /// the rows of the preserved side get emitted more than once. What the right side is does not matter.
     const auto left_storage = getDistributedStorageFromTableExpression(join_node->getLeftTableExpressionNode());
     if (!left_storage || left_storage->getShardCount() < 2)
+        return false;
+
+    /// A `Merge` table in a JOIN is read by columns, the query is never sent for it, so it needs its own subquery to read `_shard_num`.
+    const auto & right_table_expression = join_node->getRightTableExpressionNode();
+    const auto * right_table_data = planner_context->getTableExpressionDataOrNull(right_table_expression);
+    if (right_table_data && right_table_data->isRemote() && right_table_data->hasColumn("_shard_num")
+        && !getDistributedStorageFromTableExpression(right_table_expression))
         return false;
 
     /** A `PREWHERE` without a column is bound to the leftmost table. There is no column source that
@@ -4258,7 +4267,7 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
     PlannerContextPtr & planner_context)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
-    if (tryRewriteGlobalRightJoinAsLeftJoin(query_node_typed, planner_context->getQueryContext()))
+    if (tryRewriteGlobalRightJoinAsLeftJoin(query_node_typed, planner_context))
     {
         /// The query is now sent for the other table.
         QueryTreeNodePtr rewritten_query_node = query_node;

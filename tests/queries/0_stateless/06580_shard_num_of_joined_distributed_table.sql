@@ -33,6 +33,7 @@ SELECT d._shard_num, count() FROM d GLOBAL RIGHT JOIN l ON d.id = l.id GROUP BY 
 SELECT d._shard_num, count() FROM d GLOBAL FULL JOIN l ON d.id = l.id GROUP BY ALL ORDER BY ALL;
 SELECT a._shard_num, b._shard_num, count() FROM d AS a GLOBAL RIGHT JOIN d AS b ON a.id = b.id GROUP BY ALL ORDER BY ALL;
 SELECT a._shard_num, b._shard_num, count() FROM d AS a GLOBAL RIGHT JOIN d AS b USING (_shard_num) GROUP BY ALL ORDER BY ALL;
+SELECT d._shard_num, m._shard_num, count() FROM d GLOBAL RIGHT JOIN merge(currentDatabase(), '^d$') AS m ON d.id = m.id GROUP BY ALL ORDER BY ALL;
 
 -- { echoOff }
 

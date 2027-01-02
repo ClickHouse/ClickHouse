@@ -61,3 +61,8 @@ SELECT a._shard_num, b._shard_num, count() FROM d AS a GLOBAL RIGHT JOIN d AS b 
 SELECT a._shard_num, b._shard_num, count() FROM d AS a GLOBAL RIGHT JOIN d AS b USING (_shard_num) GROUP BY ALL ORDER BY ALL;
 1	1	4
 2	2	4
+SELECT d._shard_num, m._shard_num, count() FROM d GLOBAL RIGHT JOIN merge(currentDatabase(), '^d$') AS m ON d.id = m.id GROUP BY ALL ORDER BY ALL;
+1	1	2
+1	2	2
+2	1	2
+2	2	2
