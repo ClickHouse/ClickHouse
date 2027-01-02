@@ -139,6 +139,15 @@ SecureFiberStreamSocketImpl::SecureFiberStreamSocketImpl(Poco::Net::Context::Ptr
     setBioMethod(silkBioMethod());
 }
 
+SecureFiberStreamSocketImpl::SecureFiberStreamSocketImpl(
+    Poco::AutoPtr<Poco::Net::StreamSocketImpl> accepted_socket, Poco::Net::Context::Ptr context)
+    : Poco::Net::SecureStreamSocketImpl(accepted_socket, context)
+{
+    setBioMethod(silkBioMethod());
+    /// Arm the server-side handshake; it runs on the first I/O over the silk fiber BIO.
+    acceptSSL();
+}
+
 bool SecureFiberStreamSocketImpl::pollImpl(Poco::Timespan & timeout, int mode)
 {
     uint32_t events = 0;
