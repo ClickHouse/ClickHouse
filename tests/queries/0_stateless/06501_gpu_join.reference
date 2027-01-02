@@ -1,0 +1,94 @@
+GPU
+columns of both sides	0	-7067938	49268053	17890
+columns of both sides	1	-7047090	49276386	17888
+columns of both sides	2	-7037917	49263728	17889
+filters, strings and an expression	name0	-645890		name40
+filters, strings and an expression	name1	3795373		name43
+filters, strings and an expression	name10	2318930		name40
+the left side only	0	-7067938
+the left side only	1	-7047090
+the left side only	2	-7037917
+columns of both sides	0	-7067938	49268053	17890
+columns of both sides	1	-7047090	49276386	17888
+columns of both sides	2	-7037917	49263728	17889
+filters, strings and an expression	name0	-645890		name40
+filters, strings and an expression	name1	3795373		name43
+filters, strings and an expression	name10	2318930		name40
+the left side only	0	-7067938
+the left side only	1	-7047090
+the left side only	2	-7037917
+two keys	0	-1496095	9843625
+two keys	1	-1446675	9844265
+two keys	2	-1362955	9851945
+a string key	0	-36581107	22730355
+a string key	1	-37618900	22733104
+a string key	2	-37719153	22721941
+without keys of the GROUP BY	-21152945	147808167
+no rows match	0	0
+a table with itself	0	139508633	-120694283
+a table with itself	1	428239551	428239551
+a table with itself	2	-116267784	146010952
+sorted for a merge join	0	-7067938	49268053
+sorted for a merge join	1	-7047090	49276386
+sorted for a merge join	2	-7037917	49263728
+a condition over both sides	0	203056654	16188718
+a condition over both sides	1	203046166	16197539
+a condition over both sides	2	203067842	16182320
+computed keys	0	278937	59273833
+computed keys	1	243929	59260829
+computed keys	2	243960	59264838
+two joins	0	-53638913	344453394	-48671821
+two joins	1	-48606501	342815434	-48907621
+two joins	2	-44036247	344442446	-48702219
+a left join	0	414696046	49268053
+a left join	1	414767667	49276386
+a left join	2	414815287	49263728
+CPU
+columns of both sides	0	-7067938	49268053	17890
+columns of both sides	1	-7047090	49276386	17888
+columns of both sides	2	-7037917	49263728	17889
+filters, strings and an expression	name0	-645890		name40
+filters, strings and an expression	name1	3795373		name43
+filters, strings and an expression	name10	2318930		name40
+the left side only	0	-7067938
+the left side only	1	-7047090
+the left side only	2	-7037917
+columns of both sides	0	-7067938	49268053	17890
+columns of both sides	1	-7047090	49276386	17888
+columns of both sides	2	-7037917	49263728	17889
+filters, strings and an expression	name0	-645890		name40
+filters, strings and an expression	name1	3795373		name43
+filters, strings and an expression	name10	2318930		name40
+the left side only	0	-7067938
+the left side only	1	-7047090
+the left side only	2	-7037917
+two keys	0	-1496095	9843625
+two keys	1	-1446675	9844265
+two keys	2	-1362955	9851945
+a string key	0	-36581107	22730355
+a string key	1	-37618900	22733104
+a string key	2	-37719153	22721941
+without keys of the GROUP BY	-21152945	147808167
+no rows match	0	0
+a table with itself	0	139508633	-120694283
+a table with itself	1	428239551	428239551
+a table with itself	2	-116267784	146010952
+sorted for a merge join	0	-7067938	49268053
+sorted for a merge join	1	-7047090	49276386
+sorted for a merge join	2	-7037917	49263728
+a condition over both sides	0	203056654	16188718
+a condition over both sides	1	203046166	16197539
+a condition over both sides	2	203067842	16182320
+computed keys	0	278937	59273833
+computed keys	1	243929	59260829
+computed keys	2	243960	59264838
+two joins	0	-53638913	344453394	-48671821
+two joins	1	-48606501	342815434	-48907621
+two joins	2	-44036247	344442446	-48702219
+a left join	0	414696046	49268053
+a left join	1	414767667	49276386
+a left join	2	414815287	49263728
+the join is on the GPU, if there is one
+1
+1
+1

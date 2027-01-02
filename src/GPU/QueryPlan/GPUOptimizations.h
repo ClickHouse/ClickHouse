@@ -14,10 +14,10 @@ struct QueryPlanOptimizationSettings;
 namespace QueryPlanOptimizations
 {
 
-/// Replaces an aggregation over the read of a `MergeTree` table, with an expression between them or none, by the read on
-/// the device of the compressed blocks of the columns, its `PREWHERE` there, the arguments the expression computes and the
-/// `GROUP BY`, and the groups sent back to the host, under `allow_experimental_gpu_aggregation`.
-bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+/// Replaces an aggregation, and all the steps below it, down to the reads of `MergeTree` tables, by steps on the device, one
+/// by one: the reads of the compressed blocks of the columns, filters, expressions, `INNER JOIN`s and the `GROUP BY`, and the
+/// groups sent back to the host. Under `allow_experimental_gpu_aggregation`, and only if the device does all of them.
+bool optimizeOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 
 }
 

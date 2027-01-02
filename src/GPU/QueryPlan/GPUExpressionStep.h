@@ -8,22 +8,27 @@
 
 #include <Processors/QueryPlan/ITransformingStep.h>
 
+#include <optional>
+#include <vector>
+
 namespace DB
 {
 
-/// Values the device computes for every row, as `ExpressionStep` on the CPU: the columns of its input, then the value of
-/// each expression, over the columns of the input it reads by their names.
+/// The columns of its input it keeps, each by a name of its own, and values the device computes for every row, as
+/// `ExpressionStep` on the CPU.
 class GPUExpressionStep : public ITransformingStep
 {
 public:
-    struct Expression
+    struct Column
     {
-        GPU::CompiledGPUExpression compiled;
-        /// The column of the value.
         String name;
+        String input;
+        std::optional<GPU::CompiledGPUExpression> compiled;
     };
 
-    GPUExpressionStep(SharedHeader input_header_, std::vector<Expression> expressions_);
+    GPUExpressionStep(SharedHeader input_header_, std::vector<Column> columns_);
+
+    std::optional<String> inputOf(const String & name) const;
 
     String getName() const override { return "GPUExpression"; }
 
@@ -35,7 +40,7 @@ public:
 private:
     void updateOutputHeader() override;
 
-    const std::vector<Expression> expressions;
+    const std::vector<Column> columns;
 };
 
 }

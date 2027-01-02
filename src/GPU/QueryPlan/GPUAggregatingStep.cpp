@@ -78,10 +78,10 @@ struct GPUManyAggregatedData
 
     /// Of the pool of the device, which may give one of them to several lanes, parts and queries. Every stream that
     /// `group_by` takes outlives it.
-    const std::shared_ptr<GPU::StreamPtr> own_stream;
-    std::vector<std::shared_ptr<GPU::StreamPtr>> streams;
+    const GPU::StreamPtr own_stream;
+    std::vector<GPU::StreamPtr> streams;
     /// Of each `GPUFinalizingPartTransform`, which finalizes the parts it takes on it.
-    std::vector<std::shared_ptr<GPU::StreamPtr>> part_streams;
+    std::vector<GPU::StreamPtr> part_streams;
     std::unique_ptr<GPU::IGroupByStrategy> group_by;
 
     std::atomic<size_t> num_finished = 0;
@@ -148,7 +148,7 @@ protected:
             columnsAt(*device_batch, layout.key_positions),
             columnsAt(*device_batch, layout.value_positions),
             device_batch->filterMask(),
-            cuda::stream_ref{stream->get()});
+            cuda::stream_ref{stream.get()});
         /// Alive until the next batch of the stream.
         previous = device_batch;
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
@@ -198,7 +198,7 @@ private:
     const Layout layout;
     const GPUManyAggregatedDataPtr data;
     const size_t lane;
-    const std::shared_ptr<GPU::StreamPtr> stream;
+    const GPU::StreamPtr stream;
     GPUChunkPtr previous;
     bool done = false;
     bool is_last = false;
@@ -208,10 +208,10 @@ private:
 };
 
 /// The row an aggregation without keys emits where no row came, on the device as its groups are.
-GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElementType> & types, std::shared_ptr<GPU::StreamPtr> stream)
+GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElementType> & types, GPU::StreamPtr stream)
 {
     auto device_batch = std::make_shared<GPUChunk>(stream, 1);
-    const cuda::stream_ref own{stream->get()};
+    const cuda::stream_ref own{stream.get()};
     /// The copies read the host memory of the row, so they are waited for: a row, once a query.
     GPU::waitOnFailure(own, [&]
     {
@@ -273,7 +273,7 @@ protected:
         const auto & stream = data.part_streams.at(index);
 
         Stopwatch watch;
-        const size_t num_groups = data.group_by->finalizePart(part, cuda::stream_ref{stream->get()});
+        const size_t num_groups = data.group_by->finalizePart(part, cuda::stream_ref{stream.get()});
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
         data.partFinalized(num_groups);
 
@@ -417,7 +417,7 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
         .num_part_streams = num_part_streams,
         .expected_groups = statistics.expectedGroups(),
         .method = method,
-        .stream = cuda::stream_ref{data->own_stream->get()},
+        .stream = cuda::stream_ref{data->own_stream.get()},
     };
     data->group_by = GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options);
 

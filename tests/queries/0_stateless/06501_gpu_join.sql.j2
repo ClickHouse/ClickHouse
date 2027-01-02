@@ -1,0 +1,98 @@
+-- An `INNER JOIN` below a `GROUP BY` on the GPU, and the same on the CPU: each query has the same results twice in the reference.
+-- A build without GPU support runs both on the CPU, so the last query checks the plan only where there is a GPU.
+
+-- The GPU does not take a read distributed across replicas.
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+SET enable_analyzer = 1;
+
+DROP TABLE IF EXISTS gpu_join_left;
+DROP TABLE IF EXISTS gpu_join_right;
+
+CREATE TABLE gpu_join_left (k UInt64, k2 Int32, g UInt32, v Int64, s String)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1;
+
+-- Columns of the same names as on the left.
+CREATE TABLE gpu_join_right (k UInt64, k2 Int32, v Int64, s String)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1;
+
+SYSTEM STOP MERGES gpu_join_left;
+SYSTEM STOP MERGES gpu_join_right;
+INSERT INTO gpu_join_left SELECT number * 7 % 20000, number % 10, number % 3, number - 50000, 'name' || toString(number % 50) FROM numbers(100000);
+INSERT INTO gpu_join_left SELECT number * 3, number % 10, number % 3, number, '' FROM numbers(50000);
+INSERT INTO gpu_join_right SELECT number, number % 10, number * 2, 'name' || toString(number % 70) FROM numbers(6000);
+INSERT INTO gpu_join_right SELECT number * 5, number % 10, -number, if(number % 5 = 0, '', 'name' || toString(number % 7)) FROM numbers(5000);
+
+{% for gpu in [1, 0] -%}
+SET allow_experimental_gpu_aggregation = {{ gpu }};
+SELECT '{{ "GPU" if gpu else "CPU" }}';
+
+{% for runtime_filters in [1, 0] -%}
+SET enable_join_runtime_filters = {{ runtime_filters }};
+SELECT 'columns of both sides', l.g, sum(l.v), sum(r.v), count()
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k GROUP BY l.g ORDER BY l.g;
+
+SELECT 'filters, strings and an expression', r.s, sum(l.v + r.v), min(l.s), max(l.s)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k WHERE l.g < 2 AND r.v > 1000 GROUP BY r.s ORDER BY r.s LIMIT 3;
+
+SELECT 'the left side only', l.g, sum(l.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k GROUP BY l.g ORDER BY l.g;
+{% endfor -%}
+
+SELECT 'two keys', l.g, sum(l.v), sum(r.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k AND l.k2 = r.k2 GROUP BY l.g ORDER BY l.g;
+
+SELECT 'a string key', l.g, sum(l.v), sum(r.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.s = r.s WHERE l.k < 1000 AND r.k < 1000 GROUP BY l.g ORDER BY l.g;
+
+SELECT 'without keys of the GROUP BY', sum(l.v), sum(r.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r USING (k);
+
+SELECT 'no rows match', sum(l.v), sum(r.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k WHERE l.v = 5 AND r.v = 7;
+
+SELECT 'a table with itself', a.g, sum(a.v), sum(b.v)
+FROM gpu_join_left AS a JOIN gpu_join_left AS b ON a.k = b.k WHERE b.g = 1 GROUP BY a.g ORDER BY a.g;
+
+SELECT 'sorted for a merge join', l.g, sum(l.v), sum(r.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k GROUP BY l.g ORDER BY l.g
+SETTINGS join_algorithm = 'full_sorting_merge';
+
+SELECT 'a condition over both sides', l.g, sum(l.v), sum(r.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k WHERE l.v > r.v GROUP BY l.g ORDER BY l.g;
+
+SELECT 'computed keys', l.g, sum(l.v), sum(r.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k + 1 = r.k * 2 GROUP BY l.g ORDER BY l.g;
+
+SELECT 'two joins', l.g, sum(l.v), sum(r.v), sum(l2.v)
+FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k JOIN gpu_join_left AS l2 ON l2.k = l.k WHERE r.v > 100 GROUP BY l.g ORDER BY l.g;
+
+-- Not on the GPU.
+SELECT 'a left join', l.g, sum(l.v), sum(r.v)
+FROM gpu_join_left AS l LEFT JOIN gpu_join_right AS r ON l.k = r.k GROUP BY l.g ORDER BY l.g;
+{% endfor %}
+
+SELECT 'the join is on the GPU, if there is one';
+SELECT countIf(explain LIKE '%GPUJoin%') = 1 OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM
+(
+    EXPLAIN SELECT l.g, sum(l.v), sum(r.v) FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k GROUP BY l.g
+    SETTINGS allow_experimental_gpu_aggregation = 1
+);
+SELECT countIf(explain LIKE '%GPUJoin%') = 1 OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM
+(
+    EXPLAIN SELECT l.g, sum(l.v), sum(r.v) FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k GROUP BY l.g
+    SETTINGS allow_experimental_gpu_aggregation = 1, join_algorithm = 'full_sorting_merge'
+);
+SELECT countIf(explain LIKE '%GPUJoin%') = 2 OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM
+(
+    EXPLAIN SELECT l.g, sum(l.v), sum(r.v), sum(l2.v)
+    FROM gpu_join_left AS l JOIN gpu_join_right AS r ON l.k = r.k JOIN gpu_join_left AS l2 ON l2.k = l.k WHERE l.v > r.v GROUP BY l.g
+    SETTINGS allow_experimental_gpu_aggregation = 1
+);
+
+DROP TABLE gpu_join_left;
+DROP TABLE gpu_join_right;

@@ -35,14 +35,18 @@ using GPUChunkPtr = std::shared_ptr<GPUChunk>;
 class GPUChunk : public std::enable_shared_from_this<GPUChunk>
 {
 public:
-    GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_);
+    GPUChunk() = default;
+    GPUChunk(GPU::StreamPtr stream_, size_t rows_);
     ~GPUChunk();
 
     GPUChunk(const GPUChunk &) = delete;
     GPUChunk & operator=(const GPUChunk &) = delete;
 
-    cuda::stream_ref stream() const { return cuda::stream_ref{current_stream->get()}; }
-    const std::shared_ptr<GPU::StreamPtr> & sharedStream() const { return current_stream; }
+    GPUChunk(GPUChunk && other) noexcept;
+    GPUChunk & operator=(GPUChunk && other) noexcept;
+
+    cuda::stream_ref stream() const { return cuda::stream_ref{current_stream.get()}; }
+    const GPU::StreamPtr & sharedStream() const { return current_stream; }
     size_t rows() const { return num_rows; }
 
     const std::vector<GPU::DeviceColumnView> & columns() const { return device_columns; }
@@ -62,13 +66,17 @@ public:
 
     /// Makes `to` the stream of the chunk: the work queued on it from now on waits on the device for the work queued on the
     /// stream of the chunk until now, and the stream the chunk was made on waits for it before it frees the memory. Once.
-    void switchStream(std::shared_ptr<GPU::StreamPtr> to);
+    void switchStream(GPU::StreamPtr to);
+
+    bool empty() const { return num_rows == 0; }
 
 private:
+    void releaseMemory() noexcept;
+
     /// The stream the chunk was made on, which outlives the memory of its columns, and the one it is on now.
-    const std::shared_ptr<GPU::StreamPtr> allocation_stream;
-    std::shared_ptr<GPU::StreamPtr> current_stream;
-    const size_t num_rows;
+    GPU::StreamPtr allocation_stream;
+    GPU::StreamPtr current_stream;
+    size_t num_rows = 0;
     std::vector<GPU::DeviceColumnView> device_columns;
     GPU::DeviceBitmask filter_mask;
     /// Of the columns and the mask: what holds the memory they view, freed in the order of the stream the chunk was made on.
@@ -93,7 +101,7 @@ public:
 
 private:
     const GPU::CompiledGPUExpression compiled;
-    std::vector<std::shared_ptr<GPU::StreamPtr>> streams;
+    std::vector<GPU::StreamPtr> streams;
 };
 
 /// A chunk of no columns, which carries `chunk`.

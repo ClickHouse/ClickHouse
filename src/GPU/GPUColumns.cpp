@@ -39,13 +39,18 @@ GPUElementType columnTypeOrThrow(const IDataType & type)
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());
 }
 
-GPUElementType uploadTypeOrThrow(const IDataType & type)
+std::optional<GPUElementType> uploadTypeOf(const IDataType & type)
 {
     if (isString(type))
         return GPUElementType::String;
     if (const auto element_type = keyElementTypeOf(type))
-        return *element_type;
-    if (const auto element_type = filterElementTypeOf(type))
+        return element_type;
+    return filterElementTypeOf(type);
+}
+
+GPUElementType uploadTypeOrThrow(const IDataType & type)
+{
+    if (const auto element_type = uploadTypeOf(type))
         return *element_type;
 
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());

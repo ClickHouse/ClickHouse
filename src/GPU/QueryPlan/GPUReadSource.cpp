@@ -127,7 +127,7 @@ private:
 
         const auto & stream = batches.stream();
         /// The memory of the batch is freed in the order of its stream, which outlives it.
-        auto batch = std::make_shared<GPU::GPUDeviceBatch>(std::move(sent).waitOn(cuda::stream_ref{stream->get()}));
+        auto batch = std::make_shared<GPU::GPUDeviceBatch>(std::move(sent).waitOn(cuda::stream_ref{stream.get()}));
         auto chunk = std::make_shared<GPUChunk>(stream, batch->rows());
         for (const auto & column : batch->columns())
             chunk->addColumn(column.view(), batch);

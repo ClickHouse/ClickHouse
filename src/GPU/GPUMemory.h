@@ -140,7 +140,7 @@ struct StreamDeleter
 };
 
 /// Owns a non-blocking CUDA stream; waits for its work before destroying it.
-using StreamPtr = std::unique_ptr<std::remove_pointer_t<cudaStream_t>, StreamDeleter>;
+using StreamPtr = std::shared_ptr<std::remove_pointer_t<cudaStream_t>>;
 
 StreamPtr createStream();
 

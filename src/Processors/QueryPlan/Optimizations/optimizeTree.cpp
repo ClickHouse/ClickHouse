@@ -703,7 +703,7 @@ void optimizeTreeSecondPass(
                     optimizeTrivialCountFromTextIndex(*frame.node, nodes, optimization_settings);
 
 #if USE_GPU
-                optimizeAggregationOnGPU(*frame.node, nodes, optimization_settings);
+                optimizeOnGPU(*frame.node, nodes, optimization_settings);
 #endif
 
                 /// Exchanges do not preserve the order an in-order aggregation needs, so keep

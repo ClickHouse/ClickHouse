@@ -8,7 +8,7 @@ namespace DB
 {
 
 GPUPinnedBatches::GPUPinnedBatches(const std::vector<GPU::GPUElementType> & column_types)
-    : upload_stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
+    : upload_stream(GPU::createStream())
 {
     for (Batch & batch : batches)
     {
@@ -20,7 +20,7 @@ GPUPinnedBatches::GPUPinnedBatches(const std::vector<GPU::GPUElementType> & colu
 
 GPUPinnedBatches::~GPUPinnedBatches()
 {
-    cudaStreamSynchronize(upload_stream->get());
+    cudaStreamSynchronize(upload_stream.get());
 }
 
 void GPUPinnedBatches::add(const ColumnBlock & block)

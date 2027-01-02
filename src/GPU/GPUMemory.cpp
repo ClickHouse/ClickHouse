@@ -214,7 +214,7 @@ StreamPtr createStream()
 {
     cudaStream_t stream = nullptr;
     checkCuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "Cannot create a CUDA stream");
-    return StreamPtr(stream);
+    return StreamPtr(stream, StreamDeleter{});
 }
 
 }

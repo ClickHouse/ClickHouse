@@ -20,6 +20,7 @@ std::optional<GPUElementType> columnTypeOf(const IDataType & type);
 GPUElementType columnTypeOrThrow(const IDataType & type);
 
 /// Also a `FixedString` key and a `Date`, `Date32` or `DateTime`, as the integers they are stored as.
+std::optional<GPUElementType> uploadTypeOf(const IDataType & type);
 GPUElementType uploadTypeOrThrow(const IDataType & type);
 
 const DeviceFixedColumn & fixedOrThrow(const DeviceColumnView & view);

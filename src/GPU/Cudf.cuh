@@ -18,6 +18,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <vector>
 
 extern "C" void * __cxa_current_primary_exception() noexcept;
 
@@ -46,6 +47,8 @@ __host__ auto guarded(const std::string & doing, Body && body)
 }
 
 __host__ cudf::data_type cudfTypeOf(GPUElementType element_type);
+
+__host__ GPUElementType elementTypeOf(cudf::data_type type);
 
 __host__ cudf::column_view columnViewOf(const DeviceColumnView & column, GPUElementType expected_type);
 
@@ -80,6 +83,8 @@ __host__ void compactColumns(
     std::unique_ptr<cudf::table> & compacted,
     cuda::stream_ref stream);
 
+__host__ std::unique_ptr<cudf::table> concatenateBlocks(GPUSpan<DeviceBlock> blocks, cuda::stream_ref stream);
+
 struct DeviceVariableColumnOfCudf
 {
     DeviceVariableColumn view;
@@ -87,5 +92,7 @@ struct DeviceVariableColumnOfCudf
 };
 
 __host__ DeviceVariableColumnOfCudf deviceViewOfVariable(const cudf::column_view & column, cuda::stream_ref stream);
+
+__host__ std::vector<DeviceColumnView> deviceColumnsOf(std::unique_ptr<cudf::table> & table, cuda::stream_ref stream);
 
 }

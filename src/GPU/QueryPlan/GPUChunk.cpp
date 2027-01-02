@@ -38,7 +38,7 @@ struct GPUChunkInfo : public ChunkInfoCloneable<GPUChunkInfo>
 
 }
 
-GPUChunk::GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_)
+GPUChunk::GPUChunk(GPU::StreamPtr stream_, size_t rows_)
     : allocation_stream(stream_)
     , current_stream(std::move(stream_))
     , num_rows(rows_)
@@ -47,9 +47,34 @@ GPUChunk::GPUChunk(std::shared_ptr<GPU::StreamPtr> stream_, size_t rows_)
 
 GPUChunk::~GPUChunk()
 {
+    releaseMemory();
+}
+
+GPUChunk::GPUChunk(GPUChunk && other) noexcept
+{
+    *this = std::move(other);
+}
+
+GPUChunk & GPUChunk::operator=(GPUChunk && other) noexcept
+{
+    if (this == &other)
+        return *this;
+
+    releaseMemory();
+    allocation_stream = std::exchange(other.allocation_stream, nullptr);
+    current_stream = std::exchange(other.current_stream, nullptr);
+    num_rows = std::exchange(other.num_rows, 0);
+    device_columns = std::exchange(other.device_columns, {});
+    filter_mask = std::exchange(other.filter_mask, {});
+    memory_of_columns = std::exchange(other.memory_of_columns, {});
+    return *this;
+}
+
+void GPUChunk::releaseMemory() noexcept
+{
     if (current_stream != allocation_stream)
     {
-        GPU::waitForInDestructor(cuda::stream_ref{allocation_stream->get()}, stream());
+        GPU::waitForInDestructor(cuda::stream_ref{allocation_stream.get()}, stream());
     }
 
     while (!memory_of_columns.empty())
@@ -103,11 +128,11 @@ GPUChunkPtr GPUChunk::filtered() const
     return result;
 }
 
-void GPUChunk::switchStream(std::shared_ptr<GPU::StreamPtr> to)
+void GPUChunk::switchStream(GPU::StreamPtr to)
 {
     if (current_stream != allocation_stream)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Rows on the GPU switched to another stream twice");
-    GPU::waitFor(cuda::stream_ref{to->get()}, stream());
+    GPU::waitFor(cuda::stream_ref{to.get()}, stream());
     current_stream = std::move(to);
 }
 
@@ -130,7 +155,7 @@ GPUChunkPtr extractGPUChunk(Chunk & chunk, std::string_view processor)
 LoadedGPUExpression::~LoadedGPUExpression()
 {
     for (const auto & stream : streams)
-        cudaStreamSynchronize(stream->get());
+        cudaStreamSynchronize(stream.get());
 }
 
 std::vector<GPU::GPUExpressionInput> LoadedGPUExpression::inputsOn(const GPUChunk & chunk, const std::vector<size_t> & positions)

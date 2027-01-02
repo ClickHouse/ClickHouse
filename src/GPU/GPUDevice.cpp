@@ -93,7 +93,7 @@ GPUDevice::GPUDevice(const GPUDeviceSettings & settings)
 {
     const size_t num_queues = numDeviceQueues();
     for (size_t i = 0; i < num_queues; ++i)
-        pooled_streams.push_back(std::make_shared<StreamPtr>(createStream()));
+        pooled_streams.push_back(createStream());
 
     uint64_t release_threshold = settings.memory_pool_release_threshold;
     checkCuda(
@@ -121,7 +121,7 @@ GPUDevice::~GPUDevice()
     PinnedMemoryPool::instance().drain();
 }
 
-std::shared_ptr<StreamPtr> GPUDevice::nextStream()
+StreamPtr GPUDevice::nextStream()
 {
     return pooled_streams[next_pooled_stream.fetch_add(1, std::memory_order_relaxed) % pooled_streams.size()];
 }

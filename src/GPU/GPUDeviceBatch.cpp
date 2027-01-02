@@ -28,7 +28,7 @@ constexpr UInt64 max_total_string_bytes = 1ULL << 48;
 
 }
 
-GPUDeviceBatch::GPUDeviceBatch(std::shared_ptr<StreamPtr> copy_stream_)
+GPUDeviceBatch::GPUDeviceBatch(StreamPtr copy_stream_)
     : copy_stream(std::move(copy_stream_))
 {
 }
@@ -39,7 +39,7 @@ GPUDeviceBatch::~GPUDeviceBatch()
         return;
 
     /// The stream it was copied on frees the memory, so it must wait for the stream it was taken on.
-    waitForInDestructor(cuda::stream_ref{copy_stream->get()}, *released);
+    waitForInDestructor(cuda::stream_ref{copy_stream.get()}, *released);
 }
 
 void GPUDeviceBatch::useOn(cuda::stream_ref stream)
@@ -115,12 +115,12 @@ void GPUDeviceColumn::finish(size_t rows, uint64_t * end, cuda::stream_ref strea
     column_view.emplace(DeviceVariableColumn{.offsets = offsets, .chars = values, .rows = rows, .chars_bytes = chars_limit});
 }
 
-GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr> stream)
+GPUUpload copyHostToDevice(const GPUHostBatch & host, StreamPtr stream)
 {
     if (host.rows > max_batch_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU batch of {} rows, more than a column of cuDF takes", host.rows);
 
-    const cuda::stream_ref own{stream->get()};
+    const cuda::stream_ref own{stream.get()};
     GPUPromise<GPUDeviceBatch> promise(GPUDeviceBatch(stream), own);
     GPUDeviceBatch & batch = promise.value();
     GPUPromise<GPUUploadCheck> checked(GPUUploadCheck{}, own);

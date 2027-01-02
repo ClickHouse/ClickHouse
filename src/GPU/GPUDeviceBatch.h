@@ -23,7 +23,7 @@ struct GPUUpload;
 /// The rows of `host` on the device, expanded on `stream`, ready once the work queued there now is done. It does not wait
 /// for the device: `host` is read by the device until then, and the host checks the upload after it. The memory of the
 /// batch is freed in the order of `stream`.
-GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr> stream);
+GPUUpload copyHostToDevice(const GPUHostBatch & host, StreamPtr stream);
 
 /// A column of a batch on the device: the memory of its values, or of the bytes and the offsets of the rows of a
 /// `String`, and the view of its rows.
@@ -33,7 +33,7 @@ public:
     const DeviceColumnView & view() const;
 
 private:
-    friend GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr> stream);
+    friend GPUUpload copyHostToDevice(const GPUHostBatch & host, StreamPtr stream);
 
     /// Places the column in memory of its own, and adds its blocks to `decompression` to expand there.
     GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch & decompression, cuda::stream_ref stream);
@@ -76,16 +76,16 @@ public:
     const std::vector<GPUDeviceColumn> & columns() const { return device_columns; }
 
 private:
-    friend GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr> stream);
+    friend GPUUpload copyHostToDevice(const GPUHostBatch & host, StreamPtr stream);
     friend GPUDeviceBatch takeOn(GPUFuture<GPUDeviceBatch> future, cuda::stream_ref stream);
 
-    explicit GPUDeviceBatch(std::shared_ptr<StreamPtr> copy_stream_);
+    explicit GPUDeviceBatch(StreamPtr copy_stream_);
 
     /// The stream that reads it, whose promise the stream it was copied on waits for before it frees the memory.
     void useOn(cuda::stream_ref stream);
 
     /// Shared, so the memory is freed in the order of the stream after the one who made it is gone.
-    std::shared_ptr<StreamPtr> copy_stream;
+    StreamPtr copy_stream;
     std::vector<GPUDeviceColumn> device_columns;
     size_t num_rows = 0;
     /// That the stream it was taken on is done with it.
@@ -105,7 +105,7 @@ public:
     void check() const;
 
 private:
-    friend GPUUpload copyHostToDevice(const GPUHostBatch & host, std::shared_ptr<StreamPtr> stream);
+    friend GPUUpload copyHostToDevice(const GPUHostBatch & host, StreamPtr stream);
 
     DecompressionStatuses statuses;
     /// Of each `String` column, where the sizes say its last row ends, or one past its limit, and the limit.

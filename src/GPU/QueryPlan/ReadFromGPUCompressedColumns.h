@@ -44,6 +44,10 @@ public:
     void describeActions(FormatSettings & format_settings) const override;
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
+    const RangesInDataParts & getParts() const { return parts; }
+    const StorageSnapshotPtr & getStorageSnapshot() const { return storage_snapshot; }
+    const ContextPtr & getContext() const { return context; }
+
 private:
     RangesInDataParts parts;
     StorageSnapshotPtr storage_snapshot;

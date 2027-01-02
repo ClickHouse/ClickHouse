@@ -3,6 +3,8 @@ add_library (clickhouse_gpu_cudf STATIC
     CudfGroupBy.cu
     CucoGroupBy.cu
     OffsetsKernels.cu
+    CudfHashJoin.cu
+    GPUTypes.cu
 )
 
 gpu_island_target (clickhouse_gpu_cudf)

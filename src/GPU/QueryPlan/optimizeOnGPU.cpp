@@ -4,6 +4,7 @@
 
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
@@ -14,20 +15,27 @@
 #include <IO/SharedThreadPools.h>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUExpressionCompiler.h>
+#include <GPU/GPUHashJoin.h>
 #include <GPU/GPUTypeMapping.h>
 #include <GPU/QueryPlan/GPUAggregatingStep.h>
 #include <GPU/QueryPlan/GPUExpressionStep.h>
 #include <GPU/QueryPlan/GPUFilterStep.h>
+#include <GPU/QueryPlan/GPUJoinStep.h>
 #include <GPU/QueryPlan/GPUToHostStep.h>
 #include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 #include <GPU/QueryPlan/ReadFromGPUCompressedColumns.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -41,6 +49,7 @@
 #include <Common/typeid_cast.h>
 #include <base/scope_guard.h>
 
+#include <algorithm>
 #include <set>
 
 namespace DB
@@ -244,23 +253,36 @@ bool canReadOnDevice(const ReadFromMergeTree & reading, const QueryPlanOptimizat
     return true;
 }
 
-/// The `PREWHERE` of the read for the device, which groups only the rows it keeps, so evaluates all of it.
-std::optional<GPUFilter> prewhereOnDevice(const ReadFromMergeTree & reading, const PrewhereInfo & prewhere)
+bool isRuntimeFilter(const ActionsDAG::Node * node, const NameSet & filter_keys)
 {
-    if (!prewhere.need_filter || !prewhere.remove_prewhere_column)
-        GPU_AGGREGATION_REFUSE("a PREWHERE that does not filter, or whose column the read keeps");
+    node = withoutAliases(node);
+    if (node->type != ActionsDAG::ActionType::FUNCTION || node->function_base->getName() != "__applyFilter")
+        return false;
+    const ActionsDAG::Node * key = withoutAliases(node->children.front());
+    return key->column && filter_keys.contains(key->column->getValue<String>());
+}
+
+bool compileFilter(
+    const ActionsDAG & filter_actions, String column_name, const NameSet & runtime_filters, const ContextPtr & context, std::optional<GPUFilter> & filter)
+{
+    ActionsDAG actions = filter_actions.clone();
+    auto conditions = ActionsDAG::extractConjunctionAtomsInWrittenOrder(&actions.findInOutputs(column_name));
+    if (std::erase_if(conditions, [&](const auto * condition) { return isRuntimeFilter(condition, runtime_filters); }) != 0)
+    {
+        if (conditions.empty())
+            return true;
+        const ActionsDAG::Node * rest = conditions.front();
+        if (conditions.size() > 1)
+            rest = &actions.addFunction(FunctionFactory::instance().get("and", context), std::move(conditions), {});
+        column_name = rest->result_name;
+        actions.addOrReplaceInOutputs(*rest);
+    }
 
     String refusal;
-    auto compiled = GPUFilter::compile(prewhere.prewhere_actions, prewhere.prewhere_column_name, refusal);
-    if (!compiled)
-        GPU_AGGREGATION_REFUSE("a PREWHERE the device does not evaluate: " + refusal);
-
-    for (const auto & column : compiled->columns())
-    {
-        if (!isDeviceReadableColumn(reading, column))
-            GPU_AGGREGATION_REFUSE("a PREWHERE over a column that is not a stored column the device reads");
-    }
-    return compiled;
+    filter = GPUFilter::compile(actions, column_name, refusal);
+    if (!filter)
+        GPU_AGGREGATION_REFUSE("a filter the device does not evaluate: " + refusal);
+    return true;
 }
 
 /// Of the parts and ranges the read selected, those the device reads, or none if it does not read one of them.
@@ -347,6 +369,273 @@ SharedHeader headerOf(const std::vector<NameAndTypePair> & columns)
     return std::make_shared<const Block>(Block(std::move(header)));
 }
 
+QueryPlan::Node * addNode(
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & settings,
+    QueryPlanStepPtr step,
+    std::vector<QueryPlan::Node *> children,
+    const String & description)
+{
+    auto & added = nodes.emplace_back();
+    step->setStepDescription(description, settings.max_step_description_length);
+    added.step = std::move(step);
+    added.children = {children.begin(), children.end()};
+    return &added;
+}
+
+QueryPlan::Node * convertToGPU(
+    const QueryPlan::Node & node, NameSet & runtime_filters, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings);
+
+QueryPlan::Node * addExpression(
+    QueryPlan::Node * input,
+    const ActionsDAG & actions,
+    const Block & header,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & settings)
+{
+    const Block & input_header = *input->step->getOutputHeader();
+    std::vector<GPUExpressionStep::Column> columns;
+    for (const auto & column : header)
+    {
+        const auto * output = actions.tryFindInOutputs(column.name);
+        const auto * source = output ? withoutAliases(output) : nullptr;
+        if (!source || source->type == ActionsDAG::ActionType::INPUT)
+        {
+            const String & name = source ? source->result_name : column.name;
+            if (input_header.has(name))
+                columns.push_back({.name = column.name, .input = name, .compiled = {}});
+            continue;
+        }
+
+        String refusal;
+        auto compiled = GPU::compileGPUExpression(actions, column.name, refusal);
+        if (compiled && std::ranges::any_of(compiled->columns, [&](const auto & read) { return !input_header.has(read.name); }))
+            refusal = "an expression of a column the device does not have";
+        else if (compiled && !compiled->result_type->equals(*column.type))
+            refusal = "an expression of a type other than that of the column";
+        else if (compiled)
+        {
+            columns.push_back({.name = column.name, .input = {}, .compiled = std::move(compiled)});
+            continue;
+        }
+        LOG_TRACE(getLogger("GPUCompressedColumns"), "Not computing column {} on the device: {}", column.name, refusal);
+    }
+    if (columns.empty())
+        GPU_AGGREGATION_REFUSE("an expression of no column the device has");
+
+    if (columns.size() == input_header.columns() && std::ranges::all_of(columns, [](const auto & column) { return column.input == column.name; }))
+        return input;
+    return addNode(
+        nodes, settings, std::make_unique<GPUExpressionStep>(input->step->getOutputHeader(), std::move(columns)), {input}, "Expression on the device");
+}
+
+QueryPlan::Node * convertRead(
+    ReadFromMergeTree & reading, const NameSet & runtime_filters, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
+{
+    if (!canReadOnDevice(reading, settings))
+        return nullptr;
+
+    const ContextPtr context = reading.getContext();
+    const PrewhereInfoPtr prewhere = reading.getPrewhereInfo();
+    std::optional<GPUFilter> filter;
+    if (prewhere)
+    {
+        if (!prewhere->need_filter)
+            GPU_AGGREGATION_REFUSE("a PREWHERE that does not filter");
+        if (!compileFilter(prewhere->prewhere_actions, prewhere->prewhere_column_name, runtime_filters, context, filter))
+            return nullptr;
+    }
+
+    std::vector<NameAndTypePair> columns;
+    const auto add_column = [&](const NameAndTypePair & column)
+    {
+        if (GPU::uploadTypeOf(*column.type) && isDeviceReadableColumn(reading, column) && !std::ranges::contains(columns, column))
+            columns.push_back(column);
+    };
+    for (const auto & column : reading.getOutputHeader()->getNamesAndTypesList())
+    {
+        if (!prewhere || !prewhere->prewhere_actions.tryFindInOutputs(column.name))
+            add_column(column);
+    }
+    if (prewhere)
+    {
+        for (const auto & column : prewhere->prewhere_actions.getRequiredColumns())
+            add_column(column);
+    }
+    if (columns.empty())
+        GPU_AGGREGATION_REFUSE("a read of no column the device reads");
+    const SharedHeader header = headerOf(columns);
+    if (filter && !filter->isOver(*header))
+        GPU_AGGREGATION_REFUSE("a PREWHERE over a column that is not a stored column the device reads");
+
+    if (!reading.getAnalyzedResult())
+        reading.setAnalyzedResult(reading.selectRangesToRead());
+
+    /// The device reads the ranges itself, where the skip indexes that the read applies to the granules it reads are not.
+    const auto analysis = reading.selectRangesToReadApplyingSkipIndexes();
+    if (!analysis || !analysis->isUsable())
+        GPU_AGGREGATION_REFUSE("the read has no usable analyzed result");
+
+    if (analysis->readFromProjection() || analysis->sampling.use_sampling || analysis->sampling.read_nothing)
+        GPU_AGGREGATION_REFUSE("the read is from a projection or sampled");
+
+    auto parts = matchParts(reading, analysis->parts_with_ranges, columns);
+    if (!parts)
+        return nullptr;
+
+    const Settings & query_settings = context->getSettingsRef();
+    size_t readers = query_settings[Setting::gpu_aggregation_readers];
+    if (readers == 0)
+        readers = std::max<size_t>(reading.getNumStreams(), 1);
+
+    QueryPlan::Node * read = addNode(
+        nodes,
+        settings,
+        std::make_unique<ReadFromGPUCompressedColumns>(
+            header,
+            std::move(*parts),
+            reading.getStorageSnapshot(),
+            context,
+            reading.getQueryInfo().storage_limits,
+            query_settings[Setting::gpu_aggregation_batch_bytes],
+            readers),
+        {},
+        "Compressed columns decompressed on the device");
+    if (!prewhere)
+        return read;
+
+    if (filter)
+        read = addNode(nodes, settings, std::make_unique<GPUFilterStep>(header, std::move(*filter)), {read}, "PREWHERE on the device");
+    return addExpression(read, prewhere->prewhere_actions, *reading.getOutputHeader(), nodes, settings);
+}
+
+const ReadFromGPUCompressedColumns & readBelow(const QueryPlan::Node & node)
+{
+    const QueryPlan::Node * read = &node;
+    while (!read->children.empty())
+        read = read->children.front();
+    return typeid_cast<const ReadFromGPUCompressedColumns &>(*read->step);
+}
+
+QueryPlan::Node * convertFilter(
+    const FilterStep & step,
+    QueryPlan::Node * input,
+    const NameSet & runtime_filters,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & settings)
+{
+    const ActionsDAG & actions = step.getExpression();
+    if (actions.hasArrayJoin())
+        GPU_AGGREGATION_REFUSE("an `arrayJoin` in a filter");
+
+    const SharedHeader header = input->step->getOutputHeader();
+    std::optional<GPUFilter> filter;
+    if (!compileFilter(actions, step.getFilterColumnName(), runtime_filters, readBelow(*input).getContext(), filter))
+        return nullptr;
+    if (filter && !filter->isOver(*header))
+        GPU_AGGREGATION_REFUSE("a filter over a column the device does not have");
+
+    if (filter)
+        input = addNode(nodes, settings, std::make_unique<GPUFilterStep>(header, std::move(*filter)), {input}, "Filter on the device");
+    return addExpression(input, actions, *step.getOutputHeader(), nodes, settings);
+}
+
+QueryPlan::Node * convertJoin(
+    const JoinStep & step,
+    const QueryPlan::Node & node,
+    NameSet & runtime_filters,
+    QueryPlan::Nodes & nodes,
+    const QueryPlanOptimizationSettings & settings)
+{
+    const TableJoin & table_join = step.getJoin()->getTableJoin();
+    if (const char * reason = GPU::GPUHashJoin::whyNotSupported(table_join))
+        GPU_AGGREGATION_REFUSE(reason);
+
+    const QueryPlan::Node & left_node = *node.children.at(step.areInputsSwapped() ? 1 : 0);
+    const QueryPlan::Node & right_node = *node.children.at(step.areInputsSwapped() ? 0 : 1);
+
+    QueryPlan::Node * right = convertToGPU(right_node, runtime_filters, nodes, settings);
+    if (!right)
+        return nullptr;
+    QueryPlan::Node * left = convertToGPU(left_node, runtime_filters, nodes, settings);
+    if (!left)
+        return nullptr;
+    const SharedHeader left_header = left->step->getOutputHeader();
+    const SharedHeader right_header = right->step->getOutputHeader();
+
+    const auto & clause = table_join.getOnlyClause();
+    for (size_t i = 0; i < clause.key_names_left.size(); ++i)
+    {
+        const auto * left_key = left_header->findByName(clause.key_names_left[i]);
+        const auto * right_key = right_header->findByName(clause.key_names_right[i]);
+        if (!left_key || !right_key)
+            GPU_AGGREGATION_REFUSE("a key of a join that the device does not have");
+        if (!left_key->type->equals(*right_key->type))
+            GPU_AGGREGATION_REFUSE("keys of a join of different types");
+        const auto key_type = GPU::keyElementTypeOf(*left_key->type);
+        if (!isString(*left_key->type) && (!key_type || !GPU::isInteger(*key_type)))
+            GPU_AGGREGATION_REFUSE("a key of a join of a type the device does not join by");
+    }
+
+    const QueryPlan::Node * right_read = right;
+    while (right_read->children.size() == 1)
+        right_read = right_read->children.front();
+    if (const auto * read = typeid_cast<const ReadFromGPUCompressedColumns *>(right_read->step.get());
+        read && read->getParts().getRowsCountAllParts() >= GPU::max_batch_rows)
+        GPU_AGGREGATION_REFUSE("a right side of a join of more rows than the device can view at once");
+
+    Block header;
+    for (const auto & column : *step.getOutputHeader())
+    {
+        const bool of_left = left_node.step->getOutputHeader()->has(column.name);
+        const bool of_right = right_node.step->getOutputHeader()->has(column.name);
+        if (of_left != of_right && (of_left ? left_header : right_header)->has(column.name))
+            header.insert({column.type, column.name});
+    }
+
+    return addNode(
+        nodes,
+        settings,
+        std::make_unique<GPUJoinStep>(
+            left_header, right_header, std::make_shared<const TableJoin>(table_join), std::make_shared<const Block>(std::move(header))),
+        {left, right},
+        "JOIN on the device");
+}
+
+QueryPlan::Node * convertToGPU(
+    const QueryPlan::Node & node, NameSet & runtime_filters, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
+{
+    IQueryPlanStep * step = node.step.get();
+    if (auto * reading = typeid_cast<ReadFromMergeTree *>(step))
+        return convertRead(*reading, runtime_filters, nodes, settings);
+    if (const auto * join = typeid_cast<const JoinStep *>(step))
+        return convertJoin(*join, node, runtime_filters, nodes, settings);
+
+    const auto * expression = typeid_cast<const ExpressionStep *>(step);
+    const auto * filter = typeid_cast<const FilterStep *>(step);
+    const auto * sorting = typeid_cast<const SortingStep *>(step);
+    const auto * build_filter = typeid_cast<const BuildRuntimeFilterStep *>(step);
+
+    if (expression && expression->getExpression().hasArrayJoin())
+        GPU_AGGREGATION_REFUSE("an `arrayJoin` in an expression");
+    const bool only_sorts = sorting && sorting->getLimit() == 0 && sorting->getLimitWithTies() == 0;
+    const bool builds_join_filter = build_filter && build_filter->allowsNotExactFilter();
+    if (!expression && !filter && !only_sorts && !builds_join_filter)
+        GPU_AGGREGATION_REFUSE("a step that the device does not do: " + step->getName());
+
+    if (builds_join_filter)
+        runtime_filters.insert(build_filter->getFilterKey());
+
+    QueryPlan::Node * input = convertToGPU(*node.children.front(), runtime_filters, nodes, settings);
+    if (!input)
+        return nullptr;
+    if (expression)
+        return addExpression(input, expression->getExpression(), *expression->getOutputHeader(), nodes, settings);
+    if (filter)
+        return convertFilter(*filter, input, runtime_filters, nodes, settings);
+    return input;
+}
+
 /// The row an aggregation without keys emits where no row is aggregated: the result of each aggregate of the device over
 /// no rows, of a `sumCount` its `sum` and its `count`.
 Columns resultOverNoRows(const Aggregator::Params & params)
@@ -382,15 +671,35 @@ Columns resultOverNoRows(const Aggregator::Params & params)
         return false; \
     } while (false)
 
-/// Whether the device may group the batches of the read in the order of the keys, see `GPU::CudfSortedGroupBy`: the keys
+/// Whether the device may group the batches of `input` in the order of the keys, see `GPU::CudfSortedGroupBy`: the keys
 /// are the first columns of the primary key, of a fixed width, and the parts cover ranges of them that do not overlap, so
 /// that a key is in one part only, sorted. The first and the last row of a part are in its index, of its final mark. Ranges of
 /// the first columns of the keys that do not overlap are enough, as an index in memory may be without the others.
-bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<NameAndTypePair> & keys, const RangesInDataParts & parts)
+bool aggregatesInOrder(const QueryPlan::Node & input, Names keys)
 {
     if (keys.empty())
         GPU_IN_ORDER_REFUSE("no keys");
-    const KeyDescription & primary_key_description = reading.getStorageMetadata()->getPrimaryKey();
+
+    const QueryPlan::Node * node = &input;
+    for (; !node->children.empty(); node = node->children.front())
+    {
+        if (node->children.size() != 1)
+            GPU_IN_ORDER_REFUSE("the rows of a join");
+        const auto * expression = typeid_cast<const GPUExpressionStep *>(node->step.get());
+        if (!expression)
+            continue;
+        for (auto & key : keys)
+        {
+            const auto stored = expression->inputOf(key);
+            if (!stored)
+                GPU_IN_ORDER_REFUSE("a computed key");
+            key = *stored;
+        }
+    }
+    const auto & read = typeid_cast<const ReadFromGPUCompressedColumns &>(*node->step);
+    const RangesInDataParts & parts = read.getParts();
+
+    const KeyDescription & primary_key_description = read.getStorageSnapshot()->metadata->getPrimaryKey();
     const Names & primary_key = primary_key_description.column_names;
     /// Of a key `DESC`, the rows of a part go from its greatest to its least value of it.
     const std::vector<bool> & reverse = primary_key_description.reverse_flags;
@@ -398,12 +707,12 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
         GPU_IN_ORDER_REFUSE("more keys than the primary key has columns");
     for (size_t i = 0; i < keys.size(); ++i)
     {
-        if (std::ranges::none_of(keys, [&](const NameAndTypePair & key) { return key.name == primary_key[i]; }))
+        if (!std::ranges::contains(keys, primary_key[i]))
             GPU_IN_ORDER_REFUSE("the keys are not the first columns of the primary key");
     }
     for (const auto & key : keys)
     {
-        if (isString(*key.type))
+        if (isString(*read.getOutputHeader()->getByName(key).type))
             GPU_IN_ORDER_REFUSE("a key of varying width");
     }
 
@@ -495,13 +804,13 @@ void pushGroupFilterToDevice(const FilterStep & filter, QueryPlan::Node & to_hos
 
 }
 
-bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
+bool optimizeOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings)
 {
     /// The plan is optimized from the top down, so the aggregation below a `HAVING` is made into steps on the GPU here.
     if (const auto * filter = typeid_cast<const FilterStep *>(node.step.get()); filter && node.children.size() == 1)
     {
         QueryPlan::Node & child = *node.children.front();
-        if (!aggregationOnDevice(child, settings) || !optimizeAggregationOnGPU(child, nodes, settings))
+        if (!aggregationOnDevice(child, settings) || !optimizeOnGPU(child, nodes, settings))
             return false;
         /// Below the tuples of `sumCount`, if there are any, which the device does not filter by.
         QueryPlan::Node & to_host = typeid_cast<const GPUToHostStep *>(child.step.get()) ? child : *child.children.front();
@@ -521,93 +830,16 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     if (!aggregations)
         GPU_AGGREGATION_REFUSE("an aggregate the device does not compute on its own");
 
-    /// The read, and the expression between it and the aggregation, if there is one.
-    QueryPlan::Node * below = node.children.front();
-    /// A `WHERE` moved to `PREWHERE` leaves an expression of its own above the read, which is not yet merged into the one
-    /// before the aggregation.
-    Optimization::ExtraSettings merge_settings;
-    merge_settings.max_step_description_length = settings.max_step_description_length;
-    while (tryMergeExpressions(below, nodes, merge_settings))
-    {
-    }
-    const auto * expression = typeid_cast<const ExpressionStep *>(below->step.get());
-    if (expression)
-    {
-        if (below->children.size() != 1)
-            GPU_AGGREGATION_REFUSE("an expression of other than one input below the aggregation");
-        /// An `arrayJoin` makes rows of each of its input, even when nothing reads what it makes: the aggregation of the
-        /// rows read would leave them out.
-        if (expression->getExpression().hasArrayJoin())
-            GPU_AGGREGATION_REFUSE("an `arrayJoin` in the expression below the aggregation");
-        below = below->children.front();
-    }
-    auto * reading = typeid_cast<ReadFromMergeTree *>(below->step.get());
-    if (!reading)
-        GPU_AGGREGATION_REFUSE("a step other than one expression between the aggregation and the read of a MergeTree table");
-
-    if (!canReadOnDevice(*reading, settings))
-        return false;
-
-    const PrewhereInfoPtr prewhere = reading->getPrewhereInfo();
-    std::optional<GPUFilter> device_prewhere;
-    if (prewhere)
-    {
-        device_prewhere = prewhereOnDevice(*reading, *prewhere);
-        if (!device_prewhere)
-            return false;
-    }
-
-    /// A column of the read that is a stored column the device reads, not one the `PREWHERE` computes.
-    const Block & read_header = *reading->getOutputHeader();
-    const auto read_column_of = [&](const String & name) -> std::optional<NameAndTypePair>
-    {
-        if (prewhere)
-        {
-            const auto * output = prewhere->prewhere_actions.tryFindInOutputs(name);
-            if (output && (output->type != ActionsDAG::ActionType::INPUT || output->result_name != name))
-                return {};
-        }
-        const auto * column = read_header.findByName(name);
-        if (!column || !isDeviceReadableColumn(*reading, {column->name, column->type}))
-            return {};
-        return NameAndTypePair(column->name, column->type);
-    };
-
-    /// The column of the read that a column the aggregation takes is, which the expression passes through.
-    const auto stored_column_of = [&](const String & name) -> std::optional<NameAndTypePair>
-    {
-        if (!expression)
-            return read_column_of(name);
-        const auto * output = expression->getExpression().tryFindInOutputs(name);
-        if (!output || withoutAliases(output)->type != ActionsDAG::ActionType::INPUT)
-            return {};
-        return read_column_of(withoutAliases(output)->result_name);
-    };
-
-    std::vector<NameAndTypePair> keys;
-    NameSet key_names;
-    for (const auto & key : params.keys)
-    {
-        const auto column = stored_column_of(key);
-        if (!column)
-            GPU_AGGREGATION_REFUSE("a key that is not a stored column the device reads");
-        if (!key_names.insert(column->name).second)
-            GPU_AGGREGATION_REFUSE("a column that is a key twice over");
-        keys.push_back(*column);
-    }
-
-    /// The columns the aggregates are of, and the columns of the arguments the device computes, once each.
-    std::vector<NameAndTypePair> values;
-    NameSet value_names;
-    std::vector<GPUExpressionStep::Expression> derived;
     /// Of the device: its aggregates, the kind, the type of the argument and of the result of each, and the columns of the
     /// groups it emits, the keys and then the aggregates.
+    const Block & input_header = *aggregating->getInputHeaders().front();
     std::vector<GPUAggregatingStep::Aggregate> aggregates;
     std::vector<GPU::GPUAggregationKind> device_aggregations;
     DataTypes argument_types;
     DataTypes result_types;
     ColumnsWithTypeAndName device_groups(
         aggregating->getOutputHeader()->begin(), aggregating->getOutputHeader()->begin() + params.keys.size());
+    Names needed_columns = params.keys;
     bool has_sum_count = false;
     for (size_t i = 0; i < params.aggregates.size(); ++i)
     {
@@ -616,45 +848,11 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         DataTypePtr argument_type;
         if (!aggregate.argument_names.empty())
         {
-            const String & name = aggregate.argument_names.front();
-            if (const auto column = stored_column_of(name))
-            {
-                if (key_names.contains(column->name))
-                    GPU_AGGREGATION_REFUSE("a column that is both a key and an aggregated column");
-                if (value_names.insert(column->name).second)
-                    values.push_back(*column);
-                argument = column->name;
-                argument_type = column->type;
-            }
-            else if (const auto same = std::ranges::find(derived, name, &GPUExpressionStep::Expression::name); same != derived.end())
-            {
-                argument = name;
-                argument_type = same->compiled.result_type;
-            }
-            else
-            {
-                /// An argument the expression computes, of stored columns of a fixed width, which the device computes in its place.
-                String refusal;
-                auto compiled = expression ? GPU::compileGPUExpression(expression->getExpression(), name, refusal) : std::nullopt;
-                if (!compiled)
-                    GPU_AGGREGATION_REFUSE("an aggregated column that is neither a stored column the device reads nor one it computes: " + refusal);
-                if (read_header.has(name))
-                    GPU_AGGREGATION_REFUSE("a computed argument of the name of a column the read produces");
-                for (const auto & input : compiled->columns)
-                {
-                    const auto input_column = read_column_of(input.name);
-                    if (!input_column || !input_column->type->equals(*input.type) || isString(*input_column->type)
-                        || !GPU::columnTypeOf(*input_column->type))
-                        GPU_AGGREGATION_REFUSE("a computed argument of a column that is not a stored column of a fixed width");
-                    if (key_names.contains(input_column->name))
-                        GPU_AGGREGATION_REFUSE("a column that is both a key and the input of a computed argument");
-                    if (value_names.insert(input_column->name).second)
-                        values.push_back(*input_column);
-                }
-                argument = name;
-                argument_type = compiled->result_type;
-                derived.push_back({.compiled = std::move(*compiled), .name = name});
-            }
+            argument = aggregate.argument_names.front();
+            argument_type = input_header.getByName(*argument).type;
+            if (std::ranges::contains(params.keys, *argument))
+                GPU_AGGREGATION_REFUSE("a column that is both a key and an aggregated column");
+            needed_columns.push_back(*argument);
         }
 
         const auto add = [&](GPU::GPUAggregationKind kind, std::optional<String> of, DataTypePtr of_type, DataTypePtr result_type, String name)
@@ -678,12 +876,12 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         add((*aggregations)[i].front(), argument, argument_type, aggregate.function->getResultType(), aggregate.column_name);
     }
 
-    if (values.empty())
+    if (needed_columns.size() == params.keys.size())
         GPU_AGGREGATION_REFUSE("an aggregation of no column");
 
     DataTypes key_types;
-    for (const auto & key : keys)
-        key_types.push_back(key.type);
+    for (const auto & key : params.keys)
+        key_types.push_back(input_header.getByName(key).type);
     if (!GPU::canAggregateOnDevice(key_types, argument_types, result_types, device_aggregations))
         GPU_AGGREGATION_REFUSE("keys or aggregated columns of types the device does not group by");
 
@@ -696,103 +894,47 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
             GPU_AGGREGATION_REFUSE("a sum of a Float32, which cuDF groups into a Float32");
     }
 
-    /// The keys, the values, then the columns of the `PREWHERE` that are neither.
-    std::vector<NameAndTypePair> read_columns = keys;
-    read_columns.insert(read_columns.end(), values.begin(), values.end());
-    if (device_prewhere)
-    {
-        for (const auto & column : device_prewhere->columns())
-        {
-            if (std::ranges::none_of(read_columns, [&](const auto & read) { return read.name == column.name; }))
-                read_columns.push_back(column);
-        }
-    }
-
-    if (!reading->getAnalyzedResult())
-        reading->setAnalyzedResult(reading->selectRangesToRead());
-
-    /// The device reads the ranges itself, where the skip indexes that the read applies to the granules it reads are not.
-    const auto analysis = reading->selectRangesToReadApplyingSkipIndexes();
-    if (!analysis || !analysis->isUsable())
-        GPU_AGGREGATION_REFUSE("the read has no usable analyzed result");
-
-    if (analysis->readFromProjection() || analysis->sampling.use_sampling || analysis->sampling.read_nothing)
-        GPU_AGGREGATION_REFUSE("the read is from a projection or sampled");
-
-    auto parts = matchParts(*reading, analysis->parts_with_ranges, read_columns);
-    if (!parts)
+    QueryPlan::Nodes gpu_nodes;
+    NameSet runtime_filters;
+    QueryPlan::Node * top = convertToGPU(*node.children.front(), runtime_filters, gpu_nodes, settings);
+    if (!top)
         return false;
+    for (const auto & name : needed_columns)
+    {
+        if (!top->step->getOutputHeader()->has(name))
+            GPU_AGGREGATION_REFUSE("a key or an aggregated column that the device does not have: " + name);
+    }
+    nodes.splice(nodes.end(), gpu_nodes);
 
     LOG_DEBUG(
         getLogger("GPUCompressedColumns"),
-        "Aggregating on the device: {} parts, {} keys, {} columns, {} computed arguments{}",
-        parts->size(),
-        keys.size(),
-        values.size(),
-        derived.size(),
-        prewhere ? ", and a PREWHERE" : "");
+        "Aggregating on the device: {} keys, {} aggregates",
+        params.keys.size(),
+        aggregates.size());
 
-    const auto add_node = [&](QueryPlanStepPtr step, QueryPlan::Node * child, const String & description)
-    {
-        auto & added = nodes.emplace_back();
-        step->setStepDescription(description, settings.max_step_description_length);
-        added.step = std::move(step);
-        if (child)
-            added.children = {child};
-        return &added;
-    };
-
-    const ContextPtr context = reading->getContext();
-    const Settings & query_settings = context->getSettingsRef();
-    size_t readers = query_settings[Setting::gpu_aggregation_readers];
-    if (readers == 0)
-        readers = std::max<size_t>(reading->getNumStreams(), 1);
-
-    const bool in_order = aggregatesInOrder(*reading, keys, *parts);
-
-    QueryPlan::Node * top = add_node(
-        std::make_unique<ReadFromGPUCompressedColumns>(
-            headerOf(read_columns),
-            std::move(*parts),
-            reading->getStorageSnapshot(),
-            context,
-            reading->getQueryInfo().storage_limits,
-            query_settings[Setting::gpu_aggregation_batch_bytes],
-            readers),
-        nullptr,
-        "Compressed columns decompressed on the device");
-
-    if (device_prewhere)
-        top = add_node(
-            std::make_unique<GPUFilterStep>(top->step->getOutputHeader(), std::move(*device_prewhere)),
-            top,
-            "PREWHERE on the device");
-
-    if (!derived.empty())
-        top = add_node(
-            std::make_unique<GPUExpressionStep>(top->step->getOutputHeader(), std::move(derived)), top, "Arguments of the aggregates on the device");
+    const ContextPtr context = readBelow(*top).getContext();
+    const bool in_order = aggregatesInOrder(*top, params.keys);
 
     std::optional<Columns> result_over_no_rows;
-    if (keys.empty() && !params.empty_result_for_aggregation_by_empty_set)
+    if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set)
         result_over_no_rows = resultOverNoRows(params);
 
-    Names key_columns;
-    for (const auto & key : keys)
-        key_columns.push_back(key.name);
-    const auto layout = GPUAggregatingStep::layoutOf(*top->step->getOutputHeader(), Block(device_groups), key_columns, aggregates);
+    const auto layout = GPUAggregatingStep::layoutOf(*top->step->getOutputHeader(), Block(device_groups), params.keys, aggregates);
     const GPU::GroupByMethod method = GPU::chooseGroupByMethod(
-        layout.key_types, layout.value_types, layout.aggregates, in_order, query_settings[Setting::gpu_aggregation_hash_table]);
+        layout.key_types, layout.value_types, layout.aggregates, in_order, context->getSettingsRef()[Setting::gpu_aggregation_hash_table]);
     const auto groups_header = std::make_shared<const Block>(Block(std::move(device_groups)));
-    top = add_node(
+    top = addNode(
+        nodes,
+        settings,
         std::make_unique<GPUAggregatingStep>(
             top->step->getOutputHeader(),
             groups_header,
-            std::move(key_columns),
+            params.keys,
             std::move(aggregates),
             std::move(result_over_no_rows),
             GPUGroupsStatistics(params.stats_collecting_params),
             method),
-        top,
+        {top},
         "GROUP BY on the device, one row per group");
 
     if (!has_sum_count)
@@ -803,7 +945,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         return true;
     }
 
-    top = add_node(std::make_unique<GPUToHostStep>(groups_header, groups_header), top, "The groups sent back to the host");
+    top = addNode(nodes, settings, std::make_unique<GPUToHostStep>(groups_header, groups_header), {top}, "The groups sent back to the host");
     /// Of the `sum` and the `count` of each `sumCount`, its tuple, as the aggregation emits it.
     ActionsDAG tuples(groups_header->getColumnsWithTypeAndName());
     ActionsDAG::NodeRawConstPtrs outputs;

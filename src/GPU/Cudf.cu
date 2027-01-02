@@ -1,5 +1,7 @@
 #include <GPU/Cudf.cuh>
 
+#include <cudf/column/column_factories.hpp>
+#include <cudf/concatenate.hpp>
 #include <cudf/null_mask.hpp>
 #include <cudf/stream_compaction.hpp>
 #include <cudf/strings/strings_column_view.hpp>
@@ -84,6 +86,25 @@ __host__ cudf::data_type cudfTypeOf(GPUElementType element_type)
         case GPUElementType::String: return cudf::data_type{cudf::type_id::STRING};
     }
     throwGPUError(("unknown element type " + std::to_string(static_cast<int>(element_type))).c_str());
+}
+
+__host__ GPUElementType elementTypeOf(cudf::data_type type)
+{
+    switch (type.id())
+    {
+        case cudf::type_id::UINT8: return GPUElementType::UInt8;
+        case cudf::type_id::UINT16: return GPUElementType::UInt16;
+        case cudf::type_id::UINT32: return GPUElementType::UInt32;
+        case cudf::type_id::UINT64: return GPUElementType::UInt64;
+        case cudf::type_id::INT8: return GPUElementType::Int8;
+        case cudf::type_id::INT16: return GPUElementType::Int16;
+        case cudf::type_id::INT32: return GPUElementType::Int32;
+        case cudf::type_id::INT64: return GPUElementType::Int64;
+        case cudf::type_id::FLOAT32: return GPUElementType::Float32;
+        case cudf::type_id::FLOAT64: return GPUElementType::Float64;
+        case cudf::type_id::STRING: return GPUElementType::String;
+        default: throwGPUError(("no element type for type " + std::to_string(static_cast<int32_t>(type.id())) + " of cuDF").c_str());
+    }
 }
 
 namespace
@@ -231,6 +252,25 @@ __host__ void compactColumns(
     columns.assign(kept_rows.begin(), kept_rows.end());
 }
 
+__host__ std::unique_ptr<cudf::table> concatenateBlocks(GPUSpan<DeviceBlock> blocks, cuda::stream_ref stream)
+{
+    if (blocks.empty() || blocks[0].getColumns().empty())
+        throwGPUError("no blocks, or blocks of no columns, to concatenate");
+
+    std::vector<cudf::table_view> tables;
+    tables.reserve(blocks.size());
+    size_t rows = 0;
+    for (const DeviceBlock & block : blocks)
+    {
+        tables.push_back(*block.convertBlock());
+        rows += static_cast<size_t>(tables.back().num_rows());
+    }
+    if (rows >= max_cudf_rows)
+        throwGPUError(("blocks of " + std::to_string(rows) + " rows together are too large to concatenate").c_str());
+
+    return guarded("concatenating blocks", [&] { return cudf::concatenate(tables, stream); });
+}
+
 __host__ DeviceVariableColumnOfCudf deviceViewOfVariable(const cudf::column_view & column, cuda::stream_ref stream)
 {
     checkNoNulls(column);
@@ -283,6 +323,38 @@ __host__ DeviceVariableColumnOfCudf deviceViewOfVariable(const cudf::column_view
         },
         .widened_offsets = std::move(widened_offsets),
     };
+}
+
+__host__ std::vector<DeviceColumnView> deviceColumnsOf(std::unique_ptr<cudf::table> & table, cuda::stream_ref stream)
+{
+    std::vector<std::unique_ptr<cudf::column>> columns = table->release();
+    for (std::unique_ptr<cudf::column> & column : columns)
+    {
+        if (column->type().id() != cudf::type_id::STRING || column->size() == 0
+            || cudf::strings_column_view(column->view()).offsets().type().id() != cudf::type_id::INT32)
+            continue;
+
+        checkNoNulls(column->view());
+        const cudf::size_type rows = column->size();
+        column = guarded("widening the offsets of a strings column", [&]
+        {
+            auto offsets = cudf::cast(cudf::strings_column_view(column->view()).offsets(), cudf::data_type{cudf::type_id::INT64}, stream);
+            return cudf::make_strings_column(rows, std::move(offsets), std::move(*column->release().data), 0, cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream));
+        });
+    }
+    table = std::make_unique<cudf::table>(std::move(columns));
+
+    std::vector<DeviceColumnView> views;
+    views.reserve(static_cast<size_t>(table->num_columns()));
+    for (const cudf::column_view & column : table->view())
+    {
+        const GPUElementType type = elementTypeOf(column.type());
+        if (columnKindOf(type) == GPUColumnKind::Fixed)
+            views.push_back(fixedColumnOf(column, type));
+        else
+            views.push_back(deviceViewOfVariable(column, stream).view);
+    }
+    return views;
 }
 
 }

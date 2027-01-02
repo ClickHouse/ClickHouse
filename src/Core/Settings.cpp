@@ -13178,6 +13178,10 @@ expressions of them, grouped by integer or `String` columns, over wide parts. Th
 setting changes where a query is computed, not what it returns. A sum of floats adds the values in another order than
 the CPU, so its last bits can differ.
 
+An `ALL INNER JOIN` of such tables below the `GROUP BY`, or several of them, by the equality of integer or `String` values of the
+same type, is computed on the device too, which `EXPLAIN` shows as `GPUJoin`. The rows of its right side have to fit in the
+memory of the device.
+
 Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New experimental setting to compute supported aggregations on a GPU."}) \

@@ -41,7 +41,7 @@ public:
     GPUPinnedBatches & operator=(const GPUPinnedBatches &) = delete;
 
     /// The stream the batches are copied and expanded on, which the chunks of the source are made on.
-    const std::shared_ptr<GPU::StreamPtr> & stream() const { return upload_stream; }
+    const GPU::StreamPtr & stream() const { return upload_stream; }
 
     /// Stages a block in the batch being filled.
     void add(const ColumnBlock & block);
@@ -66,7 +66,7 @@ private:
 
     static void waitAndCheck(Batch & batch);
 
-    const std::shared_ptr<GPU::StreamPtr> upload_stream;
+    const GPU::StreamPtr upload_stream;
     std::array<Batch, 2> batches;
     size_t current = 0;
 };

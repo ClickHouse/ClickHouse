@@ -72,13 +72,13 @@ public:
     /// A stream of the pool, which the steps of queries take by turns rather than make their own. The pool has as many
     /// streams as the device has queues of work: more would not run at once. Several steps and queries may share one, and
     /// their work then runs in the order queued.
-    std::shared_ptr<StreamPtr> nextStream();
+    StreamPtr nextStream();
 
 private:
     /// Its pool is taken first, which checks that there is a device.
     GPUResources gpu_resources;
 
-    std::vector<std::shared_ptr<StreamPtr>> pooled_streams;
+    std::vector<StreamPtr> pooled_streams;
     std::atomic<size_t> next_pooled_stream = 0;
 
     /// Destroyed before the streams and the pool, after the destructor waits for the device.

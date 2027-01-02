@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <tuple>
 #include <utility>
 
@@ -12,6 +13,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+
+namespace cudf
+{
+class table;
+class table_view;
+}
 
 namespace DB::GPU
 {
@@ -221,6 +228,27 @@ struct DeviceColumnView
 
     __host__ GPUElementType type() const { return kind == GPUColumnKind::Fixed ? fixed.element_type : GPUElementType::String; }
 };
+
+class DeviceBlock
+{
+public:
+    __host__ explicit DeviceBlock(GPUSpan<DeviceColumnView> && columns_)
+        : columns(std::move(columns_))
+    {
+    }
+
+    [[nodiscard]] const GPUSpan<DeviceColumnView> & getColumns() const
+    {
+        return columns;
+    }
+
+    [[nodiscard]] __host__ std::unique_ptr<cudf::table_view> convertBlock() const;
+
+private:
+    GPUSpan<DeviceColumnView> columns;
+};
+
+using DeviceBlockPtr = std::shared_ptr<DeviceBlock>;
 
 struct HostColumnView
 {
