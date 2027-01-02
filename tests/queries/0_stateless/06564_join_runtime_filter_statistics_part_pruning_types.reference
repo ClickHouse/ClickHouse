@@ -1,0 +1,11 @@
+nullable_num_on	25	625
+nullable_num_off	25	625
+nullable_str_on	25	625
+nullable_str_off	25	625
+cast_u32_u64	50	1225
+float_nan_zero_parity	1
+deprecated_minmax	50	251225
+rf_stats_06564_cast_u32	1	1	1
+rf_stats_06564_deprecated_minmax	1	1	1
+rf_stats_06564_nullable_num	1	1	1
+rf_stats_06564_nullable_str	1	1	1
