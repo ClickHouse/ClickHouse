@@ -8,6 +8,11 @@
 #include <Parsers/IAST.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/TTLDescription.h>
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
+#include <Common/SipHash.h>
+#include <Common/Hex.h>
+#include <Core/NamesAndTypes.h>
+#include <DataTypes/IDataType.h>
 
 #include <base/JSON.h>
 
@@ -23,6 +28,8 @@ void MergeTreeDataPartTTLInfo::update(time_t time)
 {
     if (time && (!min || time < min))
         min = time;
+    else if (!time)
+        has_epoch_timestamps = true;
 
     if (!time)
         has_zero_ttl = true;
@@ -36,9 +43,15 @@ void MergeTreeDataPartTTLInfo::update(time_t time)
 void MergeTreeDataPartTTLInfo::updateZeroAsNever(time_t time)
 {
     if (time)
+    {
         update(time);
+    }
     else
+    {
+        /// The row is still invisible in `min`, so the bounds are not a complete summary of the part.
+        has_epoch_timestamps = true;
         max = NEVER;
+    }
 }
 
 void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_info)
@@ -46,11 +59,14 @@ void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_inf
     if (other_info.min && (!min || other_info.min < min))
         min = other_info.min;
 
-    /// `ttl.txt` keeps only `min` and `max`, so a zero TTL is seen here only as a `max` of 0 next to a nonzero `min`.
+    has_epoch_timestamps |= other_info.has_epoch_timestamps;
+
+    /// `ttl.txt` keeps only `min`, `max` and `has_epoch_timestamps`, so a zero TTL is seen here as that marker
+    /// or as a `max` of 0 next to a nonzero `min` (parts written without the marker).
     /// This way a part loaded from disk merges the same as a freshly written one, whose `has_zero_ttl` is lost on load.
-    if (other_info.min && !other_info.max)
+    if (other_info.has_epoch_timestamps || (other_info.min && !other_info.max))
         has_zero_ttl = true;
-    else if (other_info.max && ((!max && !has_zero_ttl) || other_info.max > max))
+    if (other_info.max && ((!max && !has_zero_ttl) || other_info.max > max))
         max = other_info.max;
 
     if (has_zero_ttl && max < 0)
@@ -62,7 +78,7 @@ void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_inf
         ttl_finished = other_info.finished();
 }
 
-void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_infos)
+void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_infos, bool other_part_has_rows)
 {
     for (const auto & [name, ttl_info] : other_infos.columns_ttl)
     {
@@ -89,8 +105,54 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
     for (const auto & [expression, ttl_info] : other_infos.moves_ttl)
         moves_ttl[expression].update(ttl_info);
 
-    table_ttl.update(other_infos.table_ttl);
-    updatePartMinMaxTTL(table_ttl);
+    /// Propagate the rows-TTL fingerprint (expression and time zone). A source without a fingerprint can
+    /// be an old epoch-only part: before `has_epoch_timestamps` was serialized, such a part had neither a
+    /// table TTL section nor a fingerprint. Preserve that unknown provenance across the rest of the merge
+    /// so a sibling fingerprint cannot make the merged part eligible for the metadata-only fast path.
+    /// A source with no rows is exempt: it describes no row timestamps, so its missing fingerprint says
+    /// nothing about the rows the merged part will contain (an empty part is produced with no fingerprint
+    /// by every `createEmptyPart` caller, e.g. the fully expired fast path of `MutateTask` and the
+    /// `TTLDrop` short circuit of `MergeTask`), and it must not disable the fast path for its live siblings.
+    if (other_part_has_rows)
+    {
+        const bool other_has_known_rows_ttl_provenance =
+            !other_infos.table_ttl_expression.empty() && !other_infos.table_ttl_timezone.empty()
+            && !other_infos.has_unknown_rows_ttl_provenance;
+        if (!other_has_known_rows_ttl_provenance || has_unknown_rows_ttl_provenance)
+        {
+            table_ttl_expression.clear();
+            table_ttl_timezone.clear();
+            has_unknown_rows_ttl_provenance = true;
+        }
+        else if (table_ttl_expression.empty() && table_ttl_timezone.empty())
+        {
+            table_ttl_expression = other_infos.table_ttl_expression;
+            table_ttl_timezone = other_infos.table_ttl_timezone;
+        }
+        else
+        {
+            if (table_ttl_expression != other_infos.table_ttl_expression)
+            {
+                table_ttl_expression.clear();
+                has_unknown_rows_ttl_provenance = true;
+            }
+            if (table_ttl_timezone != other_infos.table_ttl_timezone)
+            {
+                table_ttl_timezone.clear();
+                has_unknown_rows_ttl_provenance = true;
+            }
+        }
+    }
+
+    /// The rows-TTL bounds of a source with no rows are stale as well: they can still describe rows that a
+    /// merge or mutation removed from it (e.g. a lightweight delete of the whole part merged into an empty
+    /// part). Merging them would attach a deleted row's maximum to the live siblings' fingerprint, and a
+    /// later metadata-only `MATERIALIZE TTL` would shift that bound instead of recomputing it.
+    if (other_part_has_rows)
+    {
+        table_ttl.update(other_infos.table_ttl);
+        updatePartMinMaxTTL(table_ttl);
+    }
 
     delete_ttl_applied_at = std::max(delete_ttl_applied_at, other_infos.delete_ttl_applied_at);
     group_by_ttl_applied_at = std::max(group_by_ttl_applied_at, other_infos.group_by_ttl_applied_at);
@@ -106,6 +168,55 @@ void MergeTreeDataPartTTLInfos::resetBounds()
     *this = std::move(reset);
 }
 
+
+String MergeTreeDataPartTTLInfos::getRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns)
+{
+    SipHash hash;
+    for (const auto & [name, checksum] : checksums.files)
+    {
+        if (!name.ends_with(".bin"))
+            continue;
+        hash.update(name.size());
+        hash.update(name.data(), name.size());
+        /// Use the hash of the uncompressed data: replicas may compress the same data with different codecs,
+        /// and `ttl.txt` must be byte-identical on all replicas.
+        hash.update(checksum.is_compressed ? checksum.uncompressed_hash : checksum.file_hash);
+    }
+    /// The same bytes can have another meaning after a type conversion that keeps them as is,
+    /// for example `DateTime` (seconds) to `UInt32` to `Date32` (days).
+    hash.update(columns.size());
+    for (const auto & column : columns)
+    {
+        hash.update(column.name.size());
+        hash.update(column.name.data(), column.name.size());
+        const String type_name = column.type->getName();
+        hash.update(type_name.size());
+        hash.update(type_name.data(), type_name.size());
+    }
+    return getHexUIntLowercase(getSipHash128AsPair(hash));
+}
+
+void MergeTreeDataPartTTLInfos::setRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns)
+{
+    if (table_ttl_expression.empty())
+        table_ttl_data_checksum.clear();
+    else
+        table_ttl_data_checksum = getRowsTTLDataChecksum(checksums, columns);
+}
+
+void MergeTreeDataPartTTLInfos::dropRowsTTLFingerprintIfDataChanged(const MergeTreeDataPartChecksums & checksums, const NamesAndTypesList & columns)
+{
+    if (table_ttl_expression.empty() && table_ttl_timezone.empty())
+        return;
+
+    if (table_ttl_data_checksum.empty() || table_ttl_data_checksum != getRowsTTLDataChecksum(checksums, columns))
+    {
+        table_ttl_expression.clear();
+        table_ttl_timezone.clear();
+        table_ttl_data_checksum.clear();
+        has_unknown_rows_ttl_provenance = true;
+    }
+}
 
 void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
 {
@@ -141,6 +252,19 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
 
         if (table.has("finished"))
             table_ttl.ttl_finished = table["finished"].getUInt();
+
+        /// NB the value is a JSON boolean (`true`); `getUInt` would silently parse it as 0.
+        if (table.has("has_epoch_timestamps"))
+            table_ttl.has_epoch_timestamps = table["has_epoch_timestamps"].getBool();
+
+        if (table.has("expression"))
+            table_ttl_expression = table["expression"].getString();
+
+        if (table.has("timezone"))
+            table_ttl_timezone = table["timezone"].getString();
+
+        if (table.has("data_checksum"))
+            table_ttl_data_checksum = table["data_checksum"].getString();
 
         updatePartMinMaxTTL(table_ttl);
     }
@@ -227,7 +351,7 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         }
         writeString("]", out);
     }
-    if (table_ttl.initialized())
+    if (table_ttl.initialized() || table_ttl.has_epoch_timestamps)
     {
         if (!columns_ttl.empty())
             writeString(",", out);
@@ -237,6 +361,23 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         writeIntText(table_ttl.max, out);
         writeString(R"(,"finished":)", out);
         writeIntText(static_cast<uint8_t>(table_ttl.finished()), out);
+        if (table_ttl.has_epoch_timestamps)
+            writeString(R"(,"has_epoch_timestamps":true)", out);
+        if (!table_ttl_expression.empty())
+        {
+            writeString(R"(,"expression":)", out);
+            writeString(doubleQuoteString(table_ttl_expression), out);
+        }
+        if (!table_ttl_timezone.empty())
+        {
+            writeString(R"(,"timezone":)", out);
+            writeString(doubleQuoteString(table_ttl_timezone), out);
+        }
+        if (!table_ttl_expression.empty() && !table_ttl_data_checksum.empty())
+        {
+            writeString(R"(,"data_checksum":)", out);
+            writeString(doubleQuoteString(table_ttl_data_checksum), out);
+        }
         writeString("}", out);
     }
 
@@ -265,7 +406,7 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         writeString("]", out);
     };
 
-    bool is_first = columns_ttl.empty() && !table_ttl.initialized();
+    bool is_first = columns_ttl.empty() && !table_ttl.initialized() && !table_ttl.has_epoch_timestamps;
     if (!moves_ttl.empty())
     {
         write_infos(moves_ttl, "moves", is_first);

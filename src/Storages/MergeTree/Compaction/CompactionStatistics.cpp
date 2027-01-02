@@ -54,9 +54,12 @@ UInt64 estimateNeededDiskSpaceForMerge(
     for (const MergeTreeData::DataPartPtr & part : source_parts)
     {
         /// Exclude the parts that a merge drops entirely.
+        /// A part that holds rows whose TTL evaluates to the epoch is not described by its bounds:
+        /// such a timestamp means "no TTL" to the machinery and is left out of the bounds, so the
+        /// part still holds rows a merge has to write out even though the bounds are entirely in the past.
         const auto metadata_snapshot = part->storage.getInMemoryMetadataPtr(part->storage.getContext(), false);
         const time_t drop_ttl = part->ttl_infos.getDropTTL(metadata_snapshot->hasRowsTTL());
-        if (drop_ttl && drop_ttl <= current_time)
+        if (drop_ttl && drop_ttl <= current_time && !part->ttl_infos.table_ttl.has_epoch_timestamps)
             continue;
 
         if (account_for_deleted)

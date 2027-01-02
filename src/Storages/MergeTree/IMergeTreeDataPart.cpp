@@ -3252,6 +3252,9 @@ void IMergeTreeDataPart::loadTTLInfos()
             }
             else
                 throw Exception(ErrorCodes::BAD_TTL_FILE, "Unknown ttl format version: {}", toString(format_version));
+
+            /// `ttl.txt` may have been hardlinked from another part with other data (see `table_ttl_data_checksum`).
+            ttl_infos.dropRowsTTLFingerprintIfDataChanged(checksums, getColumns());
         }
     }
 }
@@ -4422,7 +4425,11 @@ bool IMergeTreeDataPart::checkAllTTLCalculated(const StorageMetadataPtr & metada
     {
         if (isEmpty()) /// All rows were finally deleted and we don't store TTL
             return true;
-        if (ttl_infos.table_ttl.min == 0)
+        /// Empty bounds do not necessarily mean the rows TTL was never calculated: a part whose rows
+        /// TTL legitimately evaluated entirely to the epoch stores no bounds (zero is the "unset"
+        /// sentinel that `MergeTreeDataPartTTLInfo::update` excludes from `min`), but it records
+        /// `has_epoch_timestamps`. Only a part with neither has an uncalculated rows TTL.
+        if (ttl_infos.table_ttl.min == 0 && !ttl_infos.table_ttl.has_epoch_timestamps)
             return false;
     }
 
