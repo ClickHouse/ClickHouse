@@ -635,6 +635,17 @@ TEST(RequestQueue, NodeTypeAndSchedulerSetting)
     EXPECT_EQ(String(node->getLink().queue->getTypeName()), "request_queue");
 }
 
+TEST(RequestQueue, EffectiveSchedulerAlgorithmName)
+{
+    Fixture f(SchedulerAlgorithm::Fifo);
+    EXPECT_STREQ(schedulerAlgorithmName(f.queue->getScheduler()), "fifo");
+    for (const auto * name : {"fair", "las", "priority", "fifo"})
+    {
+        f.queue->setScheduler(parseSchedulerAlgorithm(name));
+        EXPECT_STREQ(schedulerAlgorithmName(f.queue->getScheduler()), name);
+    }
+}
+
 /// weight_lowering_factor is clamped to [0, 1] so it can only lower a query's weight: a factor > 1
 /// (which would otherwise RAISE the share and invert the setting) is capped at 1.0, and a negative
 /// factor is floored at 0.0. A non-positive base weight falls back to 1.0.
