@@ -109,7 +109,7 @@ def test_replicated_database(started_cluster):
         assert "AS merge" not in create_from_on
 
         create_from_off = show_create(node, "rdb.t_from_off")
-        assert "AS merge('^src_')" in create_from_off
+        assert FUNCTION_FORM in create_from_off
         assert "ENGINE" not in create_from_off
 
     for node in nodes:

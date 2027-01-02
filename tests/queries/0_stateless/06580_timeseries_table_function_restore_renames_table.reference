@@ -1,0 +1,7 @@
+v_pq_previous_syntax_restored	SELECT value FROM prometheusQuery('db', 'ts_restored', 'up', 1000)
+v_pq_restored	SELECT value FROM prometheusQuery('db', 'ts_restored', 'up', time = 1000)
+v_sel_previous_syntax_restored	SELECT count() FROM timeSeriesSelector('db', 'ts_restored', 'up', 0, 9999999999, 'timestamp_and_value')
+v_sel_restored	SELECT count() FROM timeSeriesSelector('db', 'ts_restored', 'up', min_time = 0, max_time = 9999999999, return_columns = 'id_timestamp_value')
+v_tags_restored	SELECT metric_name, tags['job'] FROM timeSeriesTags('db', 'ts_restored')
+v_sel	1
+v_pq_previous_syntax	42

@@ -1,0 +1,16 @@
+t_fmf	timeSeriesFindMetricFamilies('db', ts)
+t_pq	prometheusQuery('db', ts, 'up', time = 1000)
+t_pq_current_database	prometheusQuery('db', 'ts', 'up', time = 1000)
+t_pqr	prometheusQueryRange('db', ts, 'up', start_time = 1000, end_time = 1300, step = 60)
+t_sel	timeSeriesSelector('db', ts, 'up', min_time = 0, max_time = 9999999999, return_columns = 'id_timestamp_value')
+t_sel_qualified	timeSeriesSelector(db.ts, 'up', min_time = 0, max_time = 9999999999, return_columns = 'id_timestamp_value')
+t_sel_string	timeSeriesSelector('db', 'ts', 'up', min_time = 0, max_time = 9999999999, return_columns = 'id_timestamp_value')
+t_sel_with_database	timeSeriesSelector('db', ts, 'up', min_time = 0, max_time = 9999999999, return_columns = 'id_timestamp_value')
+v_pq_previous_syntax	SELECT value FROM prometheusQuery('db', ts, 'up', 1000)
+v_sel_previous_syntax	SELECT count() FROM timeSeriesSelector('db', ts, 'up', 0, 9999999999, 'timestamp_and_value')
+v_tags	SELECT metric_name, tags['job'] FROM timeSeriesTags('db', ts)
+v_tags_empty_database	SELECT metric_name, tags['job'] FROM timeSeriesTags('db', ts)
+t_sel	42
+t_pq	42
+t_fmf	up	source
+v_tags	up	prometheus

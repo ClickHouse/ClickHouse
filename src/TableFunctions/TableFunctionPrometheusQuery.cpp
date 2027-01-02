@@ -66,16 +66,15 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
     /// The positional arguments go first, the named arguments follow them.
     ASTs positional_args;
     MapWithMemoryTracking<String, ASTPtr> named_args;
-    for (const auto & arg : args)
+    for (size_t i = 0; i != args.size(); ++i)
     {
-        if (const auto * equals = arg->as<ASTFunction>();
-            equals && (equals->name == "equals") && equals->arguments && equals->arguments->children.size() == 2
-            && equals->arguments->children[0]->as<ASTIdentifier>())
+        const auto & arg = args[i];
+        if (auto named_arg = tryGetNamedArgument(args, i))
         {
-            auto arg_name = equals->arguments->children[0]->as<ASTIdentifier>()->name();
+            const auto & arg_name = named_arg->first;
             if (std::ranges::find(named_argument_names, std::string_view{arg_name}) == named_argument_names.end())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no named argument '{}'", name, arg_name);
-            if (!named_args.emplace(arg_name, equals->arguments->children[1]).second)
+            if (!named_args.emplace(arg_name, named_arg->second).second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
                                 name, arg_name);
             continue;

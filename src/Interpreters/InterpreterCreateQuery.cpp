@@ -3263,22 +3263,15 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             isFreshDefinition(mode) || is_fresh_secondary_create
                 ? getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value
                 : 0);
-        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.visit(*create.select);
     }
 
-    if (create.refresh_strategy)
+    /// The stored parts of the definition get the current database into their unqualified names: they are read back
+    /// under another current database.
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         if (!isFreshDefinition(mode))
             visitor.allowTemporaryTableRefreshDependencies();
-        visitor.visit(*create.refresh_strategy);
-    }
-
-    if (create.columns_list)
-    {
-        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.visit(*create.columns_list);
+        visitor.visit(create);
     }
 
     // substitute possible UDFs with their definitions

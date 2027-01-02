@@ -44,19 +44,18 @@ void TableFunctionTimeSeriesFindMetricFamilies::parseArguments(const ASTPtr & as
     /// The positional arguments `table` or `database, table` go first, the optional argument `metric_family = value` follows them.
     ASTs positional_args;
     ASTPtr metric_family_arg;
-    for (const auto & arg : args)
+    for (size_t i = 0; i != args.size(); ++i)
     {
-        if (const auto * equals = arg->as<ASTFunction>();
-            equals && (equals->name == "equals") && equals->arguments && equals->arguments->children.size() == 2
-            && equals->arguments->children[0]->as<ASTIdentifier>())
+        const auto & arg = args[i];
+        if (auto named_arg = tryGetNamedArgument(args, i))
         {
-            auto arg_name = equals->arguments->children[0]->as<ASTIdentifier>()->name();
+            const auto & arg_name = named_arg->first;
             if (arg_name != "metric_family")
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no named argument '{}'", name, arg_name);
             if (metric_family_arg)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
                                 name, arg_name);
-            metric_family_arg = equals->arguments->children[1];
+            metric_family_arg = named_arg->second;
             continue;
         }
         if (metric_family_arg)
