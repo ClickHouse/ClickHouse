@@ -1212,6 +1212,11 @@ void optimizeTreeSecondPass(
     /// After every pass that converts a full sorting or gives it partitions.
     traverseQueryPlan(stack, root, [&](auto & frame_node) { disableSpreadingSmallReadUnderFullSorting(frame_node); });
 
+    /// A publisher below the aggregation would hide the read from aggregate projection selection.
+    if (optimization_settings.try_use_top_k_optimization && !optimization_settings.make_distributed_plan
+        && optimization_settings.use_skip_indexes_for_top_k && optimization_settings.use_skip_indexes_on_data_read)
+        traverseQueryPlan(stack, root, [&](auto & node) { tryOptimizeFilteredExtremum(node, nodes, extra_settings); });
+
     /// Run after every optimization that can rewrite aggregation, sorting, projections,
     /// distributed fragments, or parallel replicas. This placement makes the pass a pure
     /// admission check: no later optimization needs to retract the heap or its synthetic sort.

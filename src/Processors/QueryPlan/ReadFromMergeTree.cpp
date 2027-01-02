@@ -8065,6 +8065,26 @@ void ReadFromMergeTree::setTopKColumn(const TopKFilterInfo & top_k_filter_info_)
 {
     top_k_filter_info = top_k_filter_info_;
 
+    /// A late optimization (filtered min/max) may install the threshold after index analysis.
+    /// Attach the matching minmax index without rebuilding the filter conditions or the selected ranges.
+    const auto & settings = context->getSettingsRef();
+    if (indexes && indexes->use_skip_indexes && top_k_filter_info_.threshold_tracker
+        && settings[Setting::use_skip_indexes_for_top_k] && settings[Setting::use_skip_indexes_on_data_read])
+    {
+        const auto & metadata = storage_snapshot->metadata;
+        for (const auto & index : metadata->getSecondaryIndices())
+        {
+            if (!canSkipIndexBeUsedForTopKFiltering(index, *top_k_filter_info))
+                continue;
+            if (settings[Setting::ignore_data_skipping_indexes].changed
+                && parseIdentifiersOrStringLiteralsToSet(settings[Setting::ignore_data_skipping_indexes].toString(), settings).contains(index.name))
+                continue;
+
+            indexes->skip_indexes.skip_index_for_top_k_filtering = MergeTreeIndexFactory::instance().get(metadata, index, *data.getSettings());
+            indexes->skip_indexes.threshold_tracker = top_k_filter_info->threshold_tracker;
+        }
+    }
+
     /// The query condition cache for `ORDER BY ... LIMIT N` (TopK) reads is gated behind the
     /// `use_query_condition_cache_for_top_k` setting (enabled by default). When it is off, turn the
     /// cache off for this read: a TopK read can drop granules during execution depending on the running

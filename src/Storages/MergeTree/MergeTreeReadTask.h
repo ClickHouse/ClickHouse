@@ -258,6 +258,8 @@ public:
     /// the marks skipped by the primary key against the same top-K threshold do not count.
     [[nodiscard]] bool readersChainCanSkipMarksBeforePrewhere(bool prewhere_filters_by_top_k_threshold) const;
 
+    [[nodiscard]] bool canCacheReadGranulesForTopK() const;
+
     /// Returns true if on-fly mutations or patch parts are applied earlier in the readers chain
     /// than PREWHERE (and therefore than the downstream WHERE filter too). When true, a mark may be
     /// fully filtered by the mutation rather than by the predicate, so it must not be attributed to

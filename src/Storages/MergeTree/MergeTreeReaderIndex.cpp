@@ -28,6 +28,15 @@ bool MergeTreeReaderIndex::canSkipAnyMarkBesidesTopKPrimaryKey() const
     return index_read_result && index_read_result->canSkipAnyMarkBesidesTopKPrimaryKey();
 }
 
+bool MergeTreeReaderIndex::canCacheReadGranulesForTopK() const
+{
+    /// A projection bitmap can remove individual matching rows from a granule before
+    /// PREWHERE. A positive raw row count only rules out whole-mark skips.
+    return index_read_result && !index_read_result->projection_index_read_result
+        && index_read_result->skip_index_read_result && index_read_result->skip_index_read_result->threshold_tracker
+        && !lazy_materializing_rows && !delete_bitmap;
+}
+
 MergeTreeReaderIndex::MergeTreeReaderIndex(
     const IMergeTreeReader * main_reader_,
     MergeTreeIndexReadResultPtr index_read_result_,

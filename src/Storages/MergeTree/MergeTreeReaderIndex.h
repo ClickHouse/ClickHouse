@@ -47,6 +47,8 @@ public:
 
     [[nodiscard]] bool canSkipAnyMarkBesidesTopKPrimaryKey() const override;
 
+    [[nodiscard]] bool canCacheReadGranulesForTopK() const;
+
     [[nodiscard]] size_t getResultColumnCount() const override { return 1; }
 
     [[nodiscard]] bool producesFilterOnly() const override { return true; }

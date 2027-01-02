@@ -342,9 +342,9 @@ public:
         /// Provides fine-grained QueryConditionCache updates: captures individual filtered-out
         /// granules even when other granules in the same batch pass the filter.
         /// Safe to call only when use_query_condition_cache is enabled, because that flag
-        /// forces complete-granule reads (via ceilRowsToCompleteGranules), ensuring that
-        /// rows_per_granule[i] == 0 reliably means the full granule was read and filtered.
-        MarkRanges computeUnmatchedMarkRanges() const;
+        /// forces complete-granule reads (via ceilRowsToCompleteGranules).
+        /// With only_read_granules, omit marks skipped before PREWHERE evaluated them.
+        MarkRanges computeUnmatchedMarkRanges(bool only_read_granules) const;
 
     private:
         friend class MergeTreeRangeReader;

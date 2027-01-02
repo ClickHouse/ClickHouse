@@ -544,11 +544,15 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
         block = sample_block.cloneWithColumns(read_result.columns);
     }
 
-    const bool use_query_condition_cache = readers.main->getMergeTreeReaderSettings().use_query_condition_cache;
+    const auto & reader_settings = readers.main->getMergeTreeReaderSettings();
+    const bool use_query_condition_cache = reader_settings.use_query_condition_cache;
+    /// A TopK threshold can skip a whole mark before the user PREWHERE sees it. Such marks
+    /// are not evidence that the predicate is false, even if the entire block is empty.
+    const bool only_read_granules = reader_settings.query_condition_cache_top_k_salt && readersChainCanSkipMarksBeforePrewhere(false);
     BlockAndProgress res = {
         .block = std::move(block),
         .read_mark_ranges = read_result.read_mark_ranges,
-        .unmatched_mark_ranges = use_query_condition_cache ? read_result.computeUnmatchedMarkRanges() : MarkRanges{},
+        .unmatched_mark_ranges = use_query_condition_cache ? read_result.computeUnmatchedMarkRanges(only_read_granules) : MarkRanges{},
         .prewhere_dropped_mark_ranges = use_query_condition_cache ? readers_chain.takePrewhereDroppedMarks() : MarkRanges{},
         .row_count = read_result.num_rows,
         .num_read_rows = num_read_rows,
@@ -570,6 +574,12 @@ bool MergeTreeReadTask::readersChainCanSkipMarksBeforePrewhere(bool prewhere_fil
         return false;
     return prewhere_filters_by_top_k_threshold ? readers.prepared_index->canSkipAnyMarkBesidesTopKPrimaryKey()
                                                : readers.prepared_index->canSkipAnyMark();
+}
+
+bool MergeTreeReadTask::canCacheReadGranulesForTopK() const
+{
+    /// `initializeReadersChain` creates the prepared reader as a `MergeTreeReaderIndex`.
+    return readers.prepared_index && static_cast<const MergeTreeReaderIndex &>(*readers.prepared_index).canCacheReadGranulesForTopK();
 }
 
 bool MergeTreeReadTask::appliesMutationsBeforePrewhere() const

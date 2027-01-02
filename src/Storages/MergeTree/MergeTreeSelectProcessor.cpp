@@ -559,6 +559,15 @@ StringValueFiltersPtr MergeTreeSelectProcessor::getStringValueFilters(
         prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, row_level_filter ? &row_level_filter->actions : nullptr);
 }
 
+/// A deterministic user PREWHERE shares its cache key with ordinary reads. For TopK reads
+/// MergeTreeReadTask excludes marks skipped before PREWHERE from unmatched_mark_ranges.
+/// Keep the existing restrictions for dynamic filters and other index reads.
+static bool canCachePrewhereMarks(const MergeTreeReadTask & task, bool filters_by_threshold, const MergeTreeReaderSettings & settings)
+{
+    return (!filters_by_threshold && settings.query_condition_cache_top_k_salt && task.canCacheReadGranulesForTopK())
+        || !task.readersChainCanSkipMarksBeforePrewhere(filters_by_threshold);
+}
+
 ChunkAndProgress
 MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const
 {
@@ -619,7 +628,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             const auto & unmatched_marks
                 = prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.unmatched_mark_ranges;
             if (prewhere_info && !unmatched_marks.empty()
-                && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
+                && canCachePrewhereMarks(current_task, prewhere_filters_by_top_k_threshold, reader_settings)
                 && !current_task.appliesMutationsBeforePrewhere()
                 && !row_level_filter)
                 current_task.addPrewhereUnmatchedMarks(unmatched_marks);
@@ -640,11 +649,15 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
     /// on the query PREWHERE hash, so a mark hidden by a row policy would be wrongly attributed to the
     /// PREWHERE predicate and read by a later query without that policy.
     if (record_in_query_condition_cache && prewhere_info
-        && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
+        && canCachePrewhereMarks(current_task, prewhere_filters_by_top_k_threshold, reader_settings)
         && !current_task.appliesMutationsBeforePrewhere()
         && !row_level_filter)
-        current_task.addPrewhereUnmatchedMarks(
-            prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.read_mark_ranges);
+    {
+        /// For a TopK read with an index reader, only unmatched_mark_ranges excludes skipped marks.
+        const auto & marks = current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
+            ? res.unmatched_mark_ranges : res.read_mark_ranges;
+        current_task.addPrewhereUnmatchedMarks(prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : marks);
+    }
 
     return {Chunk(), res.num_read_rows, res.num_read_bytes, false, std::move(res.read_mark_ranges)};
 }
@@ -746,7 +759,7 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                 /// to the PREWHERE predicate (a later query without the policy would skip rows it should see).
                 if (reader_settings.use_query_condition_cache && task && prewhere_info
                     && prewhere_condition_for_query_condition_cache
-                    && !task->readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
+                    && canCachePrewhereMarks(*task, prewhere_filters_by_top_k_threshold, reader_settings)
                     && !task->appliesMutationsBeforePrewhere()
                     && !row_level_filter
                     && getQueryConditionCacheTableUUID(*task->getInfo().data_part_info) != UUIDHelpers::Nil)
