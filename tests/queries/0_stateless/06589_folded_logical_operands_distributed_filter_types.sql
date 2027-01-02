@@ -17,7 +17,7 @@ SELECT count() FROM remote('127.0.0.{1,2}', numbers(3)) WHERE toTypeName(arrayJo
 SELECT groupUniqArray(lowCardinalityIndices(a)) FROM remote('127.0.0.{1,2}', numbers(3)) ARRAY JOIN [if(number AND NOT number, 'x', 'a')] AS a;
 SELECT count() FROM remote('127.0.0.{1,2}', numbers(3)) WHERE lowCardinalityIndices(if(number AND NOT number, 'x', 'a')) = 1;
 SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_folded_filter_types) PREWHERE lowCardinalityIndices(if(number AND NOT number, 'x', 'a')) = 1;
--- A folded operand of a logical function in a filter stays a plain constant.
+-- The folded operands in a filter stay plain constants where the types do not change.
 SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_folded_filter_types) WHERE NOT (number AND NOT number);
 
 DROP TABLE t_folded_filter_types;

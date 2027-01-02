@@ -11,6 +11,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -507,11 +508,6 @@ static bool isIntegerZeroConstant(const QueryTreeNodePtr & node)
 static bool canBeNullWithoutNullable(const DataTypePtr & type)
 {
     return canContainNull(*type) && !isNullableOrLowCardinalityNullable(type);
-}
-
-static bool isLogicalFunctionName(std::string_view name)
-{
-    return name == "and" || name == "or" || name == "not" || name == "xor";
 }
 
 static bool isAndOrFunction(const QueryTreeNodePtr & node)
@@ -2560,13 +2556,23 @@ public:
         auto & query_node = query->as<QueryNode &>();
         copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
+        /// Without aggregation and other clauses that depend on which columns are constants, the header does not change when
+        /// an expression becomes a constant, so every clause can keep the constants as a filter does.
+        const auto has_aggregates_or_windows = [](const QueryTreeNodePtr & node)
+        {
+            return node && (hasAggregateFunctionNodes(node) || hasWindowFunctionNodes(node));
+        };
+        const bool keep_constants_everywhere = !query_node.hasGroupBy() && !query_node.isDistinct() && !query_node.hasLimitBy()
+            && !has_aggregates_or_windows(query_node.getProjectionNode()) && !has_aggregates_or_windows(query_node.getHaving())
+            && !has_aggregates_or_windows(query_node.getOrderByNode()) && !has_aggregates_or_windows(query_node.getQualify());
+
         UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> visited;
-        UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> visited_in_filters;
+        UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> visited_keeping_constants;
         for (const auto & child : query_node.getChildren())
         {
             const bool is_filter = &child == &query_node.getJoinTreeNode() || &child == &query_node.getPrewhere()
                 || &child == &query_node.getWhere();
-            collectFoldedConstants(child, is_filter ? visited_in_filters : visited);
+            collectFoldedConstants(child, is_filter || keep_constants_everywhere ? visited_keeping_constants : visited);
         }
 
         /// The initiator resolved every function before its operands were folded, and a shard resolves the folded query from
@@ -2577,26 +2583,80 @@ public:
         /// So keep the folded arguments non-constant during resolution on the shard, as they were on the initiator. `identity`
         /// returns the constant column unchanged at execution. An expression that is itself a constant has the same type on
         /// both sides, and a key that is a constant can be dropped on both sides.
-        /// In `WHERE`, `PREWHERE` and the join tree, the logical functions keep their plain constant arguments, which the
-        /// primary index can use: their type does not depend on it. Any other function there had a non-constant argument
-        /// before the folding, so the index loses nothing.
-        const auto wrap_folded_arguments = [&](const UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> & nodes, bool is_filter)
+        for (const auto & [node, has_folded_constant] : visited)
         {
-            for (const auto & [node, has_folded_constant] : nodes)
-            {
-                auto * function = node->as<FunctionNode>();
-                if (!has_folded_constant || !function || !function->isOrdinaryCall())
-                    continue;
-                if (is_filter && isLogicalFunctionName(function->getFunctionName()))
-                    continue;
+            auto * function = node->as<FunctionNode>();
+            if (!has_folded_constant || !function || !function->isOrdinaryCall())
+                continue;
 
-                for (auto & argument : function->getArguments().getNodes())
-                    if (folded_constants.contains(argument))
-                        argument = createResolvedFunction(getContext(), "identity", {argument});
+            for (auto & argument : function->getArguments().getNodes())
+                if (folded_constants.contains(argument))
+                    argument = createResolvedFunction(getContext(), "identity", {argument});
+        }
+
+        /// In `WHERE`, `PREWHERE` and the join tree, the constants stay visible: an always false filter skips the reading, and
+        /// the primary index can use them. The same in the other clauses if the header allows it. Only a function whose type changes with the constant arguments is converted back to
+        /// the type found here, which keeps it a constant too. Otherwise, its folded arguments are kept non-constant as above.
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> converted_to_low_cardinality;
+        for (const auto & [node, has_folded_constant] : visited_keeping_constants)
+        {
+            auto * function = node->as<FunctionNode>();
+            if (!has_folded_constant || !function || !function->isOrdinaryCall())
+                continue;
+
+            auto & arguments = function->getArguments().getNodes();
+            if (!std::ranges::any_of(arguments, [&](const auto & argument) { return folded_constants.contains(argument); }))
+                continue;
+
+            const auto type = function->getResultType();
+            const auto type_on_shard = getTypeWithConstantArguments(*function);
+            if (type_on_shard && type_on_shard->equals(*type))
+                continue;
+
+            if (type_on_shard && type->lowCardinality() && removeLowCardinality(type)->equals(*type_on_shard))
+            {
+                converted_to_low_cardinality.insert(node);
+                continue;
             }
-        };
-        wrap_folded_arguments(visited, /*is_filter=*/ false);
-        wrap_folded_arguments(visited_in_filters, /*is_filter=*/ true);
+
+            for (auto & argument : arguments)
+                if (folded_constants.contains(argument))
+                    argument = createResolvedFunction(getContext(), "identity", {argument});
+        }
+
+        if (converted_to_low_cardinality.empty())
+            return;
+
+        for (const auto & [node, has_folded_constant] : visited_keeping_constants)
+        {
+            if (!has_folded_constant)
+                continue;
+
+            for (auto & child : node->getChildren())
+                if (child && converted_to_low_cardinality.contains(child.get()))
+                    child = createResolvedFunction(getContext(), "toLowCardinality", {child});
+        }
+    }
+
+    /// The result type of the function when the folded arguments are constants, as a shard finds it.
+    /// Returns nullptr if it cannot be found here, for example with a lambda argument.
+    DataTypePtr getTypeWithConstantArguments(const FunctionNode & function) const
+    {
+        auto resolver = FunctionFactory::instance().tryGet(function.getFunctionName(), getContext());
+        if (!resolver)
+            return nullptr;
+
+        ColumnsWithTypeAndName arguments;
+        for (const auto & argument : function.getArguments().getNodes())
+        {
+            if (argument->getNodeType() == QueryTreeNodeType::LAMBDA)
+                return nullptr;
+            if (const auto * constant = argument->as<ConstantNode>())
+                arguments.emplace_back(constant->getColumn(), constant->getResultType(), "");
+            else
+                arguments.emplace_back(nullptr, argument->getResultType(), "");
+        }
+        return resolver->build(arguments)->getResultType();
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
