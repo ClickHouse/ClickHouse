@@ -107,6 +107,10 @@ public:
     /// Waits for a lost-reply commit to resolve: CommittingCSN -> csn, or CommittingCSN -> UnknownCSN -> RolledBackCSN.
     StateWaitResult waitForCommitOutcome() const;
 
+    /// Waits until the commit or the rollback has finished. Not interruptible.
+    void waitFinalized() const { finalized.wait(false); }
+    bool isFinalized() const { return finalized; }
+
     CSN getCSN() const { return csn; }
 
     /// Allocate a fresh, non-zero `JobId` for a background operation of this transaction (a
@@ -222,7 +226,7 @@ private:
     std::atomic<CSN> snapshot;
     const std::list<CSN>::iterator snapshot_in_use_it;
 
-    bool finalized TSA_GUARDED_BY(mutex) = false;
+    std::atomic<bool> finalized{false};
 
     /// Indicates if transaction was read-only before `afterFinalize`
     bool is_read_only TSA_GUARDED_BY(mutex) = false;

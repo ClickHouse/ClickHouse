@@ -125,6 +125,9 @@ public:
         return std::unique_lock(locked);
     }
 
+    /// The transaction that the last writer left unfinished, if any. Used only under the lock; not kept alive.
+    std::weak_ptr<MergeTreeTransaction> unfinished;
+
     /// Excludes the writers of other replicas until the returned `scope_guard` is destroyed, and loads what they committed.
     /// Call it while holding `lock`.
     [[nodiscard]] virtual scope_guard lockReplicas(const MergeTreeTransactionPtr & /*txn*/, const ContextPtr & /*context*/) { return {}; }
@@ -142,9 +145,9 @@ public:
     DeleteBitmapStore & deleteBitmapStore() { return *delete_bitmap_store; }
 
     /// Commits one unique-key write (INSERT, DELETE, MERGE) under @transaction.
-    /// Throws ABORTED if a lost commit reply resolves to a rollback, or if the partition has an unresolved part:
-    /// Active, with no creation csn stamped yet. Throws UNKNOWN_STATUS_OF_TRANSACTION if the wait for a lost reply is
-    /// killed or ended by shutdown.
+    /// Throws ABORTED if a lost commit reply resolves to a rollback, if the partition has an unresolved part:
+    /// Active, with no creation csn stamped yet, or if an earlier write of the partition is not finished.
+    /// Throws UNKNOWN_STATUS_OF_TRANSACTION if the wait for a lost reply is killed or ended by shutdown.
     ///
     /// Commit wait involve:
     /// - commits in flight: writers holding the partition guard;
