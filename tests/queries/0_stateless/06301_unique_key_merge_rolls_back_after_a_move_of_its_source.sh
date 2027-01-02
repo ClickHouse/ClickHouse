@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-random-detach
+# no-random-detach: reattach waits for a merge and a move paused at fail points
 # A UNIQUE KEY merge rolls back after the background mover copied its sources, one before and one after it registered their removal.
 #   1. all_1_1_0, replaced by its copy before the rollback: red if the rollback restores a replaced part (the server aborts)
 #   2. all_2_2_0, copied with the merge's removal: red if the move swaps that copy in (all_2_2_0 on disk2_move_factor_1)

@@ -1,4 +1,5 @@
--- Tags: distributed
+-- Tags: distributed, no-random-detach
+-- Tag no-random-detach: the internal `ATTACH` of a reattached `Distributed` table resolves its empty remote database against `default`, so the cycle check misses the loop (issue #146900)
 
 SET prefer_localhost_replica = 1;
 

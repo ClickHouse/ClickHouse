@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
+# Tag no-random-detach: each poll of `system.kafka_consumers` reattaches the `Kafka` table and so creates a new
+#   consumer with an empty list of exceptions, which never collects the three failed streaming cycles the test waits
+#   for
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-parallel, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-fasttest, no-parallel, no-replicated-database, no-shared-merge-tree, no-random-detach
 # no-parallel: uses a global failpoint and two replicas with stopped replication queues.
 # no-fasttest: a test that arms a global failpoint must run alone, and such tests are kept out of the fast test.
 # no-replicated-database: the test controls replication queues of individual tables.
 # no-shared-merge-tree: the failpoint is in the `ReplicatedMergeTree` block allocation path.
+# no-random-detach: reattaching a table while the update holds it waits for the update, which waits for the stopped
+# replication queue; a reattachment also starts the replication queues that the test keeps stopped.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

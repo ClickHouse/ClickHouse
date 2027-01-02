@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-random-merge-tree-settings
+# Tags: no-parallel, no-random-merge-tree-settings, no-random-detach
+# no-random-detach: test checks cache state
 # add_minmax_index_for_numeric_columns=0: Would open more files
 # enable_parallel_replicas = 0 in the first SELECT: its remote replica can outlive the query
 # and load the primary indexes of the old parts after SYSTEM CLEAR PRIMARY INDEX CACHE

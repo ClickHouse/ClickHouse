@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, no-random-detach
 # Tag no-parallel: pauses and waits on server-wide fail points (the one in merges pauses the merges of every table with a projection)
+# Tag no-random-detach: the reattachment waits for the query paused on a fail point
 
 # An `ALTER` that commits while `OPTIMIZE ... FINAL` waits for an already running merge must be respected by
 # the merge `OPTIMIZE` runs after the wait: a column renamed during the wait keeps its values, and so does a

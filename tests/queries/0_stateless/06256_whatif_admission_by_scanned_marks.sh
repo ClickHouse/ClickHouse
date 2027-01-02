@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel-replicas, no-replicated-database
+# Tags: no-parallel-replicas, no-replicated-database, no-random-detach
+# no-random-detach: the slots of `max_concurrent_queries` belong to the table object, which a reattach replaces while the holder query runs
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

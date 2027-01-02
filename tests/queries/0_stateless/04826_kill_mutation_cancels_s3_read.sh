@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # no-fasttest: uses the s3 table function.
+# no-random-detach: reattaching the table restarts its background mutation, which the test toggles with `SYSTEM STOP/START MERGES`.
 
 # `KILL MUTATION` must stop a mutation whose `IN` subquery is stuck reading an unreachable S3
 # endpoint. The read happens while the mutation's plan is still being built (materializing the set for

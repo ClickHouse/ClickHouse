@@ -1,4 +1,5 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- no-random-detach: a background refresh of a refreshable materialized view fails while its target table is reattached
 -- A materialized view that depends on the target of an incremental refreshable materialized view is filled by
 -- the refresh: the refresh succeeds and both views get their rows.
 

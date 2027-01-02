@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-random-detach
 # Tag no-parallel: replicated_queue_fail_next_entry is a server-global ONCE failpoint, so a
 #                  concurrent copy of this test would consume it instead of our ALTER_METADATA
 # Tag no-shared-merge-tree: tests ReplicatedMergeTree queue behaviour with failpoints
 # Tag no-replicated-database: the test drives ALTER_METADATA on individual replicas
+# Tag no-random-detach: the fail point `replicated_queue_fail_next_entry` marks the `ALTER_METADATA` entry as failing
+#   only in memory, a reattached replica reloads its queue from Keeper and applies it, so the metadata versions never
+#   diverge
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

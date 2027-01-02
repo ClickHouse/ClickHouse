@@ -1,5 +1,7 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- Tag no-replicated-database: re-attaches an `Atomic` database with `lazy_load_tables`.
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` are not loaded yet
+--   (`TableProxy`), and `ATTACH TABLE` loads a table at once
 
 -- Partition commands work with a lazily loaded source or destination table, and a source that is not `MergeTree` is still refused.
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-encrypted-storage, no-object-storage, no-parallel, no-fasttest
+# Tags: no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-encrypted-storage, no-object-storage, no-parallel, no-fasttest, no-random-detach
 # Tag rationale: enables server-wide failpoints; reads raw metadata files from the data directory.
+# Tag no-random-detach: the open transaction of `tx_sync 2` has mutated `t_meta_retry_mut` and holds it; the `DETACH`
+#   before `SYSTEM ENABLE FAILPOINT transaction_mutation_csn_store_fail` waits for it, but the `COMMIT` comes only
+#   after that statement
 # Replicated databases route the transactional ALTER UPDATE through replicated DDL, which is refused inside a transaction.
 #
 # A transient storage error in a metadata write made inside the noexcept commit/rollback callbacks of a

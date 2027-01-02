@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-random-detach
+# Tag no-random-detach: `SYSTEM WAIT FAILPOINT ... PAUSE` detaches `src_05315` under the background
+#   `CREATE MATERIALIZED VIEW ... POPULATE`, which fails with `UNKNOWN_TABLE` before reaching the fail point, so the
+#   wait for the pause never ends
 # - no-parallel - due to usage of fail points, and `materialized_views_populate_atomically` is on by
 #   default, so a concurrent `CREATE MATERIALIZED VIEW ... POPULATE` of another test would hit them too.
 # - no-fasttest - a test that must run alone is kept out of the fast test.

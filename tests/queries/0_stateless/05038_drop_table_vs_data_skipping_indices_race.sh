@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: race
+# Tags: race, no-random-detach
+# Tag no-random-detach: the test creates and drops tables in a loop while another client reads
+#   `system.data_skipping_indices`, and a query does not find a table while the query of the other client has it
+#   detached
 
 set -e
 

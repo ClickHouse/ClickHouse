@@ -1,5 +1,8 @@
--- Tags: no-fasttest, no-msan
+-- Tags: no-fasttest, no-msan, no-random-detach
 -- Tag no-fasttest, no-msan: the Vortex format is not included in the fast test and MSan builds
+-- Tag no-random-detach: the files `data.1.Vortex` and `data.2.Vortex` created under
+--   `engine_file_allow_create_multiple_files` are known to the `File` table only in memory, and a reattached table
+--   reads only the first file (issue #64052)
 
 -- `input_format_vortex_preserve_order` in the `SETTINGS` of a table keeps the streams of its reads, as in 05361_storage_read_affinity_resize.
 

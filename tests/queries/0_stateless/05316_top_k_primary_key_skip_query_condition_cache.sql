@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- Tag no-parallel: the second read relies on the entries the first one wrote to the server-wide query condition cache, which other tests clear
+-- no-random-detach: the second read expects hits on query condition cache entries the first one wrote, and a reattached table starts with an empty cache
 -- Random settings limits: index_granularity_bytes=(100000, None)
 -- The top-K granule skipping through the primary index must not stop the PREWHERE from recording the
 -- granules emptied by the top-K threshold in the query condition cache: a granule skipped by the primary

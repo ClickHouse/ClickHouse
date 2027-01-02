@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: Depends on S3
+# Tag no-random-detach: the keys of the objects created with `s3_create_new_file_on_insert` are kept only in the path
+#   list of the table in memory, so after a reattach `TRUNCATE` does not delete the object of the second `INSERT`
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

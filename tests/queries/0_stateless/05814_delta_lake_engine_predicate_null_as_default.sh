@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan
+# Tags: no-fasttest, no-msan, no-random-detach
 # Tag no-fasttest: delta-kernel pulls in extra dependencies.
 # Tag no-msan: delta-kernel-rs (Rust) is not built under MSan, so `DeltaLakeLocal` is absent.
+# Tag no-random-detach: the internal `ATTACH` inherits `delta_lake_snapshot_start_version` of the query, and the CDF guard of the `DeltaLake` engine rejects it (issue #115044)
 
 # A nullable Delta field read through a column that is not `Nullable` turns each NULL into the type default,
 # so the engine predicate must not skip a file for its NULLs. Each case prints the count with the predicate,

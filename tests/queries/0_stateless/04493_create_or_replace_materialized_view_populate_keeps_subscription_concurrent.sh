@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database
+# Tags: no-ordinary-database, no-replicated-database, no-random-detach
 # no-ordinary-database: CREATE OR REPLACE MATERIALIZED VIEW requires an Atomic database.
 # no-replicated-database: POPULATE is not supported in a Replicated database.
+# Tag no-random-detach: while the reattach by a parallel `INSERT INTO src` has the inner table of the temporary view
+#   of `CREATE OR REPLACE MATERIALIZED VIEW mv ... POPULATE` detached, the `POPULATE` fails with `UNKNOWN_TABLE`,
+#   tolerated only in the inserts
 
 # Regression test for https://github.com/ClickHouse/ClickHouse/issues/108726
 # `CREATE OR REPLACE MATERIALIZED VIEW ... POPULATE` used to leave the new view unsubscribed from

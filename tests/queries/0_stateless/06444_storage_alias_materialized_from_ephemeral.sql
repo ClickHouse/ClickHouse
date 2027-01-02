@@ -1,5 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- no-replicated-database: a refreshable view with a non-replicated target is refused on a Replicated database
+-- no-random-detach: the background refresh of the refreshable view fails while its source table is detached
 
 -- Every case writes the same rows into the target directly and through the alias.
 

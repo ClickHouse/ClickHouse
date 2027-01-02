@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- Tag no-parallel: the query condition cache is server-wide, and an ATTACH TABLE of any MergeTree table in a concurrent test clears it
+-- Tag no-random-detach: the test counts the entries of the query condition cache, and the ATTACH TABLE before a query clears it
 
 -- With plan-based parallel replicas, the replicas get a plan fragment that has the join runtime filters already. The query condition
 -- cache must be used for the static WHERE conditions of the probe side as without parallel replicas.

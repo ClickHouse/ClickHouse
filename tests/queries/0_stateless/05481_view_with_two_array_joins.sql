@@ -1,4 +1,6 @@
--- Tags: distributed
+-- Tags: distributed, no-random-detach
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+--   the table it reads is detached at that moment
 -- A view whose query has more than one ARRAY JOIN must be readable (issue #128410).
 CREATE TABLE t (id UInt32, a Array(Array(UInt32))) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t VALUES (1, [[1, 2], [3]]);

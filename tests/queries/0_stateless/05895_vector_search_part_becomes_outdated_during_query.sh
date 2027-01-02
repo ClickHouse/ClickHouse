@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, long
+# Tags: no-fasttest, long, no-random-detach
+# no-random-detach: the searches run concurrently, and one of them can detach the table while the others look it up.
 # no-fasttest: the vector similarity index is not compiled into the Fast test build.
 
 # Mini-stress test: run vector searches and (forced) merges in parallel.

@@ -1,3 +1,6 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the rows of an insert that failed with `throw` are kept only in memory, not in the file that `ATTACH` loads
+
 -- A `Join` table takes every inserted block. A `break` limit that an earlier insert reached does not drop the rows of later
 -- inserts, and the table restores all of them from its file. With `throw`, each insert keeps its rows and checks the limit
 -- again.

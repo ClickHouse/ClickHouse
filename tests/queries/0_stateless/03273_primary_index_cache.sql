@@ -1,4 +1,7 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- Tag no-random-detach: the test expects the primary index loaded by the `SELECT` in the primary index cache
+--   (`PrimaryIndexCacheFiles` = 2, then 1), but the `DETACH` of `t_primary_index_cache` before the next query
+--   destroys the parts with their entries: `0`
 
 DROP TABLE IF EXISTS t_primary_index_cache;
 

@@ -1,5 +1,8 @@
--- Tags: no-fasttest, zookeeper
+-- Tags: no-fasttest, zookeeper, no-random-detach
 -- no-fasttest: S3Queue is not built in the fast test.
+-- Tag no-random-detach: the test checks `RENAME DATABASE` with lazily loaded `S3Queue` tables that are still
+--   `TableProxy`, and a reattach after `USE` loads the real storage, so `engine` differs and the last rename fails
+--   with `NOT_IMPLEMENTED`
 -- zookeeper: the queue keeps its metadata in Keeper.
 
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database, no-fasttest
+# Tags: no-parallel, no-replicated-database, no-fasttest, no-random-detach
 # no-parallel: the failpoint pauses every concurrent system.replicas query on the server.
 # no-replicated-database: the replica name is fixed and the failpoint is enabled on one replica only.
+# Tag no-random-detach: the `SELECT ... FROM system.replicas` parked at the fail point holds `t_status_no_pin` in its
+#   status request; the `DETACH` of the table before `SYSTEM WAIT FAILPOINT` waits for it, and the test resumes the
+#   query only later
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test takes all non-initial `system.query_log` rows with its `log_comment` for queries
+--   sent to replicas, and the internal `ATTACH TABLE` queries are logged with the same `log_comment` and
+--   `is_initial_query = 0`
+
 -- A condition above the fragment parallel replicas execute goes into the initiator's local copy of that
 -- fragment and is spliced into the query the replicas run, conjunct by conjunct. Only what both sides
 -- get may order the read: an equality fixes a sort key column, the read goes in order, and a side that

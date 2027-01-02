@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # no-fasttest: the fast test build has no usearch
+# no-random-detach: the polling queries can detach the table while the background `OPTIMIZE` looks it up.
 
 # DROP TABLE SYNC must cancel a merge that is building a vector similarity index in one long step
 # (one block of 200000 rows), instead of waiting minutes for the index build to finish.

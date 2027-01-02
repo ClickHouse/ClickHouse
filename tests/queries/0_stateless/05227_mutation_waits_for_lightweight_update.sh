@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, no-random-detach
 # no-parallel, no-fasttest: uses a server-wide failpoint that pauses the next lightweight update, whichever table it is on.
 # no-replicated-database, no-shared-merge-tree: the test is about the mutation selection of the plain `MergeTree`.
+# no-random-detach: the `ALTER` would reattach the table while the paused update holds it, and wait for it forever.
 
 # A heavyweight `ALTER ... UPDATE` that ran while a lightweight `UPDATE` was still writing its patch
 # part silently dropped the acknowledged lightweight update on a plain `MergeTree`: the mutation read

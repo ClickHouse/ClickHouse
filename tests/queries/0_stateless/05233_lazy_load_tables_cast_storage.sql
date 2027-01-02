@@ -1,6 +1,9 @@
--- Tags: zookeeper, no-replicated-database
+-- Tags: zookeeper, no-replicated-database, no-random-detach
 --       no-replicated-database: `DETACH DATABASE` / `ATTACH DATABASE` of an `Atomic` database
 --       with the `lazy_load_tables` setting.
+-- Tag no-random-detach: the test checks that tables of a database with `lazy_load_tables = 1` stay unloaded
+--   `TableProxy` until used, and a reattach after `USE` loads them at once, so `system.replicas`, `system.parts` and
+--   `engine` differ
 
 -- In a database with `lazy_load_tables = 1`, an unloaded table is a `StorageTableProxy`, and a cast of
 -- the catalog pointer to the engine type sees only the proxy. The system tables and the replica

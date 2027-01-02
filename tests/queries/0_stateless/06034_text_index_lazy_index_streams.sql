@@ -1,5 +1,7 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-random-detach
 -- no-parallel-replicas: the count from the text index is not used with parallel replicas.
+-- Tag no-random-detach: the reattach hook reads the metadata files of `tab` and `tab_ref` inside the checked queries,
+--   so `FileOpen` of the reads answered from the caches is 2 instead of 0
 
 -- A text index read opens its `.idx` file only on a header cache miss, and its `.pos` file only for a phrase search.
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-old-analyzer
+# Tags: no-parallel, no-fasttest, no-old-analyzer, no-random-detach
+# Tag no-random-detach: the test pauses a query at a failpoint and checks the tasks of its distributed plan in
+#   `system.query_log`, which the reattachment of the tables before the query disturbs
 # no-parallel: the fail points hit the runtime filter merges and receive branches of every query.
 # no-fasttest: required for tests that use fail points.
 

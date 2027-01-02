@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree
+# Tags: zookeeper, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: a streaming query reads a table while another client inserts into the other replica, and the
+#   reattachment of the tables before a query of the other client ends the streaming read, so the test times out
 
 # The cursor of a `ReplicatedMergeTree` table refers to the block numbers allocated in Keeper,
 # so a stream can be resumed on another replica with the cursor obtained on one replica.

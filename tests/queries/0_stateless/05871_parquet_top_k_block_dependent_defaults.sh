@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # - no-fasttest: reads Parquet files, uses S3
+# Tag no-random-detach: two clients query the table `t` at once (`diff <(...) <(...)`), and a query can find it
+#   detached by the other client
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

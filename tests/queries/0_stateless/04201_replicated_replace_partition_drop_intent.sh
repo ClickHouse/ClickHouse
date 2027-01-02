@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-random-detach
 # Tag no-parallel: blocks on a PAUSEABLE_ONCE failpoint that fires once globally, so a concurrent copy
 #                  can consume the pause this one waits for
 # Tag no-shared-merge-tree: the drop-replace intent lives in ReplicatedMergeTreeQueue; SharedMergeTree
 #                           uses a different queue
 # Tag no-replicated-database: uses explicit ReplicatedMergeTree ZooKeeper paths
+# Tag no-random-detach: the `ALTER TABLE dst UPDATE` would reattach `dst` while the paused `REPLACE PARTITION` holds it, and
+#                       wait for it forever
 # Random settings limits: enable_block_number_column=(0, 0); enable_block_offset_column=(0, 0)
 # A table with lightweight updates does not assign the mutation while the REPLACE block is uncommitted,
 # so the mutation would never reach the drop-replace intent this test checks.

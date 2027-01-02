@@ -1,5 +1,7 @@
--- Tags: no-fasttest, atomic-database, need-query-parameters
+-- Tags: no-fasttest, atomic-database, need-query-parameters, no-random-detach
 -- Tag no-fasttest: Iceberg needs Avro.
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+--   detached at that moment
 
 DROP TABLE IF EXISTS mv;
 DROP TABLE IF EXISTS mv_incremental;

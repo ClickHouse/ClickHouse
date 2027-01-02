@@ -1,7 +1,8 @@
--- Tags: no-parallel, no-fasttest, no-replicated-database
+-- Tags: no-parallel, no-fasttest, no-replicated-database, no-random-detach
 -- no-parallel: the failpoint changes the projections calculated by every query of the server.
 -- no-fasttest: the fast test runs tests in parallel, and the failpoint needs the test to run alone.
 -- no-replicated-database: the test checks the parts of a `ReplicatedMergeTree` table by name.
+-- no-random-detach: the reattachment reloads the parts and loses the state of the broken projection parts.
 
 -- `CHECK TABLE` with `check_query_verify_projection_deleted_rows` finds projection parts which hold lightweight-deleted
 -- rows, as older versions wrote them, and marks them broken. The failpoint calculates projections from all rows of a part,

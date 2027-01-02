@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan
+# Tags: no-fasttest, no-msan, no-random-detach
 # Tag no-fasttest: delta-kernel pulls in extra dependencies.
 # Tag no-msan: delta-kernel-rs (Rust) is not built under MSan, so DeltaLakeLocal is absent.
+# Tag no-random-detach: one of the two concurrent `INSERT`s detaches `dl` while the other waits for its queued async
+#   insert, and the flush of that insert does not find the table, so the waiting `INSERT` fails with `UNKNOWN_TABLE`
 
 # `async_insert` into a DeltaLake table: every flushed batch is one commit and all acknowledged
 # rows are readable; the writes setting of the inserting session governs the flush.

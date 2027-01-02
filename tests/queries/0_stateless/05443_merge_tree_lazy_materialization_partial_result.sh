@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# no-random-detach: the polls of `system.processes` reattach the table that the background `SELECT` reads, and the `SELECT`
+# then does not report progress in time (reproducible only with the random reattach).
+#
 # With `partial_result_on_first_cancel`, the first cancel stops the main sources, but the rows already read
 # are still sorted, and the deferred columns of the selected rows must still be read by the lazy branch
 # of lazy materialization of the `MergeTree` table, whose readers are created after the cancellation.

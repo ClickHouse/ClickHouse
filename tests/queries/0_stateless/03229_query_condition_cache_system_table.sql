@@ -1,6 +1,7 @@
--- Tags: no-parallel, no-release
+-- Tags: no-parallel, no-release, no-random-detach
 -- Tag no-parallel: Messes with internal cache
 -- Tag release: Checks fields in system.query_condition_cache which are not available in release builds
+-- Tag no-random-detach: with the table reattached, the cache does not hold the single entry the test expects (fails in 32 of 113 reruns)
 
 -- Tests system table 'system.query_condition_cache'
 

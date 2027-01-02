@@ -1,6 +1,8 @@
--- Tags: no-parallel, no-fasttest, no-replicated-database
+-- Tags: no-parallel, no-fasttest, no-replicated-database, no-random-detach
 -- Tag no-parallel: enables a server-wide fail point
 -- Tag no-replicated-database: a `Replicated` database refuses an `ALTER` inside a transaction
+-- Tag no-random-detach: a re-attach reloads the parts and drops the in-memory removal lock and `removal_tid` that the
+-- test checks
 
 -- A rollback that cannot clear `removal_tid` must not release the removal lock:
 -- that pair leaves the part stamped with a rolled-back TID and unguarded, and the

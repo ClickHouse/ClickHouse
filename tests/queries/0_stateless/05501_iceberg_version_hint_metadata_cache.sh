@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas
+# Tags: no-fasttest, no-parallel-replicas, no-random-detach
 # Tag no-parallel-replicas: counts the version hint reads of the initial query, which with parallel replicas resolves the table again for the query it sends to the replicas
+# Tag no-random-detach: the `stale` read expects no read of `version-hint.text` because the table took the metadata
+#   version cached by the `warm` read, and a reattached table resolves its metadata file through the hint again
 
 # With `iceberg_use_version_hint`, the current metadata file is resolved through the latest-metadata-version
 # cache like a listed or a catalog-provided one, so with `iceberg_metadata_staleness_ms` a hot read neither

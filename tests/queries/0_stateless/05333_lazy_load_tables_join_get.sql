@@ -1,5 +1,7 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- Tag no-replicated-database: re-attaches an `Atomic` database with `lazy_load_tables`.
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` are not loaded yet
+--   (`TableProxy`), and `ATTACH TABLE` loads a table at once
 
 -- `joinGet` works with a lazily loaded `Join` table, and a table that is not `Join` is still refused.
 

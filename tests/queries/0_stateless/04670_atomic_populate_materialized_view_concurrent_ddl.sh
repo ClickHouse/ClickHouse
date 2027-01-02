@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database, no-fasttest
+# Tags: no-parallel, no-replicated-database, no-fasttest, no-random-detach
 # - no-parallel - due to usage of fail points, and `materialized_views_populate_atomically` is on by
 #   default, so a concurrent `CREATE MATERIALIZED VIEW ... POPULATE` of another test would hit them too.
 # - no-replicated-database - both DDL queries would go through the replicated DDL log, which serializes
 #   them by itself, so the race the test sets up cannot happen there.
+# - no-random-detach - a reattachment of `src_04670` before `SYSTEM WAIT FAILPOINT` makes the background
+#   `CREATE ... POPULATE` fail with `UNKNOWN_TABLE` before it reaches the fail point, so the wait never
+#   returns and the paused fail point is left enabled for the following tests.
 
 # The atomic `CREATE MATERIALIZED VIEW ... POPULATE` publishes the view first and subscribes it to its
 # source afterwards, under the source's exclusive lock. A concurrent `RENAME` (or `DROP`) of the view in

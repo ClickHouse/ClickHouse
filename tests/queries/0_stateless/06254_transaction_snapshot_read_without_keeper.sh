@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: the queries of the open transactions run in other sessions while their tables are reattached
 # A read in a transaction asks Keeper nothing about a writer with no CSN at or below its snapshot: a MergeTree
 # transaction rolling back, and a UNIQUE KEY INSERT committed in Keeper and not loaded here.
 # Red if a `keeper` line is above 0. no-fasttest: RocksDB. no-parallel: server-wide fail points.

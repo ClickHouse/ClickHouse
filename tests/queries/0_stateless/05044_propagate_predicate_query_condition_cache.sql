@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- Tag no-parallel: a sibling test's SYSTEM DROP QUERY CONDITION CACHE can evict the entry
+-- Tag no-random-detach: the reattached table starts with an empty query condition cache, so the second run does not hit it (fails in 31 of 289 reruns)
 
 -- The copy merges into the target's filter, rebuilding the `FilterStep`: without the cache key the
 -- second run cannot reuse the entry. `Memory` source, so only the target read can populate it

@@ -1,5 +1,7 @@
--- Tags: no-fasttest, zookeeper
+-- Tags: no-fasttest, zookeeper, no-random-detach
 -- no-fasttest: the `S3Queue` and `AzureQueue` engines are not built in the fast test.
+-- Tag no-random-detach: `ALTER TABLE tq_a MODIFY SETTING after_processing` changes the metadata in Keeper shared with
+--   `tq_b`, whose definition keeps the old value, so `ATTACH` of `tq_b` fails with `METADATA_MISMATCH`
 -- zookeeper: the immutable part of the queue metadata lives under `keeper_path` in keeper.
 
 -- A queue table stores the settings listed in `ObjectStorageQueueTableMetadata::isStoredInKeeper`

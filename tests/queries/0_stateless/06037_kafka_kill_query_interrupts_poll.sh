@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: the test uses a single-partition topic, and multiple replicas compete for partition assignment
+# Tag no-random-detach: a DETACH/ATTACH of the Kafka table restarts its consumers, and the query may end before `KILL QUERY`
 
 # A query that reads from a Kafka table and is cancelled does not wait for the brokers. The queries of the
 # test read an empty topic with a poll of two minutes: `KILL QUERY` waits for the query, and the query ends

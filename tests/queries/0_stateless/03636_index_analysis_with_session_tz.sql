@@ -1,3 +1,5 @@
+-- Tags: no-random-detach
+-- no-random-detach: test checks system.parts
 SET explain_query_plan_default = 'legacy';
 -- INSERTs and merges compute the key in the time zone of merges, the server one here, whatever the `session_timezone`,
 -- so the bounds of the key condition are the start of the day in the server time zone.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: counts the in-memory parts of the table, and a reattached table loads them from disk again
 # UNIQUE KEY: merged-away parts that hold delete bitmaps for each other are all removed once no reader sees them.
 # Red if an outdated part waits for another outdated part to be removed first (`waiting_for_another_part` above 0).
 # no-parallel: a transaction of another test that began before the merge keeps the merged parts until it ends.

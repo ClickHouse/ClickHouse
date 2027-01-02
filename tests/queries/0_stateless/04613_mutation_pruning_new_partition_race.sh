@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: zookeeper, no-parallel, no-replicated-database, no-shared-merge-tree, no-fasttest, no-random-detach
 # no-parallel: uses a global pauseable failpoint; a predicate mutation from a concurrent test could pause on it.
 # no-replicated-database: the test relies on the mutation running on the same server that waits on the failpoint.
 # no-shared-merge-tree: the failpoint is in the `ReplicatedMergeTree` block allocation path.
+# no-random-detach: the `INSERT` would reattach the table while the paused mutation holds it, and wait for it forever.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

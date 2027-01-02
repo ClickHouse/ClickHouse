@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, long
+# Tags: no-fasttest, no-parallel, long, no-random-detach
+# Tag no-random-detach: the background refresh of the refreshable materialized view fails while its source table is detached
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option).
 # - long: several full Iceberg table-lifecycle scenarios; exempts the 180s flaky-check cap.
 # - no-parallel: the drift scenarios rely on the server-global Iceberg metadata cache staying

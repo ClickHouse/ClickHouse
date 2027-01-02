@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree
+# Tags: zookeeper, no-shared-merge-tree, no-random-detach
 # no-shared-merge-tree: the test reads the MUTATE_PART entry of the replication queue.
+# Tag no-random-detach: the fail reason of a mutation of a `MergeTree` table is kept in memory and is lost when the table is reattached
 
 # The exception message of a failed mutation can quote the table's values, so `latest_fail_reason` of system.mutations
 # and `last_exception` of system.replication_queue need SELECT on the table, and are hidden under a row policy.

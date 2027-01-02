@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
+# Tags: no-parallel, no-parallel-replicas, no-random-detach
 # no-parallel: drops the (instance-wide) query condition cache
 # no-parallel-replicas: the query condition cache is populated per replica
+# Tag no-random-detach: `entries_after` expects an entry in `system.query_condition_cache` after the query with the
+#   deterministic lambda, but `ATTACH` of `tab` before the next query clears the whole query condition cache:
+#   `deterministic lambda: 0`
 
 # A condition involving the current time is cached under a derived condition only if the rest of
 # the condition is deterministic. A non-deterministic function hidden in the body of a lambda

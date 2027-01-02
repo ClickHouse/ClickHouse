@@ -1,5 +1,7 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-random-detach
 -- Tag no-fasttest: needs S3
+-- Tag no-random-detach: the reattach before a query attaches the table with the settings of that query, so the table
+-- request settings are already merged with them and the query does not fail with `INVALID_SETTING_VALUE`.
 
 DROP TABLE IF EXISTS s3_merged_request_settings;
 DROP TABLE IF EXISTS s3_merged_request_settings_missing;

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-random-detach
+# no-random-detach: the test pauses a transaction at the `transaction_hold_snapshot` failpoint, and a reattach before
+#   a query changes which query reaches the failpoint
 # UNIQUE KEY: an INSERT that writes nothing returns once the rows it lost to are visible.
 #   1. ignore: every row lost to a concurrent INSERT
 #   2. deduplication: the block repeats a concurrent INSERT

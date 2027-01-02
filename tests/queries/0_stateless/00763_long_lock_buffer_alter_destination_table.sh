@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long
+# Tags: long, no-random-detach
+# Tag no-random-detach: reattaching the `Buffer` table or its destination during the concurrent `ALTER` makes
+#   the reading query fail
 
 set -e
 

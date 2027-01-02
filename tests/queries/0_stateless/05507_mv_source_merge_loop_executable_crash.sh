@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: a refresh of the materialized view runs in the background and fails with `UNKNOWN_TABLE` when
+#   a table it reads is detached at that moment
 
 # Inside a materialized view query, the source table read by the nested interpreter of `loop` or `executable`
 # is the inserted block, like the rest of the view query, while a `merge` child reads the table whatever its

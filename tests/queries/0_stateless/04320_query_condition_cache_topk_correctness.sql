@@ -1,9 +1,11 @@
--- Tags: long, no-parallel
+-- Tags: long, no-parallel, no-random-detach
 -- Tag no-parallel: Messes with internal cache
 -- Tag long: does a ~100k-row insert and several full-part TopK scans; on the slower
 --   S3 + sanitizer configuration this is heavy enough that, run repeatedly by the
 --   flaky check, it can approach the "test runs too long" threshold. The tag exempts
 --   it, matching the sibling `04217_query_condition_cache_topk` family.
+-- Tag no-random-detach: `SELECT count() > 0 FROM system.query_condition_cache` expects the entry written by the
+--   preceding top-K `SELECT`, and `ATTACH` of `tab` before it clears the whole query condition cache
 --
 -- Correctness regression for the Query Condition Cache (QCC) on the
 -- `ORDER BY <column> LIMIT n` (TopK) plan. The companion test

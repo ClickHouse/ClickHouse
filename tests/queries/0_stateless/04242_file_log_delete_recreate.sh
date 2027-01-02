@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-random-detach
 # Tag no-parallel: FileLog -> MV streaming latency depends on `BackgroundSchedulePool`
 # scheduling; under heavy parallel load `wait_for_row_count` can drift past its
 # timeout. Same precedent as `02968_file_log_multiple_read.sh`.
+# Tag no-random-detach: reattaching the `FileLog` table or the materialized view restarts
+# the streaming, so `wait_for_row_count` can time out.
 #
 # Regression test for FileLog stale metadata when a file is deleted and recreated.
 # Previously, recreating a file with a different inode under the same name left

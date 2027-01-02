@@ -1,7 +1,8 @@
--- Tags: zookeeper, no-object-storage, no-shared-merge-tree, no-darwin
+-- Tags: zookeeper, no-object-storage, no-shared-merge-tree, no-darwin, no-random-detach
 -- no-object-storage: only parts on local disks are checked with O_DIRECT.
 -- no-shared-merge-tree: SharedMergeTree checks parts in its own way.
 -- no-darwin: O_DIRECT reads are implemented only on Linux and FreeBSD.
+-- no-random-detach: a reattach before `CHECK TABLE` loads the parts with ordinary reads, which the `ProfileEvents` of that query count
 
 DROP TABLE IF EXISTS t_mt;
 DROP TABLE IF EXISTS t_rmt;

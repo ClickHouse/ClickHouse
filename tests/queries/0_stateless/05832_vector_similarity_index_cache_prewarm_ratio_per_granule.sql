@@ -1,4 +1,5 @@
--- Tags: no-parallel, no-fasttest
+-- Tags: no-parallel, no-fasttest, no-random-detach
+-- Tag no-random-detach: measures the vector similarity index cache, which is cleared for a reattached table
 -- Measure the server-wide cache with one worker so no other loads are in flight.
 
 SET max_threads = 1;

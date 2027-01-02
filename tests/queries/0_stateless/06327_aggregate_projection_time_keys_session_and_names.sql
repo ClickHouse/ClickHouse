@@ -1,3 +1,7 @@
+-- Tags: no-random-detach
+-- no-random-detach: a `DateTime` column without a time zone takes the time zone in effect when the table is attached,
+--   so a reattach under `session_timezone = 'Asia/Katmandu'` changes the results that the test expects for UTC
+
 -- A key of an aggregate projection that is a function of time without a time zone in its arguments or in the type of
 -- the column was computed in the time zone in effect when the parts were written. It must not be taken in the time zone
 -- of the session of the query.

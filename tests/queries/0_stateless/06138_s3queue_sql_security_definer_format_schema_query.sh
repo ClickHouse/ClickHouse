@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, zookeeper, no-replicated-database
+# Tags: no-fasttest, zookeeper, no-replicated-database, no-random-detach
 # Tag no-fasttest: the `S3Queue` engine is not built in the fast test.
 # Tag zookeeper: `S3Queue` keeps its state in Keeper.
 # Tag no-replicated-database: the data can be inserted on a different node.
+# Tag no-random-detach: each polling query can reattach the `S3Queue` tables, which restarts their consumers and
+#   resets their entries in `system.s3queue_metadata_cache` that the test samples
 
 # The background consumer of an `S3Queue` table runs the schema query of `format_schema_source = 'query'` as the
 # definer of the table, like `Kafka` does (see `05996_kafka_sql_security_definer_format_schema_query`). The format

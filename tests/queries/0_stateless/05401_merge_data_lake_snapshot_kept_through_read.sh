@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # Tag no-parallel: this test WAITS on a process-global PAUSEABLE failpoint.
+# Tag no-random-detach: the tables are reattached around the `merge` read parked on the fail point, and the test
+#   hangs until the timeout.
 
 # `merge()` infers its columns from a snapshot of the data lake table, and its read must use the same
 # snapshot: a column that another writer renames in between must not be read as missing (defaults).

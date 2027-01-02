@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# no-random-detach: the polls of `system.processes` reattach the tables that the background `SELECT` reads, and the `SELECT`
+# then does not start reading in time (as in `05443_merge_tree_lazy_materialization_partial_result`)
 # With `partial_result_on_first_cancel`, the first cancel stops reading the probe table of a hash join,
 # also when the probe table is read only after the runtime filter of the build table is ready.
 

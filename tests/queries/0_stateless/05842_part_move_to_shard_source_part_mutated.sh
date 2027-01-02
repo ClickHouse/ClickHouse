@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest, no-random-detach
 # Tag zookeeper: ReplicatedMergeTree and the part move entries live in Keeper.
 # Tag no-shared-merge-tree: SharedMergeTree does not move parts between shards.
 # Tag no-replicated-database: the test detaches and attaches replicated tables itself.
 # Tag no-fasttest: the move advances on a three second background poll, so a run takes 7-14 s.
+# Tag no-random-detach: the move step waiting for the destination runs in a background task of `src`; a reattach after
+#   `part_moves_between_shards_enable = 0` stops it and the reloaded table starts no moves, so the state is
+#   `DESTINATION_FETCH`
 
 # A source part replaced by an ALTER DELETE mutation must not be attached on the destination:
 # the cloned part is stale, and dropping the mutated source part would lose rows.

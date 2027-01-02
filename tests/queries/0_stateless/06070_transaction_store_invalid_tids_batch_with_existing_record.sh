@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # no-fasttest: transactions need Keeper.
 # no-parallel: the fail points are server-wide.
+# no-random-detach: the concurrent sessions reattach the table `t` that the others insert into in open transactions,
+# so their inserts fail with `UNKNOWN_TABLE`.
 #
 # Every rollback queues an `invalid_jobs` record (`smt_force_txn_rollback_invalidation`), and
 # `transaction_skip_store_pending_invalid_tids` holds them back. One record already exists, as after

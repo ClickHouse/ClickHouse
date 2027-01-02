@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-random-detach
+-- no-random-detach: a DETACH/ATTACH of the replicated table interrupts its mutations, so they are still unfinished when checked
 
 -- With `ttl_only_drop_parts`, a mutation that rewrites a part whose rows have all expired replaces it with an empty part.
 -- On a replicated table the empty part must have the name from its `MUTATE_PART` entry. Otherwise the replication

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-llvm-coverage
+# Tags: no-fasttest, no-replicated-database, no-llvm-coverage, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: the test uses a single-partition topic, and multiple replicas compete for partition assignment
 # Tag no-llvm-coverage: Kafka consumer is too slow under coverage instrumentation, consumer group rebalancing times out
+# Tag no-random-detach: each polling query can reattach the `Kafka` tables, and every new consumer rejoins its group,
+#   so the consumption may not finish before the polling ends
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

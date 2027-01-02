@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-replicated-database, no-shared-merge-tree, no-random-detach
+# Tag no-random-detach: a reattached table starts the leader election again and is read-only until it wins
 # `OPTIMIZE ... DRY RUN` runs a real merge and commits the temporary merged part on the table's
 # disks, bypassing the leadership check of a regular `OPTIMIZE`. For a
 # `leader_election` table those disks are shared, so the command is rejected outright.

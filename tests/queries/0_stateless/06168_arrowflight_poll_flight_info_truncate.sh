@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, use-rocksdb
+# Tags: no-fasttest, use-rocksdb, no-random-detach
 # Tag no-fasttest: the fast test build has no Arrow Flight (ENABLE_LIBRARIES=0)
+# Tag no-random-detach: the tables are created and truncated concurrently from Python threads, and a random reattach makes them disappear
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the first poll of `system.processes` detaches the table just as the background `SELECT` takes
+#   it and waits until that query ends its 150 s set build, so no poll sees the query running
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

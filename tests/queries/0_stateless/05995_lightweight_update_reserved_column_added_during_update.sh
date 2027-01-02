@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, no-random-detach
 # no-parallel, no-fasttest: uses a server-wide failpoint that pauses the next lightweight update, whichever table it is on.
 # no-replicated-database, no-shared-merge-tree: the failpoint is in `StorageMergeTree::updateLightweight`.
+# no-random-detach: the reattachment waits for the query paused on the failpoint.
 
 # A lightweight `UPDATE` checked the table for a column named like a virtual column of patch parts before it waited for
 # committing blocks, and built its patch from the metadata of the end of that wait. A column added in between was taken

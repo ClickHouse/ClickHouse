@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: `SYSTEM STOP MERGES` does not survive a reattachment, and the two cases run in parallel, so
+#   a query can find a table detached by the other client
 
 # When `merge_memory_estimate_per_source_part_column` narrows merges down to a few parts, background merges
 # must still make progress for parts of unequal size, and the narrowed merges must never exceed the cap.

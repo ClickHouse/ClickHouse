@@ -1,4 +1,7 @@
--- Tags: long, zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert
+-- Tags: long, zookeeper, no-replicated-database, no-shared-merge-tree, no-async-insert, no-random-detach
+-- Tag no-random-detach: `quorum1`, the only replica with the part of the `INSERT` that got
+--   `UNKNOWN_STATUS_OF_INSERT`, is detached when `quorum2` tries to fetch it, so the quorum is marked as failed and
+--   the part is moved to `detached`
 
 -- no-replicated-database:
 --   The number of replicas is doubled, so `SYSTEM STOP FETCHES` stop not enough replicas.

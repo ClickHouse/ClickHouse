@@ -1,6 +1,8 @@
--- Tags: no-replicated-database, shard
+-- Tags: no-replicated-database, shard, no-random-detach
 --       no-replicated-database: for the lazy_load_tables section below.
 --       shard: the Remote-engine and Distributed sections need a second server address.
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` are not loaded yet
+--   (`TableProxy`), and `ATTACH TABLE` loads a table at once
 
 -- Continuation of 04652_nested_merge_prewhere_type_mismatch: the same transitive guards reached
 -- through row policies, Distributed/Remote, lazy table proxies and subcolumns.

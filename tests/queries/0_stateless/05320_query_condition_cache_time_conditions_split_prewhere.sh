@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
+# Tags: no-parallel, no-parallel-replicas, no-random-detach
 # no-parallel: drops the (instance-wide) query condition cache
 # no-parallel-replicas: the query condition cache is populated per replica
+# Tag no-random-detach: the probe must hit the query condition cache entry of the priming query, but `ATTACH` of `tab`
+#   before every query clears the cache: `system.query_condition_cache` is empty, no `QueryConditionCacheHits`
+#   (`entries: 0, hits: 0`)
 
 # Tests the query condition cache for a condition involving the current time when only that part of
 # the condition is moved to PREWHERE, e.g. `WHERE time >= today() - 100 AND startsWith(s, 'a')` with

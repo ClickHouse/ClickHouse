@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, shard, no-fasttest
+# Tags: no-parallel, shard, no-fasttest, no-random-detach
 # Tag no-parallel: waits on a server-global PAUSEABLE failpoint, so a concurrent instance would
 #   consume this one's pause and release the writing job early.
 # Tag shard: inserts into a Distributed table.
+# Tag no-random-detach: the test pauses an `INSERT` into a `Distributed` table at a failpoint from another client, and
+#   a query does not find a table while the query of another client has it detached
 
 # Regression test for cancellation of a synchronous distributed INSERT. `DistributedSink::onCancel`
 # used to take the mutex that `writeSync` holds across its wait for the writing jobs, and then wait

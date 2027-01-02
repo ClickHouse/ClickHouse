@@ -1,4 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` are still `TableProxy`,
+--   and a table reattached before a query shows its real engine
 
 -- With `lazy_load_tables = 1`, a re-attached table is a `StorageTableProxy` wrapping the real storage.
 -- `AlterCommands::validate` checks `supportsStatistics` (and `supportsTTL`) on the storage the ALTER is

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: atomic-database
+# Tags: atomic-database, no-random-detach
 # Tag atomic-database: a refreshable view in a Replicated database can refresh on another replica
+# Tag no-random-detach: reattaching the refreshable view triggers an extra refresh, and reattaching the `FileLog` table
+#                       restarts its streaming, which changes the output the test checks
 
 # A direct SELECT from a FileLog table that has materialized views is refused, also between two streaming cycles:
 # it would consume the records of the views. https://github.com/ClickHouse/ClickHouse/issues/108419

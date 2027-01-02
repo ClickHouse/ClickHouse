@@ -1,4 +1,6 @@
--- Tags: no-darwin, no-random-merge-tree-settings
+-- Tags: no-darwin, no-random-merge-tree-settings, no-random-detach
+-- Tag no-random-detach: the test reads `latest_fail_reason` of the failed `UPDATE` of `t_carry_packed` from
+--   `system.mutations`, it is kept in memory, and a reattached table shows it empty until the mutation is retried
 -- macOS filesystem (APFS) is case-insensitive, so MergeTree hashes stream filenames
 -- unconditionally (replace_long_file_name_to_hash = 0 cannot be honored). The arms below need the
 -- column to keep its unhashed name: they cover producers that claim an index's LOGICAL name, which

@@ -1,4 +1,5 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- no-random-detach: a refresh that runs while the target table is detached fails with `UNKNOWN_TABLE`
 -- `RENAME DATABASE` of the source of an incremental refreshable view is rejected:
 -- a new table under the old name would be read from the view's stale cursor.
 

@@ -1,3 +1,5 @@
+-- Tags: no-random-detach
+-- no-random-detach: `is_frozen` is set in memory by `FREEZE` and is not restored when the table is attached again.
 -- `system.projection_parts` reports `is_frozen` and `remove_time` of the parent part, as `system.parts` does,
 -- and `system.projection_parts_columns` reports its `remove_time`, as `system.parts_columns` does.
 

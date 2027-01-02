@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-debug, no-flaky-check, no-msan
+# Tags: no-fasttest, no-debug, no-flaky-check, no-msan, no-random-detach
 # no-flaky-check: some queries are too long with Thread Fuzzer
+# Tag no-random-detach: the test inserts into the source of a materialized view while another client runs
+#   `ALTER TABLE ... MODIFY QUERY`, and a query does not find the inner table while the other client has it detached
 
 set -e
 

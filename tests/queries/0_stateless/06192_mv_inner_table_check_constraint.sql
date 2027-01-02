@@ -1,4 +1,6 @@
--- Tags: memory-engine, log-engine
+-- Tags: memory-engine, log-engine, no-random-detach
+-- Tag no-random-detach: reattaching a refreshable materialized view restarts its background refresh, so `SYSTEM WAIT VIEW`
+-- may wait for a refresh that has not run yet and not see the expected failure.
 
 -- The CHECK constraint of a materialized view without TO is enforced for every inner engine, not only MergeTree.
 -- INDEX and PROJECTION are rejected where they would be ignored: for an inner engine without them, and with TO.

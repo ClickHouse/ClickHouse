@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: a projection with a scalar subquery is analyzed again when the table is attached, and the subquery reads a table which may be gone (issue #139662)
+
 # EXPLAIN WHATIF validates each stored hypothetical index and projection against the table as it is now,
 # with the checks of CREATE, so it agrees with a real ALTER TABLE ... ADD INDEX / ADD PROJECTION on a twin table
 

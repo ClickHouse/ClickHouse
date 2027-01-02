@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: `SYSTEM WAIT VIEW` detaches `dist_target` while the background refresh of `rmv_append` inserts
+#   into `src`, whose materialized views read it through `dist`, so the refresh fails with `UNKNOWN_TABLE`
 
 # Inside a materialized view query, a `Buffer` over a `Distributed` table plans the query again for its buffered rows,
 # and a `merge` table with a `Distributed` child plans it again for the source table. The source table read by that

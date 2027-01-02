@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: the RabbitMQ engine is not built in the fast test.
 # Tag no-replicated-database: named collections are server-global, not database-scoped.
+# Tag no-random-detach: step 11 leaves `t11` unattachable until the next `ALTER NAMED COLLECTION`, so a reattach in between fails.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

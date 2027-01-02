@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
 -- - no-parallel -- `SYSTEM DROP COLUMNS CACHE` is server-wide; it also resets the admission of the cache, so the entries below are written
+-- - no-random-detach -- a reattachment of the table before the query of `system.columns_cache` removes the entries that the query checks
 
 -- A `Quantized` column lists the stream of its codes, which only the subcolumn `vec.quantized` reads. Reading both, with the
 -- codes of the first granules served from the columns cache, must read the codes of the other granules at their own position.

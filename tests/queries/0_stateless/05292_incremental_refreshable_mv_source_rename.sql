@@ -1,4 +1,6 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: the refresh runs in the background while `SYSTEM WAIT VIEW` runs, and reattaching the
+--   target table makes the refresh fail with `UNKNOWN_TABLE`.
 -- The source of an incremental refreshable materialized view cannot be dropped, renamed or exchanged:
 -- the view's cursor would be applied to a different table and silently skip its rows.
 

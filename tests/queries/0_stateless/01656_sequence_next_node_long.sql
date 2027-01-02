@@ -1,4 +1,5 @@
--- Tags: long, no-azure-blob-storage, no-msan
+-- Tags: long, no-azure-blob-storage, no-random-detach, no-msan
+-- no-random-detach: long test, DETACH/ATTACH adds too much overhead
 
 -- sequenceNextNode traverses events within partitions in physical key order; reversing keys changes traversal direction
 SET force_primary_key_reverse_order = 0;

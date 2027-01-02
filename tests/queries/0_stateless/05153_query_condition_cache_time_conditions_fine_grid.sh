@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
+# Tags: no-parallel, no-parallel-replicas, no-random-detach
 # no-parallel: drops the (instance-wide) query condition cache
 # no-parallel-replicas: the query condition cache is populated per replica
+# Tag no-random-detach: the test checks that a query reuses an entry of the query condition cache written by an
+#   earlier query, and `ATTACH` of a `MergeTree` table clears the whole query condition cache
 
 # A small positive `query_condition_cache_time_condition_grid_factor` must make the derived
 # condition converge to the original one, not disable the derivation: the requested grid step is

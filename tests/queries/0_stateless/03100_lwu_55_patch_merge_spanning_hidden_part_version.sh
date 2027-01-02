@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-random-detach
 # zookeeper: needs ReplicatedMergeTree
 # no-parallel: holds the server wide PAUSEABLE failpoint rmt_mutate_task_pause_in_prepare, which would also
+# Tag no-random-detach: the reattachment waits for the query paused on a fail point
 # pause a concurrent test's replicated mutation
 # no-shared-merge-tree: relies on the merge assignment of ReplicatedMergeTree
 # no-replicated-database: fails due to additional shard

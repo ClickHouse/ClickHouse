@@ -1,5 +1,7 @@
--- Tags: zookeeper, no-replicated-database
+-- Tags: zookeeper, no-replicated-database, no-random-detach
 --       no-replicated-database: `DETACH DATABASE` / `ATTACH DATABASE`.
+-- Tag no-random-detach: the internal `ATTACH` of the hook loses the dependency of the view in the other database
+-- (https://github.com/ClickHouse/ClickHouse/issues/146900), so `DROP TABLE t_dep` is not refused
 
 -- A scalar subquery with a JOIN in a TTL expression, in the arguments of a table function
 -- and in the arguments of `cluster` in a view is executed when the table is created, and again when the table is

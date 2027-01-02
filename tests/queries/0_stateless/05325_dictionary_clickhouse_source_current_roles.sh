@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # no-fasttest: Too slow for fast test (~10s), covered by regular stateless runs.
+# Tag no-random-detach: the periodic updates of the dictionary query the source tables in the background,
+#   and they fail while a reattach before another query has detached the table, which the test counts.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

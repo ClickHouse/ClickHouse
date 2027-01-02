@@ -1,5 +1,6 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-random-detach
 -- Tag no-fasttest: needs S3
+-- Tag no-random-detach: `BACKUP` of `t_backup` races with a reattach of it, and the following `DROP TABLE` finds no table
 
 -- s3_strict_upload_part_size above s3_max_upload_part_size is rejected up front, for an S3 disk and for s3() query settings.
 

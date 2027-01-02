@@ -1,4 +1,6 @@
--- Tags: atomic-database
+-- Tags: atomic-database, no-random-detach
+-- Tag no-random-detach: a refresh of the materialized view runs in the background and fails when a table it uses is
+--   detached at that moment
 -- A detached source of an incremental refreshable view still blocks `RENAME DATABASE` and `DROP DATABASE`:
 -- both free the source's name, so a new table under it would be read from the view's stale cursor.
 

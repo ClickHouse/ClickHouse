@@ -1,5 +1,7 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- no-replicated-database: a refreshable view with a non-replicated target is refused on a Replicated database
+-- no-random-detach: the refresh of `rmv` runs in the background and fails with `UNKNOWN_TABLE` while the next query
+--   has `t_dynamic` detached
 
 -- { echo }
 -- A NULL of Dynamic, Variant or a JSON path cast to a non-Nullable type gets the default of the type:

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# no-random-detach: under the random reattach, the `INSERT` into the `File(Protobuf)` table intermittently fails with `UNKNOWN_TABLE` (5 of 57 reruns with the same randomized settings)
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh

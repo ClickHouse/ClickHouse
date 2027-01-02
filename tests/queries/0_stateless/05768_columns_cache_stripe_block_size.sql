@@ -1,4 +1,5 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-random-detach
+-- no-random-detach: the reattached table does not find what the first read wrote to the columns cache.
 -- no-parallel: the repeat read must find what the first read wrote to the columns cache, which is server-wide.
 -- `SYSTEM DROP COLUMNS CACHE` drops the entries of every test, and the tests that fill the cache at the same time
 -- lower its admission probability, so that the first read may write nothing to it.

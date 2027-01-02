@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, zookeeper
+# Tags: no-fasttest, no-replicated-database, zookeeper, no-random-detach
 # no-fasttest: the Kafka engine is not built in fasttest
 # no-replicated-database: named collections created by SQL are not replicated
+# Tag no-random-detach: after `ALTER NAMED COLLECTION` adds a refused property, `ATTACH` of `kafka_altered_table`
+#   fails by design, so a reattach leaves the table detached and `DETACH TABLE ... PERMANENTLY` fails with
+#   `UNKNOWN_TABLE`
 # zookeeper: a section creates its own Replicated database
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal

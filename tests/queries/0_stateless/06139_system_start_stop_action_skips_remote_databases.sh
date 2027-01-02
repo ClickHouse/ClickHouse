@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # Tag justification:
 #   no-fasttest: needs libpq and libmysql, which are not built in fast test.
 #   no-parallel: the databases created here point at an unreachable host, so a concurrent scan
 #     of all databases in another test would connect there too.
+# Tag no-random-detach: the `ATTACH` of a table in a `PostgreSQL` database connects to an unreachable server
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

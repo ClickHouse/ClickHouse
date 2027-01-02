@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Depends on S3
 # Tag no-replicated-database: the data can be inserted on a different node
+# Tag no-random-detach: the reattachment restarts the processing of the `S3Queue` table and loses its in-memory state.
 
 # An `ordered` S3Queue must never commit a file after a larger file of the same bucket:
 # that commit fails after the insert, so `after_processing` is skipped and the rest of

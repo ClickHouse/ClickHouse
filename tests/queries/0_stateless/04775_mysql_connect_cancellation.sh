@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag justification:
 #   no-fasttest: depends on libmysql (MySQL table function), not built in fast test.
+#   no-random-detach: a reattach of the `MySQL` engine table before the query lets it end before it appears in `system.processes`.
 # No no-parallel tag: the engine table lives in ${CLICKHOUSE_DATABASE} and inspecting it does not
 # connect, so concurrent copies cannot observe each other (unlike 04507, which ATTACHes a MySQL
 # database).

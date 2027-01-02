@@ -35,11 +35,15 @@ function try_sync_replicas()
         $CLICKHOUSE_CLIENT -q "ALTER TABLE $t MODIFY SETTING max_replicated_merges_in_queue=0"
     done
 
+    # The replicas are synced in parallel, so a random reattach before one `SYSTEM SYNC REPLICA` would detach
+    # the table that another one is syncing.
+    local sync_url="${CLICKHOUSE_URL}&reattach_tables_before_query_execution_probability=0"
+
     local i=0
     for t in "${tables_arr[@]}"
     do
-        $CLICKHOUSE_CURL --max-time $time_left --fail -sS $CLICKHOUSE_URL -d "SYSTEM SYNC REPLICA $t STRICT" || {
-            $CLICKHOUSE_CURL --max-time $time_left -sS $CLICKHOUSE_URL -d "select 'sync failed, queue:', * from system.replication_queue where database=currentDatabase() and table='$t' ORDER BY database, table, node_name" && exit 1
+        $CLICKHOUSE_CURL --max-time $time_left --fail -sS "$sync_url" -d "SYSTEM SYNC REPLICA $t STRICT" || {
+            $CLICKHOUSE_CURL --max-time $time_left -sS "$sync_url" -d "select 'sync failed, queue:', * from system.replication_queue where database=currentDatabase() and table='$t' ORDER BY database, table, node_name" && exit 1
         } &
         pids[${i}]=$!
         i=$((i + 1))

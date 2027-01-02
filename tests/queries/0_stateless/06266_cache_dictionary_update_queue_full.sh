@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # Tag no-fasttest: the source of the cache dictionary sleeps for 1.5 seconds
+# Tag no-random-detach: a re-attach of the dictionary drops the contents of the cache and the state of its update queue
+# that the test checks
 
 # A lookup of a key that a cache dictionary does not hold is pushed into a bounded update queue, and
 # docs/reference/statements/create/dictionary/layouts/cache.mdx describes the four parameters of that

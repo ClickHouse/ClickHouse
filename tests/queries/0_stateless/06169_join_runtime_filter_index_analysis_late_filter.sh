@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, no-random-detach
 # no-parallel: the fail points pause the index analysis and the runtime filter merges of every query.
 # no-fasttest: required for tests that use fail points.
+# no-random-detach: the fail point waiter can reattach `dim` before the background join resolves it, then waits for a pause the failed join never reaches.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

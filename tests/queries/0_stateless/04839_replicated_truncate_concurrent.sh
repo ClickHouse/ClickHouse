@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper
+# Tags: zookeeper, no-random-detach
+# Tag no-random-detach: four clients run `TRUNCATE TABLE t PARALLEL WITH TRUNCATE TABLE t` in parallel; while the
+#   reattach by one of them has `t` detached, the `TRUNCATE` of another one fails with `UNKNOWN_TABLE`:
+#   `concurrent truncate failed`
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

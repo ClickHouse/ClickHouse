@@ -1,3 +1,6 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: outdated parts are loaded asynchronously after `ATTACH`, so they may be missing from `system.projection_parts`
+
 -- `_state` in `system.projection_parts_columns` follows the parent part, as `active` and `system.projection_parts` do.
 
 DROP TABLE IF EXISTS t_proj_cols_state;

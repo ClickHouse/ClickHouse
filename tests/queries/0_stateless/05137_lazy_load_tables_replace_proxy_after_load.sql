@@ -1,4 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
+-- Tag no-random-detach: the test checks that the tables of a database with `lazy_load_tables` are not loaded yet
+--   (`TableProxy`), and `ATTACH TABLE` loads a table at once
 -- A database with `lazy_load_tables` stands every table in for a `StorageTableProxy` until it is
 -- first accessed. Once the table is loaded, the database hands out the storage itself, so everything
 -- that recognizes a table by its concrete type works again.

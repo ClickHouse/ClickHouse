@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel, no-parallel-replicas
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel, no-parallel-replicas, no-random-detach
+# Tag no-random-detach: the second read expects the marks of projection `p` and of its skip index in the mark caches,
+#   and `DETACH` destroys the parts, which removes their entries, so the read after a reattach has `MarkCacheMisses`
 # A part moved to `detached` by SYSTEM RESTORE REPLICA must take the marks of its projection, and the marks
 # of the projection's own skip indices, out of the caches, so that the part attached back under the same name
 # does not read them.

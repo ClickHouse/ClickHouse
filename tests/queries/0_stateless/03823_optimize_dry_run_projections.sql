@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: `modification_time` of a projection part in `system.projection_parts_columns` is set only
+--   when the part is written and is zero for a part loaded from disk (issue #139661), and the test checks that it is
+--   not zero
+
 DROP TABLE IF EXISTS t_dry_run_proj;
 
 CREATE TABLE t_dry_run_proj (key UInt64, value UInt64, PROJECTION p_sum (SELECT key, sum(value) GROUP BY key))

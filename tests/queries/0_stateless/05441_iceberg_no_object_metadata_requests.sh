@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas
+# Tags: no-fasttest, no-parallel-replicas, no-random-detach
 # Tag no-fasttest: Iceberg needs the Avro and Parquet libraries and MinIO
 # Tag no-parallel-replicas: counts the S3 requests of a query, and under parallel replicas they are made by other replicas
+# Tag no-random-detach: `t0` and `t2` are created with `use_iceberg_metadata_files_cache = 0`, which is fixed when a
+#   table is loaded, and `ATTACH` under an `INSERT` without it turns the cache on, so `IcebergManifestFilesRead` stays
+#   zero
 
 # Reading an Iceberg table makes no object-metadata request (S3 HEAD) for its manifests and, through a table,
 # for its Parquet data files: they are never overwritten, and the data file sizes are recorded in the table

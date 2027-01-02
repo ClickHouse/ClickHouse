@@ -1,5 +1,6 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- The refresh can execute on another replica, but `system.query_log` is local.
+-- Tag no-random-detach: the background refresh of the view runs while a query reattaches its target table, and fails with `UNKNOWN_TABLE`.
 -- An `APPEND` refresh writes directly to its target and feeds the target's dependent view.
 
 SET log_queries = 1;

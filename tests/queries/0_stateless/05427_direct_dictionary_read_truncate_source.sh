@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, use-rocksdb
+# Tags: no-fasttest, use-rocksdb, no-random-detach
+# Tag no-random-detach: the poll of `system.processes` from another client detaches `rdb` while the background reader
+#   runs the source query of the `DIRECT` dictionary, so the reader fails with `UNKNOWN_TABLE` before `TRUNCATE`
 
 # Reading a DIRECT dictionary as a table runs its source query inside the reading query. The source query
 # must release its table locks only after its processors (and the RocksDB iterator) are destroyed, or a

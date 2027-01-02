@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-replicated-database, no-shared-merge-tree, no-ordinary-database
+# Tags: no-fasttest, no-parallel, no-replicated-database, no-shared-merge-tree, no-ordinary-database, no-random-detach
 # Tag no-fasttest: creates custom object-storage disks
 # Tag no-parallel: pauses every table drop with a server-wide failpoint that the test waits on
 # Tag no-replicated-database: every replica would run the CREATE and mount the same disk root
 # Tag no-shared-merge-tree: the parts found under the root are not the part set SharedMergeTree reads
 # Tag no-ordinary-database: an Ordinary database drops inline, so no drop reaches the failpoints the test waits on
+# Tag no-random-detach: `SYSTEM WAIT FAILPOINT ... PAUSE` detaches `writer` under the background
+#   `DROP TABLE writer SYNC`, which fails with `UNKNOWN_TABLE`, so no drop reaches the fail point and the wait for the
+#   pause never ends
 
 # A dropped `table_disk` table owns the root of its disk until the drop has finished, so another table cannot take
 # the root while the drop can still fail and be retried.

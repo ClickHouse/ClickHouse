@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: Kafka is not available in fast tests
 # Tag no-replicated-database: named collections created by SQL are not replicated, and the test uses
 # a single-partition topic, for which the replicas would compete
+# Tag no-random-detach: a re-attach of the `Kafka` table re-creates the consumers and resets `num_messages_skipped` in
+# `system.kafka_consumers`
 
 # `system.kafka_consumers.num_messages_skipped` counts the broken messages that a consumer skipped because of
 # `kafka_skip_broken_messages`, for the table that keeps its offsets in the brokers and the one that keeps them

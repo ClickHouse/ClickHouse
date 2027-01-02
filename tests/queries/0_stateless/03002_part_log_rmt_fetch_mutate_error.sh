@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest
+# Tags: no-replicated-database, no-shared-merge-tree, no-fasttest, no-random-detach
 # SMT: The merge process is completely different from RMT
 # no-fasttest: Avoid long waits
+# no-random-detach: reattaching the tables drops `SYSTEM STOP REPLICATED SENDS` / `SYSTEM STOP PULLING REPLICATION LOG`,
+#   so the replicas fetch the parts in a different order than the test expects
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

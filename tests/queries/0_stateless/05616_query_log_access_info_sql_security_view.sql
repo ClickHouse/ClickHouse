@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test lists all non-initial `system.query_log` rows with the `log_comment` of its failed
+--   queries, and the internal `ATTACH TABLE` queries are logged with the same `log_comment` and
+--   `is_initial_query = 0`
+
 -- What the body of a SQL SECURITY DEFINER / NONE view runs under its identity is logged as a child row of the caller's
 -- query; the caller's own row keeps only what it ran itself, and system.user_query_log shows no child rows.
 

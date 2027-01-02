@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: needs the `S3Queue` engine
 # Tag no-replicated-database: named collections are server-global
+# Tag no-random-detach: attaching the `S3Queue` table back in the context of a query checks its credentials as for a
+#   user query and fails with `ACCESS_DENIED`
 
 # A direct `SELECT` from an `S3Queue` created with `s3_allow_server_credentials_in_user_queries = 1`
 # is checked against the reading session, not the creator's allowance kept for background processing.

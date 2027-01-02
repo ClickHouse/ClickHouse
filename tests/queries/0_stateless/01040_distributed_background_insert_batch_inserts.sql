@@ -1,4 +1,6 @@
--- Tags: distributed
+-- Tags: distributed, no-random-detach
+-- Tag no-random-detach: reattaching the `Distributed` table restarts its background insert queue, which re-sends
+--   the batch from `current_batch.txt` and logs a warning about already processed files.
 
 DROP TABLE IF EXISTS test_01040;
 DROP TABLE IF EXISTS dist_test_01040;

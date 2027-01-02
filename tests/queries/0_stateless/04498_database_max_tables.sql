@@ -1,5 +1,7 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-random-detach
 -- Tag no-replicated-database: moving tables between databases is not supported
+-- Tag no-random-detach: the test lowers `max_tables` below the number of tables in the database, and then a detached
+--   table cannot be attached back
 
 -- Tests the `max_tables` database setting. Per-database limit on the number of tables.
 

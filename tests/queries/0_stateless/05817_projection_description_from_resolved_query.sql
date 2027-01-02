@@ -1,3 +1,8 @@
+-- Tags: no-random-detach
+-- Tag no-random-detach: the test checks that a scalar subquery in a projection keeps the value it had at `CREATE`,
+--   but the value is stored only in memory, and `ATTACH` runs the subquery again and gets another column name (issue
+--   #139662)
+
 -- projection columns keep the names that the old analyzer gave them
 
 DROP TABLE IF EXISTS t_projection_resolved;

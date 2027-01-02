@@ -1,6 +1,7 @@
--- Tags: no-parallel, no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas, no-random-detach
 -- Tag no-parallel: the query condition cache is server-wide, and an ATTACH TABLE of any MergeTree table in a concurrent test clears it
 -- Tag no-parallel-replicas: with parallel replicas the replicas run the join, and the local read has no runtime filter
+-- no-random-detach: the second queries expect hits on query condition cache entries the first ones wrote, and a reattached table starts with an empty cache
 
 -- The query condition cache records the granules that the static WHERE conditions of a join exclude when the
 -- PREWHERE also holds a join runtime filter, and never the granules that only the runtime filter emptied.

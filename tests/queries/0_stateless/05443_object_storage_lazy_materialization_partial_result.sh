@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas
+# Tags: no-fasttest, no-parallel-replicas, no-random-detach
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option) and Parquet
 # - no-parallel-replicas: asserts on the query plan, which with parallel replicas reads the table with `ReadFromCluster`
+# - no-random-detach: the polls of `system.processes` reattach the table that the background `SELECT` reads, and the `SELECT`
+#   then does not report progress in time (as in `05443_merge_tree_lazy_materialization_partial_result`)
 
 # With `partial_result_on_first_cancel`, the first cancel stops the main sources, but the rows already read
 # are still sorted, and the deferred columns of the selected rows must still be read by the lazy branch

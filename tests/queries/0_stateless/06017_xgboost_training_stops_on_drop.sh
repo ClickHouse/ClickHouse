@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
 # no-fasttest: needs the XGBoost contrib, which is not built in the fast test.
+# no-random-detach: the dictionary is reattached while its training runs in the background, which stops the training
+#   the test waits for
 
 # A forced reload stops the training it replaces, and dropping an XGBoost dictionary stops its training, also after the
 # queries that started the loadings have returned.

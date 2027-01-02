@@ -1,4 +1,5 @@
--- Tags: no-parallel, no-release
+-- Tags: no-parallel, no-release, no-random-detach
+-- Tag no-random-detach: the test checks entries of the query condition cache, which a DETACH/ATTACH of the table drops
 -- Tag no-parallel: Messes with internal cache
 -- Tag no-release: Checks fields in system.query_condition_cache which are not available in release builds
 -- add_minmax_index_for_numeric_columns=0: Would use indices instead of the projections that we want to test

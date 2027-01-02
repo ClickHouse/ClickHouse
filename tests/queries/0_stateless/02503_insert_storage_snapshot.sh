@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the test checks the reference count of a part during a long background `INSERT` and then kills
+#   it; with a random reattach of the table the `INSERT` is no longer running at `KILL QUERY` (`NOTHING_TO_KILL`)
 
 set -e
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-random-detach
+# Tag no-random-detach: the polls from the test client detach `t_dp_cancel` while the background query that the test
+#   is going to kill resolves it, so the query fails with `UNKNOWN_TABLE` and `KILL QUERY` finds nothing to kill
 # Checks that cancelling a distributed-plan query terminates it promptly and reports the cancellation,
 # for both exchange kinds and both ways of running the tasks. Streaming exercises waking tasks blocked
 # on in-memory exchanges, Persisted the stage-dependency wait under the executor mutex, and remote

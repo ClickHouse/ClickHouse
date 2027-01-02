@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-random-detach
+# Tag no-random-detach: the test reads `system.projections` while other clients insert into the table and optimize it,
+#   and a query does not find the table while the query of another client has it detached
 # The size columns of system.projections used to crash when a projection was
 # present in metadata but missing from an active part, which a stress run hit
 # while merges and ALTER MATERIALIZE ran alongside the read (#70106, reverted

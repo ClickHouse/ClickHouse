@@ -1,3 +1,6 @@
+-- Tags: no-random-detach
+-- no-random-detach: the keys kept from a failed insert are only in memory, not in the on-disk backup of the `Join` table, so they are lost on reattach.
+
 -- After an insert into a `Join` table fails, the row count that a trivial `count` reads must still match a scan, also
 -- after a later insert. The insert can fail before any key goes in, or partway, after some keys are in.
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
+# Tags: no-replicated-database, no-random-detach
 # Tag no-replicated-database: there, CREATE ... AS SELECT and POPULATE run from the DDL queue without the user,
 # and a refreshable view without APPEND needs a replicated target.
+# Tag no-random-detach: the refreshable view reads `src` in the background, and its refresh fails while a query reattaches `src`.
 
 # The rows that the SELECT of an INSERT reads are charged to the read quota, as for the SELECT alone:
 # INSERT ... SELECT, CREATE TABLE ... AS SELECT, POPULATE, INSERT ... RETURNING (also the reads of the RETURNING query itself) and the refresh of a refreshable view.

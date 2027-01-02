@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: use-rocksdb, no-parallel
+# Tags: use-rocksdb, no-parallel, no-random-detach
 # Tag no-parallel - broken PG database may affect tests, reading system.tablesg
+# Tag no-random-detach: the statistics of `EmbeddedRocksDB` in `system.rocksdb` are kept in memory and start from zero
+#   when the table is reattached
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
