@@ -145,6 +145,17 @@ struct ChartScene
         VectorWithMemoryTracking<Point> points;
     };
 
+    /// The area between a line and a horizontal baseline. The bands of a horizon chart
+    /// are drawn on top of each other, from the lightest to the most intense.
+    struct Band
+    {
+        std::optional<size_t> series; /// Empty for a sample in the key.
+        bool negative = false;
+        size_t level = 0;
+        Float64 base = 0;
+        VectorWithMemoryTracking<Point> points;
+    };
+
     /// A bar from the base line to the tip. A horizontal bar occupies [band_begin, band_end) along Y
     /// and [base, tip] along X; a vertical one - the other way around. The tip can be on either side of the base.
     struct Bar
@@ -223,6 +234,7 @@ struct ChartScene
     VectorWithMemoryTracking<Axis> axes;
     VectorWithMemoryTracking<Bar> bars;
     VectorWithMemoryTracking<Polyline> polylines;
+    VectorWithMemoryTracking<Band> bands;
     VectorWithMemoryTracking<Dot> dots;
     VectorWithMemoryTracking<Tiles> tiles;
     VectorWithMemoryTracking<Ramp> ramps;

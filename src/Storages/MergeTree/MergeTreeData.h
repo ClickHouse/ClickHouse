@@ -75,6 +75,9 @@ class Context;
 struct JobAndPool;
 class MergeTreeTransaction;
 class UniqueKeyTxnManager;
+class PartitionLock;
+class BlockAllocation;
+struct DeduplicationHash;
 struct ZeroCopyLock;
 struct ZooKeeperRetriesInfo;
 
@@ -1002,15 +1005,16 @@ public:
     size_t getTotalUncompressedBytesInPatches() const;
 
     /// All-or-nothing aggregate of per-part `SerializationInfo::Data` for `column_name`:
-    /// returns nullopt unless every visible part has exact stats (see `SparsityFilter.h`).
+    /// returns nullopt unless every part of `storage_snapshot` has exact stats (see `SparsityFilter.h`).
     std::optional<ColumnDefaultnessStats>
-    getColumnDefaultnessStats(const String & column_name, ContextPtr query_context) const override;
+    getColumnDefaultnessStats(const String & column_name, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
 protected:
-    /// Active parts to consult when aggregating whole-table column statistics. The base
-    /// returns `getVisibleDataPartsVector`; `StorageReplicatedMergeTree` overrides this
-    /// to honor `select_sequential_consistency` the same way `totalRows` does.
-    virtual DataPartsVector getActivePartsForColumnDefaultnessStats(ContextPtr query_context) const;
+    /// Filters the parts of the query's storage snapshot to consult when aggregating whole-table column statistics.
+    /// The base keeps the parts up to the block numbers allocated by a lightweight update, if the query is a part
+    /// of one (`Context::getPartitionIdToMaxBlock`); `StorageReplicatedMergeTree` overrides this
+    /// to also honor `select_sequential_consistency` the same way `totalRows` does.
+    virtual DataPartsVector filterPartsForColumnDefaultnessStats(DataPartsVector parts, ContextPtr query_context) const;
 public:
 
     size_t getAllPartsCount() const;
@@ -1052,7 +1056,14 @@ public:
 
     virtual void removeTemporaryPart(const MutableDataPartPtr & part) const;
 
-    MutableDataPartsVector tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr context, PartsTemporaryRename & renamed_parts);
+    /// `pending_metadata_mutations_apply`: the pending `RENAME COLUMN` and `DROP COLUMN` of the table apply to the attached parts,
+    /// so they decide which column of a part a table column reads.
+    MutableDataPartsVector tryLoadPartsToAttach(
+        const PartitionCommand & command,
+        ContextPtr context,
+        PartsTemporaryRename & renamed_parts,
+        bool check_simple_aggregate_functions,
+        bool pending_metadata_mutations_apply);
 
     /// Throws if the parts that `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) affects
     /// have unapplied patch parts.
@@ -1313,6 +1324,20 @@ public:
     void dropUniqueKeyBitmaps(const DataPartsVector & parts);
     void dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock);
 
+    /// The engine's part of a UNIQUE KEY write.
+    virtual std::unique_ptr<PartitionLock> createUniqueKeyPartitionLock(const String & partition_id);
+    /// Allocates the block of `part`, or finds that insert deduplication already has it.
+    virtual std::unique_ptr<BlockAllocation> allocateUniqueKeyBlock(
+        IMergeTreeDataPart & part, const std::vector<DeduplicationHash> & deduplication_hashes, const MergeTreeTransactionPtr & txn);
+    /// Makes `part` Active under `txn`, not yet visible to other transactions.
+    virtual void publishUniqueKeyPart(
+        MutableDataPartPtr & part,
+        const std::vector<DeduplicationHash> & deduplication_hashes,
+        const MergeTreeTransactionPtr & txn,
+        const ContextPtr & context);
+
+    void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
+
     /// Moves to outdated state patch parts that do not need to be applied to regular parts.
     virtual size_t clearUnusedPatchParts();
 
@@ -1354,6 +1379,12 @@ public:
     /// Throws if a column TTL is set on a column that a key reads, directly or through a subcolumn.
     static void checkColumnTTLsForKeyColumns(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata);
 
+    /// Throws if a `Nested` structure has arrays that merges of this mode can give different sizes, because a `SimpleAggregateFunction`
+    /// array is aggregated on its own. The arrays share one stream of sizes (setting `share_nested_offsets`).
+    /// With `old_columns`, a structure is allowed if each of its arrays was already in such a structure with the same type.
+    static void checkSimpleAggregateFunctionArraysInNested(
+        MergingParams::Mode mode, const ColumnsDescription & columns, const ColumnsDescription * old_columns);
+
     /// Throws if an element of the sorting, primary or sampling key, of a skip index or of the sorting key of a projection that
     /// stores the column is not the column itself but has the name of a stored column: writes and key analysis address columns
     /// by name, so one would be used for the other.
@@ -1364,6 +1395,10 @@ public:
     /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
     /// it does not have already is refused.
     static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
+
+    /// Throws if a `TTL ... GROUP BY ... SET` assigns some but not all arrays of a `Nested` structure, whose arrays share their
+    /// sizes. With `old_metadata`, a structure that the same rule already violates is skipped.
+    static void checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
     /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
     /// Only for a definition written now: an existing table with such a column must still load and replicate.
@@ -1377,6 +1412,7 @@ public:
         const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr context) const;
 
     /// A pending `CLEAR COLUMN` is applied when the part is read, so no unfinished mutation ahead of it may read the column.
+    /// The same holds for an ALTER that takes away an array of a `Nested` whose sizes another member may need.
     void checkAlterDoesntReorderInProgressMutationReads(
         const AlterCommands & commands,
         const std::map<std::string, MutationCommands> & unfinished_mutations,
@@ -1409,7 +1445,13 @@ public:
     virtual std::optional<SettingsChanges> getRuntimeSettingsOverrides() const { return {}; }
 
     /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
-    void checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
+    /// `new_settings` are the effective settings after the change.
+    void checkSettingsChange(
+        SettingsChanges current_changes,
+        SettingsChanges new_changes,
+        const MergeTreeSettings & new_settings,
+        ContextPtr local_context,
+        bool disk_setting_changed) const;
 
     std::pair<String, bool> getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
     static void verifySortingKey(const KeyDescription & sorting_key);
@@ -1712,6 +1754,9 @@ public:
 
     static PartsSnapshotInfo getPartsSnapshotInfo(const DataPartsVector & parts);
 
+    /// The metadata mutations that a reader applies on the fly to `parts`, up to the metadata version of `metadata_snapshot`.
+    MutationsSnapshotPtr getMutationsSnapshotForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const;
+
     /** For every command that names partitions (`... IN PARTITION p`), resolves the partition ids into
       * `MutationCommand::partition_ids`, so that the per-part command selection of a mutations snapshot
       * can respect the scope without evaluating anything itself.
@@ -1824,6 +1869,9 @@ public:
         size_t part_size_compressed,
         const IMergeTreeDataPart::TTLInfos & ttl_infos,
         time_t current_time) const;
+
+    /// Every codec that `getCompressionCodecForPart` can return for a part of the table.
+    std::vector<CompressionCodecPtr> getPossibleCompressionCodecsForParts(const StorageMetadataPtr & metadata_snapshot) const;
 
     std::shared_ptr<QueryIdHolder> getQueryIdHolder(const String & query_id, UInt64 max_concurrent_queries) const;
 
@@ -2309,12 +2357,15 @@ protected:
         bool allow_empty_sorting_key,
         bool allow_nullable_key_,
         ContextPtr local_context,
-        const MergeTreeSettings * alter_effective_settings = nullptr) const;
+        const MergeTreeSettings * alter_effective_settings = nullptr,
+        bool is_projection = false) const;
 
     /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
     bool allowNullableKey() const { return allow_nullable_key; }
 
-    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
+    /// Checks the columns of the table and the columns of its projections. A collision that must not throw is logged.
+    void checkColumnFilenamesForCollision(
+        const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, bool throw_on_error, bool throw_on_projection_error) const;
 
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
@@ -2839,9 +2890,15 @@ private:
         const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info) const;
 
-    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
+    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error, bool throw_on_projection_error) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
+
+    /// Whether the normally-readonly `index_granularity` / `index_granularity_bytes` (see
+    /// `MergeTreeSettings::isReadonlySetting`) may still be altered on this table: true only on
+    /// non-replicated, fully adaptive tables, where the change affects only newly written parts.
+    /// `new_settings` are the settings the table has after the ALTER.
+    bool canAlterGranularitySettingForNewParts(const String & setting_name, const MergeTreeSettings & new_settings, ContextPtr local_context) const;
 
     /// Is the disk should be searched for orphaned parts (ones that belong to a table based on file names, but located
     ///   on disks that are not a part of storage policy of the table).

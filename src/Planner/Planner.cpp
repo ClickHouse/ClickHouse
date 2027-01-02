@@ -135,6 +135,8 @@ namespace Setting
     extern const SettingsBool query_cache_for_subqueries;
     extern const SettingsBool use_query_cache;
     extern const SettingsBool enable_group_by_top_k_optimization;
+    extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_subquery_depth;
     extern const SettingsBool parallel_replicas_allow_in_with_subquery;
@@ -794,14 +796,15 @@ static QueryPlan buildIntersectOrExceptDistinctAsJoin(
     const auto & right_header = query_plans[1]->getCurrentHeader();
 
     JoinExpressionActions join_expression_actions(*left_header, *right_header);
+    const auto inputs = join_expression_actions.inputsByRelation({left_header, right_header});
     VectorWithMemoryTracking<JoinActionRef> predicates;
     predicates.reserve(num_columns);
     std::vector<const ActionsDAG::Node *> output_nodes;
     output_nodes.reserve(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        auto left = join_expression_actions.findNode(left_header->getByPosition(i).name, /*is_input=*/ true);
-        auto right = join_expression_actions.findNode(right_header->getByPosition(i).name, /*is_input=*/ true);
+        JoinActionRef left(inputs[0].at(i), join_expression_actions);
+        JoinActionRef right(inputs[1].at(i), join_expression_actions);
         predicates.push_back(JoinActionRef::transform({left, right}, JoinActionRef::AddFunction(JoinConditionOperator::NullSafeEquals)));
         output_nodes.push_back(left.getNode());
     }
@@ -952,8 +955,13 @@ void Planner::buildPlanForUnionNode()
     if (has_unbounded_arm && settings[Setting::use_query_cache])
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "The setting use_query_cache is not supported over an unbounded STREAM");
 
+    /// The plan of a local shard is made from the query text, which has no `canUnsignedBeSigned`, so the common type of the plans can
+    /// differ from the declared one. Below `Complete` the plans return aggregate states or source columns, not the projection.
     Block union_common_header = buildCommonHeaderForUnion(
-        query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
+        query_plans_headers,
+        union_mode,
+        union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type],
+        select_query_options.to_stage == QueryProcessingStage::Complete ? &union_node : nullptr);
     addConvertingToCommonHeaderActionsIfNeeded(query_plans, union_common_header, query_plans_headers, query_context);
     auto max_threads = getEffectiveMaxThreads(*query_context);
 
@@ -1566,6 +1574,8 @@ void Planner::buildPlanForQueryNode()
 
             if (query_node.isGroupByWithTotals())
             {
+                if (settings[Setting::group_by_use_nulls] && settings[Setting::group_by_use_nulls_with_totals])
+                    addConvertGroupByKeysToNullableStep(query_plan, aggregation_analysis_result);
                 addTotalsHavingStep(query_plan, expression_analysis_result, query_analysis_result, planner_context, select_query_options, query_node, useful_sets);
                 having_executed = true;
             }
@@ -1793,10 +1803,11 @@ void Planner::buildPlanForQueryNode()
                 "Project names",
                 useful_sets, /*allow_in_to_join=*/ false);
         }
-
-        // For additional_result_filter setting
-        addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context, useful_sets);
     }
+
+    /// Also when the storage has processed the whole query: its header already has the projection names.
+    if (query_processing_info.isFinalizingStage())
+        addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context, useful_sets);
 
     /// A header carrying nothing but row-count-only columns cannot express "N rows" across a
     /// mergeable-stage boundary, and both sides must derive the same header.
@@ -1816,6 +1827,8 @@ void Planner::buildPlanForQueryNode()
         // A local shard/replica plan is united into the parent pipeline in this process, where
         // nothing unmarshalls the blocks.
         && !select_query_options.is_local_plan_for_distributed_query
+        // Steps a logical plan's builder adds on top must not read marshalled columns.
+        && !select_query_options.build_logical_plan
     )
         query_plan.addStep(std::make_unique<BlocksMarshallingStep>(query_plan.getCurrentHeader()));
 

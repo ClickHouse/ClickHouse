@@ -30,9 +30,11 @@
 #include <Parsers/IAST_fwd.h>
 
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregation.h>
+#include <Interpreters/AdaptiveAggregation/TopK/BucketTopK.h>
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/AggregationMethod.h>
+#include <Interpreters/AggregationSettings.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Common/PaddedSpan.h>
 
@@ -66,6 +68,9 @@ struct GroupingSetsParams
 };
 
 using GroupingSetsParamsList = std::vector<GroupingSetsParams>;
+
+/// The keys of each grouping set, as indexes in the list of all keys.
+using GroupingSetsKeys = VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>>;
 
 class RuntimeDataflowStatisticsCacheUpdater;
 using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflowStatisticsCacheUpdater>;
@@ -111,22 +116,6 @@ struct UntruncatedAggregationKeys
 
 /** Aggregates the source of the blocks.
   */
-/// The version of the hashes of the aggregation methods. The hash of a key numbers the two-level buckets, so all
-/// processes of a distributed query must use the same version. A serialized `Aggregating` or `MergingAggregated` step
-/// carries it (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`). A new version is a
-/// change of a method choice, of a hash function or of the bits that make the bucket number. The values are written
-/// in serialized query plans: never change them.
-enum class AggregationHashVersion : UInt8
-{
-    /// The methods of fixed-width keys and one `String` key do not take nullable keys. A nullable key uses a serialized
-    /// method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`).
-    Initial = 0,
-    /// These methods take nullable keys, with a byte of null flags.
-    NullableKeysAndPackedString = 1,
-
-    Latest = NullableKeysAndPackedString,
-};
-
 class Aggregator final
 {
 public:
@@ -147,144 +136,68 @@ public:
 
     struct Params
     {
-        /// What to count.
-        Names keys;
+        /// The positions of the keys in the input.
+        ColumnNumbers keys;
         size_t keys_size = 0;
-        AggregateDescriptions aggregates;
+        BoundAggregates aggregates;
         size_t aggregates_size = 0;
+        /// The columns that the aggregation returns before the finalization: the keys and then the states.
+        Block states_header;
 
-        ///
-        /// The settings of approximate calculation of GROUP BY.
-        ///
         /// Do we need to put into AggregatedDataVariants::without_key aggregates for keys that are not in max_rows_to_group_by.
-        const bool overflow_row = false;
-        size_t max_rows_to_group_by = 0;
-        OverflowMode group_by_overflow_mode = OverflowMode::THROW;
+        bool overflow_row = false;
+        /// The input has the states of the aggregates, not their arguments: the keys are its first columns, then the states.
+        bool only_merge = false;
 
-        /// Two-level aggregation settings (used for a large number of keys).
-        /// With how many keys or the size of the aggregation state in bytes,
-        /// two-level aggregation begins to be used. Enough to reach of at least one of the thresholds.
-        /// 0 - the corresponding threshold is not specified.
-        size_t group_by_two_level_threshold = 0;
-        size_t group_by_two_level_threshold_bytes = 0;
+        /// How to aggregate. The step that executes the aggregation can change the settings for its pipeline.
+        AggregationSettings settings;
+        AggregationMethods methods;
+
         /// A partial aggregation whose settings disable two-level aggregation: another server merges the partial results
         /// by bucket number and may number buckets differently, so a memory scheduler does not spill a single-level table.
         bool spill_keeps_single_level = false;
 
-        /// Settings to flush temporary data to the filesystem (external aggregation).
-        /// 0 - do not use external aggregation.
-        size_t max_bytes_before_external_group_by = 0;
-        size_t min_bytes_before_external_group_by = 0;
-        /// Return empty result when aggregating without keys on empty set.
-        bool empty_result_for_aggregation_by_empty_set = false;
-        TemporaryDataOnDiskScopePtr tmp_data_scope;
-        size_t max_threads = 0;
-        const size_t min_free_disk_space = 0;
-        bool compile_aggregate_expressions = false;
-        size_t min_count_to_compile_aggregate_expression = 0;
-        size_t max_block_size = 0;
-        bool only_merge = false;
-        bool enable_prefetch = false;
-        bool optimize_group_by_constant_keys = false;
-        const float min_hit_rate_to_use_consecutive_keys_optimization = 0.;
-        StatsCollectingParams stats_collecting_params;
+        /// The final conversion selects the best groups of each bucket for `ORDER BY <aggregate> [, ...] LIMIT n`.
+        /// The plan optimization derives this from the plan shape, so the selection stays off the wire.
+        /// A deserialized plan can run without the optimization.
+        BucketTopK bucket_top_k;
 
-        bool enable_adaptive_aggregator = false;
-        UInt64 adaptive_aggregator_freeze_threshold = 0;
-        UInt64 adaptive_aggregator_freeze_threshold_bytes = 0;
-        bool adaptive_aggregator_disable_thaw = false;
-        /// Whether a frozen producer combines the misses of a key into one record when every aggregate
-        /// depends on only some rows of its group (see `AdaptiveRowSelection`).
-        bool adaptive_aggregator_combine_rows = false;
-
-        bool use_aggregation_memory_tracker = true;
-
-        /// Bucket-local Top-K of the final conversion, set by the `aggregation_bucket_top_k`
-        /// plan optimization (never by users) when the plan proves this aggregation feeds
-        /// `ORDER BY` with `LIMIT n` by the output of the aggregate `bucket_top_k_rank_index`: a lone `count`,
-        /// `uniqExact` or `uniqExactIf`, or a `max` descending or `min` ascending (see `bucket_top_k_extremum`). Each
-        /// two-level bucket it selects materializes only its n best cells by that rank. Exact, because a group outside
-        /// its own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
-        /// out of the constructor and off the wire deliberately: it is a property of the plan
-        /// shape, and a deserialized plan re-runs without the optimization, which is the safe direction.
-        size_t bucket_top_k = 0;
-        bool bucket_top_k_ascending = false;
-        size_t bucket_top_k_rank_index = 0;
-        /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
-        /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
-        /// The argument may be `Nullable`, ordered `NULLS LAST`: a NULL result has the key 0, the worst.
-        /// Without the threshold of the adaptive merge, only the buckets where `valueSelectionPays` are selected.
-        enum class BucketTopKExtremum : UInt8
-        {
-            None,
-            Max,
-            Min,
-        };
-        BucketTopKExtremum bucket_top_k_extremum = BucketTopKExtremum::None;
-
-        /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
-        /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
-        /// Zero disables. Kept out of the constructor and off the wire, like `bucket_top_k`.
-        size_t result_bucket_top_k = 0;
-        int result_bucket_top_k_direction = 1;
-        int result_bucket_top_k_nulls_direction = 1;
-        size_t result_bucket_top_k_rank_index = 0;
-
-        /// The largest `bucket_top_k` the plan optimization sets. The per-bucket selection scans every cell anyway; past
-        /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
-        static constexpr size_t max_bucket_top_k = 65536;
-
-        /// A selection by a value finalized per group (`result_bucket_top_k`, a `max` or `min` rank) selects in every
-        /// bucket up to this n, and above it only in a bucket with at least `result_bucket_top_k_min_groups_per_row`
-        /// groups per selected row. A smaller bucket converts as usual.
-        static constexpr size_t result_bucket_top_k_any_bucket_limit = 50;
-        static constexpr size_t result_bucket_top_k_min_groups_per_row = 64;
-        [[nodiscard]] static bool valueSelectionPays(size_t groups, size_t n)
-        {
-            return groups > n
-                && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
-        }
-
-        /// Whether the final conversion of a two-level bucket with `groups` groups writes only the best of them.
+        /// Whether the final conversion selects groups without an adaptive threshold. The `HAVING`
+        /// prefilter needs the full bucket when the selection compares finalized results.
         [[nodiscard]] bool selectsBestGroups(size_t groups) const
         {
-            if (bucket_top_k)
-                return groups != 0 && (bucket_top_k_extremum == BucketTopKExtremum::None || valueSelectionPays(groups, bucket_top_k));
-            return result_bucket_top_k && having_prefilter_op == HavingPrefilterOp::Disabled
-                && valueSelectionPays(groups, result_bucket_top_k);
+            return (!bucket_top_k.usesResult() || having_prefilter_op == HavingPrefilterOp::Disabled)
+                && bucket_top_k.selectsBestGroups(groups);
         }
 
         /// Whether a hash table of this size becomes a two-level one. Both thresholds are zero when the aggregation has
         /// only one thread (see `AggregatingStep::transformPipeline`).
         [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, size_t bytes) const
         {
-            return (group_by_two_level_threshold && groups >= group_by_two_level_threshold)
-                || (group_by_two_level_threshold_bytes && bytes >= group_by_two_level_threshold_bytes);
+            return (settings.group_by_two_level_threshold && groups >= settings.group_by_two_level_threshold)
+                || (settings.group_by_two_level_threshold_bytes && bytes >= settings.group_by_two_level_threshold_bytes);
         }
-
-        /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
-        /// `AdaptiveTopKPruning`). This includes ascending `min`, whose rank is inverted. A throw-mode
-        /// group limit still allows pruning because the merge checks the groups it builds (see
-        /// `checkMergedGroupLimit`).
-        [[nodiscard]] bool adaptiveTopKPrunes() const { return bucket_top_k && !bucket_top_k_ascending; }
 
         /// Whether a frozen producer of the adaptive aggregation may thaw: not with
         /// `adaptive_aggregator_disable_thaw`. A thaw keeps the top-K pruning exact, because a producer that
         /// froze counts the groups of its table into its bins at its finish. Under the pruning, a lone
         /// `count()` also weighs what the pruning would free (see
         /// `Aggregator::adaptiveTopKPruningFreesStaging`).
-        [[nodiscard]] bool adaptiveMayThaw() const { return !adaptive_aggregator_disable_thaw; }
+        [[nodiscard]] bool adaptiveMayThaw() const { return !settings.adaptive_aggregator_disable_thaw; }
 
-        /// Top-K threshold merge (Fagin's Threshold Algorithm), set by the same plan optimization
-        /// as `bucket_top_k` (never by users) when the plan proves this aggregation feeds
-        /// `ORDER BY <the output of a single aggregate with a declared MergedValueBound> LIMIT n`.
-        /// Instead of merging every group of a two-level bucket across the per-thread hash tables
-        /// and materializing all of them, the merge walks the tables in the order of the partial
-        /// values of that aggregate and stops as soon as no unseen group can rank among the
-        /// bucket's n best, so only the candidate groups are merged and materialized. Exact for
-        /// the same reason as `bucket_top_k`: a group outside its own bucket's best n has at
-        /// least n groups ahead of it globally. Kept out of the constructor and off the wire
-        /// deliberately, like `bucket_top_k`.
+        /// With a zero key threshold each new table would freeze immediately. A top-K heap keeps
+        /// its ordering boundary in the current table.
+        [[nodiscard]] bool adaptiveMayRelearn() const
+        {
+            return settings.enable_adaptive_aggregator && settings.adaptive_aggregator_freeze_threshold && !top_k;
+        }
+
+        /// The plan can also use Fagin's Threshold Algorithm when the first sort key is an
+        /// aggregate with a suitable `MergedValueBound`. The merge walks the per-thread tables
+        /// in order of the partial values of that aggregate. It stops when every unseen group
+        /// ranks behind K groups in this bucket, so it also loses globally. The tie policy of
+        /// `bucket_top_k` determines whether an unseen group tied at the cutoff can still win.
+        /// Like `bucket_top_k`, the plan sets this after construction and keeps it off the wire.
         struct ThresholdTopKParams
         {
             size_t k = 0;
@@ -310,17 +223,6 @@ public:
         UInt64 having_prefilter_threshold = 0;
         size_t having_prefilter_count_index = 0;
 
-        bool enable_producing_buckets_out_of_order_in_aggregation = true;
-
-        /// Merge the per-thread single-level hash tables in parallel, partitioned by the key hash,
-        /// instead of the serial merge.
-        bool enable_parallel_single_level_merge = false;
-
-        /// Let the parallel single-level merge read the tables through their cell indexes when every table
-        /// has one (see `Aggregator::mergesByCellIndex`), instead of scanning every cell of every table for
-        /// each partition.
-        bool enable_parallel_single_level_merge_by_index = true;
-
         struct TopKParams
         {
             /// LIMIT values above this never get the optimization; keeps the heap
@@ -342,23 +244,6 @@ public:
         };
         std::optional<TopKParams> top_k;
 
-        /// Use the `PackedStringRef`-based hash table for a single non-nullable `String` key
-        /// (`key_packed_string`); if false, fall back to the legacy `StringHashTable`-based method
-        /// (`key_string`). The two methods hash keys differently, so all participants of a
-        /// distributed query must agree on this value for two-level bucket exchange to be correct;
-        /// that is why it also matters for merge-only aggregators (`convertBlockToTwoLevel`).
-        bool enable_packed_string_keys = true;
-
-        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one `String` key
-        /// (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall back to
-        /// a serialized method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`). As for
-        /// `enable_packed_string_keys`, the methods hash keys differently, so all participants of a
-        /// distributed query must agree on this value.
-        bool enable_fixed_and_packed_string_keys = true;
-
-        /// See `AggregationHashVersion`.
-        AggregationHashVersion hash_version = AggregationHashVersion::Latest;
-
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key
         /// values (via `executeOnBlockSmall` / `mergeOnBlockSmall`), so a method whose state
@@ -370,19 +255,6 @@ public:
         /// whole-block merge stage (`mergeBlocks` in `MergingAggregatedBucketTransform`) keeps
         /// `prealloc_serialized`, where it is a win.
         bool aggregation_in_order = false;
-
-        /// With `group_by_overflow_mode = ANY`: once any aggregation stream exceeds
-        /// `max_rows_to_group_by`, freeze a single shared set of exactly `max_rows_to_group_by`
-        /// kept keys and restrict every parallel stream to that set, so that the aggregate values
-        /// of the returned keys stay exact. Without it the cutoff is per-stream: a key kept by one
-        /// stream and rejected by another loses the other stream's rows and comes out of the merge
-        /// with an undercounted value. Set by the trivial `GROUP BY ... LIMIT` optimization for
-        /// local single-stage aggregation (see `addAggregationStep` in the planner); requires
-        /// `ANY` overflow mode without an overflow row.
-        /// For the fixed hash map methods (8/16-bit keys) the cutoff stays inert and the
-        /// aggregation is exact and complete — see `Aggregator::shared_kept_keys_cutoff_inert`.
-        /// See `ManyAggregatedData::SharedKeptKeys` for the protocol.
-        bool shared_kept_keys_for_overflow_any = false;
 
         /// Runtime arbitration between the kept-keys cutoff and external aggregation, shared by
         /// every stream (and every `Aggregator`) of one aggregation step. Spilled buckets would
@@ -441,77 +313,22 @@ public:
         static size_t getMaxBytesBeforeExternalGroupBy(size_t max_bytes_before_external_group_by, double max_bytes_ratio_before_external_group_by);
 
         Params(
-            const Names & keys_,
-            const AggregateDescriptions & aggregates_,
+            ColumnNumbers keys_,
+            BoundAggregates aggregates_,
+            Block states_header_,
             bool overflow_row_,
-            size_t max_rows_to_group_by_,
-            OverflowMode group_by_overflow_mode_,
-            size_t group_by_two_level_threshold_,
-            size_t group_by_two_level_threshold_bytes_,
-            size_t max_bytes_before_external_group_by_,
-            size_t min_bytes_before_external_group_by_,
-            bool empty_result_for_aggregation_by_empty_set_,
-            TemporaryDataOnDiskScopePtr tmp_data_scope_,
-            size_t max_threads_,
-            size_t min_free_disk_space_,
-            bool compile_aggregate_expressions_,
-            size_t min_count_to_compile_aggregate_expression_,
-            size_t max_block_size_,
-            bool enable_prefetch_,
-            bool only_merge_, // true for projections
-            bool optimize_group_by_constant_keys_,
-            float min_hit_rate_to_use_consecutive_keys_optimization_,
-            const StatsCollectingParams & stats_collecting_params_,
-            bool enable_producing_buckets_out_of_order_in_aggregation_,
-            bool enable_parallel_single_level_merge_,
-            bool enable_parallel_single_level_merge_by_index_,
-            bool enable_packed_string_keys_,
-            bool enable_fixed_and_packed_string_keys_,
-            bool enable_adaptive_aggregator_,
-            UInt64 adaptive_aggregator_freeze_threshold_,
-            UInt64 adaptive_aggregator_freeze_threshold_bytes_,
-            bool adaptive_aggregator_disable_thaw_,
-            bool adaptive_aggregator_combine_rows_,
-            bool use_aggregation_memory_tracker_);
+            bool only_merge_,
+            const AggregationSettings & settings_,
+            const AggregationMethods & methods_);
 
-        /// Only parameters that matter during merge.
-        Params(
-            const Names & keys_,
-            const AggregateDescriptions & aggregates_,
-            bool overflow_row_,
-            size_t max_threads_,
-            size_t max_block_size_,
-            float min_hit_rate_to_use_consecutive_keys_optimization_,
-            bool enable_packed_string_keys_,
-            bool enable_fixed_and_packed_string_keys_);
+        /// The parameters of the aggregation of one grouping set, which has only some of the keys.
+        [[nodiscard]] Params forGroupingSet(const VectorWithMemoryTracking<size_t> & used_keys) const;
 
-        [[nodiscard]] Params cloneWithKeys(const Names & keys_, bool only_merge_ = false) const
-        {
-            Params new_params = *this;
-            new_params.keys = keys_;
-            new_params.keys_size = keys_.size();
-            new_params.only_merge = only_merge_;
-            return new_params;
-        }
-
-        [[nodiscard]] Params cloneWithKeysAndAggregates(const Names & keys_, const AggregateDescriptions & aggregates_, bool only_merge_ = false) const
-        {
-            Params new_params = cloneWithKeys(keys_, only_merge_);
-            new_params.aggregates = aggregates_;
-            new_params.aggregates_size = aggregates_.size();
-            return new_params;
-        }
-
-        static Block
-        getHeader(const Block & header, bool only_merge, const Names & keys, const AggregateDescriptions & aggregates, bool final);
-
-        [[nodiscard]] Block getHeader(const Block & header_, bool final) const { return getHeader(header_, only_merge, keys, aggregates, final); }
-
-        /// Returns keys and aggregated for EXPLAIN query
-        void explain(ExplainFormatSettings & settings) const;
-        void explain(JSONBuilder::JSONMap & map) const;
+        /// The columns that the aggregation returns. With `final`, the results of the aggregates instead of their states.
+        [[nodiscard]] Block getHeader(bool final) const;
     };
 
+    /// `header_` is the input: the positions in `params_` are its columns.
     explicit Aggregator(const Block & header_, const Params & params_);
     ~Aggregator();
 
@@ -519,10 +336,11 @@ public:
 
     /// Process one block. Return false if the processing should be aborted (with group_by_overflow_mode = 'break').
     /// `adaptive` is the per-thread adaptive-aggregation context, or nullptr when the feature is off.
+    /// A producer can replace `active_table` before the block and keep its old table for the merge.
     /// Once `is_cancelled` is set, the copies of constant arguments stop being added.
     bool executeOnBlock(Columns columns,
         size_t row_begin, size_t row_end,
-        AggregatedDataVariants & result,
+        AggregatedDataVariantsPtr & active_table,
         ColumnRawPtrs & key_columns,
         AggregateColumns & aggregate_columns, /// Passed to not create them anew for each block
         bool & no_more_keys,
@@ -533,11 +351,11 @@ public:
     /// `adaptiveProducersStartThawed`). Sets up the shared spill streams and top-K pruning when needed.
     AdaptiveAggregationSessionPtr createAdaptiveSession(size_t producers) const;
 
-    /// Ends a producer's production when its input ends, whatever its phase. Once the aggregation has written
-    /// to disk, writes `local_variants`, the producer's own table, to disk as well if that is worth a write
-    /// (see `spillAdaptiveTable`). Hands its partitions and any pruning bins to the session. The bins include
-    /// the groups of the last table. A producer without bins, such as one still learning in its first table,
-    /// leaves the merge to include its groups in the bounds.
+    /// Finishes a producer. If the aggregation has spilled, writes its completed tables and its active
+    /// table to disk when each write frees enough memory. Hands any remaining completed tables, partitions
+    /// and pruning bins to the session. The bins include the groups of all the producer's tables.
+    /// For a producer without bins, such as one still learning in its first table, the merge includes
+    /// its groups in the bounds.
     /// Adds the ranks of the NULL key of its tables to the session for a top-K (see `AdaptiveTopKNullKey`).
     /// Counts the producer toward the verdict of the run, and indexes the cells of a single-level table by
     /// the partitions of the layout for the merges. Every producer with the adaptive context calls it before
@@ -545,9 +363,9 @@ public:
     /// assembles the merge.
     void finishAdaptiveProducer(AggregatedDataVariants & local_variants, AdaptiveAggregationProducer & adaptive) const;
 
-    /// Serves a spill request of the memory scheduler for an adaptive producer: writes its staged records to the
-    /// session's spill streams and, if that releases less than `at_least_bytes`, its table as well (see
-    /// `spillAdaptiveTable`). Unlike the writes over the external-aggregation threshold, these skip the floor of
+    /// Serves a spill request of the memory scheduler. Writes staged records first, then completed tables,
+    /// then the active table, stopping once the writes release `at_least_bytes`.
+    /// Unlike the writes over the external-aggregation threshold, these skip the floor of
     /// `adaptive_spill_min_bytes`: the scheduler asks for memory now, in amounts of at least `min_bytes_to_spill`,
     /// while the floor keeps a query that stays over the threshold from writing on every block. Returns the
     /// released bytes.
@@ -763,7 +581,7 @@ public:
     /// Whether the variants' single-level method can be merged in hash partitions
     /// (`mergeSingleLevelPartitionsAndConvertToChunk`): every method with a two-level counterpart, whose
     /// bucket function defines the partitions.
-    bool canMergeSingleLevelInPartitions(const AggregatedDataVariants & variants) const;
+    static bool canMergeSingleLevelInPartitions(const AggregatedDataVariants & variants);
 
     /// Hands out the partitions of a merge by partitions (see `mergeSingleLevelPartitionsAndConvertToChunk`): called with
     /// the rows of the chunk merged so far, it returns the next partition to merge into the chunk, or nothing to end it.
@@ -789,7 +607,7 @@ public:
     /// of one group merge together on the pool. The tables walked source by source defer their large pairs of states
     /// to the pool (see `mergeDeferredLargeStates`).
     AggregatedChunk mergeSingleLevelPartitionsAndConvertToChunk(
-        ManyAggregatedDataVariants & non_empty_data,
+        const ManyAggregatedDataVariants & non_empty_data,
         bool final,
         size_t num_partitions,
         size_t first_partition,
@@ -810,7 +628,7 @@ public:
     /// worker and that the session's producers have finished. Once the workers run out of work, any group
     /// above the lower bound takes the pool. The limit of a unit for its large states on disk is a worker's share
     /// of all of them, within a lower bound.
-    ParallelMergeThreshold parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) const;
+    static ParallelMergeThreshold parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers);
 
     using BucketToChunks = std::map<Int32, AggregatedChunks>;
     /// Merge partially aggregated chunks separated to buckets into one data structure.
@@ -823,7 +641,7 @@ public:
         AggregatedChunks & chunks,
         bool final,
         std::atomic<bool> & is_cancelled,
-        const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater);
+        const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater) const;
 
     /** Split block with partially-aggregated data to many blocks, as if two-level method of aggregation was used.
       * This is needed to simplify merging of that data with other results, that are already two-level.
@@ -871,9 +689,9 @@ private:
 
     /// Positions of aggregation key columns in the header.
     const ColumnNumbers keys_positions;
-    /// Positions of aggregate function argument columns in the header.
+    /// Positions of aggregate function argument columns in the header. Empty if the aggregation only merges.
     const ColumnNumbersList aggregates_positions;
-    /// Types of key columns from the input header.
+    /// Types of key columns.
     const DataTypes key_types;
     /// Whether a key column is nullable, also as `LowCardinality(Nullable)`. The methods of fixed-width keys
     /// and one `String` key serve nullable and other keys alike, so their serialized replacement and the
@@ -986,51 +804,26 @@ private:
     /// - There's no need to allocate and maintain full aggregation state.
     bool is_simple_count = false;
 
-    /// How a group's rank by the aggregate of `Params::bucket_top_k` is read: the inline count of an aggregation by a
-    /// lone `count`, the state of a `count` among other aggregates, which is the count itself, or the result of
-    /// `uniqExact`, `uniqExactIf` or `count` of a `Nullable` argument, which `finalizeBucketTopKRank` reads
-    /// from its state. The two count readings are those of `AggregateFunctionCount`: `count()` or `count` of
-    /// a non-`Nullable` argument.
-    enum class BucketTopKRank : UInt8
+    /// A plain `count` among other aggregates stores its count directly in its state. The adaptive
+    /// merge can count first and build the remaining states only for the best groups (see
+    /// `AdaptiveMergeUnit::selectBestGroups`). A lone plain `count` uses the cell itself instead.
+    bool ranks_by_count_state = false;
+
+    /// When the final cutoff ties too many groups in a sizeable bucket, leave later buckets
+    /// to the sort. A small bucket may have too few distinct ranks to represent the others.
+    mutable std::atomic<bool> dense_top_k_ties{false};
+
+    void recordDenseTopKTies(size_t groups) const
     {
-        InlineCount,
-        CountState,
-        FinalizedResult,
-        /// The key of a `max` or `min` (see `Params::bucket_top_k_extremum`), finalized like `FinalizedResult`.
-        Extremum,
-    };
-
-    /// Set when `Params::bucket_top_k` is.
-    BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
-
-    TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
-    bool bucket_top_k_extremum_inverted = false;
-    bool bucket_top_k_extremum_nullable = false;
-
-    /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
-    ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
-    {
-        const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
-        return bucket_top_k_extremum_inverted ? ~key : key;
+        constexpr size_t min_sample = 4096;
+        if (groups >= min_sample)
+            dense_top_k_ties.store(true, std::memory_order_relaxed);
     }
 
-    /// Fills `keys[i]` with the `Extremum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL has the key 0.
-    void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
-
-    bool bucketTopKRankNeedsFinalization() const
-    {
-        return bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum;
-    }
-
+    /// Every other rank needs the result of its aggregate, including `count` of a `Nullable`
+    /// argument and the distinct counts of `uniqExact` and `uniqExactIf`.
+    bool bucketTopKRankNeedsFinalization() const { return !is_simple_count && !ranks_by_count_state; }
     MutableColumnPtr createBucketTopKRankScratch() const;
-
-    /// A top-K by `count` among other aggregates can count first and build the remaining states
-    /// only for the best groups (see `AdaptiveMergeUnit::selectBestGroups`).
-    bool ranksByCountState() const { return params.bucket_top_k && bucket_top_k_rank == BucketTopKRank::CountState; }
-
-    /// The smallest rank that a group can have by the aggregate of `Params::bucket_top_k`, where an ascending
-    /// top-K settles (see `AdaptiveTopKThreshold`). Set when `Params::bucket_top_k` is.
-    UInt64 bucket_top_k_min_rank = 0;
 
     LoggerPtr log = getLogger("Aggregator");
 
@@ -1070,6 +863,8 @@ private:
       * Used in the exception handler for aggregation, since RAII in this case is not applicable.
       */
     void destroyAllAggregateStates(AggregatedDataVariants & result) const;
+
+    bool useConsecutiveKeysCache(const LastElementCacheStats & stats) const;
 
     /// `for_sub_range`: the rows are one run of a block aggregated run by run (`executeOnBlockSmall`), so the
     /// hashing state is a `ColumnsHashing::SubRangeState` built over those rows only. `distinct_key_counter`,
@@ -1176,7 +971,8 @@ private:
         AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Specialization for a particular value no_more_keys.
+    /// Prefetching requires a batch that can insert new keys. Inline counts require a state
+    /// that can update mapped values directly in the table.
     template <bool prefetch, bool top_k = false, typename Method, typename State>
     requires MapAggregationState<State>
     void executeImplBatch(
@@ -1257,14 +1053,17 @@ private:
         bool all_keys_are_const,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Advances an adaptive producer's phase between blocks, in place of the baseline's conversion: writes
-    /// its staged records to disk when the query is `over_external_threshold`, thaws a frozen table whose
-    /// staged stream repeats, drops the distinct key counter of a thawed producer whose table holds nearly
-    /// all of its keys, and freezes a learning table at its bounds. A learning table counts the block's
-    /// `rows` toward the end of its slicing (see `adaptiveLearningSlices`). Returns false once the producer
-    /// is on the baseline path, whose checks then apply.
+    /// Advances the producer between blocks. Over the external threshold it spills staged records and
+    /// completed tables. A frozen producer can request a fresh table for the next block or thaw if its
+    /// staged stream repeats. A thawed producer drops the distinct key counter once its table holds nearly
+    /// all of its keys. A learning producer counts the block's `rows` toward the end of slicing
+    /// (see `adaptiveLearningSlices`) and freezes its table at its bounds. Returns false once the
+    /// producer is on the baseline path, whose checks then apply.
     bool advanceAdaptiveProducer(
         AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t rows, bool over_external_threshold) const;
+
+    /// Retains the frozen table for spill or merge and starts learning in a fresh table.
+    void startNewAdaptiveTable(AggregatedDataVariantsPtr & table, AdaptiveAggregationProducer & adaptive) const;
 
     /// Whether a learning table reached a bound of the freeze: its key count or the bytes of its hash-table buffer (see
     /// `AggregatedDataVariants::hashTableBufferBytes`).
@@ -1272,7 +1071,10 @@ private:
 
     /// Skipping the merge of heavy states can justify a bucket merge for pruning alone, even if no
     /// producer froze or spilled a table (see `prepareAdaptiveMerge`).
-    bool adaptiveTopKPrunesHeavyStates() const { return params.adaptiveTopKPrunes() && has_heavy_states; }
+    bool adaptiveTopKPrunesHeavyStates() const { return params.bucket_top_k.prunes() && has_heavy_states; }
+
+    /// Counts the rows of a learning table and uses its first sample to decide whether to collect count bins.
+    void accountAdaptiveLearningRows(const AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, size_t rows) const;
 
     /// Whether a learning table still slices its blocks to freeze exactly at the key-count threshold: until it has
     /// taken more than `adaptive_learning_slicing_row_multiple` times the threshold in rows.
@@ -1334,11 +1136,11 @@ private:
     /// be held.
     bool adaptiveTopKPruningFreesStaging(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const;
 
-    /// The local top of a frozen producer of a lone `count()`: the `bucket_top_k`-th largest of the counts of
+    /// The local top of a frozen producer of a lone `count()`: the K-th largest of the counts of
     /// its frozen table `table` and of its count bins `bins`, which bound the counts of its staged groups.
     /// Nothing when they hold fewer counts than that. The caller guarantees that the aggregation is a lone
     /// `count()`, whose cells hold their counts inline.
-    std::optional<UInt64> adaptiveLocalTopKCount(AggregatedDataVariants & table, const AdaptiveTopKCountBins & bins) const;
+    std::optional<UInt64> adaptiveLocalTopKCount(AggregatedDataVariants & table, const AdaptiveTopKBins & bins) const;
 
     /// The frozen consume path: rows whose key the local table holds are aggregated in place,
     /// the other rows are appended to the producer's partitions as delayed records for the merge.
@@ -1479,6 +1281,18 @@ private:
         const EmplaceNullKey & emplace_null_key,
         const StageMisses & stage_misses) const;
 
+    /// Collects a block whose constant key missed the frozen table. After the one lookup, combining
+    /// the rows depends only on the stored key and the row selection, so all methods that read the
+    /// same key can share the loop.
+    template <typename RecordKey, typename KeepKeyBytes>
+    void collectConstantKeyMisses(
+        AdaptiveAggregationProducer & adaptive,
+        KeepKeyBytes keep_key_bytes,
+        UInt64 hash,
+        const RecordKey & key,
+        size_t row_begin,
+        size_t row_end) const;
+
     /// Appends the producer's batch of misses to its partitions in the format that `visitStagedRecordFormat`
     /// selects for `Method`, the two-level twin of the producer's table. Each record carries a key and either
     /// a multiplicity (an aggregation by a lone `count`), no payload (no aggregates), or the row's aggregate
@@ -1500,10 +1314,8 @@ private:
 
     /// Accounts the producer's batch of misses, which `appendDelayedRecords` staged with `staged`, then clears the
     /// batch: adds the batch's rows to the count bins, its records to the merge-work estimate and to the profile events,
-    /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
+    /// and its footprint and sampled hashes to the evidence for relearning and thawing.
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
-
-    void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
 
     /// The bytes of keys and states per group of the adaptive merge of `session`: a staged record counts as a
     /// group, with its bytes and the states of a row, and a source cell with its table's arena.
@@ -1625,17 +1437,17 @@ private:
 
     /// Estimates the work of merging the selected states before a table goes to disk or to the merge.
     /// When requested, updates the producer's bins or per-bucket maxima and offers the ranks of all groups
-    /// to `table_threshold`. A bin sums counts and keeps the best rank for `min` and `max`.
+    /// to `table_threshold`. A bin sums contributions or keeps the best rank for `min`, `max` and `avg`.
     size_t collectAdaptiveTableStatistics(
         AggregatedDataVariants & variants,
-        AdaptiveTopKCountBins * bins,
+        AdaptiveTopKBins * bins,
         std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
         AdaptiveTopKThreshold * table_threshold) const;
     template <typename Method>
     size_t collectAdaptiveTableStatistics(
         Method & method,
         Arena * arena,
-        AdaptiveTopKCountBins * bins,
+        AdaptiveTopKBins * bins,
         std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
         AdaptiveTopKThreshold * table_threshold) const;
 
@@ -1674,6 +1486,9 @@ private:
     void spillAdaptiveTable(
         AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, MemoryTracker * aggregator_tracker) const;
 
+    /// Writes completed local tables using the same partition streams as the active table.
+    size_t spillCompletedTables(AdaptiveAggregationProducer & adaptive) const;
+
     /// Counts the groups written from one table and their uncompressed bytes, including streamed states.
     struct WrittenGroups
     {
@@ -1684,9 +1499,9 @@ private:
     template <typename Method>
     auto spilledGroupRecordFormat() const;
 
-    /// Writes the groups of `table`, the table of `adaptive`, to the spill streams of its session (see
-    /// `TableGroupsWriter`).
-    WrittenGroups writeTableGroups(AggregatedDataVariants & table, const AdaptiveAggregationProducer & adaptive) const;
+    /// Accounts for a local table's merge work and top-K ranks, then writes its groups to the
+    /// producer's spill streams and counts them.
+    WrittenGroups writeTableGroups(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const;
     template <typename Method>
     class TableGroupsWriter;
 
@@ -1773,7 +1588,7 @@ private:
 
     /// True if the query can benefit from deferring large state merges: some aggregate function
     /// can parallelize its merge and there is a thread pool to run it on.
-    bool worthDeferringLargeMerges() const { return has_function_with_parallelizable_merge && params.max_threads > 1; }
+    bool worthDeferringLargeMerges() const { return has_function_with_parallelizable_merge && params.settings.max_threads > 1; }
 
     /// Merge the pairs deferred by `mergeDataImpl` / `mergeSingleLevelPartitionsImpl` / `mergeStreamsImplCase`,
     /// using the thread pool. With `destroy_sources` the source states are destroyed afterwards (they were
@@ -1862,15 +1677,6 @@ private:
         DeferredMerges * deferred = nullptr)
         const;
 
-    /// Merge data from hash table `src` into `dst`, but only for keys that already exist in dst. In other cases, merge the data into `overflows`.
-    template <typename Method, typename Table>
-    void mergeDataNoMoreKeysImpl(
-        Table & table_dst,
-        AggregatedDataWithoutKey & overflows,
-        Table & table_src,
-        Arena * arena,
-        DeferredMerges * deferred = nullptr) const;
-
     /// Same, but ignores the rest of the keys.
     template <typename Method, typename Table>
     requires MapAggregationMethod<Method>
@@ -1898,7 +1704,7 @@ private:
         ManyAggregatedDataVariants & non_empty_data, std::atomic<bool> & is_cancelled) const;
 
     /// Disable min-max optimization for fixed-size hash tables to avoid race conditions.
-    void disableMinMaxOptimizationForFixedHashMaps(ManyAggregatedDataVariants & data_variants) const;
+    static void disableMinMaxOptimizationForFixedHashMaps(ManyAggregatedDataVariants & data_variants);
 
     template <typename Method>
     void mergeSingleLevelDataImplFixedMap(
@@ -1918,7 +1724,7 @@ private:
 
     /// Set data_variants[1..last] aggregator as nullptr to ensure aggregator destruction only invoked in data_variants[0]'s destructor.
     /// Used by the merges into the first variants: the parallel merge of fixed hash maps and the adaptive merge.
-    void resetAggregatorExceptFirst(ManyAggregatedDataVariants & data_variants) const;
+    static void resetAggregatorExceptFirst(const ManyAggregatedDataVariants & data_variants);
 
     bool havingPrefilterKeeps(UInt64 count) const
     {
@@ -2018,10 +1824,9 @@ private:
     /// when the Top-K conversion truncates the chunk.
     /// `keep_table_buffer` leaves the converted table empty but with its buffer, for a caller that fills it again
     /// (the adaptive merge's units), where an ordinary conversion releases the buffer at once.
-    /// `top_k_threshold` serves the Top-K conversion: a floor for a descending order, a ceiling for an
-    /// ascending one. The caller guarantees that a cell ranked worse than the threshold has `bucket_top_k`
-    /// groups ahead of it in the output of the aggregation's other conversions, so it cannot reach the top,
-    /// and the conversion drops it. The worst rank of the order trivially qualifies: no cell is ranked worse.
+    /// `top_k_threshold` is a floor for a descending order and a ceiling for an ascending one.
+    /// The caller guarantees that a worse group either fails `HAVING` or has K groups ahead of it.
+    /// Without an adaptive threshold, the conversion uses the `HAVING` bound alone.
     template <typename Method>
     AggregatedChunks convertOneBucketToChunks(
         AggregatedDataVariants & data_variants,
@@ -2068,13 +1873,12 @@ private:
         bool keep_table_buffer = false,
         std::optional<UInt64> top_k_threshold = std::nullopt) const;
 
-    /// The bucket-local Top-K conversion (see `Params::bucket_top_k`): materializes only the
-    /// bucket's n best cells by their rank and destroys the rest, so the sorter
-    /// upstream receives at most n candidate rows of the bucket instead of every group. It also drops the cells
-    /// ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`).
+    /// Materializes the best groups of the bucket and destroys the rest. The adaptive threshold
+    /// can exclude more groups. Both conversions return no chunk and leave the table intact if
+    /// the ties at the final cutoff exceed the candidate limit.
     template <typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopK(
+    std::optional<AggregatedChunk> convertOneBucketToChunkTopK(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
@@ -2083,26 +1887,12 @@ private:
         bool keep_table_buffer,
         std::optional<UInt64> top_k_threshold) const;
 
-    /// `bucket_top_k` ranks groups by an aggregate, so it is never set for a set method, which has no aggregate
-    /// functions at all. This overload exists only because the call site tests it at run time.
-    template <typename Method>
-    requires SetAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopK(
-        Method & method,
-        Arena * arena,
-        Arenas & pools_for_output,
-        Int32 bucket,
-        UntruncatedAggregationKeys * untruncated_keys,
-        bool keep_table_buffer,
-        std::optional<UInt64> top_k_threshold) const;
-
-    /// The bucket-local Top-K conversion for a count rank, read as the inline count or as the count state, or for a
-    /// rank finalized from a `uniqExact`, `uniqExactIf`, `max` or `min` state (see `bucket_top_k_rank`). The two count readings
-    /// differ only in branches outside the scan loops, so they share an instantiation: a third one per method would
-    /// grow the binary for no faster scan.
+    /// The bucket-local top-K conversion reads the inline count, the count state or the finalized rank
+    /// (see `bucketTopKRank`). The two count readings differ only outside the scan loops, so they
+    /// share an instantiation. A third one per method would grow the binary for no faster scan.
     template <bool finalized_rank, typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopKImpl(
+    std::optional<AggregatedChunk> convertOneBucketToChunkTopKImpl(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
@@ -2111,39 +1901,34 @@ private:
         bool keep_table_buffer,
         std::optional<UInt64> top_k_threshold) const;
 
-    /// See `Params::result_bucket_top_k`. Destroys the states of the groups it does not select.
+    /// See `BucketTopK::usesResult`. Destroys the states of the groups it does not select.
     template <typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkResultTopK(
+    std::optional<AggregatedChunk> convertOneBucketToChunkResultTopK(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
         Int32 bucket,
         bool keep_table_buffer) const;
 
-    /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or an
-    /// `Extremum`: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
+    /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or a
+    /// keyed rank: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
-    /// The ranks of the groups with states `places`, as `finalizeBucketTopKRank` reads them, mapped like `bucketTopKRanks`:
-    /// the results are finalized into `scratch`, emptied first, whose row `i` is the result of `places[i]`.
+    /// The ranks of the groups with states `places`, mapped as in `BucketTopK::ranks`.
+    /// The results are finalized into `scratch`, emptied first, whose row `i` is the result of `places[i]`.
     [[nodiscard]] std::span<const UInt64> finalizeBucketTopKRanks(
         const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const;
 
     /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
     /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
-    /// rank or the rank key of its `max` or `min`, finalized into `scratch`.
+    /// rank or the key of its finalized result in `scratch`.
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
-
-    /// The ranks in `column`, a result column of the aggregate `Params::bucket_top_k_rank_index` when `Params::bucket_top_k`
-    /// is set, which is `UInt64` for a count rank. An `Extremum` rank is mapped to its keys in `keys`, which the span then
-    /// refers to.
-    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
-    /// merge, only the groups that can rank among its k best.
+    /// merge, the groups visited before the threshold excludes every unseen group.
     AggregatedChunk mergeAndConvertOneBucketToChunk(
         ManyAggregatedDataVariants & variants,
         Arena * arena,
@@ -2154,8 +1939,8 @@ private:
         size_t * merged_group_count,
         std::atomic<int> * threshold_top_k_verdict = nullptr) const;
 
-    /// The top-K threshold merge (see `Params::threshold_top_k`): merges and materializes only
-    /// the groups that can rank among the bucket's k best by the ordering aggregate. Returns
+    /// The top-K threshold merge (see `Params::threshold_top_k`) materializes only the bucket's
+    /// best groups and any required ties on the leading aggregate. Returns
     /// nothing when it declines at run time (a method it does not serve, a bucket too small
     /// for the pruning to pay for the setup, or a value distribution the threshold cannot cut;
     /// the latter verdict is shared across the buckets through `threshold_top_k_verdict`), and
@@ -2234,7 +2019,7 @@ private:
     /// A set method has no aggregate states: merging a block back only re-registers its keys.
     template <typename State, typename Table>
     requires SetAggregationState<State>
-    void mergeStreamsImplCase(
+    static void mergeStreamsImplCase(
         Arena * aggregates_pool,
         State & state,
         Table & data,
@@ -2245,7 +2030,7 @@ private:
         const AggregateColumnsConstData & aggregate_columns_data,
         std::atomic<bool> & is_cancelled,
         Arena * arena_for_keys,
-        DeferredMerges * deferred = nullptr) const;
+        DeferredMerges * deferred = nullptr);
 
     /// `arena_for_keys` used to store serialized aggregation keys (in methods like `serialized`) to save some space.
     /// If not provided, aggregates_pool is used instead. Refer to mergeBlocks() for an usage example.
@@ -2347,15 +2132,15 @@ private:
     /// at each flush, and it bounds what is retained. The shared cutoff manages its own set.
     bool keepsKeysAcrossSpills() const
     {
-        return params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::ANY
+        return params.settings.max_rows_to_group_by != 0 && params.settings.group_by_overflow_mode == OverflowMode::ANY
             && !params.shared_kept_keys_control;
     }
 
-    void ensureLimitsFixedMapMerge(AggregatedDataVariantsPtr data) const;
+    void ensureLimitsFixedMapMerge(const AggregatedDataVariantsPtr &data) const;
 
     /// Check if data variants use fixed-size hash tables (key8/key16) suitable for parallel merge
     /// at single level.
-    bool isTypeFixedSize(const ManyAggregatedDataVariants & data_variants) const;
+    static bool isTypeFixedSize(const ManyAggregatedDataVariants & data_variants);
 
     /// The columns must be alive while the instructions are used.
     void prepareAggregateInstructions(
@@ -2382,13 +2167,13 @@ private:
 
     void addArenasToAggregateColumns(
         const AggregatedDataVariants & data_variants,
-        MutableColumns & aggregate_columns) const;
+        const MutableColumns & aggregate_columns) const;
 
     /// Appends the key row without creating an aggregate state. For callers that aggregate into
     /// the hash table and never read `data_variants.without_key`.
     void fillKeyColumnsWithSingleKey(
-        Columns & key_columns, size_t key_row,
-        MutableColumns & final_key_columns) const;
+        const Columns & key_columns, size_t key_row,
+        const MutableColumns & final_key_columns) const;
 
     /// Additionally creates a state in `data_variants.without_key`, owned by `data_variants` until
     /// `addSingleKeyToAggregateColumns` transfers it to the result columns.
@@ -2415,17 +2200,12 @@ private:
 
 inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const
 {
-    switch (bucket_top_k_rank)
-    {
-        case BucketTopKRank::InlineCount:
-            return getInlineCountState(mapped);
-        case BucketTopKRank::CountState:
-            return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
-        case BucketTopKRank::FinalizedResult:
-        case BucketTopKRank::Extremum:
-            chassert(scratch);
-            return finalizeBucketTopKRank(mapped, *scratch, arena);
-    }
+    if (is_simple_count)
+        return getInlineCountState(mapped);
+    if (ranks_by_count_state)
+        return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k.getAggregateIndex()]);
+    chassert(scratch);
+    return finalizeBucketTopKRank(mapped, *scratch, arena);
 }
 
 /** Get the aggregation variant by its type. */
