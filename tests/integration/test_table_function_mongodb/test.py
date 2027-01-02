@@ -570,6 +570,7 @@ def test_limit(started_cluster):
     assert TSV(node.query(f"SELECT sum(value) FROM {table_func} GROUP BY key ORDER BY key LIMIT 1 SETTINGS mongodb_throw_on_unsupported_query = 0")) == TSV("450\n")
     assert TSV(node.query(f"SELECT value FROM {table_func} ORDER BY value LIMIT 5 SETTINGS mongodb_throw_on_unsupported_query = 1")) == TSV("0\n1\n2\n3\n4\n")
     assert TSV(node.query(f"SELECT value FROM {table_func} ORDER BY value LIMIT 5 OFFSET 5 SETTINGS mongodb_throw_on_unsupported_query = 1")) == TSV("5\n6\n7\n8\n9\n")
+    assert TSV(node.query(f"SELECT value FROM {table_func} ORDER BY value OFFSET 97 SETTINGS mongodb_throw_on_unsupported_query = 1")) == TSV("97\n98\n99\n")
 
     group_by_limit_mongo_table.drop()
 
