@@ -3,11 +3,6 @@
 namespace DB
 {
 
-static bool partitionBelongsToSubscription(const String & partition_id, size_t subscriptions_count, size_t subscription_index)
-{
-    return std::hash<String>{}(partition_id) % subscriptions_count == subscription_index;
-}
-
 bool enrichSubscription(
     MergeTreeBoundsSubscription & subscription,
     const LocalPartsByPartition & local_parts,
@@ -19,7 +14,7 @@ bool enrichSubscription(
     for (const auto & [partition_id, parts] : local_parts)
     {
         /// If partition is not managed by this subscription - skip.
-        if (!partitionBelongsToSubscription(partition_id, subscription.query_subscriptions_count, subscription.current_subscription_index))
+        if (!subscription.ownsPartition(partition_id))
             continue;
 
         /// Promoter is unknown - it is not possible to enrich this partition, not enough information.

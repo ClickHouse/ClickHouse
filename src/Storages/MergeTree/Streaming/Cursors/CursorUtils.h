@@ -13,6 +13,8 @@
 namespace DB
 {
 
+struct MergeTreeBoundsSubscription;
+
 struct PartitionCursor
 {
     Int64 block_number = -1;
@@ -21,8 +23,9 @@ struct PartitionCursor
     auto operator<=>(const PartitionCursor & other) const = default;
 };
 
-/// Convert between the generic cursor tree (partition_id → {block_number, block_offset}) and the flat per-partition map.
-std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNodePtr & cursor);
+/// Each subscription keeps the starting positions for the partitions it owns, including those that have no local parts yet.
+std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(
+    const CursorTreeNodePtr & cursor, const MergeTreeBoundsSubscription & subscription);
 CursorTreeNodePtr mergeTreeCursorToCursorTree(const std::map<String, PartitionCursor> & merge_tree_cursor);
 CursorTreeNodePtr buildTailCursor(const RangesInDataParts & parts);
 

@@ -18,7 +18,7 @@ $STREAMING_CLIENT -q "CREATE TABLE t_streaming_test (a String, b UInt64) ENGINE 
 
 echo "=== Test Streaming cursor shift reading ==="
 
-# Prime the partition (block 1): a cursor of a partition that is not assigned yet is evicted.
+# Start with an existing partition and a cursor ahead of its first block.
 $CLICKHOUSE_CLIENT -q "INSERT INTO t_streaming_test VALUES ('0', 0)"
 
 # start stream
