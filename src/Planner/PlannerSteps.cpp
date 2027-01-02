@@ -1303,22 +1303,33 @@ void addClusterMergingStepIfNeeded(QueryPlan & query_plan,
     const auto & query_context = planner_context->getQueryContext();
     const auto & settings = query_context->getSettingsRef();
 
-    auto aggregator_params = getAggregatorParams(planner_context,
-        aggregation_analysis_result,
-        query_analysis_result,
-        settings,
-        true /*aggregate_descriptions_remove_arguments*/);
+    /// The input has the states of the aggregates, not their arguments.
+    auto aggregate_descriptions = aggregation_analysis_result.aggregate_descriptions;
+    for (auto & aggregate_description : aggregate_descriptions)
+        aggregate_description.argument_names.clear();
+
+    AggregationDescription description(
+        query_plan.getCurrentHeader(),
+        aggregation_analysis_result.aggregation_keys,
+        aggregate_descriptions,
+        /*grouping_sets_=*/{},
+        {.final = true,
+         .only_merge = true,
+         .overflow_row = query_analysis_result.aggregate_overflow_row,
+         .group_by_use_nulls = settings[Setting::group_by_use_nulls]},
+        getAggregationMethods(settings));
+    auto aggregation_settings = getAggregationSettings(planner_context, aggregation_analysis_result);
 
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
-    /// rows. This step only merges the resulting states of nearby keys, and its aggregates carry no argument
-    /// names, which the adaptive setup in the `Aggregator` constructor needs (as in `RollupStep`).
-    aggregator_params.enable_adaptive_aggregator = false;
+    /// rows. This step only merges the resulting states of nearby keys, and its aggregates have states and
+    /// no arguments, which the adaptive setup in the `Aggregator` constructor needs (as in `RollupStep`).
+    aggregation_settings.enable_adaptive_aggregator = false;
 
     const auto & cluster_info = *aggregation_analysis_result.cluster_key_info;
 
     auto transform_params = std::make_shared<AggregatingTransformParams>(
         query_plan.getCurrentHeader(),
-        std::move(aggregator_params),
+        makeAggregatorParams(description, aggregation_settings, /*hints=*/ {}),
         /*final=*/true);
 
     auto cluster_merging_step = std::make_unique<ClusterMergingStep>(
