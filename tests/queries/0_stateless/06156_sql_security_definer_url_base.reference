@@ -1,0 +1,10 @@
+--- DEFINER view, read by a user who may only read the view ---
+BENIGN_FILE
+ACCESS_DENIED
+BENIGN_FILE
+--- INVOKER view: the url_base of the user who reads it applies ---
+PROTECTED_FILE
+--- url_base and s3_base in the body of a view ---
+definer	[http://definer.example/]	[s3://definer-bucket/]
+none	[]	[]
+invoker	[http://invoker.example/]	[s3://invoker-bucket/]
