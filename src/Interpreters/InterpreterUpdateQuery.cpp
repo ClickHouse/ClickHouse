@@ -20,6 +20,7 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
 #include <Storages/MutationCommands.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Core/Settings.h>
@@ -249,6 +250,8 @@ BlockIO InterpreterUpdateQuery::execute()
     MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(commands);
 
     auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
+
+    StorageTimeSeries::checkMutationOfInnerTableIsPossible(table, commands, getContext());
 
     BlockIO res;
     res.pipeline = table->updateLightweight(commands, getContext());
