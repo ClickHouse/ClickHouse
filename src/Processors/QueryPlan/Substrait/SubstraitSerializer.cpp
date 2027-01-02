@@ -2,6 +2,7 @@
 
 #if USE_SUBSTRAIT
 
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
@@ -224,6 +225,10 @@ SubstraitResult<ResolvedAggregate> mapAggregateFunction(
 
     if (!description.parameters.empty())
         return blocked(fmt::format("parametric aggregate function {} is not mapped to Substrait", name));
+
+    /// Substrait has no representation for the rows skipped because of `aggregate_functions_skip_nan`.
+    if (isAggregateFunctionSkippingNaN(*description.function))
+        return blocked(fmt::format("aggregate function {} skips NaN values, which is not representable in Substrait", name));
 
     const auto & table = aggregateTable();
     const auto it = table.find(name);
