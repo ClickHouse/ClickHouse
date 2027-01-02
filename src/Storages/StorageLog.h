@@ -126,7 +126,7 @@ private:
     bool hasNothingToBackUp() const;
 
     /// Restores the data of this table from backup.
-    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout);
+    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout, const ContextPtr & restore_context);
 
     /** Offsets to some row number in a file for column in table.
       * They are needed so that you can read the data in several threads.

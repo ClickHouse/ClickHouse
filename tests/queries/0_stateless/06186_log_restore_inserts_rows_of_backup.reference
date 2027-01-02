@@ -1,0 +1,153 @@
+--- honest backups with many types into a non-empty table
+h_Log restore: RESTORED
+h_Log rows of the backup: 1
+h_Log old rows: 1
+h_Log after an INSERT, threads 1 = 16: 1, after ATTACH: 1
+h_Log	3013
+h_TinyLog restore: RESTORED
+h_TinyLog rows of the backup: 1
+h_TinyLog old rows: 1
+h_TinyLog after an INSERT, threads 1 = 16: 1, after ATTACH: 1
+h_TinyLog	3013
+--- allow_different_table_def = 1, Int64 data into a UInt64 column
+h3 restore: RESTORED
+h3	1	a
+h3	2	b
+h3	18446744073709551615	z
+h3	threads 1 = 16:	1	count = total_rows:	1
+h3	1	a
+h3	2	b
+h3	5	e
+h3	18446744073709551615	z
+h3	threads 1 = 16:	1	count = total_rows:	1
+--- Log, marks claim 2 rows over 1 row of data
+l1 restore: RESTORED
+l1	1	a
+l1	2	b
+l1	999	p
+l1	threads 1 = 16:	1	count = total_rows:	1
+l1	1	a
+l1	2	b
+l1	5	e
+l1	999	p
+l1	threads 1 = 16:	1	count = total_rows:	1
+--- Log, the second mark is at the end of the data and claims a row
+l2 restore: RESTORED
+l2	1	a
+l2	2	b
+l2	998	q
+l2	999	p
+l2	threads 1 = 16:	1	count = total_rows:	1
+l2	1	a
+l2	2	b
+l2	5	e
+l2	998	q
+l2	999	p
+l2	threads 1 = 16:	1	count = total_rows:	1
+--- Log, columns of different lengths
+same size: 1
+d_Log restore: INCORRECT_DATA
+d_Log total_bytes unchanged: 1
+d_Log	1	a
+d_Log	2	b
+d_Log	threads 1 = 16:	1	count = total_rows:	1
+d_Log	1	a
+d_Log	2	b
+d_Log	threads 1 = 16:	1	count = total_rows:	1
+--- TinyLog, columns of different lengths
+same size: 1
+d_TinyLog restore: INCORRECT_DATA
+d_TinyLog total_bytes unchanged: 1
+d_TinyLog	1	a
+d_TinyLog	2	b
+d_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+d_TinyLog	1	a
+d_TinyLog	2	b
+d_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+--- Log, bytes that do not decode
+l5 restore: UNKNOWN_CODEC
+l5 total_bytes unchanged: 1
+l5	1	a
+l5	2	b
+l5	threads 1 = 16:	1	count = total_rows:	1
+l5	1	a
+l5	2	b
+l5	threads 1 = 16:	1	count = total_rows:	1
+--- allow_different_table_def = 1, String data into a UInt64 column
+l6 restore: INCORRECT_DATA
+l6 total_bytes unchanged: 1
+l6	1	a
+l6	2	b
+l6	threads 1 = 16:	1	count = total_rows:	1
+l6	1	a
+l6	2	b
+l6	threads 1 = 16:	1	count = total_rows:	1
+--- Log, encrypted disks
+e1_Log restore: RESTORED
+e1_Log	1	a	a
+e1_Log	2	b	b
+e1_Log	threads 1 = 16:	1	count = total_rows:	1
+e2_Log restore: RESTORED
+e2_Log	1	a	a
+e2_Log	2	b	b
+e2_Log	7	x	x
+e2_Log	threads 1 = 16:	1	count = total_rows:	1
+e2_Log	1	a	a
+e2_Log	2	b	b
+e2_Log	7	x	x
+e2_Log	8	y	y
+e2_Log	threads 1 = 16:	1	count = total_rows:	1
+e3_Log restore: RESTORED
+e3_Log	1	a	a
+e3_Log	2	b	b
+e3_Log	7	x	x
+e3_Log	threads 1 = 16:	1	count = total_rows:	1
+e3_Log	1	a	a
+e3_Log	2	b	b
+e3_Log	7	x	x
+e3_Log	8	y	y
+e3_Log	threads 1 = 16:	1	count = total_rows:	1
+e4_Log restore: CANNOT_RESTORE_TO_NONENCRYPTED_DISK
+e4_Log total_bytes unchanged: 1
+e4_Log	7	x	x
+e4_Log	threads 1 = 16:	1	count = total_rows:	1
+e5_Log restore: DATA_ENCRYPTION_ERROR
+e5_Log total_bytes unchanged: 1
+e5_Log	7	x	x
+e5_Log	threads 1 = 16:	1	count = total_rows:	1
+--- TinyLog, encrypted disks
+e1_TinyLog restore: RESTORED
+e1_TinyLog	1	a	a
+e1_TinyLog	2	b	b
+e1_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+e2_TinyLog restore: RESTORED
+e2_TinyLog	1	a	a
+e2_TinyLog	2	b	b
+e2_TinyLog	7	x	x
+e2_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+e2_TinyLog	1	a	a
+e2_TinyLog	2	b	b
+e2_TinyLog	7	x	x
+e2_TinyLog	8	y	y
+e2_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+e3_TinyLog restore: RESTORED
+e3_TinyLog	1	a	a
+e3_TinyLog	2	b	b
+e3_TinyLog	7	x	x
+e3_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+e3_TinyLog	1	a	a
+e3_TinyLog	2	b	b
+e3_TinyLog	7	x	x
+e3_TinyLog	8	y	y
+e3_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+e4_TinyLog restore: CANNOT_RESTORE_TO_NONENCRYPTED_DISK
+e4_TinyLog total_bytes unchanged: 1
+e4_TinyLog	7	x	x
+e4_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+e5_TinyLog restore: DATA_ENCRYPTION_ERROR
+e5_TinyLog total_bytes unchanged: 1
+e5_TinyLog	7	x	x
+e5_TinyLog	threads 1 = 16:	1	count = total_rows:	1
+--- Log, the restore reads blocks of the query's max_block_size
+b restore: RESTORED
+b	24	25165824
