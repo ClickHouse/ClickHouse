@@ -46,7 +46,7 @@ function run()
 
 run "$ONE_JOIN" hash one_hash
 run "$SIX_JOINS" hash six_hash
-# The default Robin Hood mode: a join over its share may halve its hash tables instead of spilling.
+# The default Robin Hood mode: a join over its share may switch its hash table to the Robin Hood mode instead of spilling.
 run "$SIX_JOINS" hash six_hash_robin_hood "enable_robin_hood_hash_under_memory_pressure = 1"
 run "$ONE_JOIN" grace_hash one_grace
 run "$SIX_JOINS" grace_hash six_grace
@@ -75,10 +75,10 @@ $CLICKHOUSE_CLIENT -q "
     SELECT
         replaceOne(replaceOne(log_comment, '05857_', ''), '_${CLICKHOUSE_DATABASE}', '') AS name,
         -- \`hash\` spills by switching to \`GraceHashJoin\`, \`grace_hash\` by writing buckets to disk.
-        -- With the Robin Hood mode a join may halve its hash tables instead, as at its own threshold.
+        -- With the Robin Hood mode a join may switch its hash table to that mode instead, as at its own threshold.
         multiIf(
             name LIKE '%grace', ProfileEvents['ExternalJoinUncompressedBytes'],
-            name LIKE '%robin_hood', ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] + ProfileEvents['JoinRobinHoodHalvedBuckets'],
+            name LIKE '%robin_hood', ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] + ProfileEvents['JoinRobinHoodSwitchesOnMemoryPressure'],
             ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin']) > 0 AS held_to_share
     FROM system.query_log
     WHERE current_database = currentDatabase()

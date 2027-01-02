@@ -13,7 +13,7 @@ namespace DB
 
 class IKeyValueEntity;
 class StorageJoin;
-struct JoinSpillBudget;
+struct QueryJoinSpillBudget;
 
 /// A runtime filter that the join can replace with one from its hash table.
 struct JoinRuntimeFilter
@@ -34,7 +34,7 @@ struct JoinParameters
     UInt64 max_bytes_before_external_join = 0;
     /// The ratio part alone: the spill budget of the whole query, which its hash joins divide through `query_spill_budget`.
     UInt64 max_bytes_in_query_before_external_join = 0;
-    std::shared_ptr<JoinSpillBudget> query_spill_budget;
+    std::shared_ptr<QueryJoinSpillBudget> query_spill_budget;
     TemporaryDataOnDiskScopePtr tmp_data;
 
     VectorWithMemoryTracking<JoinRuntimeFilter> runtime_filters;
