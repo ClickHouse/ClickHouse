@@ -3,9 +3,9 @@
 -- - no-fasttest - tests that run alone are kept out of the fast test
 
 -- An `IN` subquery over a sealed view (`SQL SECURITY NONE` with a `WHERE`) whose body is a `JOIN`.
--- The view's plan is optimized in advance inside `ReadFromSealedViewStep`, so the source plan that
--- `FutureSetFromSubquery::buildOrderedSetInplace` clones already holds a physical `JoinStep`: this is
--- the path where `JoinStep::clone` is reached from SQL.
+-- The view's plan is optimized together with the plan that reads it, so the source plan that
+-- `FutureSetFromSubquery::buildOrderedSetInplace` clones still holds a `JoinStepLogical`, and the clone
+-- and the source are optimized separately.
 --
 -- The failpoint makes the speculative in-place build stop once without creating the set; it only fires
 -- on the recoverable build of a cloned source. The set is then built by the deferred pipeline from the
@@ -34,7 +34,7 @@ INSERT INTO t_big_sv SELECT number FROM numbers(1000);
 
 -- The `WHERE` makes the view sealed, so it is read through `ReadFromSealedView`. It keeps [0, 10).
 -- Not `SQL SECURITY DEFINER` with `DEFINER = CURRENT_USER`: a view queried by its own definer is read
--- transparently, and its source plan would hold a `JoinStepLogical` instead of a physical `JoinStep`.
+-- transparently, without `ReadFromSealedView`.
 CREATE VIEW v_sealed_join SQL SECURITY NONE AS
     SELECT s.k AS k FROM t_small_sv AS s INNER JOIN t_big_sv AS b ON s.k = b.k WHERE s.k < 10;
 
@@ -52,7 +52,7 @@ SET use_query_condition_cache = 0;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 SET enable_parallel_replicas = 0;
 
--- Without runtime filters the physical `JoinStep` is cloned and the deferred build recovers.
+-- Without runtime filters the source is cloned and the deferred build recovers.
 SET enable_join_runtime_filters = 0;
 
 SELECT count() FROM t_outer_sv WHERE k IN (SELECT k FROM v_sealed_join) SETTINGS log_comment = '05618_clone';
@@ -61,10 +61,9 @@ SYSTEM ENABLE FAILPOINT prepared_sets_build_ordered_set_inplace_fail;
 SELECT count() FROM t_outer_sv WHERE k IN (SELECT k FROM v_sealed_join) SETTINGS log_comment = '05618_clone_recovered';
 SYSTEM DISABLE FAILPOINT prepared_sets_build_ordered_set_inplace_fail;
 
--- With runtime filters the optimized plan holds their lookup keys, so `JoinStep::clone` refuses and the
--- source is consumed by the in-place build, as before `JoinStep::clone` existed. Running a clone that
--- shares the keys with the original would register the same runtime filter twice and fail with
--- "Trying to insert into runtime filter after it was marked as finished".
+-- With runtime filters the deferred build recovers as well: they are added when the clone and the source
+-- are optimized, so each gets its own lookup keys. A clone sharing the keys with the source would register
+-- the same runtime filter twice and fail with "Trying to insert into runtime filter after it was marked as finished".
 SET enable_join_runtime_filters = 1;
 SET join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_from_fixed_hash_table = 0;
@@ -73,8 +72,8 @@ SYSTEM ENABLE FAILPOINT prepared_sets_build_ordered_set_inplace_fail;
 SELECT count() FROM t_outer_sv WHERE k IN (SELECT k FROM v_sealed_join) SETTINGS log_comment = '05618_runtime_filters';
 SYSTEM DISABLE FAILPOINT prepared_sets_build_ordered_set_inplace_fail;
 
--- A join algorithm without `IJoin::clone` keeps the plan non-clonable as well: `JoinStep::clone` throws
--- `NOT_IMPLEMENTED`, which stays internal, and the source is consumed by the in-place build.
+-- The join algorithm is also chosen when the plan is optimized, so one without `IJoin::clone` does not
+-- keep the source from being cloned, and the deferred build recovers.
 SET enable_join_runtime_filters = 0;
 SET join_algorithm = 'partial_merge';
 
@@ -86,8 +85,14 @@ SYSTEM DISABLE FAILPOINT prepared_sets_build_ordered_set_inplace_fail;
 -- analysis has the set, and all 1000 rows when the speculative build was abandoned, in which case the
 -- deferred build also reads the subquery once more. The body of the `SQL SECURITY NONE` view is also logged
 -- as a child query with the same `log_comment`, so only the initial queries are selected.
+-- The last two columns tell that the runtime filters were built and that the join was not a hash join.
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, read_rows FROM system.query_log
+SELECT
+    log_comment,
+    read_rows,
+    ProfileEvents['RuntimeFiltersCreated'] > 0 AS has_runtime_filters,
+    arrayExists(event -> event LIKE 'HashJoinBuiltWith%', mapKeys(ProfileEvents)) AS is_hash_join
+FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment IN ('05618_clone', '05618_clone_recovered', '05618_runtime_filters', '05618_partial_merge')
 ORDER BY event_time_microseconds;
 
