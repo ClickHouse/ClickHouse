@@ -9,6 +9,8 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
@@ -23,6 +25,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageSet.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
 #include <Processors/Transforms/FilterTransform.h>
@@ -46,8 +49,11 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <DataTypes/NestedUtils.h>
@@ -96,6 +102,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool prefer_column_name_to_alias;
@@ -128,6 +135,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_STATISTICS;
     extern const int INCORRECT_QUERY;
     extern const int UNKNOWN_TABLE;
+    extern const int ACCESS_DENIED;
 }
 
 void checkNoRowPolicyForSetOperands(
@@ -173,6 +181,317 @@ void checkNoRowPolicyForSetOperands(
     };
 
     check(ast, check);
+}
+
+void checkNoRowPolicyForMutatedTable(const String & database, const String & table, const ContextPtr & context, bool hosts_run_without_user)
+{
+    /// The table may be absent here: with `ON CLUSTER` it is not required on the initiator.
+    RowPolicyFilterPtr filter;
+    if (auto storage = DatabaseCatalog::instance().tryGetTable(StorageID(database, table), context))
+    {
+        filter = getEffectiveRowPolicyFilter(*storage, context);
+    }
+    else
+    {
+        /// Which tables a table reads (an `Alias`, a `Merge` table), and so which row policies apply to its rows, is known
+        /// only where the table is. If a row policy restricts some rows for the user, and the hosts are not going
+        /// to check it as the user, nobody can tell that the mutation does not reach such rows.
+        if (hosts_run_without_user && context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+            throw Exception(
+                ErrorCodes::UNKNOWN_TABLE,
+                "Table {}.{} does not exist on the initiator. The other hosts do not run the query as the initiating user. "
+                "So the initiator must check whether a row policy restricts for the user the rows of the table that "
+                "the mutation works with, and it cannot do it for a table that it does not have. Run the query on a host "
+                "that has this table. Alternatively, let every host check the table as the initiating user. For that, "
+                "enable the server setting distributed_ddl_use_initial_user_and_roles on every host",
+                backQuoteIfNeed(database), backQuoteIfNeed(table));
+
+        if (auto filter_by_name = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+            filter_by_name && !filter_by_name->isAlwaysTrue())
+            filter = filter_by_name;
+    }
+
+    if (filter)
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "{}: Cannot update or delete rows of table {}.{}: a row policy restricts the rows of this table for the user, "
+            "while a mutation is applied by the server to all rows of the table, without the row policies of the user",
+            context->getUserName(), backQuoteIfNeed(database), backQuoteIfNeed(table));
+}
+
+namespace
+{
+
+[[noreturn]] void throwMutationReadsRowsRestrictedByRowPolicy(const ContextPtr & context)
+{
+    throw Exception(
+        ErrorCodes::ACCESS_DENIED,
+        "{}: Cannot update or delete rows with a subquery that reads a table whose rows are restricted for the user "
+        "by a row policy: the subqueries of a mutation are executed by the server, without the row policies of the user",
+        context->getUserName());
+}
+
+bool hasSubquery(const IAST & ast)
+{
+    if (ast.as<ASTSubquery>())
+        return true;
+
+    for (const auto & child : ast.children)
+        if (hasSubquery(*child))
+            return true;
+
+    return false;
+}
+
+}
+
+void checkNoRowPolicyForValidatedMutation(const MutationCommands & commands, const StoragePtr & storage, const ContextPtr & context)
+{
+    /// No row policy restricts the user, so there are no rows that the mutation could reach around a policy.
+    if (!context->hasQueryContext() || !context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+        return;
+
+    /// The validation has executed the scalar subqueries of the conditions and has built the subqueries of `IN`,
+    /// both as the user. But it only analyzes the scalar subqueries of the assignments of `UPDATE`. Execute them
+    /// the way the ones of the conditions are executed, to find out which rows they read for the user.
+    for (const auto & command : commands)
+    {
+        if (command.type != MutationCommand::UPDATE)
+            continue;
+
+        const auto alter = command.ast();
+        if (!alter->update_assignments || !hasSubquery(*alter->update_assignments))
+            continue;
+
+        /// The mutation computes `if(condition, expression, column)`, and for a constant condition the analysis
+        /// forgives the branch that is not taken whatever cannot be analyzed in it: the expression of
+        /// `UPDATE x = now(exists((SELECT 1))) WHERE NULL` is never computed, and the validation has accepted it.
+        /// So analyze the expressions in the same place, and ask nothing of their types: only the subqueries
+        /// that the analysis executes are of interest here. All the assignments are analyzed together, as the
+        /// validation does: an assignment can use an alias defined in another one, as in `x = (1 AS a), y = a + 1`.
+        auto ignore_function = makeASTFunction("ignore");
+        for (const auto & assignment : alter->update_assignments->children)
+            ignore_function->arguments->children.push_back(assignment->as<const ASTAssignment &>().expression()->clone());
+
+        ASTPtr expression = std::move(ignore_function);
+        if (alter->predicate)
+            expression = makeASTFunction("if", alter->predicate->clone(), std::move(expression), make_intrusive<ASTLiteral>(Field(static_cast<UInt8>(0))));
+
+        normalizeSetOperations(expression, context);
+
+        auto select = make_intrusive<ASTSelectQuery>();
+        select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+        select->select()->children.push_back(std::move(expression));
+
+        auto query_tree = buildQueryTree(select, context);
+        query_tree->as<QueryNode &>().getJoinTreeNode() = std::make_shared<TableNode>(storage, context);
+
+        QueryTreePassManager query_tree_pass_manager(context);
+        /// Mutation commands are stored SQL: read table names in them as written.
+        addQueryTreePasses(
+            query_tree_pass_manager,
+            /*only_analyze=*/ false,
+            /*positional_arguments_already_resolved=*/ false,
+            /*replaced_storage=*/ nullptr,
+            /*view_source_in_subqueries=*/ false,
+            /*allow_compound_table_identifier_qualification=*/ false);
+        query_tree_pass_manager.run(query_tree);
+    }
+
+    /// The row policies that were applied for the user are the ones that the query log reports.
+    const auto & access_info = context->getQueryContext()->getQueryAccessInfo();
+    std::lock_guard lock(access_info.mutex);
+    if (!access_info.row_policies.empty())
+        throwMutationReadsRowsRestrictedByRowPolicy(context);
+}
+
+void checkNoRowPolicyForMutationOnCluster(
+    const ASTPtr & mutation_ast,
+    const String & database,
+    const String & table,
+    const ContextPtr & context,
+    bool check_subqueries)
+{
+    /// `check_subqueries` means that the hosts do not run the query as this user.
+    checkNoRowPolicyForMutatedTable(database, table, context, /*hosts_run_without_user=*/ check_subqueries);
+
+    if (!check_subqueries)
+        return;
+
+    checkNoRowPolicyForMutationSubqueries(mutation_ast, database, context);
+
+    /// The mutation may read tables also through the expressions stored in the columns of the mutated table: a
+    /// condition `WHERE allowed` with a column `allowed ALIAS id IN db.ids`, or a `MATERIALIZED` column that is
+    /// recomputed by `UPDATE`. The hosts expand them without the user, so they are checked here as well. Every such
+    /// expression is checked, whether the mutation uses it or not: that is stricter than needed, but is not
+    /// going to miss a use of it. A table that the initiator does not have has been rejected above if a row
+    /// policy restricts the user.
+    if (!context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+        return;
+
+    auto storage = DatabaseCatalog::instance().tryGetTable(StorageID(database, table), context);
+    if (!storage)
+        return;
+
+    const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    for (const auto & column : metadata_snapshot->getColumns())
+    {
+        if (!column.default_desc.expression
+            || (column.default_desc.kind != ColumnDefaultKind::Alias && column.default_desc.kind != ColumnDefaultKind::Materialized))
+            continue;
+
+        const auto & expression = column.default_desc.expression;
+        checkNoRowPolicyForSetOperands(expression, database, context, /*throw_if_unresolved=*/ true);
+        checkNoRowPolicyForMutationSubqueries(expression, database, context);
+    }
+}
+
+void checkNoRowPolicyForMutationSubqueries(const ASTPtr & mutation_ast, const String & database, const ContextPtr & context)
+{
+    /// No row policy restricts the user, so there are no rows that the mutation could reach around a policy.
+    if (!context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+        return;
+
+    /// Read the subqueries as a host is going to read them: with the common table expressions expanded, and with
+    /// the database of the table for the names without a database.
+    ASTPtr ast = mutation_ast->clone();
+    ExpandedASTBudget expansion_budget(context->getSettingsRef()[Setting::max_expanded_ast_elements], *ast);
+    for (auto & child : ast->children)
+        ApplyWithSubqueryVisitor::visit(child, context, expansion_budget);
+
+    AddDefaultDatabaseVisitor visitor(context, database);
+    visitor.visit(ast);
+
+    /// The outermost subqueries, and the tables on the right side of `IN` as subqueries that read them.
+    /// A subquery may refer to an alias defined outside of it in the same command, as in
+    /// `WHERE (1 AS a) IN (SELECT number FROM numbers(2) WHERE number = a)`. So the aliases defined outside of the
+    /// subqueries are collected for each command, to give them to its subqueries.
+    struct CommandScope
+    {
+        ASTs subqueries;
+        std::map<String, ASTPtr> aliases;
+    };
+    std::vector<CommandScope> scopes(1);
+    ASTs subqueries;
+
+    const auto collect = [&](const ASTPtr & node, size_t scope_index, const auto & self) -> void
+    {
+        /// Each command of `ALTER` is analyzed by itself, so the aliases of one command are not seen in another.
+        if (node->as<ASTAlterCommand>())
+        {
+            scopes.emplace_back();
+            scope_index = scopes.size() - 1;
+        }
+
+        if (const String alias = node->tryGetAlias(); !alias.empty())
+            scopes[scope_index].aliases.emplace(alias, node);
+
+        if (node->as<ASTSubquery>())
+        {
+            scopes[scope_index].subqueries.push_back(node->children.at(0));
+            return;
+        }
+
+        if (const auto * function = node->as<ASTFunction>();
+            function && functionIsInOrGlobalInOperator(function->name) && function->arguments
+            && function->arguments->children.size() == 2)
+        {
+            if (const auto * table_identifier = function->arguments->children[1]->as<ASTTableIdentifier>())
+            {
+                auto resolved = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
+                    Identifier(table_identifier->name_parts),
+                    context,
+                    /*allow_compound_table_identifier_qualification=*/ false); /// Read as the mutation will read them.
+
+                /// A `Set` table is not read: `checkNoRowPolicyForSetOperands` is for it.
+                auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
+                if (!table_node || !getSetStorageFromTable(table_node->getStorage(), context))
+                {
+                    auto select = make_intrusive<ASTSelectQuery>();
+                    select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+                    select->select()->children.push_back(make_intrusive<ASTAsterisk>());
+                    select->replaceDatabaseAndTable(table_identifier->getTableId());
+                    subqueries.push_back(std::move(select));
+                }
+            }
+        }
+
+        for (const auto & child : node->children)
+            self(child, scope_index, self);
+    };
+
+    collect(ast, 0, collect);
+
+    for (auto & scope : scopes)
+    {
+        for (auto & subquery : scope.subqueries)
+        {
+            if (scope.aliases.empty())
+            {
+                subqueries.push_back(std::move(subquery));
+                continue;
+            }
+
+            /// `WITH <the aliases> SELECT * FROM (<subquery>)`: the subquery resolves its identifiers as in the mutation, first
+            /// in its own scope, then with the aliases of the enclosing scope. An alias that is not used is not analyzed, so
+            /// the aliases of the expressions over the columns of the mutated table do not matter here.
+            auto with = make_intrusive<ASTExpressionList>();
+            for (const auto & [_, aliased] : scope.aliases)
+                with->children.push_back(aliased->clone());
+
+            auto subquery_node = make_intrusive<ASTSubquery>(std::move(subquery));
+            auto table_expression = make_intrusive<ASTTableExpression>();
+            table_expression->subquery = subquery_node;
+            table_expression->children.push_back(std::move(subquery_node));
+            auto tables_element = make_intrusive<ASTTablesInSelectQueryElement>();
+            tables_element->table_expression = table_expression;
+            tables_element->children.push_back(std::move(table_expression));
+            auto tables = make_intrusive<ASTTablesInSelectQuery>();
+            tables->children.push_back(std::move(tables_element));
+
+            auto select = make_intrusive<ASTSelectQuery>();
+            select->setExpression(ASTSelectQuery::Expression::WITH, std::move(with));
+            select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+            select->select()->children.push_back(make_intrusive<ASTAsterisk>());
+            select->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
+            subqueries.push_back(std::move(select));
+        }
+    }
+
+    if (subqueries.empty())
+        return;
+
+    /// Which tables a subquery reads, also through views, table functions and tables that read other tables, and which
+    /// of them are restricted for the user, is what the server finds out when it builds the query. The hosts are not
+    /// going to do it as the user, so build the subqueries here, in a context that has its own record of the row
+    /// policies that were applied.
+    auto analysis_context = Context::createCopy(context);
+    analysis_context->makeQueryContext();
+    analysis_context->setQueryAccessInfo(std::make_shared<Context::QueryAccessInfo>());
+    analysis_context->setAnalyzingBackgroundExpressions(true);
+
+    try
+    {
+        for (auto & subquery : subqueries)
+        {
+            normalizeSetOperations(subquery, analysis_context);
+            InterpreterSelectQueryAnalyzer interpreter(
+                subquery, analysis_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+            /// Not only the plan: the tables under a `Merge` table get their row policies when the pipeline is built.
+            interpreter.buildQueryPipeline();
+        }
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While checking that no row policy restricts for the user the rows that the subqueries of the mutation read. "
+            "The other hosts or replicas do not run the query as the initiating user, so the initiator has to check it");
+        throw;
+    }
+
+    const auto & access_info = analysis_context->getQueryAccessInfo();
+    std::lock_guard lock(access_info.mutex);
+    if (!access_info.row_policies.empty())
+        throwMutationReadsRowsRestrictedByRowPolicy(context);
 }
 
 /// Stored SQL text always carries explicit modes, so the `*_default_mode` fallbacks are not reached in

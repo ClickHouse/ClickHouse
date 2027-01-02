@@ -1,7 +1,6 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 initiator = cluster.add_instance(
@@ -441,11 +440,19 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
     initiator.query(
         "GRANT SELECT(t) ON default.remote_tuple_rp TO cluster_mutator_role"
     )
-    initiator.query(
+    # With all the grants, the initiator still refuses the mutation: it does not have the mutated table, so it
+    # cannot check whether a row policy restricts its rows for the user, and the worker does not run as the user.
+    unknown_mutated_table_error = initiator.query_and_get_error(
         "ALTER TABLE default.remote_tuple_rp ON CLUSTER worker_only UPDATE v = t.s WHERE 1",
         user="cluster_mutator",
     )
-    assert_eq_with_retry(worker, "SELECT sum(v) FROM remote_tuple_rp", "300")
+    assert "UNKNOWN_TABLE" in unknown_mutated_table_error
+    assert (
+        "Table default.remote_tuple_rp does not exist on the initiator"
+        in unknown_mutated_table_error
+    )
+    assert "distributed_ddl_use_initial_user_and_roles" in unknown_mutated_table_error
+    assert worker.query("SELECT sum(v) FROM remote_tuple_rp") == "30\n"
 
 
 def test_on_cluster_mutation_defers_worker_only_set_to_worker(started_cluster):

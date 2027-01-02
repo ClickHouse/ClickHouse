@@ -605,6 +605,14 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
     if (auto supports = MergeTreeData::supportsLightweightUpdateOfColumns(*metadata_snapshot, mutation_commands.getAllUpdatedColumns(), context); !supports)
         return throw_if_needed(supports.error().text);
 
+    /// The subqueries of a lightweight update are executed by this query, with the row policies of the user.
+    /// Other replicas of a `Replicated` database may replay the entry without the user and read all rows.
+    /// The initiator checks the subqueries in its own run as the submitting user, as for `UPDATE`. The other
+    /// replicas run only the entries that have succeeded there.
+    if (context->getZooKeeperMetadataTransaction())
+        checkNoRowPolicyForMutationSubqueries(
+            query_ptr->as<const ASTAlterQuery &>().command_list->ptr(), table->getStorageID().database_name, context);
+
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
     BlockIO res;
@@ -740,6 +748,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                     }
                     MutationsInterpreter(mutated_table, metadata_snapshot, std::move(validation_commands), validation_context, mutation_settings).validate();
                 }
+                checkNoRowPolicyForValidatedMutation(*mutation_commands, mutated_table, validation_context);
                 context->onQueryExecutionStarted();
                 mutated_table->mutate(*mutation_commands, context);
             }
@@ -982,7 +991,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             {
                 const auto & command = child->as<const ASTAlterCommand &>();
                 if (command.type == ASTAlterCommand::DELETE || command.type == ASTAlterCommand::UPDATE)
+                {
                     checkNoRowPolicyForSetOperands(child, default_database, context, throw_if_unresolved);
+                    checkNoRowPolicyForMutationOnCluster(child, default_database, captured_alter.getTable(), context, /*check_subqueries=*/ throw_if_unresolved);
+                }
             }
 
             /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
@@ -1033,6 +1045,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         {
             run_as_submitting_user = true;
             checkNoRowPolicyForSetOperands(child, table_id.database_name, getContext());
+            checkNoRowPolicyForMutatedTable(table_id.database_name, table_id.table_name, getContext());
         }
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
