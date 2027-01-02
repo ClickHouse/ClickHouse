@@ -45,6 +45,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <locale>
 
 namespace DB
 {
@@ -3159,7 +3160,7 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
     {
         UnorderedSetWithMemoryTracking<String> fields;
         UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
-        bool indexed = false;
+        size_t misses = 0;
 
         /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
         std::optional<String> find(const String & prefix, std::string_view name)
@@ -3167,14 +3168,35 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
             String exact = prefix + String(name);
             if (fields.contains(exact))
                 return exact;
-            if (!indexed)
+            /// A narrow read (including a dotted path) may miss just once in a wide schema.
+            /// Bound the number of scans so matching all columns still takes linear time.
+            constexpr size_t max_scans = 4;
+            const auto lower = boost::to_lower_copy(exact);
+            if (misses++ < max_scans)
+            {
+                const std::locale locale;
+                const auto & facet = std::use_facet<std::ctype<char>>(locale);
+                std::optional<String> match;
+                for (const String & field : fields)
+                {
+                    if (field.size() != exact.size() || !field.starts_with(prefix))
+                        continue;
+                    if (!std::equal(field.begin(), field.end(), lower.begin(), [&](char c, char l) { return facet.tolower(c) == l; }))
+                        continue;
+                    if (match)
+                        return {};
+                    match = field;
+                }
+                return match;
+            }
+
+            if (fields_by_lowercase_name.empty())
             {
                 fields_by_lowercase_name.reserve(fields.size());
                 for (const String & field : fields)
                     fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
-                indexed = true;
             }
-            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
+            auto it = fields_by_lowercase_name.find(lower);
             if (it == fields_by_lowercase_name.end())
                 return {};
             std::optional<String> match;
