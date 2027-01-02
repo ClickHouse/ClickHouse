@@ -23,6 +23,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
@@ -505,9 +506,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryP
     const bool stops_reading_early = reading_in_order
         || (limit_above_reading && analyzed_result && limit_above_reading < analyzed_result->selected_rows);
 
-    /// The set-building plan re-reads rows by address, which a table column `_part_offset` or `_part_starting_offset` hides.
-    const auto & columns = metadata_snapshot->getColumns();
-    const bool can_read_rows_again = !(columns.has("_part_offset") || columns.has("_part_starting_offset"));
+    /// The set-building plan reads the rows it selected again, by row address.
+    const bool can_read_rows_again = canReadSelectedRowsByAddress(reading_step);
 
     /// Split parts into non-intersecting (unique key ranges, no FINAL needed) and
     /// intersecting (overlapping, need FINAL). This avoids running the expensive
