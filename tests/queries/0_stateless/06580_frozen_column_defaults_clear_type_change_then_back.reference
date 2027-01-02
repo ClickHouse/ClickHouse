@@ -1,0 +1,20 @@
+-- Narrowing, then widening
+1	44	45
+1	44	45
+1	44	45
+-- Compact part, narrowing, then widening
+1	44	45
+1	44	45
+1	44	45
+-- String to a number and back
+1	4	4!
+1	4	4!
+1	4	4!
+-- Nullable value that is not NULL, narrowing, then widening
+1	44	45
+1	44	45
+1	44	45
+-- The default of the type, then widening
+1	0	1
+1	0	1
+1	0	1

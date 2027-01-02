@@ -1663,13 +1663,16 @@ static DataTypePtr getTypeForNewDataPart(const DataTypePtr & header_type, const 
 }
 
 /// The frozen default of a column that a `CLEAR COLUMN` removes from the new part while a `MODIFY COLUMN` of the same
-/// mutation changes it from a `Nullable` type to a type that is not `Nullable`. A read converts a frozen NULL into the
-/// current default of the column (see `IMergeTreeReader::getColumnAndSerializationInPart`), so if the record kept the
-/// `Nullable` type, the rows would follow every later change of the default, and a later `FREEZE COLUMN DEFAULT` would
-/// not record anything, as the part has a record already. The conversion is complete, so its result is recorded: a
-/// value that is not NULL in the nested type, and NULL as the current default, if that can be recorded (see
+/// mutation changes its type. The conversion is complete, so its result is recorded, in the new type of the column:
+/// if the record kept the previous type, a later change of the type would convert the original value again instead of
+/// the converted one (`UInt16` 300 converted to `UInt8` is 44, and back to `UInt16` is 44, not 300).
+///
+/// A read converts a frozen NULL of a `Nullable` type into the current default of a column that is not `Nullable` (see
+/// `IMergeTreeReader::getColumnAndSerializationInPart`), so if the record kept the `Nullable` type, the rows would
+/// follow every later change of the default, and a later `FREEZE COLUMN DEFAULT` would not record anything, as the
+/// part has a record already. Such a NULL is recorded as the current default, if that can be recorded (see
 /// `tryCreateFreezeColumnDefaultCommand`).
-static SerializationInfoByName::MissingColumnInfo getFrozenDefaultAfterConversionFromNullable(
+static SerializationInfoByName::MissingColumnInfo getFrozenDefaultAfterConversion(
     const SerializationInfoByName::MissingColumnInfo & frozen,
     const String & new_name,
     const ColumnsDescription & storage_columns_description,
@@ -1680,11 +1683,30 @@ static SerializationInfoByName::MissingColumnInfo getFrozenDefaultAfterConversio
         return frozen;
 
     auto frozen_type = getStoredDataType(frozen.type_name);
-    if (!isFrozenDefaultConvertedFromNullable(*frozen_type, *column_in_storage->type))
+    if (frozen_type->equals(*column_in_storage->type) && frozen_type->getName() == column_in_storage->type->getName())
         return frozen;
 
-    if (!isFrozenDefaultNull(frozen_type, frozen.default_expression, context))
-        return {frozen.name, removeNullableOrLowCardinalityNullable(frozen_type)->getName(), frozen.default_expression};
+    if (!isFrozenDefaultConvertedFromNullable(*frozen_type, *column_in_storage->type)
+        || !isFrozenDefaultNull(frozen_type, frozen.default_expression, context))
+    {
+        /// The value in the previous type, which the reader converts to the recorded type as the mutation converts
+        /// the column (see `IMergeTreeReader::evaluateFrozenDefaultExpression`).
+        ASTPtr value;
+        if (frozen.default_expression.empty())
+        {
+            value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(frozen_type->getName()));
+        }
+        else
+        {
+            ParserExpression parser;
+            value = parseQuery(
+                parser, frozen.default_expression.data(), frozen.default_expression.data() + frozen.default_expression.size(),
+                "frozen default expression", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        }
+
+        auto converted = makeASTFunction("_CAST", std::move(value), make_intrusive<ASTLiteral>(frozen_type->getName()));
+        return {frozen.name, column_in_storage->type->getName(), converted->formatWithSecretsOneLine()};
+    }
 
     const auto & current_default = column_in_storage->default_desc;
     if (!current_default.expression)
@@ -2006,7 +2028,7 @@ getColumnsForNewDataPart(
 
             SerializationInfoByName::MissingColumnInfo entry{new_name, frozen.type_name, frozen.default_expression};
             if (updated_header.has(new_name))
-                entry = getFrozenDefaultAfterConversionFromNullable(entry, new_name, storage_columns_description, context);
+                entry = getFrozenDefaultAfterConversion(entry, new_name, storage_columns_description, context);
 
             std::erase_if(new_missing, [&](const auto & mc) { return mc.name == new_name; });
             new_missing.push_back(std::move(entry));
