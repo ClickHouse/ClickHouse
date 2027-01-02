@@ -167,6 +167,12 @@ struct AlterCommand
     /// For RESET SETTING, MODIFY SETTING name = DEFAULT, or MODIFY COLUMN RESET SETTING
     std::set<String> settings_resets;
 
+    /// Column SETTINGS names this command does not act on: only their name is checked
+    Names settings_names_to_check;
+
+    /// Ignored column SETTINGS names already warned about: one ALTER calls `apply` several times
+    mutable NameSet warned_settings_names;
+
     /// For `MODIFY SETTING ... ON LOCAL GROUP` / `RESET SETTING ... ON LOCAL GROUP`
     bool on_local_group = false;
 
