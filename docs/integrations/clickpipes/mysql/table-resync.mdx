@@ -9,24 +9,39 @@ integration:
   - category: 'clickpipes'
 ---
 
-There are scenarios where it would be useful to have specific tables of a pipe be re-synced. Some sample use-cases could be major schema changes on MySQL, or maybe some data re-modelling on the ClickHouse.
+Resyncing a table copies it from MySQL again, without resyncing the whole pipe.
+This helps after major schema changes on MySQL, or to remodel the table in ClickHouse, for example with a different ordering key.
 
-While resyncing individual tables with a button click is a work-in-progress, this guide will share steps on how you can achieve this today in the MySQL ClickPipe.
+A table resync copies the table from MySQL again, then replaces its current destination table with the new copy.
+Replication of the other tables in the pipe is paused until the resync completes.
 
 <Steps>
-<Step title="Remove the table from the pipe" id="removing-table">
+<Step title="Pause the pipe" id="pause-pipe">
 
-This can be followed by following the [table removal guide](/integrations/clickpipes/mysql/remove-table).
-
-</Step>
-<Step title="Truncate or drop the table on ClickHouse" id="truncate-drop-table">
-
-This step is to avoid data duplication when we add this table again in the next step. You can do this by heading over to the **SQL Console** tab in ClickHouse Cloud and running a query.
-Note that we have validation to block table addition if the table already exists in ClickHouse and isn't empty.
+Open the ClickPipe, head over to the **Settings** tab, and [pause](/integrations/clickpipes/mysql/pause-and-resume) the pipe.
 
 </Step>
-<Step title="Add the table to the ClickPipe again" id="add-table-again">
+<Step title="Select the table" id="select-table">
 
-This can be followed by following the [table addition guide](/integrations/clickpipes/mysql/add-table).
+Click **Edit table settings** and select the table you want to resync.
+
+</Step>
+<Step title="Resync the table" id="resync-table">
+
+Turn on the **Resync with new settings** toggle, change the table's settings if needed, and click **Update**.
+The progress of the resync is shown in the ClickHouse Cloud console.
+
 </Step>
 </Steps>
+
+## Change table settings with a resync {#change-table-settings}
+
+A resync can also change the destination table's ordering key, partitioning or column list.
+The new settings persist through later resyncs.
+
+## Resync with OpenAPI or Terraform {#resync-openapi-terraform}
+
+A table can also be resynced with the [OpenAPI](/integrations/clickpipes/programmatic-access/openapi) or the [Terraform provider](/integrations/clickpipes/programmatic-access/terraform#mysql) v3.50.0 and later.
+With Terraform, change the `resync_version` of the table's `table_mappings` block, for example by incrementing it.
+Setting `resync_version` for the first time doesn't resync the table.
+A resync requested through the API resumes a paused pipe.
