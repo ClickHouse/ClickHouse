@@ -913,7 +913,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
             /// Aggregate function combinator: ORDER BY [LIMIT N].
             if (function->hasOrderByCombinator())
             {
-                function_node->setOrderByColumnsNode(buildSortList(function->order_by_combinator_columns, context));
+                function_node->setOrderByColumnsNode(buildSortList(function->order_by_combinator_columns, context, state));
                 function_node->setOrderByLimit(function->getOrderByCombinatorLimit());
             }
 
