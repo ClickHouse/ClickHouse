@@ -144,6 +144,8 @@ public:
     size_t getNumberOfArguments() const override { return 0; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
     bool useDefaultImplementationForNulls() const override { return false; }
+    /// The output format must serialize `FixedArray` as itself (without the sizes of arrays in binary formats).
+    bool useDefaultImplementationForFixedArray() const override { return false; }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
