@@ -1,0 +1,25 @@
+HAVING, 10 rows	o ⋈ i
+HAVING, half of the groups	1
+10
+EXCEPT ALL, 10 rows	o ⋈ i
+10
+INTERSECT ALL, 10 rows	o ⋈ i
+INTERSECT ALL, half of the smallest input	50000
+10
+EXCEPT ALL, 10 rows, subquery first	o ⋈ i
+UNION ALL and GROUP BY above EXCEPT ALL, 20 rows	o ⋈ i
+EXCEPT ALL, 99990 rows	i ⋈ o
+EXCEPT ALL, three tables, subquery first	i ⋈ (o ⋈ t)
+EXCEPT ALL, three tables, subquery last	i ⋈ (o ⋈ t)
+3995
+INTERSECT ALL, three tables, subquery first	i ⋈ (o ⋈ t)
+INTERSECT ALL, three tables, subquery last	i ⋈ (o ⋈ t)
+4000
+HAVING, three tables, subquery first	i ⋈ (o ⋈ t)
+HAVING, three tables, subquery last	i ⋈ (o ⋈ t)
+4000
+UNION ALL	i ⋈ o
+79990
+EXCEPT ALL, measured	1
+EXCEPT ALL, measured before the data shrank	o ⋈ i
+9990

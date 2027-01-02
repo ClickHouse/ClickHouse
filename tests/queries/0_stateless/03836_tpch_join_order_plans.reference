@@ -309,18 +309,21 @@ Expression ((Project names + Projection))
               ShuffleExchange
                 ReadFromMergeTree (ParallelRead default.lineitem)
 -- Q15
-Expression ((Project names + (Before ORDER BY + (Projection + WHERE))))
-  Sorting
-    JoinLogical (Local HashJoin )
-      Expression (Change column names to column identifiers)
-        ReadFromMergeTree (default.supplier)
-      GatherExchange
-        Filter ((WHERE + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))))
-          MergingAggregated
-            ShuffleExchange
-              Aggregating
-                Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
-                  ReadFromMergeTree (ParallelRead default.lineitem)
+Expression (Project names)
+  GatherExchange
+    Expression ((Before ORDER BY + (Projection + WHERE)))
+      Sorting
+        JoinLogical (Broadcast HashJoin )
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (ParallelRead default.supplier)
+          BroadcastExchange
+            GatherExchange
+              Filter ((WHERE + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))))
+                MergingAggregated
+                  ShuffleExchange
+                    Aggregating
+                      Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+                        ReadFromMergeTree (ParallelRead default.lineitem)
 -- Q16
 DelayedCreatingSets
   Expression (Project names)
@@ -416,21 +419,22 @@ Expression (Project names)
                     Expression (Change column names to column identifiers)
                       ShuffleExchange
                         ReadFromMergeTree (ParallelRead default.lineitem)
-                    JoinLogical (Shuffle HashJoin )
-                      ShuffleExchange
-                        JoinLogical (Shuffle HashJoin  swapped)
-                          Expression (Change column names to column identifiers)
-                            ShuffleExchange
-                              ReadFromMergeTree (ParallelRead default.orders)
-                          Expression (Change column names to column identifiers)
-                            ShuffleExchange
-                              ReadFromMergeTree (ParallelRead default.customer)
-                      Expression ((WHERE + (Create the result of IN for the matched rows + (Project names + Projection))))
-                        Filter (HAVING)
-                          Aggregating
-                            Expression ((Before GROUP BY + Change column names to column identifiers))
+                    ShuffleExchange
+                      JoinLogical (Shuffle HashJoin )
+                        ShuffleExchange
+                          JoinLogical (Shuffle HashJoin )
+                            Expression (Change column names to column identifiers)
                               ShuffleExchange
-                                ReadFromMergeTree (ParallelRead default.lineitem)
+                                ReadFromMergeTree (ParallelRead default.orders)
+                            Expression ((WHERE + (Create the result of IN for the matched rows + (Project names + Projection))))
+                              Filter (HAVING)
+                                Aggregating
+                                  Expression ((Before GROUP BY + Change column names to column identifiers))
+                                    ShuffleExchange
+                                      ReadFromMergeTree (ParallelRead default.lineitem)
+                        Expression (Change column names to column identifiers)
+                          ShuffleExchange
+                            ReadFromMergeTree (ParallelRead default.customer)
 -- Q19
 Expression ((Project names + Projection))
   MergingAggregated
