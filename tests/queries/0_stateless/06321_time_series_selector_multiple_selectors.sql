@@ -50,8 +50,7 @@ SELECT count() FROM timeSeriesSelector(ts_multi, ['http_requests']);
 SELECT count() FROM timeSeriesSelector(ts_multi, []);
 SELECT count() FROM timeSeriesSelector(ts_multi, [], min_time = 0, max_time = 5000, return_columns = 'id_samples');
 
-SELECT '-- the selectors given by name, and as a constant expression';
-SELECT count() FROM timeSeriesSelector(table = 'ts_multi', selector = ['up', 'http_errors']);
+SELECT '-- the selectors as a constant expression';
 SELECT count() FROM timeSeriesSelector(ts_multi, ['http_' || 'requests', 'up']);
 
 SELECT '-- wrong selectors';

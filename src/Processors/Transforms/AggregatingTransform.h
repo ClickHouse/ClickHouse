@@ -3,18 +3,16 @@
 #include <mutex>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
-#include <optional>
-#include <Compression/CompressedReadBuffer.h>
-#include <IO/ReadBufferFromFile.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/Chunk.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/SpillableAdapter.h>
 #include <Processors/RowsBeforeStepCounter.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
+
+#include <Processors/QueryPlan/AggregatingStep.h>
 
 
 namespace DB
@@ -49,14 +47,12 @@ struct AggregatingTransformParams
     AggregatorListPtr aggregator_list_ptr;
     Aggregator & aggregator;
     bool final;
-    Block header;
 
     AggregatingTransformParams(SharedHeader header_, const Aggregator::Params & params_, bool final_)
         : params(params_)
         , aggregator_list_ptr(std::make_shared<AggregatorList>())
         , aggregator(*aggregator_list_ptr->emplace(aggregator_list_ptr->end(), *header_, params))
         , final(final_)
-        , header(*header_)
     {
     }
 
@@ -66,13 +62,12 @@ struct AggregatingTransformParams
         , aggregator_list_ptr(aggregator_list_ptr_)
         , aggregator(*aggregator_list_ptr->emplace(aggregator_list_ptr->end(), header_, params))
         , final(final_)
-        , header(header_)
     {
     }
 
-    [[nodiscard]] Block getHeader() const { return params.getHeader(header, final); }
+    [[nodiscard]] Block getHeader() const { return params.getHeader(final); }
 
-    [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(header, final_); }
+    [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(final_); }
 
     /// Only a merge of aggregation states needs `AggregatedChunkInfo`, so the chunks that leave a final aggregation do
     /// not have it, and later steps can combine them like any other rows. With an overflow row every chunk keeps the
@@ -82,7 +77,7 @@ struct AggregatingTransformParams
 
 struct ManyAggregatedData
 {
-    /// Shared state of the kept-keys cutoff (`Aggregator::Params::shared_kept_keys_for_overflow_any`).
+    /// Shared state of the kept-keys cutoff (`AggregationSettings::shared_kept_keys_for_overflow_any`).
     ///
     /// The streams aggregate completely normally until the first stream exceeds
     /// `max_rows_to_group_by` (`checkLimits` sets its `no_more_keys` in `ANY` mode). That stream
@@ -202,7 +197,13 @@ private:
     /// The transform's own component, preceded by the adaptive session's when the transform is an adaptive producer.
     std::array<ISpillable *, 2> spillables{&spillable, nullptr};
 
-    size_t getGeneratingStepGroup() const;
+    static constexpr size_t getGeneratingStepGroup()
+    {
+        /// After consumption finishes, this transform generates the child processors that perform
+        /// the merge / final part of aggregation. Those children belong to the generating stage,
+        /// not to the AggregatingTransform's own (partial) aggregation stage.
+        return std::to_underlying(AggregatingStep::AggregatingStage::FinalAggregation);
+    }
 
     /// The slot stays with this stream until the finish barrier. An adaptive producer can replace
     /// the table in it between blocks.

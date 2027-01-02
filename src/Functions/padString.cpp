@@ -1,4 +1,5 @@
 #include <memory>
+#include <type_traits>
 #include <Columns/ColumnFixedString.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -315,7 +316,7 @@ namespace
             /// Insert padding characters to each string from `strings`, write the result strings into `res_sink`.
             /// If for some input string its current length is greater than the specified new length then that string
             /// will be trimmed to the specified new length instead of padding.
-            for (; !res_sink.isEnd(); res_sink.next(), strings.next(), lengths.next())
+            for (; !res_sink.isEnd(); res_sink.next(), strings.next(), nextLength(lengths))
             {
                 auto str = strings.getWhole();
                 ssize_t current_length = getLengthOfSlice<is_actually_utf8>(str);
@@ -352,6 +353,13 @@ namespace
                         padding_chars.appendTo(res_sink, new_length - current_length);
                 }
             }
+        }
+
+        template <typename SourceLengths>
+        ALWAYS_INLINE static void nextLength(SourceLengths & lengths)
+        {
+            if constexpr (!std::is_same_v<std::decay_t<SourceLengths>, ConstSource<GenericValueSource>>)
+                lengths.next();
         }
 
         const char * const function_name;
