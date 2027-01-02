@@ -45,7 +45,9 @@ Jaeger v2 is configured with a YAML file, which you pass with `--config`. In it,
 <Tabs>
 <Tab title="Agent" id="agent">
 
-A Jaeger agent runs on the host or as a sidecar and forwards spans. Forward them to ClickHouse Observability instead of your Jaeger collector. This is a complete configuration file for an agent:
+A Jaeger agent runs on the host or as a sidecar and forwards spans. Forward them to ClickHouse Observability instead of your Jaeger collector. If your agents are OpenTelemetry Collectors, which is what Jaeger recommends for this role, follow [Ingesting with OpenTelemetry](/clickstack/observability/ingesting-data/opentelemetry) instead.
+
+This is a complete configuration file for a Jaeger agent:
 
 ```yaml
 service:
@@ -58,14 +60,20 @@ service:
 receivers:
   otlp:
     protocols:
-      grpc: {}
-      http: {}
+      grpc:
+        endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:4317"
+      http:
+        endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:4318"
   jaeger:
     protocols:
-      grpc: {}
-      thrift_binary: {}
-      thrift_compact: {}
-      thrift_http: {}
+      grpc:
+        endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:14250"
+      thrift_http:
+        endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:14268"
+      thrift_binary:
+        endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:6832"
+      thrift_compact:
+        endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:6831"
 
 processors:
   batch: {}
@@ -76,6 +84,8 @@ exporters:
     headers:
       authorization: Bearer YOUR_API_KEY
 ```
+
+The receivers take their address from `JAEGER_LISTEN_HOST`, as in Jaeger's built-in configuration. Jaeger's current Docker images set it to `0.0.0.0`. Everywhere else, the default is `localhost`, and the agent accepts spans only from applications on the same host. Set the variable to `0.0.0.0` if they run in containers or on other machines.
 
 If you already run agents, keep your receivers and processors, and change only the exporter. To keep sending to your Jaeger collector as well, leave its exporter in the list.
 
@@ -136,7 +146,7 @@ spec:
     # The configuration for an agent from above goes here.
 ```
 
-Keep the `{}` after keys without settings, because Kubernetes drops keys that have no value.
+Keep the `{}` after `batch`, because Kubernetes drops keys that have no value.
 
 The Helm chart runs the all-in-one. Its `userconfig` value is the whole configuration file, so put the complete file there, not only the lines you add. If you don't set `userconfig`, pass the `--set` flags from above in `jaeger.args`.
 
