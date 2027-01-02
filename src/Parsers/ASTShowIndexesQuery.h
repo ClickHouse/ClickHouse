@@ -25,11 +25,10 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-protected:
-    /// `where_expression` is a separate pointer to a node that `children` holds too, so a visitor
-    /// that replaces a child has to be able to repair it.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    /// `where_expression` is not in `children`, so it is checked here.
+    bool hasSecretParts() const override;
 
+protected:
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;

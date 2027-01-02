@@ -35,13 +35,12 @@ BackupFactory::CreateParams BackupFactory::CreateParams::getCreateParamsForBaseB
     read_params.backup_info = std::move(base_backup_info_);
     read_params.context = context;
     read_params.is_internal_backup = is_internal_backup;
-    read_params.download_packs = download_packs;
     read_params.allow_s3_native_copy = allow_s3_native_copy;
     read_params.allow_azure_native_copy = allow_azure_native_copy;
     read_params.use_same_s3_credentials_for_base_backup = use_same_s3_credentials_for_base_backup;
     read_params.use_same_password_for_base_backup = use_same_password_for_base_backup;
     if (read_params.use_same_password_for_base_backup)
-        read_params.password = std::move(old_password);
+        read_params.password = old_password;
     return read_params;
 }
 
@@ -63,16 +62,6 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 
     if (auto target = it->second.source_access(backup_info, context, open_mode))
         ITableFunction::checkSourceAccessForURI(context, target->flags, target->source, target->uri);
-}
-
-void BackupFactory::checkNewLocator(const BackupInfo & backup_info, ContextPtr context) const
-{
-    auto it = engines.find(backup_info.backup_engine_name);
-    if (it == engines.end())
-        throw Exception(ErrorCodes::BACKUP_ENGINE_NOT_FOUND, "Not found backup engine '{}'", backup_info.backup_engine_name);
-
-    if (it->second.new_locator_check)
-        it->second.new_locator_check(backup_info, context);
 }
 
 void BackupFactory::checkSourceAccessForMetadataLocation(
@@ -135,14 +124,11 @@ void BackupFactory::registerBackupEngine(
     const CreatorFn & creator_fn,
     const DestinationIdentityFn & destination_identity_fn,
     const SourceAccessFn & source_access_fn,
-    SecretArgumentsSpec secret_arguments,
-    const NewLocatorCheckFn & new_locator_check_fn)
+    SecretArgumentsSpec secret_arguments)
 {
     if (engines.contains(engine_name))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup engine '{}' was registered twice", engine_name);
-    engines.emplace(
-        engine_name,
-        RegisteredEngine{creator_fn, destination_identity_fn, source_access_fn, std::move(secret_arguments), new_locator_check_fn});
+    engines.emplace(engine_name, RegisteredEngine{creator_fn, destination_identity_fn, source_access_fn, std::move(secret_arguments)});
 }
 
 const SecretArgumentsSpec * BackupFactory::tryGetSecretArgumentsSpec(const String & engine_name) const

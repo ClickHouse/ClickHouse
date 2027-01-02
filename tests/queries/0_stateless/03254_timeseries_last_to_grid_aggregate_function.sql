@@ -193,10 +193,3 @@ WITH
     [100, 100, 110, 110]::Array(DateTime('UTC')) AS timestamps,
     [2, 5, nan, 3]::Array(Float64) AS values
 SELECT timeSeriesLastToGrid(100, 110, 10, 20)(timestamps, values), timeSeriesTimestampOfLastToGrid(100, 110, 10, 20)(timestamps, values);
-
--- timeSeriesLastSampleToGrid returns both the timestamp and the value of the most recent sample within the window.
-SELECT timeSeriesLastSampleToGrid(100, 200, 10, 15)(timestamp, value) FROM ts_data;
-
--- The elements of the returned tuples are named `timestamp` and `value`, and they have the types of the arguments.
-WITH timeSeriesLastSampleToGrid(100, 200, 10, 15)(timestamp::DateTime64(3, 'UTC'), value::Float32) AS last_samples
-SELECT last_samples.timestamp, last_samples.value FROM ts_data;

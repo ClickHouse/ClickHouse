@@ -1,11 +1,9 @@
 #pragma once
 #include <Processors/ISimpleTransform.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Transforms/ExceptionKeepingTransform.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/SetSpillable.h>
 
-#include <optional>
 #include <vector>
 
 namespace DB
@@ -39,15 +37,6 @@ public:
         ExpressionActionsPtr expression_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_ = nullptr);
 
-    /// For an expression whose inputs are bound: `input_positions_[i]` is the position in `input_header_`
-    /// that input `i` of the expression reads, if any. The names do not choose the columns.
-    ExpressionTransform(
-        SharedHeader input_header_,
-        SharedHeader transformed_header_,
-        ExpressionActionsPtr expression_,
-        const VectorWithMemoryTracking<std::optional<size_t>> & input_positions_,
-        RuntimeDataflowStatisticsCacheUpdaterPtr updater_ = nullptr);
-
     String getName() const override { return "ExpressionTransform"; }
     std::span<ISpillable * const> getSpillables() override { return set_spillables.get(); }
 
@@ -64,7 +53,7 @@ private:
 
     /// Mapping from required input slot to input-header position, precomputed once (the input header is fixed).
     /// Lets transform() run the expression positionally without rebuilding a Block name index per chunk.
-    VectorWithMemoryTracking<ssize_t> input_positions;
+    std::vector<ssize_t> input_positions;
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
 };
@@ -93,8 +82,6 @@ protected:
 private:
     ExpressionActionsPtr expression;
     SetSpillables set_spillables;
-    /// The input header is fixed, so the mapping from the inputs of the expression to its columns is too.
-    VectorWithMemoryTracking<ssize_t> input_positions;
     Chunk cur_chunk;
 };
 

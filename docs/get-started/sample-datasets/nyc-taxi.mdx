@@ -1,10 +1,13 @@
 ---
 description: 'Explore ClickHouse using a dataset for billions of taxi and for-hire vehicle (Uber, Lyft, etc.) trips originating in New York City since 2009'
 sidebarTitle: 'New York taxi data'
+slug: /getting-started/example-datasets/nyc-taxi
 title: 'Geospatial analysis with the New York taxi dataset'
 doc_type: 'guide'
 keywords: ['example dataset', 'nyc taxi', 'tutorial', 'sample data', 'getting started']
 ---
+
+import { RunnableCode } from "/snippets/components/RunnableCode/RunnableCode.jsx";
 
 <View title="Cloud">
 
@@ -21,7 +24,7 @@ For this tutorial, you'll need:
 
     The dataset used in this tutorial is the New York City taxi dataset, which contains details about millions of taxi rides, with columns including tip amount, tolls, payment type, and more.
 
-    1. Select **SQL console** from the left hand menu
+    1. Select **SQL console** from the the left hand menu
     2. Click the **+** tab next to the home icon to create a new query
     3. In the SQL editor type the following query, then click **Run**:
 
@@ -151,11 +154,11 @@ For this tutorial, you'll need:
 
     <Step title="Analyze the data" id="analyze-the-data">
 
-    These queries use the larger `datasets.nyc_taxi_trips` table on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To analyze the sample you loaded, replace `datasets.nyc_taxi_trips` with `trips`.
+    With the data loaded, you can run some queries to analyze the data.
 
     - Calculate the average tip amount:
         ```sql
-        SELECT round(avg(tip_amount), 2) FROM datasets.nyc_taxi_trips
+        SELECT round(avg(tip_amount), 2) FROM trips
         ```
 
     - Calculate the average cost based on the number of passengers:
@@ -163,7 +166,7 @@ For this tutorial, you'll need:
         SELECT
             passenger_count,
             ceil(avg(total_amount),2) AS average_total_amount
-        FROM datasets.nyc_taxi_trips
+        FROM trips
         GROUP BY passenger_count
         ```
 
@@ -173,7 +176,7 @@ For this tutorial, you'll need:
           pickup_date,
           pickup_ntaname,
           SUM(1) AS number_of_trips
-        FROM datasets.nyc_taxi_trips
+        FROM trips
         GROUP BY pickup_date, pickup_ntaname
         ORDER BY pickup_date ASC
         ```
@@ -185,8 +188,8 @@ For this tutorial, you'll need:
           avg(fare_amount) AS avg_fare,
           avg(passenger_count) AS avg_passenger,
           count() AS count,
-          intDiv(dateDiff('second', pickup_datetime, dropoff_datetime), 60) AS trip_minutes
-        FROM datasets.nyc_taxi_trips
+          truncate(date_diff('second', pickup_datetime, dropoff_datetime)/60) as trip_minutes
+        FROM trips
         WHERE trip_minutes > 0
         GROUP BY trip_minutes
         ORDER BY trip_minutes DESC
@@ -198,7 +201,7 @@ For this tutorial, you'll need:
             pickup_ntaname,
             toHour(pickup_datetime) as pickup_hour,
             SUM(1) AS pickups
-        FROM datasets.nyc_taxi_trips
+        FROM trips
         WHERE pickup_ntaname != ''
         GROUP BY pickup_ntaname, pickup_hour
         ORDER BY pickup_ntaname, pickup_hour
@@ -376,7 +379,16 @@ Learn more about ClickHouse with the following documentation:
 
 The New York taxi data sample consists of 3+ billion taxi and for-hire vehicle (Uber, Lyft, etc.) trips originating in New York City since 2009. This getting started guide uses a 3m row sample.
 
-[Run the sample queries](#sample-queries) on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) without loading any data. You can also load the sample from S3 or GCS, or download prepared partitions for a self-managed server.
+The full dataset can be obtained in a couple of ways:
+
+- insert the data directly into ClickHouse Cloud from S3 or GCS
+- download prepared partitions
+- Alternatively you can query the full dataset in our demo environment at [sql.clickhouse.com](https://sql.clickhouse.com/?query=U0VMRUNUIGNvdW50KCkgRlJPTSBueWNfdGF4aS50cmlwcw&chart=eyJ0eXBlIjoibGluZSIsImNvbmZpZyI6eyJ0aXRsZSI6IlRlbXBlcmF0dXJlIGJ5IGNvdW50cnkgYW5kIHllYXIiLCJ4YXhpcyI6InllYXIiLCJ5YXhpcyI6ImNvdW50KCkiLCJzZXJpZXMiOiJDQVNUKHBhc3Nlbmdlcl9jb3VudCwgJ1N0cmluZycpIn19).
+
+<Note>
+The example queries below were executed on a **Production** instance of ClickHouse Cloud. For more information see
+["Playground specifications"](/get-started/sample-datasets/playground#specifications).
+</Note>
 
 ## Create the table trips {#create-the-table-trips}
 
@@ -481,64 +493,61 @@ FROM gcs(
 
 ## Sample queries {#sample-queries}
 
-The examples use `datasets.nyc_taxi_trips` on ClickHouse Play. To run them on the three files you loaded, replace `datasets.nyc_taxi_trips` with `nyc_taxi.trips_small`.
+The following queries are executed on the sample described above. You can run the sample queries on the full dataset in [sql.clickhouse.com](https://sql.clickhouse.com/?query=U0VMRUNUIGNvdW50KCkgRlJPTSBueWNfdGF4aS50cmlwcw&chart=eyJ0eXBlIjoibGluZSIsImNvbmZpZyI6eyJ0aXRsZSI6IlRlbXBlcmF0dXJlIGJ5IGNvdW50cnkgYW5kIHllYXIiLCJ4YXhpcyI6InllYXIiLCJ5YXhpcyI6ImNvdW50KCkiLCJzZXJpZXMiOiJDQVNUKHBhc3Nlbmdlcl9jb3VudCwgJ1N0cmluZycpIn19), modifying the queries below to use the table `nyc_taxi.trips`.
 
-How many trips are in the dataset?
+Let's see how many rows were inserted:
 
+<RunnableCode>
 ```sql
 SELECT count()
-FROM datasets.nyc_taxi_trips;
+FROM nyc_taxi.trips_small;
 ```
+</RunnableCode>
+Each TSV file has about 1M rows, and the three files have 3,000,317 rows. Let's look at a few rows:
 
-The local sample has 3,000,317 rows. Play has over a billion. Let's look at a few rows.
-
+<RunnableCode>
 ```sql
 SELECT *
-FROM datasets.nyc_taxi_trips
+FROM nyc_taxi.trips_small
 LIMIT 10;
 ```
-
+</RunnableCode>
 Notice there are columns for the pickup and dropoff dates, geo coordinates, fare details, New York neighborhoods, and more.
 
 Let's run a few queries. This query shows us the top 10 neighborhoods that have the most frequent pickups:
 
+<RunnableCode>
 ```sql
 SELECT
    pickup_ntaname,
    count(*) AS count
-FROM datasets.nyc_taxi_trips
-WHERE pickup_ntaname != ''
+FROM nyc_taxi.trips_small WHERE pickup_ntaname != ''
 GROUP BY pickup_ntaname
 ORDER BY count DESC
 LIMIT 10;
 ```
-
+</RunnableCode>
 This query shows the average fare based on the number of passengers:
 
-```sql
+```sql runnable view='chart' chart_config='eyJ0eXBlIjoiYmFyIiwiY29uZmlnIjp7InhheGlzIjoicGFzc2VuZ2VyX2NvdW50IiwieWF4aXMiOiJhdmcodG90YWxfYW1vdW50KSIsInRpdGxlIjoiQXZlcmFnZSBmYXJlIGJ5IHBhc3NlbmdlciBjb3VudCJ9fQ'
 SELECT
-    passenger_count,
-    avg(total_amount) AS average_fare
-FROM datasets.nyc_taxi_trips
-WHERE passenger_count BETWEEN 1 AND 9
-GROUP BY passenger_count
-ORDER BY passenger_count
-FORMAT Chart
-SETTINGS chart_type = 'bar', chart_title = 'Average fare by passenger count'
+   passenger_count,
+   avg(total_amount)
+FROM nyc_taxi.trips_small
+WHERE passenger_count < 10
+GROUP BY passenger_count;
 ```
 
-How does the average trip distance vary with the number of passengers?
+Here's a correlation between the number of passengers and the distance of the trip:
 
-```sql
+```sql runnable chart_config='eyJ0eXBlIjoiaG9yaXpvbnRhbCBiYXIiLCJjb25maWciOnsieGF4aXMiOiJwYXNzZW5nZXJfY291bnQiLCJ5YXhpcyI6ImRpc3RhbmNlIiwic2VyaWVzIjoiY291bnRyeSIsInRpdGxlIjoiQXZnIGZhcmUgYnkgcGFzc2VuZ2VyIGNvdW50In19'
 SELECT
     passenger_count,
-    avg(trip_distance) AS average_distance
-FROM datasets.nyc_taxi_trips
-WHERE passenger_count BETWEEN 1 AND 9
+    avg(trip_distance) AS distance,
+    count() AS c
+FROM nyc_taxi.trips_small
 GROUP BY passenger_count
-ORDER BY passenger_count
-FORMAT Chart
-SETTINGS chart_type = 'bar', chart_title = 'Average trip distance by passenger count'
+ORDER BY passenger_count ASC
 ```
 
 ## Download of prepared partitions {#download-of-prepared-partitions}
@@ -564,7 +573,7 @@ $ clickhouse-client --query "select count(*) from datasets.trips_mergetree"
 ```
 
 <Info>
-The timings refer to the downloaded table. To reproduce the benchmark locally, replace `datasets.nyc_taxi_trips` with `datasets.trips_mergetree`.
+If you will run the queries described below, you have to use the full table name, `datasets.trips_mergetree`.
 </Info>
 
 ## Results on single server {#results-on-single-server}
@@ -572,7 +581,7 @@ The timings refer to the downloaded table. To reproduce the benchmark locally, r
 Q1:
 
 ```sql
-SELECT cab_type, count(*) FROM datasets.nyc_taxi_trips GROUP BY cab_type;
+SELECT cab_type, count(*) FROM trips_mergetree GROUP BY cab_type;
 ```
 
 0.490 seconds.
@@ -580,7 +589,7 @@ SELECT cab_type, count(*) FROM datasets.nyc_taxi_trips GROUP BY cab_type;
 Q2:
 
 ```sql
-SELECT passenger_count, avg(total_amount) FROM datasets.nyc_taxi_trips GROUP BY passenger_count;
+SELECT passenger_count, avg(total_amount) FROM trips_mergetree GROUP BY passenger_count;
 ```
 
 1.224 seconds.
@@ -588,7 +597,7 @@ SELECT passenger_count, avg(total_amount) FROM datasets.nyc_taxi_trips GROUP BY 
 Q3:
 
 ```sql
-SELECT passenger_count, toYear(pickup_date) AS year, count(*) FROM datasets.nyc_taxi_trips GROUP BY passenger_count, year;
+SELECT passenger_count, toYear(pickup_date) AS year, count(*) FROM trips_mergetree GROUP BY passenger_count, year;
 ```
 
 2.104 seconds.
@@ -597,7 +606,7 @@ Q4:
 
 ```sql
 SELECT passenger_count, toYear(pickup_date) AS year, round(trip_distance) AS distance, count(*)
-FROM datasets.nyc_taxi_trips
+FROM trips_mergetree
 GROUP BY passenger_count, year, distance
 ORDER BY year, count(*) DESC;
 ```

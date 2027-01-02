@@ -1,9 +1,12 @@
 ---
+slug: /data-modeling/denormalization
 title: 'Denormalizing Data'
 description: 'How to use denormalization to improve query performance'
 keywords: ['data denormalization', 'denormalize', 'query optimization']
 doc_type: 'guide'
 ---
+
+import { Image } from "/snippets/components/Image.jsx";
 
 Data denormalization is a technique in ClickHouse to use flattened tables to help minimize query latency by avoiding joins.
 
@@ -13,15 +16,7 @@ Denormalizing data involves intentionally reversing the normalization process to
 
 This process reduces the need for complex joins at query time and can significantly speed up read operations, making it ideal for applications with heavy read requirements and complex queries. However, it can increase the complexity of write operations and maintenance, as any changes to the duplicated data must be propagated across all instances to maintain consistency.
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Denormalization in ClickHouse](/images/data-modeling/denormalization-diagram.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/data-modeling/denormalization-diagram.webp" size="lg" alt="Denormalization in ClickHouse"/>
 
 <br />
 
@@ -57,8 +52,6 @@ A batch update process is thus more common, where all of the denormalized object
 
 ## Practical cases for denormalization {#practical-cases-for-denormalization}
 
-The read-only examples use Stack Overflow tables on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). Remove `datasets.stackoverflow_` from the table names to use your own import.
-
 Let's consider a few practical examples where denormalizing might make sense, and others where alternative approaches are more desirable.
 
 Consider a `Posts` table that has already been denormalized with statistics such as `AnswerCount` and `CommentCount` - the source data is provided in this form. In reality, we may want to actually normalize this information as it's likely to be subject to be frequently changed. Many of these columns are also available through other tables e.g. comments for a post are available via the `PostId` column and `Comments` table. For the purposes of example, we assume posts are reloaded in a batch process.
@@ -82,7 +75,7 @@ CREATE TABLE votes
         `BountyAmount` UInt8
 )
 ENGINE = MergeTree
-ORDER BY (VoteTypeId, CreationDate, PostId);
+ORDER BY (VoteTypeId, CreationDate, PostId)
 
 INSERT INTO votes SELECT * FROM s3('https://datasets-documentation.s3.eu-west-3.amazonaws.com/stackoverflow/parquet/votes/*.parquet', NOSIGN)
 ```
@@ -103,7 +96,7 @@ FROM
         toStartOfHour(CreationDate) AS hr,
         count() AS c,
         uniq(PostId) AS posts
-        FROM datasets.stackoverflow_votes
+        FROM votes
         GROUP BY hr
 )
 ```
@@ -120,7 +113,7 @@ More troublesome is some posts have an extremely high number of votes:
 
 ```sql
 SELECT PostId, concat('https://stackoverflow.com/questions/', PostId) AS url, count() AS c
-FROM datasets.stackoverflow_votes
+FROM votes
 GROUP BY PostId
 ORDER BY c DESC
 LIMIT 5
@@ -142,15 +135,7 @@ The main observation here is that aggregated vote statistics for each post would
 
 Now let's consider our `Users` and `Badges`:
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![Users and Badges schema](/images/data-modeling/denormalization-schema.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/data-modeling/denormalization-schema.webp" size="lg" alt="Users and Badges schema"/>
 
 <p></p>
 We first insert the data with the following command:
@@ -161,7 +146,7 @@ CREATE TABLE users
 (
     `Id` Int32,
     `Reputation` LowCardinality(String),
-    `CreationDate` DateTime64(3, 'UTC') CODEC(Delta, Default),
+    `CreationDate` DateTime64(3, 'UTC') CODEC(Delta(8), ZSTD(1)),
     `DisplayName` String,
     `LastAccessDate` DateTime64(3, 'UTC'),
     `AboutMe` String,
@@ -187,7 +172,7 @@ CREATE TABLE badges
     `TagBased` Bool
 )
 ENGINE = MergeTree
-ORDER BY UserId;
+ORDER BY UserId
 
 INSERT INTO users SELECT * FROM s3('https://datasets-documentation.s3.eu-west-3.amazonaws.com/stackoverflow/parquet/users.parquet', NOSIGN)
 ```
@@ -207,7 +192,7 @@ INSERT INTO badges SELECT * FROM s3('https://datasets-documentation.s3.eu-west-3
 While users may acquire badges frequently, this is unlikely to be a dataset we need to update more frequently than daily. The relationship between badges and users are one-to-many. Maybe we can simply denormalize badges onto users as a list of tuples? While possible, a quick check to confirm the highest number of badges per user suggests this isn't ideal:
 
 ```sql
-SELECT UserId, count() AS c FROM datasets.stackoverflow_badges GROUP BY UserId ORDER BY c DESC LIMIT 5
+SELECT UserId, count() AS c FROM badges GROUP BY UserId ORDER BY c DESC LIMIT 5
 ```
 
 ```response
@@ -238,7 +223,7 @@ CREATE TABLE postlinks
   `LinkTypeId` Enum('Linked' = 1, 'Duplicate' = 3)
 )
 ENGINE = MergeTree
-ORDER BY (PostId, RelatedPostId);
+ORDER BY (PostId, RelatedPostId)
 
 INSERT INTO postlinks SELECT * FROM s3('https://datasets-documentation.s3.eu-west-3.amazonaws.com/stackoverflow/parquet/postlinks.parquet', NOSIGN)
 ```
@@ -251,7 +236,7 @@ We can confirm that no posts have an excessive number of links preventing denorm
 
 ```sql
 SELECT PostId, count() AS c
-FROM datasets.stackoverflow_postlinks
+FROM postlinks
 GROUP BY PostId
 ORDER BY c DESC LIMIT 5
 ```
@@ -278,7 +263,7 @@ FROM
   toStartOfHour(CreationDate) AS hr,
   count() AS c,
   uniq(PostId) AS posts
-  FROM datasets.stackoverflow_postlinks
+  FROM postlinks
   GROUP BY hr
 )
 ```
@@ -298,7 +283,7 @@ In most cases, denormalization requires the adding of a single column or statist
 ```sql
 CREATE TABLE posts_with_duplicate_count
 (
-  `Id` Int32 CODEC(Delta, Default),
+  `Id` Int32 CODEC(Delta(4), ZSTD(1)),
    ... -other columns
    `DuplicatePosts` UInt16
 ) ENGINE = MergeTree
@@ -337,7 +322,7 @@ Each post can contain a number of links to other posts as shown in the `PostLink
 SET flatten_nested=0
 CREATE TABLE posts_with_links
 (
-  `Id` Int32 CODEC(Delta, Default),
+  `Id` Int32 CODEC(Delta(4), ZSTD(1)),
    ... -other columns
    `LinkedPosts` Nested(CreationDate DateTime64(3, 'UTC'), PostId Int32),
    `DuplicatePosts` Nested(CreationDate DateTime64(3, 'UTC'), PostId Int32),

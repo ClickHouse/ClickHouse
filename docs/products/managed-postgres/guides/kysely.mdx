@@ -1,10 +1,15 @@
 ---
+slug: /cloud/managed-postgres/guides/kysely
 sidebarTitle: 'Kysely'
 title: 'Use Kysely with ClickHouse Managed Postgres'
 description: 'Connect a TypeScript app to ClickHouse Managed Postgres with Kysely and node-postgres, using verified TLS, typed queries, and migrations'
 keywords: ['managed postgres', 'kysely', 'typescript', 'node.js', 'node-postgres', 'pg', 'query builder', 'migrations', 'tls']
 doc_type: 'guide'
 ---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge link="https://clickhouse.com/cloud/postgres" galaxyTrack={true} galaxyEvent="docs.managed-postgres.guides-kysely-beta" />
 
 [Kysely](https://kysely.dev) is a type-safe SQL query builder for TypeScript. In this guide, you connect Kysely to ClickHouse Managed Postgres through the [`pg`](https://node-postgres.com/) driver with verified TLS, create a table with Kysely migrations, and serve a small to-do API from Node.js.
 

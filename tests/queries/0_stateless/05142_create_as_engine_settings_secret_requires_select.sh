@@ -3,7 +3,7 @@
 # no-fasttest: the fast test does not build the Kafka engine
 
 # the engine settings can hold credentials, not only the engine arguments. SHOW CREATE TABLE masks
-# kafka_sasl_password too, so a copy of it also needs INHERIT TABLE SECRETS.
+# kafka_sasl_password too, so a copy of it also needs SELECT.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -35,8 +35,8 @@ echo "with a password in this query:"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "CREATE TABLE ${db}.own_password AS ${db}.kafka_src SETTINGS kafka_sasl_password = 'own'"
 ${CLICKHOUSE_CLIENT} -q "SELECT engine FROM system.tables WHERE database = '${db}' AND name = 'own_password'"
 
-echo "after GRANT INHERIT TABLE SECRETS:"
-${CLICKHOUSE_CLIENT} -q "GRANT INHERIT TABLE SECRETS ON ${db}.kafka_src TO ${user}"
+echo "after GRANT SELECT:"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.kafka_src TO ${user}"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "CREATE TABLE ${db}.copy_of_kafka_src AS ${db}.kafka_src"
 ${CLICKHOUSE_CLIENT} -q "SELECT engine FROM system.tables WHERE database = '${db}' AND name = 'copy_of_kafka_src'"
 

@@ -2,28 +2,18 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfiledLocks.h>
-#include <Common/Stopwatch.h>
 #include <IO/CompressionMethod.h>
 #include <Disks/DiskLocal.h>
-#include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 
 namespace ProfileEvents
 {
     extern const Event KeeperChangelogLockWaitMicroseconds;
-    extern const Event KeeperLogStoreAppend;
-    extern const Event KeeperLogStoreAppendMicroseconds;
     extern const Event KeeperLogsReadAheadPlanEpochMismatches;
 }
 
 namespace DB
 {
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-    extern const int RAFT_ERROR;
-}
-
 namespace FailPoints
 {
     extern const char keeper_changelog_read_plan_resolved[];
@@ -69,12 +59,6 @@ nuraft::ptr<nuraft::log_entry> KeeperLogStore::last_entry() const
 
 uint64_t KeeperLogStore::append(nuraft::ptr<nuraft::log_entry> & entry)
 {
-    Stopwatch watch;
-    SCOPE_EXIT({
-        ProfileEvents::increment(ProfileEvents::KeeperLogStoreAppend);
-        ProfileEvents::increment(ProfileEvents::KeeperLogStoreAppendMicroseconds, watch.elapsedMicroseconds());
-    });
-
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
     uint64_t idx = changelog.getNextEntryIndex();
     changelog.appendEntry(idx, entry);
@@ -189,43 +173,9 @@ uint64_t KeeperLogStore::term_at(uint64_t index)
 
 nuraft::ptr<nuraft::buffer> KeeperLogStore::pack(uint64_t index, int32_t cnt)
 {
-    const uint64_t end = index + cnt;
-
-    /// NuRaft uses the result without a check, so this returns a pack or throws.
-    while (true)
-    {
-        LogReadPlan plan;
-        {
-            ProfiledSharedLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-            /// A `write_at` can truncate the range. `getReadPlan` would report that as a broken log.
-            if (end > changelog.getNextEntryIndex())
-                throw Exception(
-                    ErrorCodes::RAFT_ERROR,
-                    "Cannot pack log entries [{}, {}): the next log index is {}",
-                    index,
-                    end,
-                    changelog.getNextEntryIndex());
-            plan = changelog.getReadPlan(index, end, /*max_size_bytes=*/0);
-        }
-        FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_read_plan_resolved);
-
-        if (auto entries = changelog.executeReadPlan(plan))
-        {
-            if (entries->size() != static_cast<size_t>(cnt))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Read {} log entries of [{}, {})", entries->size(), index, end);
-            return Changelog::serializeEntriesToBuffer(*entries);
-        }
-
-        /// `write_at` removes files before it changes the epoch. The lock waits until it is finished.
-        ProfiledSharedLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-        if (plan.epoch == changelog.currentTruncationEpoch())
-            throw Exception(
-                ErrorCodes::RAFT_ERROR,
-                "Cannot pack log entries [{}, {}): they are compacted, the first log index is {}",
-                index,
-                end,
-                changelog.getStartIndex());
-    }
+    /// Exclusive: serializeEntriesToBuffer -> getEntry may mutate LogEntryStorage::first_log_entry.
+    ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+    return changelog.serializeEntriesToBuffer(index, cnt);
 }
 
 bool KeeperLogStore::compact(uint64_t last_log_index)
@@ -303,13 +253,6 @@ uint64_t KeeperLogStore::last_durable_index()
 {
     ProfiledSharedLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
     return changelog.lastDurableIndex();
-}
-
-void KeeperLogStore::waitAllLogsDurable()
-{
-    /// Uses only the durability state of `Changelog`, which has its own mutex. Without `changelog_lock`,
-    /// other threads can append and request the flush during the wait.
-    TSA_SUPPRESS_WARNING_FOR_WRITE(changelog).waitAllLogsDurable();
 }
 
 void KeeperLogStore::setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server)

@@ -1,9 +1,11 @@
 #pragma once
 
+#include <mutex>
+
 #include <Core/Block.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinParameters.h>
+#include <Interpreters/TableJoin.h>
 
 
 namespace DB
@@ -16,69 +18,88 @@ class JoinSwitcher : public IJoin
 {
 public:
     JoinSwitcher(
-        JoinParametersPtr parameters_,
+        std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block_,
         bool any_take_last_row_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
 
-    [[nodiscard]] std::string getName() const override { return "JoinSwitcher"; }
+    std::string getName() const override { return "JoinSwitcher"; }
 
-    [[nodiscard]] std::string getAlgorithm() const override { return join->getAlgorithm(); }
-    [[nodiscard]] const JoinParameters & getParameters() const override { return *parameters; }
-    [[nodiscard]] bool anyTakeLastRow() const override { return join->anyTakeLastRow(); }
+    std::string getAlgorithm() const override { return join->getAlgorithm(); }
+    const TableJoin & getTableJoin() const override { return *table_join; }
+    bool anyTakeLastRow() const override { return join->anyTakeLastRow(); }
 
-    /// Add chunk of data from right hand of JOIN into current join object.
+    /// Add block of data from right hand of JOIN into current join object.
     /// If join-in-memory memory limit exceeded switches to join-on-disk and continue with it.
     /// @returns false, if join-on-disk disk limit exceeded
-    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
 
-    JoinResultPtr joinChunk(Chunk chunk) override
+    void checkTypesOfKeys(const Block & block) const override
     {
-        return join->joinChunk(std::move(chunk));
+        join->checkTypesOfKeys(block);
     }
 
-    [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
+    JoinResultPtr joinBlock(Block block) override
     {
-        return join->getResultSources();
+        return join->joinBlock(block);
     }
 
-    [[nodiscard]] size_t getTotalRowCount() const override
+    const Block & getTotals() const override
+    {
+        return join->getTotals();
+    }
+
+    void setTotals(const Block & block) override
+    {
+        join->setTotals(block);
+    }
+
+    size_t getTotalRowCount() const override
     {
         return join->getTotalRowCount();
     }
 
-    [[nodiscard]] size_t getTotalByteCount() const override
+    size_t getTotalByteCount() const override
     {
         return join->getTotalByteCount();
     }
 
-    [[nodiscard]] bool alwaysReturnsEmptySet() const override
+    bool alwaysReturnsEmptySet() const override
     {
         return join->alwaysReturnsEmptySet();
     }
 
-    [[nodiscard]] StepAnalysisReport getAnalysisReport() const override
+    StepAnalysisReport getAnalysisReport() const override
     {
         return join->getAnalysisReport();
     }
 
-    [[nodiscard]] ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override
+    IBlocksStreamPtr
+    getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override
     {
-        return join->getNonJoinedChunks(max_block_size);
+        return join->getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size);
     }
 
-    /// Holds once `keepLeftPipelineInOrder` pins this join, which also pins the `MergeJoin` it may switch to.
-    [[nodiscard]] bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
-    [[nodiscard]] bool canPreserveLeftBlockOrder() const override;
-    void keepLeftPipelineInOrder() override;
-    void allowLeftRowsReordering() override { join->allowLeftRowsReordering(); }
+    IBlocksStreamPtr getDelayedBlocks() override
+    {
+        return join->getDelayedBlocks();
+    }
 
-    /// Finishes the build of the join, then switches to `MergeJoin` if the built `HashJoin` is over the limits.
+    bool hasDelayedBlocks() const override
+    {
+        return join->hasDelayedBlocks();
+    }
+
+    /// May switch to PartialMergeJoin at runtime, which re-sorts left blocks by the join key.
+    /// The read-in-order decision is made at plan time (before any switch), so we must be
+    /// conservative and never claim to preserve the left stream order. See issue #110662.
+    bool preservesLeftBlockOrder() const override { return false; }
+
     void onBuildPhaseFinish() override;
 
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override { join->onProbePhaseFinish(matched_right_rows); }
 
-    [[nodiscard]] bool hasPostBuildPhase() const override { return join->hasPostBuildPhase(); }
+    bool hasPostBuildPhase() const override { return join->hasPostBuildPhase(); }
 
     void runPostBuildPhase() override { join->runPostBuildPhase(); }
 
@@ -88,13 +109,13 @@ private:
     JoinPtr join;
     SizeLimits limits;
     bool switched;
-    bool keep_left_block_order = false;
-    JoinParametersPtr parameters;
+    mutable std::mutex switch_mutex;
+    std::shared_ptr<TableJoin> table_join;
     const Block right_sample_block;
 
     /// Change join-in-memory to join-on-disk moving right hand JOIN data from one to another.
     /// Throws an error if join-on-disk do not support JOIN kind or strictness.
-    void switchJoin();
+    bool switchJoin(JoinBuildContext context);
 };
 
 }

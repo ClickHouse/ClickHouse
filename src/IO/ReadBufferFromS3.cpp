@@ -21,7 +21,6 @@
 #include <Common/FailPoint.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/CurrentThread.h>
-#include <Common/HTTPConnectionInfo.h>
 #include <base/sleep.h>
 
 #include <cstdint>
@@ -34,7 +33,6 @@ namespace ProfileEvents
     extern const Event ReadBufferFromS3InitMicroseconds;
     extern const Event ReadBufferFromS3Bytes;
     extern const Event ReadBufferFromS3RequestsErrors;
-    extern const Event ReadBufferFromS3RequestsFailed;
     extern const Event ReadBufferFromS3RequestsCut;
     extern const Event ReadBufferSeekCancelConnection;
     extern const Event S3GetObject;
@@ -58,6 +56,7 @@ namespace S3RequestSetting
 namespace FailPoints
 {
     extern const char s3_read_buffer_throw_expired_token[];
+    extern const char s3_send_request_throw_expired_token[];
     extern const char s3_read_inject_etag_mismatch[];
 }
 
@@ -108,6 +107,7 @@ ReadBufferFromS3::ReadBufferFromS3(
     size_t read_until_position_,
     bool restricted_seek_,
     std::optional<size_t> file_size_,
+    const S3CredentialsRefreshCallback & credentials_refresh_callback_,
     BlobStorageLogWriterPtr blob_storage_log_,
     const String & expected_etag_,
     UInt64 expected_etag_hash_)
@@ -124,6 +124,7 @@ ReadBufferFromS3::ReadBufferFromS3(
     , read_settings(settings_)
     , use_external_buffer(use_external_buffer_)
     , restricted_seek(restricted_seek_)
+    , credentials_refresh_callback(credentials_refresh_callback_)
     , blob_storage_log(std::move(blob_storage_log_))
 {
     file_size = file_size_;
@@ -222,7 +223,7 @@ bool ReadBufferFromS3::nextImpl()
                 else
                 {
                     /// use the buffer returned by `impl`
-                    setWorkingBuffer(impl->buffer(), impl->offset());
+                    BufferBase::set(impl->buffer().begin(), impl->buffer().size(), impl->offset());
                 }
             }
 
@@ -232,7 +233,7 @@ bool ReadBufferFromS3::nextImpl()
         }
         catch (...)
         {
-            if (!shouldRetryAfterException(getPosition(), attempt, last_attempt))
+            if (!processException(getPosition(), attempt) || last_attempt)
                 throw;
 
             /// Drop the failed request before pausing. Its connection is of no use to this buffer
@@ -275,7 +276,7 @@ bool ReadBufferFromS3::nextImpl()
     /// `readMetadataFile`) inherits the corrupt bounds.
     if (use_external_buffer)
         assertWorkingBufferContainedIn(impl->buffer(), internal_buffer);
-    setWorkingBuffer(impl->buffer(), impl->offset());
+    BufferBase::set(impl->buffer().begin(), impl->buffer().size(), impl->offset());
 
     ProfileEvents::increment(ProfileEvents::ReadBufferFromS3Bytes, working_buffer.size());
     offset += working_buffer.size();
@@ -354,7 +355,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
         {
             observe_request_metrics();
 
-            if (!shouldRetryAfterException(range_begin, attempt, last_attempt))
+            if (!processException(range_begin, attempt) || last_attempt)
                 throw;
 
             /// Drop the failed request before pausing, for the same reason as in `nextImpl`: its
@@ -376,26 +377,6 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
     return initial_n;
 }
 
-bool ReadBufferFromS3::shouldRetryAfterException(size_t read_offset, size_t attempt, bool last_attempt) const
-{
-    /// `processException` itself can throw when the query is cancelled.
-    /// The read has failed in that case as well, so it is counted the same way.
-    bool retry = false;
-    try
-    {
-        retry = processException(read_offset, attempt) && !last_attempt;
-    }
-    catch (...)
-    {
-        ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
-        throw;
-    }
-
-    if (!retry)
-        ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
-    return retry;
-}
-
 bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) const
 {
     ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsErrors, 1);
@@ -408,11 +389,18 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
 
-    /// Throws the cancellation cause, and is a no-op off-query, so an ordinary network error still retries.
-    CurrentThread::checkIfNotCancelled();
-
     if (auto * s3_exception = current_exception_cast<S3Exception *>())
     {
+        if (s3_exception->isAccessTokenExpiredError() && credentials_refresh_callback)
+        {
+            auto new_client = credentials_refresh_callback();
+            if (new_client)
+            {
+                client_ptr = std::move(new_client);
+                return true;
+            }
+        }
+
         /// It doesn't make sense to retry Access Denied or No Such Key
         if (!s3_exception->isRetryableError())
         {
@@ -505,13 +493,7 @@ std::optional<size_t> ReadBufferFromS3::tryGetFileSize()
     if (file_size)
         return file_size;
 
-    /// Without `Content-Length` in the `HEAD` response (e.g. GCS decompressive transcoding) the size is unknown,
-    /// and the zero in `ObjectInfo::size` must not be taken for an empty object.
-    const auto object_info = S3::getObjectInfo(*client_ptr, bucket, key, version_id, /*with_metadata=*/ false, /*with_tags=*/ false);
-    if (!object_info.is_size_known)
-        return std::nullopt;
-
-    file_size = object_info.size;
+    file_size = getObjectSizeFromS3();
     return file_size;
 }
 
@@ -643,14 +625,10 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     req.SetKey(key);
     if (!version_id.empty())
         req.SetVersionId(version_id);
-
-    /// A real version id pins the GET to an immutable generation; the null version does not: an upload
-    /// overwrites it in place in an unversioned or versioning-suspended bucket.
-    const bool pinned_by_version_id = !version_id.empty() && version_id != "null";
-
     /// Pin the GET to the generation seen at read setup via If-Match, so an in-place overwrite is
-    /// rejected with 412 instead of transferring torn cross-generation bytes.
-    if (!pinned_by_version_id && !expected_etag.empty())
+    /// rejected with 412 instead of transferring torn cross-generation bytes. Only for non-versioned
+    /// reads with a known expected_etag.
+    else if (!expected_etag.empty())
         req.SetIfMatch(expected_etag);
 
     S3::setClickHouseAttemptNumber(req, attempt);
@@ -674,6 +652,19 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     if (client_ptr->isClientForDisk())
         ProfileEvents::increment(ProfileEvents::DiskS3GetObject);
 
+    /// Simulate a real `ExpiredToken` error returned from S3, used by integration tests for
+    /// the credentials refresh callback path in `processException`. Unlike
+    /// `s3_read_buffer_throw_expired_token` (which is gated by `if (impl)` in `nextImpl` and
+    /// therefore only fires on multi-fill streaming reads), this failpoint fires inside
+    /// `sendRequest` itself, so it covers both `nextImpl`-driven reads and the
+    /// `readBigAt` range-read path used by Parquet column-chunk reads.
+    fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
+    {
+        throw S3Exception(
+            Aws::S3::S3Errors::UNKNOWN,
+            "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.");
+    });
+
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3InitMicroseconds);
 
     // We do not know in advance how many bytes we are going to consume, to avoid blocking estimated it from below
@@ -682,7 +673,6 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
 
     /// Measures time-to-first-byte: just the GetObject API call, not data transfer.
     /// Each sendRequest call is logged individually, unlike HDFS/Local which aggregate.
-    HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
     Stopwatch blob_log_watch;
     Aws::S3::Model::GetObjectOutcome outcome = client_ptr->GetObject(req);
 
@@ -690,12 +680,13 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     {
         auto result = outcome.GetResultWithOwnership();
 
-        auto response_etag = result.GetETag();
+        String response_etag = result.GetETag();
         fiu_do_on(FailPoints::s3_read_inject_etag_mismatch, { response_etag = "<injected-etag-mismatch>"; });
 
         /// Defense-in-depth for backends that ignore If-Match and return the new bytes with 200: reject
-        /// on ETag drift. Skip GETs pinned by their version id and empty response ETags.
-        if (!pinned_by_version_id && !expected_etag.empty() && !response_etag.empty() && std::string_view(response_etag) != expected_etag)
+        /// on ETag drift. Skip ?versionId= reads (pinned to an immutable version that expected_etag,
+        /// taken from the current version, would falsely mismatch) and empty response ETags.
+        if (version_id.empty() && !expected_etag.empty() && !response_etag.empty() && response_etag != expected_etag)
             throw Exception(
                 ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
                 "S3 object {}/{} was replaced during read (etag changed from {} to {}); "
@@ -704,7 +695,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
 
         /// With only the hash there is no If-Match, so nothing else pins this GET: an empty response
         /// ETag fails too.
-        if (!pinned_by_version_id && expected_etag_hash && getCacheTokenHash(String(response_etag)) != expected_etag_hash)
+        if (version_id.empty() && expected_etag_hash && getETagHash(response_etag) != expected_etag_hash)
             throw Exception(
                 ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
                 "S3 object {}/{} was replaced during read (expected etag hash {}, got etag {}); retry the query",
@@ -738,7 +729,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     /// Map the If-Match 412 to the same non-retryable S3_OBJECT_CHANGED_DURING_READ as the success-path
     /// comparison (a generic S3 error would be retried by processException). Must map here from the raw
     /// error: S3Exception keeps only the Aws S3Errors code, not the HTTP 412 status.
-    if (!pinned_by_version_id && !expected_etag.empty()
+    if (version_id.empty() && !expected_etag.empty()
         && error.GetResponseCode() == Aws::Http::HttpResponseCode::PRECONDITION_FAILED)
         throw Exception(
             ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,

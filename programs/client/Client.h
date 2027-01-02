@@ -33,7 +33,7 @@ protected:
     bool buzzHouse() override;
     bool processASTFuzzerStep(const String & query_to_execute, const ASTPtr & parsed_query);
 
-#if USE_JWT_CPP
+#if USE_JWT_CPP && USE_SSL
     void login();
 #endif
 
@@ -82,14 +82,13 @@ private:
 
     bool logAndProcessQuery(std::ofstream & outf, const String & full_query);
     bool processBuzzHouseQuery(const String & full_query);
-    void processBuzzHouseHTTPQuery(const String & full_query);
     bool fuzzLoopReconnect();
 #endif
     std::vector<String> loadWarningMessages();
 
     QueryScope query_scope;
 
-#if USE_JWT_CPP
+#if USE_JWT_CPP && USE_SSL
     std::shared_ptr<JWTProvider> jwt_provider;
     bool login_was_auto_added = false;
 #endif

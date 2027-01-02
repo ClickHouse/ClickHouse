@@ -53,22 +53,19 @@ public:
     virtual ~IExecutableFunction() = default;
 
     /// Get the main function name.
-    [[nodiscard]] virtual String getName() const = 0;
+    virtual String getName() const = 0;
 
-    [[nodiscard]] ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
+    ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
     /// True when a NULL argument makes `result_type` NULL. The default implementation for Nulls
     /// guarantees this only when `result_type` can hold a NULL. Functions that handle NULLs
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
-    [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
+    virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable` or `LowCardinality`.
-    /// Only the result type can differ, e.g. `x % toNullable(19)` and `x % 19`, but not `byteSize(x, toNullable(19))`.
-    /// It is true for the default implementations for `Nullable` and `LowCardinality`. Index analysis uses it to match expressions,
-    /// and the filter push down uses it to remove the `Nullable` casts of `join_use_nulls`.
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
+        return useDefaultImplementationForNulls();
     }
 
     /// Cancel current execution if possible
@@ -76,14 +73,14 @@ public:
     virtual void cancelExecution() const {}
 
     /// Returns indexes of arguments that must be `ColumnConst`.
-    [[nodiscard]] virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }
+    virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }
 
 protected:
     friend struct ::FunctionsStressTestThread;
 
-    [[nodiscard]] virtual ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const = 0;
+    virtual ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const = 0;
 
-    [[nodiscard]] virtual ColumnPtr executeDryRunImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    virtual ColumnPtr executeDryRunImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         return executeImpl(arguments, result_type, input_rows_count);
     }
@@ -99,49 +96,37 @@ protected:
       * nested column; typically default values, but that's not guaranteed.
       * So this only makes sense for functions that don't fail and don't have side effects.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForNulls() const { return true; }
+    virtual bool useDefaultImplementationForNulls() const { return true; }
 
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForNothing() const { return true; }
+    virtual bool useDefaultImplementationForNothing() const { return true; }
 
     /** If the function have non-zero number of arguments,
       *  and if all arguments are constant, that we could automatically provide default implementation:
       *  arguments are converted to ordinary columns with single value, then function is executed as usual,
       *  and then the result is converted to constant column.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForConstants() const { return false; }
+    virtual bool useDefaultImplementationForConstants() const { return false; }
 
     /** If function arguments has single low cardinality column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all low cardinality columns to ordinary columns.
       * Returns ColumnLowCardinality if at least one argument is ColumnLowCardinality.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
-
-    /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
-      * The default implementation computes the result as a full column and then inserts every row into a new
-      * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
-      * of values known in advance (e.g. `if` with constant branches) can build the dictionary indexes directly.
-      * Returns nullptr to use the default implementation.
-      */
-    [[nodiscard]] virtual ColumnPtr executeForLowCardinalityResultImpl(
-        const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const
-    {
-        return nullptr;
-    }
+    virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
     /** If function arguments has single sparse column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all sparse columns to ordinary columns.
       * If default value doesn't change after function execution, returns sparse column as a result.
       * Otherwise, result column is converted to full.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForSparseColumns() const { return true; }
+    virtual bool useDefaultImplementationForSparseColumns() const { return true; }
 
     /** If function arguments have replicated columns with the same indexes and all other arguments are constants, call function on nested columns.
       * Otherwise, convert all replicated columns to ordinary columns.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForReplicatedColumns() const { return true; }
+    virtual bool useDefaultImplementationForReplicatedColumns() const { return true; }
 
     /** True if function can be called on default arguments and won't throw.
       * Counterexample: modulo(0, 0)
@@ -151,8 +136,8 @@ protected:
       *
       * Also used when executing on Nullable columns: `createBlockWithNestedColumns` leaves the rows
       * behind a NULL untouched, so a function that declines this contract is not executed on them
-      * either - they are filtered out first and get NULL, or the default if the result type cannot be
-      * `Nullable`. This means the nested value under a NULL is not observable for such a function, e.g.:
+      * either - they are filtered out first, and their result is masked out as NULL anyway. This
+      * means the nested value under a NULL is not observable for such a function, e.g.:
       *   select assumeNotNull(materialize(null::Nullable(Int32)) + 42) as x
       *   ┌──x─┐
       *   │ 42 │
@@ -160,16 +145,13 @@ protected:
       * still holds for `plus` (which accepts the contract), while a declining function such as
       * `modulo` yields the default of its result type there instead.
       */
-    [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
+    virtual bool canBeExecutedOnDefaultArguments() const { return true; }
     /// The same for these arguments, for a function that throws on the default value of only some argument types.
-    [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
-
-    /// True if the result does not depend on the values of the non-constant arguments, e.g. `length` of a `FixedString(N)`.
-    [[nodiscard]] virtual bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
+    virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
 
     /** True if function might throw an exception during execution.
       */
-    [[nodiscard]] virtual bool canThrow(const DataTypesWithConstInfo & /*arguments*/) const { return true; }
+    virtual bool canThrow(const DataTypesWithConstInfo & /*arguments*/) const { return true; }
 
     /** The default implementations above may execute the function over a representation that stores
       * equal rows once (replicated nested rows, sparse values, a LowCardinality dictionary) and map the
@@ -177,29 +159,29 @@ protected:
       * argument values. A function answering `false` is executed over materialized rows instead.
       * See `IFunction::isDeterministicInScopeOfQuery` for the property itself.
       */
-    [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
+    virtual bool isDeterministicInScopeOfQuery() const { return true; }
 
 private:
 
-    [[nodiscard]] ColumnPtr defaultImplementationForConstantArguments(
+    ColumnPtr defaultImplementationForConstantArguments(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
-    [[nodiscard]] ColumnPtr defaultImplementationForNulls(
+    ColumnPtr defaultImplementationForNulls(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
-    [[nodiscard]] ColumnPtr defaultImplementationForNothing(
+    ColumnPtr defaultImplementationForNothing(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const;
 
-    [[nodiscard]] ColumnPtr executeWithoutLowCardinalityColumns(
+    ColumnPtr executeWithoutLowCardinalityColumns(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
     /// The function and every lambda passed to it are deterministic in the scope of the query.
-    [[nodiscard]] bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
+    bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
 
-    [[nodiscard]] ColumnPtr executeWithoutSparseColumns(
+    ColumnPtr executeWithoutSparseColumns(
             const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
-    [[nodiscard]] ColumnPtr executeWithoutReplicatedColumns(
+    ColumnPtr executeWithoutReplicatedColumns(
          const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
     bool short_circuit_function_evaluation_for_nulls = false;
@@ -271,26 +253,6 @@ public:
 
     virtual bool isStateful() const { return false; }
 
-    /** Returns true if the result of the function for a row depends on the block the function is executed on,
-      * and not only on the values of the arguments in this row:
-      * - on the number of rows in the block: `blockSize`, `blockSerializedSize`;
-      * - on the position of the row and on the rows before it: every stateful function (`rowNumberInBlock`,
-      *   `runningDifference`), and `arrayShuffle` with a seed, whose generator is advanced by each row;
-      * - on the representation of the columns of the block: `isConstant`, `lowCardinalityIndices`, `dumpColumnStructure`,
-      *   `toColumnTypeName`, `byteSize`.
-      * Such a function returns another result if rows are removed from its block before it is executed, for example
-      * by a filter that is applied before it instead of after it. An optimization that changes the block
-      * an expression is evaluated on has to leave such an expression alone.
-      *
-      * This is not the same as being non-deterministic. `rand` is not deterministic, but it is not block-dependent:
-      * its values are as good on a part of the rows as on all of them. `isConstant` is deterministic in the scope
-      * of a query, but it is block-dependent.
-      *
-      * A function declares this property itself, and `ActionsDAG::hasBlockDependentFunctions` checks an expression,
-      * so that an optimization does not need a list of such functions of its own.
-      */
-    virtual bool isBlockDependent() const { return isStateful(); }
-
     /** Returns true if evaluating the function is observable outside of the value it returns: it spends a
       * noticeable amount of time, performs an external request, or accounts profile events that a user can
       * read back. `sleep` and `sleepEachRow` are the in-tree examples.
@@ -321,11 +283,6 @@ public:
       * UDFs with spatial semantics can also override this to enable Parquet row group / page pruning.
       */
     virtual bool isSpatialPredicate() const { return false; }
-
-    /** Returns true if every value of the result is 0, 1 or NULL, so comparing it with 0 or 1 yields the value
-      * itself or its negation. A `UInt8` result type does not imply this (e.g. `countDigits`).
-      */
-    virtual bool isBooleanValued() const { return false; }
 
     /** Should we evaluate this function while constant folding, if arguments are constants?
       * Usually this is true. Notable counterexample is function 'sleep'.
@@ -370,24 +327,6 @@ public:
       */
     virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
 
-    /** Function is called "idempotent" if f(f(x, c...), c...) = f(x, c...), and an "involution" if f(f(x, c...), c...) = x,
-      * for every value of the first argument `x`, where the other arguments `c...` are the same constants.
-      * Examples: `lower`, `toDate` and `floor` are idempotent, `reverse` and `bitNot` are involutions.
-      *
-      * If the result has the type of `x`, a function with one of these properties does not throw for any value of this type,
-      * except for a value that is too large for the function.
-      *
-      * sample_columns are the same as for `isInjective`.
-      */
-    virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
-    virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
-
-    /** For an idempotent function whose result has the type of the first argument: a `UInt8` column that tells which of the values
-      * in the first argument the function can return. nullptr means exactly the values that the function does not change.
-      * A function that is not exactly idempotent because of rounding errors must override it.
-      */
-    virtual ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & /*arguments*/, size_t /*input_rows_count*/) const { return nullptr; }
-
     /** Return the shared ordering used by this resolved comparison.
       * An invalid domain means that composing this comparison transitively is not proven safe.
       */
@@ -421,19 +360,6 @@ public:
       * Examples are: "__getScalar" and every function from serverConstants.cpp
       */
     virtual bool isServerConstant() const { return false; }
-
-    /** The result depends on the names of the argument columns, not only on their values and types.
-      * Example: `formatRow('JSONEachRow', x)` writes the name of the column `x`.
-      * The names of the same expression can differ, e.g. between a query and a table key, so expressions
-      * with such a function must not be matched by name or by structure (index analysis, projections).
-      */
-    virtual bool dependsOnArgumentNames() const { return false; }
-
-    /** The names of the arguments that the result depends on, if the function knows them (see `dependsOnArgumentNames`).
-      * Two such functions with the same names give the same result for the same arguments, so their expressions
-      * can be matched by structure, e.g. a lambda body with `formatRow` in a projection and in a query.
-      */
-    virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
 
     /** Lets you know if the function is monotonic in a range of values.
       * This is used to work with the index in a sorted chunk of data.
@@ -501,16 +427,6 @@ public:
     /// and toTypeName are counter examples. Default is conservative
     virtual bool isNameInsensitive() const { return false; }
 
-    /** Whether this function, called on `other_arguments` with the result type `other_result_type`, returns the same values as
-      * on `arguments`, the arguments it was built for, when the arguments have the same values. A value does not depend on
-      * `Nullable` and `LowCardinality`: `1` as `UInt8` and as `Nullable(UInt8)` is one value. The non-constant arguments have
-      * the same values; the constant arguments have their columns in both lists, and the function compares them. Index analysis
-      * uses it to match a key expression with a predicate that has another type, see `ActionsDAGStructuralClasses`.
-      * The default is true only for the same types and the same constants.
-      */
-    [[nodiscard]] virtual bool hasSameResultFor(
-        const ColumnsWithTypeAndName & arguments, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const;
-
     /// The property of monotonicity for a certain range.
     struct Monotonicity
     {
@@ -519,8 +435,8 @@ public:
         bool is_always_monotonic = false; /// Is true if function is monotonic on the whole input range I
         bool is_strict = false;      /// true if the function is strictly decreasing or increasing.
         /// Is true if the function is monotonic over the whole subset of the input range on which it
-        /// is defined and throws an exception for the rest (weaker than is_always_monotonic). A function
-        /// that wraps around instead does not qualify, because a key expression stores its wrapped results.
+        /// is defined, while the rest of the range either throws an exception or wraps around (so it
+        /// is weaker than is_always_monotonic, which requires the whole range to be mapped).
         /// It is enough to push a comparison constant through a sorting or partition key expression:
         /// a constant outside of that subset is rejected by the guards in `applyFunctionChainToColumn`.
         /// It is not enough to map a key range through the function, which needs `is_monotonic`.
@@ -552,10 +468,6 @@ private:
 
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
 
-/// True if `lhs` and `rhs` give the same result for the same arguments as far as the names of the arguments are concerned:
-/// none of them depends on the names, or both use the same names. See `IFunctionBase::dependsOnArgumentNames`.
-bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs);
-
 
 /** Creates IFunctionBase from argument types list (chooses one function overload).
   * Warning: One instance of IFunctionOverloadResolver can only be used to resolve one overload.
@@ -570,15 +482,6 @@ public:
     virtual ~IFunctionOverloadResolver() = default;
 
     virtual FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const;
-
-    /// Checks the privileges required to use the function. `build` calls it before anything else.
-    /// Do not check privileges in the creator of a function: `FunctionFactory::get` creates functions
-    /// also only to read their properties (for example, `isDeterministic`), and this must not throw.
-    virtual void checkAccessOnBuild() const {}
-
-    /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
-    /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
-    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
@@ -608,17 +511,11 @@ public:
     /// Override and return true if function needs to depend on the state of the data.
     virtual bool isStateful() const { return false; }
 
-    /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
-    virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
-
     /// Override and return true if function could take different number of arguments.
     virtual bool isVariadic() const { return false; }
 
     /// See IFunctionBase::isSpatialPredicate.
     virtual bool isSpatialPredicate() const { return false; }
-
-    /// See IFunctionBase::isBooleanValued.
-    virtual bool isBooleanValued() const { return false; }
 
     /// See `IFunctionBase::isExpensive`.
     virtual bool isExpensive() const { return false; }
@@ -627,7 +524,7 @@ public:
     /// For higher-order functions (functions, that have lambda expression as at least one argument).
     /// You pass data types with empty DataTypeFunction for lambda arguments.
     /// This function will replace it with DataTypeFunction containing actual types.
-    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments) const;
+    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments [[maybe_unused]]) const;
 
     /// Returns indexes of arguments, that must be ColumnConst
     virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }
@@ -650,35 +547,6 @@ public:
     /// Whether this function allows omitting parentheses in SQL (e.g., NOW, CURRENT_TIMESTAMP)
     virtual bool allowsOmittingParentheses() const { return false; }
 
-    /** The error code reported when the number of arguments does not fit the function's signature.
-      *
-      * Several functions historically reported a code more specific than
-      * `NUMBER_OF_ARGUMENTS_DOESNT_MATCH` - `TOO_FEW_ARGUMENTS_FOR_FUNCTION`,
-      * `TOO_MANY_ARGUMENTS_FOR_FUNCTION` or `BAD_ARGUMENTS` - and that code is part of their
-      * user-visible contract. Overriding this keeps the legacy diagnostic while the argument
-      * types are validated declaratively. `number_of_arguments` is the arity of the offending call.
-      */
-    virtual int getWrongNumberOfArgumentsErrorCode(size_t number_of_arguments) const;
-
-    /** Declarative signature of this function, see DataTypes/FunctionSignature.h.
-      *
-      * When non-empty, the default getReturnTypeImpl uses this signature to validate argument
-      * types/constness and compute the return type, throwing ILLEGAL_TYPE_OF_ARGUMENT on mismatch.
-      *
-      * Example: "f(T : Number) -> T".
-      */
-    virtual String getSignatureString() const { return {}; }
-
-    /** Whether the declarative signature should propagate argument nullability into the result
-      * type instead of matching it literally. When true, the default getReturnTypeImpl applies the
-      * signature to the arguments with the outer Nullable removed and re-wraps the result in
-      * Nullable if any argument was Nullable (and returns Nullable(Nothing) for an only-NULL
-      * argument). This is for functions that do NOT use useDefaultImplementationForNulls (so the
-      * framework does not do it for them) but still want the declarative signature to own the
-      * non-Nullable result type — e.g. the conversion functions.
-      */
-    virtual bool signaturePropagatesNullability() const { return false; }
-
     DataTypePtr getReturnType(const ColumnsWithTypeAndName & arguments) const;
 
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
@@ -691,7 +559,14 @@ protected:
     virtual DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const;
 
     /// This function will be called in default implementation. You can overload it or the previous one.
-    virtual DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const;
+    virtual DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
+    {
+        DataTypes data_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            data_types[i] = arguments[i].type;
+
+        return getReturnTypeImpl(data_types);
+    }
 
     /** If useDefaultImplementationForNulls() is true, then change arguments for getReturnType() and build():
       *  if some of arguments are Nullable(Nothing) then don't call getReturnType(), call build() with return_type = Nullable(Nothing),
@@ -756,12 +631,6 @@ protected:
       */
     virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
 
-    /** Controls the default `Dynamic` and `Variant` adaptors per argument. When it returns false, a `Dynamic` or `Variant`
-      * argument at `argument_index` does not make the function go through the adaptor: the function handles that argument
-      * itself, while another `Dynamic` or `Variant` argument still can go through the adaptor.
-      */
-    virtual bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & /*arguments*/, size_t /*argument_index*/) const { return true; }
-
 private:
 
     DataTypePtr getReturnTypeWithoutLowCardinality(const ColumnsWithTypeAndName & arguments) const;
@@ -778,13 +647,7 @@ public:
 
     virtual ~IFunction() = default;
 
-    [[nodiscard]] virtual String getName() const = 0;
-
-    /// See the comment for the same method in `IFunctionOverloadResolver`.
-    virtual void checkAccessOnBuild() const {}
-
-    /// See the comment for the same method in `IFunctionOverloadResolver`.
-    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
+    virtual String getName() const = 0;
 
     /// See the comment for the same method in `IFunctionBase`: the adaptor that wraps this interface
     /// into one forwards to this.
@@ -795,8 +658,8 @@ public:
     ///  getReturnTypeImpl sometimes; I didn't understand it. This only applies to conversion functions,
     ///  not any IFunction. Are there other cases where getReturnTypeImpl result is not passed through?
     ///  I don't know. If you know, consider documenting it here.)
-    [[nodiscard]] virtual ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const = 0;
-    [[nodiscard]] virtual ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    virtual ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const = 0;
+    virtual ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         return executeImpl(arguments, result_type, input_rows_count);
     }
@@ -810,17 +673,17 @@ public:
       *   where Nullable columns are substituted with nested columns (they have arbitrary values in rows corresponding to NULL value)
       *   and wrap result in Nullable column where NULLs are in all rows where any of arguments are NULL.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForNulls() const { return true; }
+    virtual bool useDefaultImplementationForNulls() const { return true; }
 
     /** True when a NULL argument makes `result_type` NULL. See `IExecutableFunction::isNullPropagating`:
       * override this when the function handles NULLs itself but still propagates them.
       */
-    [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
+    virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// See `IExecutableFunction::isResultIndependentOfNullability`.
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
+        return useDefaultImplementationForNulls();
     }
 
     /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
@@ -831,107 +694,76 @@ public:
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForNothing() const { return true; }
+    virtual bool useDefaultImplementationForNothing() const { return true; }
 
     /** If the function have non-zero number of arguments,
       *  and if all arguments are constant, that we could automatically provide default implementation:
       *  arguments are converted to ordinary columns with single value, then function is executed as usual,
       *  and then the result is converted to constant column.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForConstants() const { return false; }
+    virtual bool useDefaultImplementationForConstants() const { return false; }
 
     /** Some arguments could remain constant during this implementation.
       */
-    [[nodiscard]] virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }
+    virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }
 
     /** If function arguments has single low cardinality column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all low cardinality columns to ordinary columns.
       * Returns ColumnLowCardinality if at least one argument is ColumnLowCardinality.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
-
-    /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
-      * The default implementation computes the result as a full column and then inserts every row into a new
-      * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
-      * of values known in advance (e.g. `if` with constant branches) can build the dictionary indexes directly.
-      * Returns nullptr to use the default implementation.
-      */
-    [[nodiscard]] virtual ColumnPtr executeForLowCardinalityResultImpl(
-        const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const
-    {
-        return nullptr;
-    }
+    virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
     /** If function arguments has single sparse column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all sparse columns to ordinary columns.
       * If default value doesn't change after function execution, returns sparse column as a result.
       * Otherwise, result column is converted to full.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForSparseColumns() const { return true; }
+    virtual bool useDefaultImplementationForSparseColumns() const { return true; }
 
     /** If function arguments have replicated columns with the same indexes and all other arguments are constants, call function on nested columns.
       * Otherwise, convert all replicated columns to ordinary columns.
       */
-    [[nodiscard]] virtual bool useDefaultImplementationForReplicatedColumns() const { return true; }
+    virtual bool useDefaultImplementationForReplicatedColumns() const { return true; }
 
     /// If it isn't, will convert all ColumnLowCardinality arguments to full columns.
-    [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityDictionary() const { return true; }
+    virtual bool canBeExecutedOnLowCardinalityDictionary() const { return true; }
 
-    [[nodiscard]] virtual bool useDefaultImplementationForDynamic() const { return useDefaultImplementationForNulls(); }
-    [[nodiscard]] virtual DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const { return nullptr; }
-    [[nodiscard]] virtual DataTypePtr getReturnTypeForDefaultImplementationForDynamic(const DataTypes & /*arguments*/) const
+    virtual bool useDefaultImplementationForDynamic() const { return useDefaultImplementationForNulls(); }
+    virtual DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const { return nullptr; }
+    virtual DataTypePtr getReturnTypeForDefaultImplementationForDynamic(const DataTypes & /*arguments*/) const
     {
         return getReturnTypeForDefaultImplementationForDynamic();
     }
 
-    [[nodiscard]] virtual bool useDefaultImplementationForVariant() const { return useDefaultImplementationForNulls(); }
-    [[nodiscard]] virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
-    [[nodiscard]] virtual bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & /*arguments*/, size_t /*argument_index*/) const { return true; }
+    virtual bool useDefaultImplementationForVariant() const { return useDefaultImplementationForNulls(); }
+    virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
 
-    [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
-    [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
-    [[nodiscard]] virtual bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
+    virtual bool canBeExecutedOnDefaultArguments() const { return true; }
+    virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
 
     /// Properties from IFunctionBase (see IFunction.h)
-    [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
-    [[nodiscard]] virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
-    [[nodiscard]] virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
-    /// The function states only the property itself: the conditions that all functions share are in `FunctionToFunctionBaseAdaptor`.
-    [[nodiscard]] virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
-    [[nodiscard]] virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
-    [[nodiscard]] virtual ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & /*arguments*/, size_t /*input_rows_count*/) const { return nullptr; }
-    [[nodiscard]] virtual ComparisonOrderDomain getComparisonOrderDomain(const DataTypes & /*arguments*/) const
+    virtual bool isSuitableForConstantFolding() const { return true; }
+    virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
+    virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    virtual ComparisonOrderDomain getComparisonOrderDomain(const DataTypes & /*arguments*/) const
     {
         return {};
     }
-    [[nodiscard]] virtual bool isDeterministic() const { return true; }
-    [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
-    [[nodiscard]] virtual bool isServerConstant() const { return false; }
-    /// See `IFunctionBase::dependsOnArgumentNames`.
-    [[nodiscard]] virtual bool dependsOnArgumentNames() const { return false; }
-    /// See `IFunctionBase::getUsedArgumentNames`.
-    [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
-    [[nodiscard]] virtual bool isStateful() const { return false; }
-    /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
-    [[nodiscard]] virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
+    virtual bool isDeterministic() const { return true; }
+    virtual bool isDeterministicInScopeOfQuery() const { return true; }
+    virtual bool isServerConstant() const { return false; }
+    virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::hasObservableSideEffects`.
-    [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }
+    virtual bool hasObservableSideEffects() const { return false; }
     /// See `IFunctionBase::isVolumeReducing`.
-    [[nodiscard]] virtual bool isVolumeReducing() const { return false; }
+    virtual bool isVolumeReducing() const { return false; }
     /// See `IFunctionBase::isExpensive`.
-    [[nodiscard]] virtual bool isExpensive() const { return false; }
-    [[nodiscard]] virtual bool isSpatialPredicate() const { return false; }
-    /// See IFunctionBase::isBooleanValued.
-    [[nodiscard]] virtual bool isBooleanValued() const { return false; }
+    virtual bool isExpensive() const { return false; }
+    virtual bool isSpatialPredicate() const { return false; }
 
     using ShortCircuitSettings = IFunctionBase::ShortCircuitSettings;
     virtual bool isShortCircuit(ShortCircuitSettings & /*settings*/, size_t /*number_of_arguments*/) const { return false; }
-    /// The same as `isShortCircuit`, but the settings can depend on the argument types.
-    virtual bool isShortCircuitForArgumentTypes(ShortCircuitSettings & settings, const DataTypes & arguments) const
-    {
-        return isShortCircuit(settings, arguments.size());
-    }
-    [[nodiscard]] virtual bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const = 0;
+    virtual bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const = 0;
 
     /** True if the function might throw an exception while it is executed, for these argument types.
       * Examples: `intDiv` throws on division by zero, `repeat` throws when the result is too large,
@@ -956,9 +788,9 @@ public:
       * just loses an optimization), while a function that is cheap and can throw is reported as
       * not throwing (which is not safe). Override `canThrowIfKnown` whenever possible.
       */
-    [[nodiscard]] virtual std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const { return {}; }
+    virtual std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const { return {}; }
 
-    [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const
+    bool canThrow(const DataTypesWithConstInfo & arguments) const
     {
         if (auto res = canThrowIfKnown(arguments))
             return *res;
@@ -966,74 +798,47 @@ public:
     }
 
     /// Higher-order functions accept at least one lambda expression as an argument.
-    [[nodiscard]] virtual bool isHigherOrderFunction() const { return false; }
+    virtual bool isHigherOrderFunction() const { return false; }
 
     /// See `IFunctionBase::isNameInsensitive`
-    [[nodiscard]] virtual bool isNameInsensitive() const { return false; }
+    virtual bool isNameInsensitive() const { return false; }
 
-    /** See `IFunctionBase::hasSameResultFor`. The default is also true if the types differ only in `Nullable` and
-      * `LowCardinality`, and the function has the default implementation for them (`isResultIndependentOfNullability`,
-      * `useDefaultImplementationForLowCardinalityColumns`).
-      */
-    [[nodiscard]] virtual bool hasSameResultFor(
-        const ColumnsWithTypeAndName & arguments,
-        const DataTypePtr & result_type,
-        const ColumnsWithTypeAndName & other_arguments,
-        const DataTypePtr & other_result_type) const;
-
-    /// Whether the differences in `Nullable` and `LowCardinality` between the types of two calls do not change the values, see
-    /// `hasSameResultFor`. The types must be equal without `Nullable` and `LowCardinality`, or differ in a way the caller checks.
-    [[nodiscard]] bool areWrappersTransparent(
-        const ColumnsWithTypeAndName & arguments,
-        const DataTypePtr & result_type,
-        const ColumnsWithTypeAndName & other_arguments,
-        const DataTypePtr & other_result_type) const;
-
-    [[nodiscard]] virtual bool hasInformationAboutMonotonicity() const { return false; }
-    [[nodiscard]] virtual bool hasInformationAboutPreimage() const { return false; }
+    virtual bool hasInformationAboutMonotonicity() const { return false; }
+    virtual bool hasInformationAboutPreimage() const { return false; }
 
     /// Whether this function allows omitting parentheses in SQL (e.g., NOW, CURRENT_TIMESTAMP)
-    [[nodiscard]] virtual bool allowsOmittingParentheses() const { return false; }
+    virtual bool allowsOmittingParentheses() const { return false; }
 
     using Monotonicity = IFunctionBase::Monotonicity;
-    [[nodiscard]] virtual Monotonicity getMonotonicityForRange(const IDataType & /*type*/, const Field & /*left*/, const Field & /*right*/) const;
-    [[nodiscard]] virtual FieldIntervalPtr getPreimage(const IDataType & /*type*/, const Field & /*point*/) const;
+    virtual Monotonicity getMonotonicityForRange(const IDataType & /*type*/, const Field & /*left*/, const Field & /*right*/) const;
+    virtual FieldIntervalPtr getPreimage(const IDataType & /*type*/, const Field & /*point*/) const;
 
     /// For non-variadic functions, return number of arguments; otherwise return zero (that should be ignored).
-    [[nodiscard]] virtual size_t getNumberOfArguments() const = 0;
+    virtual size_t getNumberOfArguments() const = 0;
 
-    [[nodiscard]] virtual DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const;
+    virtual DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const;
 
     /// Get the result type by argument type. If the function does not apply to these arguments, throw an exception.
-    [[nodiscard]] virtual DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const;
+    virtual DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
+    {
+        DataTypes data_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            data_types[i] = arguments[i].type;
 
-    /** The error code reported when the number of arguments does not fit the function's signature.
-      *
-      * Several functions historically reported a code more specific than
-      * `NUMBER_OF_ARGUMENTS_DOESNT_MATCH` - `TOO_FEW_ARGUMENTS_FOR_FUNCTION`,
-      * `TOO_MANY_ARGUMENTS_FOR_FUNCTION` or `BAD_ARGUMENTS` - and that code is part of their
-      * user-visible contract. Overriding this keeps the legacy diagnostic while the argument
-      * types are validated declaratively. `number_of_arguments` is the arity of the offending call.
-      */
-    [[nodiscard]] virtual int getWrongNumberOfArgumentsErrorCode(size_t number_of_arguments) const;
+        return getReturnTypeImpl(data_types);
+    }
 
-    /// Declarative signature, see IFunction::getSignatureString. Same opt-in mechanism.
-    [[nodiscard]] virtual String getSignatureString() const { return {}; }
-
-    /// See IFunction::signaturePropagatesNullability.
-    [[nodiscard]] virtual bool signaturePropagatesNullability() const { return false; }
-
-    [[nodiscard]] virtual bool isVariadic() const { return false; }
+    virtual bool isVariadic() const { return false; }
 
     virtual void getLambdaArgumentTypes(DataTypes & /*arguments*/) const;
 
-    [[nodiscard]] virtual ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const { return {}; }
+    virtual ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const { return {}; }
 
 
 #if USE_EMBEDDED_COMPILER
-    [[nodiscard]] virtual ColumnNumbers getArgumentsThatDontParticipateInCompilation(const DataTypes & /*types*/) const { return {}; }
+    virtual ColumnNumbers getArgumentsThatDontParticipateInCompilation(const DataTypes & /*types*/) const { return {}; }
 
-    [[nodiscard]] bool isCompilable(const DataTypes & arguments, const DataTypePtr & result_type) const;
+    bool isCompilable(const DataTypes & arguments, const DataTypePtr & result_type) const;
 
     llvm::Value * compile(llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type) const;
 
@@ -1043,7 +848,7 @@ protected:
 
 #if USE_EMBEDDED_COMPILER
 
-    [[nodiscard]] virtual bool isCompilableImpl(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const { return false; }
+    virtual bool isCompilableImpl(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const { return false; }
 
     virtual llvm::Value * compileImpl(llvm::IRBuilderBase & /*builder*/, const ValuesWithType & /*arguments*/, const DataTypePtr & /*result_type*/) const;
 

@@ -2,6 +2,7 @@
 description: 'Dataset containing 1.3 million records of historical data on the menus
   of hotels, restaurants and cafes with the dishes along with their prices.'
 sidebarTitle: 'New York Public Library "what''s on the menu?" dataset'
+slug: /getting-started/example-datasets/menus
 title: 'New York Public Library "What''s on the Menu?" dataset'
 doc_type: 'guide'
 keywords: ['example dataset', 'menus', 'historical data', 'sample data', 'nypl']
@@ -195,8 +196,6 @@ SELECT count() FROM menu_item_denorm;
 
 ## Run some queries {#run-queries}
 
-To run these examples on the table you created, replace `datasets.menus_menu_item_denorm` with `menu_item_denorm`.
-
 ### Averaged historical prices of dishes {#query-averaged-historical-prices}
 
 ```sql title="Query"
@@ -205,7 +204,7 @@ SELECT
     count(),
     round(avg(price), 2),
     bar(avg(price), 0, 100, 100)
-FROM datasets.menus_menu_item_denorm
+FROM menu_item_denorm
 WHERE (menu_currency = 'Dollars') AND (d > 0) AND (d < 2022)
 GROUP BY d
 ORDER BY d ASC;
@@ -243,7 +242,7 @@ SELECT
     count(),
     round(avg(price), 2),
     bar(avg(price), 0, 50, 100)
-FROM datasets.menus_menu_item_denorm
+FROM menu_item_denorm
 WHERE (menu_currency = 'Dollars') AND (d > 0) AND (d < 2022) AND (dish_name ILIKE '%burger%')
 GROUP BY d
 ORDER BY d ASC;
@@ -276,7 +275,7 @@ SELECT
     count(),
     round(avg(price), 2),
     bar(avg(price), 0, 50, 100)
-FROM datasets.menus_menu_item_denorm
+FROM menu_item_denorm
 WHERE (menu_currency IN ('Dollars', '')) AND (d > 0) AND (d < 2022) AND (dish_name ILIKE '%vodka%')
 GROUP BY d
 ORDER BY d ASC;
@@ -309,7 +308,7 @@ SELECT
     round(avg(price), 2),
     bar(avg(price), 0, 50, 100),
     any(dish_name)
-FROM datasets.menus_menu_item_denorm
+FROM menu_item_denorm
 WHERE (menu_currency IN ('Dollars', '')) AND (d > 0) AND (d < 2022) AND (dish_name ILIKE '%caviar%')
 GROUP BY d
 ORDER BY d ASC;
@@ -339,4 +338,4 @@ At least they have caviar with vodka. Very nice.
 
 ## Online playground {#playground}
 
-You can query `datasets.menus_menu_item_denorm` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) without importing the data.
+The data is uploaded to ClickHouse Playground, [example](https://sql.clickhouse.com?query_id=KB5KQJJFNBKHE5GBUJCP1B).

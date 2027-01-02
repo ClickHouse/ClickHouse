@@ -1,7 +1,4 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/ListWithMemoryTracking.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -32,9 +29,9 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
     /// resolved to physical columns. This is essential for correct index
     /// analysis when plan optimizations like mergeExpressions have not
     /// merged these steps into the filter.
-    VectorWithMemoryTracking<const ActionsDAG *> expression_dags;
+    std::vector<const ActionsDAG *> expression_dags;
     /// A list, `expression_dags` keeps pointers into it.
-    ListWithMemoryTracking<ActionsDAG> array_join_dags;
+    std::list<ActionsDAG> array_join_dags;
 
     /// Resolve the filter's columns down to the source through the steps below it.
     auto compose = [&](ActionsDAG filter_dag)
@@ -46,15 +43,11 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
 
     const auto & storage_prewhere_info = source_step_with_filter->getPrewhereInfo();
     const auto & storage_row_level_filter = source_step_with_filter->getRowLevelFilter();
-
-    /// The index must not skip the rows that a stateful function sees before a filter or in the filter's own expression.
-    bool has_stateful_below = hasRowDependentFilters(*source_step_with_filter);
-    if (storage_row_level_filter && !has_stateful_below)
+    if (storage_row_level_filter)
         result.filters.emplace_back(storage_row_level_filter->actions.clone(), storage_row_level_filter->column_name);
     if (storage_prewhere_info)
     {
-        if (!has_stateful_below)
-            result.filters.emplace_back(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
+        result.filters.emplace_back(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
         /// Prewhere and filters may also compute columns that the steps above refer to.
         expression_dags.push_back(&storage_prewhere_info->prewhere_actions);
     }
@@ -63,8 +56,6 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
     {
         if (auto * filter_step = typeid_cast<FilterStep *>(iter->node->step.get()))
         {
-            if (has_stateful_below || hasRowDependentFunctions(filter_step->getExpression()))
-                break;
             result.filters.emplace_back(compose(filter_step->getExpression().clone()), filter_step->getFilterColumnName());
             expression_dags.push_back(&filter_step->getExpression());
         }
@@ -93,7 +84,6 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
             /// `topKThroughJoin`, and `pushLimitByIntoSort`.
             if (expression_step->getExpression().hasArrayJoin())
                 break;
-            has_stateful_below = has_stateful_below || hasRowDependentFunctions(expression_step->getExpression());
             expression_dags.push_back(&expression_step->getExpression());
             continue;
         }
@@ -106,16 +96,12 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
 
             /// The fused element filter is just a filter right above the join.
             if (const auto & element_filter = array_join_step->getElementFilter())
-            {
-                if (has_stateful_below || hasRowDependentFunctions(*element_filter))
-                    break;
                 result.filters.emplace_back(compose(element_filter->clone()), array_join_step->getElementFilterColumnName());
-            }
         }
         else if (auto * object_filter_step = typeid_cast<ObjectFilterStep *>(iter->node->step.get()))
         {
             /// Not composed, so above an ARRAY JOIN its names would mean the elements.
-            if (!array_join_dags.empty() || has_stateful_below || hasRowDependentFunctions(object_filter_step->getExpression()))
+            if (!array_join_dags.empty())
                 break;
             result.filters.emplace_back(object_filter_step->getExpression().clone(), object_filter_step->getFilterColumnName());
         }
@@ -128,7 +114,7 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
     return result;
 }
 
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings)
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
 {
     auto * source_step_with_filter = dynamic_cast<SourceStepWithFilterBase *>(stack.back().node->step.get());
     if (!source_step_with_filter)
@@ -139,8 +125,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
         source_step_with_filter->addFilter(std::move(filter.dag), filter.column_name);
     if (collected.limit)
         source_step_with_filter->setLimit(*collected.limit);
-    /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
-    if (collected.no_rows_needed && !optimization_settings.make_distributed_plan)
+    if (collected.no_rows_needed)
         if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
             read_from_merge_tree->setNoRowsNeeded();
 

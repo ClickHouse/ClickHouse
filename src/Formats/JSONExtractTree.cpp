@@ -1,12 +1,10 @@
 #include "config.h"
-#include <Formats/FormatSettings.h>
 
 #include <algorithm>
 #include <Formats/JSONExtractTree.h>
 #include <Formats/SchemaInferenceUtils.h>
 
 #include <Core/AccurateComparison.h>
-#include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
@@ -32,7 +30,6 @@
 #include <Columns/IColumn.h>
 
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeTime.h>
@@ -69,10 +66,6 @@
 
 #include <bit>
 #include <limits>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -175,7 +168,7 @@ bool tryGetNumericValueFromJSONElement(
     bool allow_type_conversion,
     bool no_int_truncation_from_double,
     bool precise_float_parsing,
-    String * error)
+    String & error)
 {
     switch (element.type())
     {
@@ -189,8 +182,7 @@ bool tryGetNumericValueFromJSONElement(
             }
             else if (!allow_type_conversion || !accurate::convertNumeric<Float64, NumberType, false>(element.getDouble(), value))
             {
-                if (error)
-                    *error = fmt::format("cannot convert double value {} to {}", element.getDouble(), TypeName<NumberType>);
+                error = fmt::format("cannot convert double value {} to {}", element.getDouble(), TypeName<NumberType>);
                 return false;
             }
             else if (no_int_truncation_from_double && static_cast<Float64>(value) != element.getDouble())
@@ -198,24 +190,21 @@ bool tryGetNumericValueFromJSONElement(
                 /// The JSON double has a fractional part (or is otherwise not exactly representable as `NumberType`).
                 /// Refuse the conversion so that the caller (e.g. `VariantNode`) can fall through to a
                 /// floating-point or `Decimal` member that represents the value losslessly.
-                if (error)
-                    *error = fmt::format("cannot convert non-integral double value {} to {} without truncation", element.getDouble(), TypeName<NumberType>);
+                error = fmt::format("cannot convert non-integral double value {} to {} without truncation", element.getDouble(), TypeName<NumberType>);
                 return false;
             }
             break;
         case ElementType::UINT64:
             if (!accurate::convertNumeric<UInt64, NumberType, false>(element.getUInt64(), value))
             {
-                if (error)
-                    *error = fmt::format("cannot convert UInt64 value {} to {}", element.getUInt64(), TypeName<NumberType>);
+                error = fmt::format("cannot convert UInt64 value {} to {}", element.getUInt64(), TypeName<NumberType>);
                 return false;
             }
             break;
         case ElementType::INT64:
             if (!accurate::convertNumeric<Int64, NumberType, false>(element.getInt64(), value))
             {
-                if (error)
-                    *error = fmt::format("cannot convert Int64 value {} to {}", element.getInt64(), TypeName<NumberType>);
+                error = fmt::format("cannot convert Int64 value {} to {}", element.getInt64(), TypeName<NumberType>);
                 return false;
             }
             break;
@@ -225,8 +214,7 @@ bool tryGetNumericValueFromJSONElement(
                 value = static_cast<NumberType>(element.getBool());
                 break;
             }
-            if (error)
-                *error = fmt::format("cannot convert bool value to {}", TypeName<NumberType>);
+            error = fmt::format("cannot convert bool value to {}", TypeName<NumberType>);
             return false;
         case ElementType::STRING:
         {
@@ -239,8 +227,7 @@ bool tryGetNumericValueFromJSONElement(
                 const bool parsed = precise_float_parsing ? tryReadFloatTextPrecise(value, rb) : tryReadFloatImpreciseForCompatibility(value, rb);
                 if (!parsed || !rb.eof())
                 {
-                    if (error)
-                        *error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
+                    error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
                     return false;
                 }
             }
@@ -249,35 +236,19 @@ bool tryGetNumericValueFromJSONElement(
                 if (tryReadIntText(value, rb) && rb.eof())
                     break;
 
-                if constexpr (is_signed_v<NumberType>)
-                {
-                    /// `tryReadIntText` rejects a decimal integer literal only when it is out of range.
-                    std::string_view digits = element.getString();
-                    if (!digits.empty() && (digits.front() == '-' || digits.front() == '+'))
-                        digits.remove_prefix(1);
-                    if (!digits.empty() && std::all_of(digits.begin(), digits.end(), isNumericASCII))
-                    {
-                        if (error)
-                            *error = fmt::format("value {} is out of bounds of type {}", element.getString(), TypeName<NumberType>);
-                        return false;
-                    }
-                }
-
                 /// Try to parse float and convert it to integer.
                 Float64 tmp_float = 0;
                 rb.position() = rb.buffer().begin();
                 const bool parsed = precise_float_parsing ? tryReadFloatTextPrecise(tmp_float, rb) : tryReadFloatImpreciseForCompatibility(tmp_float, rb);
                 if (!parsed || !rb.eof())
                 {
-                    if (error)
-                        *error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
+                    error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
                     return false;
                 }
 
                 if (!accurate::convertNumeric<Float64, NumberType, false>(tmp_float, value))
                 {
-                    if (error)
-                        *error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
+                    error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
                     return false;
                 }
 
@@ -285,8 +256,7 @@ bool tryGetNumericValueFromJSONElement(
                 {
                     /// The JSON string parsed as a non-integral float. Refuse the truncating conversion so
                     /// `VariantNode` can fall through to a floating-point or `Decimal` member.
-                    if (error)
-                        *error = fmt::format("cannot parse {} value here: \"{}\" (non-integral)", TypeName<NumberType>, element.getString());
+                    error = fmt::format("cannot parse {} value here: \"{}\" (non-integral)", TypeName<NumberType>, element.getString());
                     return false;
                 }
             }
@@ -322,21 +292,6 @@ void reserveCharsWithGrowthCap(ColumnString::Chars & chars, size_t required, siz
     if (new_capacity - chars.capacity() > max_growth_step)
         new_capacity = chars.capacity() + max_growth_step;
     chars.reserve_exact(std::max(new_capacity, required));
-}
-
-/// `IColumn::insertDefault` inserts the zero of the column, which is not the default of every type (an `Enum`
-/// whose smallest value is not 0, or a `Tuple` or `JSON` holding one). nullptr when it is.
-DataTypePtr getTypeForDefault(const DataTypePtr & type)
-{
-    return type->isDefaultInsertTrivial() ? nullptr : type;
-}
-
-void insertDefaultOfType(IColumn & column, const DataTypePtr & type_for_default)
-{
-    if (type_for_default)
-        type_for_default->insertDefaultInto(column);
-    else
-        column.insertDefault();
 }
 
 template <typename JSONParser>
@@ -391,12 +346,11 @@ public:
                 return true;
             }
 
-            if (insert_settings.build_error_messages)
-                error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
+            error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
             return false;
         }
 
-        if (is_bool_type && (!insert_settings.allow_type_conversion || insert_settings.no_number_to_bool_conversion))
+        if (is_bool_type && !insert_settings.allow_type_conversion)
         {
             if (!element.isBool())
                 return false;
@@ -405,9 +359,9 @@ public:
         }
 
         NumberType value{};
-        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, insert_settings.build_error_messages ? &error : nullptr))
+        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, error))
         {
-            if (insert_settings.build_error_messages && error.empty())
+            if (error.empty())
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
@@ -448,12 +402,11 @@ public:
                 return true;
             }
 
-            if (insert_settings.build_error_messages)
-                error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
+            error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
             return false;
         }
 
-        if (this->is_bool_type && (!insert_settings.allow_type_conversion || insert_settings.no_number_to_bool_conversion))
+        if (this->is_bool_type && !insert_settings.allow_type_conversion)
         {
             if (!element.isBool())
                 return false;
@@ -463,9 +416,9 @@ public:
         }
 
         NumberType value;
-        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, insert_settings.build_error_messages ? &error : nullptr))
+        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, error))
         {
-            if (insert_settings.build_error_messages && error.empty())
+            if (error.empty())
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
@@ -810,7 +763,7 @@ public:
     bool insertResultToColumn(
         IColumn & column,
         const typename JSONParser::Element & element,
-        const JSONExtractInsertSettings & insert_settings,
+        const JSONExtractInsertSettings &,
         const FormatSettings & format_settings,
         String & error) const override
     {
@@ -827,27 +780,9 @@ public:
         }
 
         auto data = element.getString();
-        DateType date;
-        /// With schema-inference parsing accept a string only if it would be inferred as a Date on its own.
-        /// tryInferDateFromString covers DayNum; Date32 has no such inference, so it keeps the lenient parse.
-        if constexpr (std::is_same_v<DateType, DayNum>)
-        {
-            if (insert_settings.parse_date_time_strings_as_schema_inference)
-            {
-                if (!tryInferDateFromString(data, date, DateLUT::instance()))
-                {
-                    error = fmt::format("cannot parse Date value here: {}", data);
-                    return false;
-                }
-
-                assert_cast<ColumnVector<ColumnNumericType> &>(column).insertValue(date);
-                return true;
-            }
-        }
-
         ReadBufferFromMemory buf(data);
-        const bool saturate = !format_settings.throwOnDateTimeOverflow();
-        if (!tryReadDateText(date, buf, DateLUT::instance(), nullptr, saturate) || !buf.eof())
+        DateType date;
+        if (!tryReadDateText(date, buf, DateLUT::instance(), nullptr, !format_settings.throwOnDateTimeOverflow()) || !buf.eof())
         {
             error = fmt::format("cannot parse Date value here: {}", data);
             return false;
@@ -857,18 +792,6 @@ public:
         return true;
     }
 };
-
-/// A declared time zone belongs to the value, so it wins; without one the value is read in the
-/// reading session's zone. Resolving it per use rather than holding it is what lets `DynamicNode`
-/// reuse a cached node in a later query.
-const DateLUTImpl & getTimeZoneToParseIn(const TimezoneMixin & type_time_zone, const FormatSettings & format_settings)
-{
-    /// Settings built by hand, as in internal casts, carry no zone; the type's own then stands.
-    if (!type_time_zone.hasExplicitTimeZone() && format_settings.session_time_zone)
-        return *format_settings.session_time_zone;
-
-    return type_time_zone.getTimeZone();
-}
 
 template <typename JSONParser>
 class DateTimeNode : public JSONExtractTreeNode<JSONParser>, public TimezoneMixin
@@ -892,19 +815,12 @@ public:
             return true;
         }
 
-        const bool saturate = !format_settings.throwOnDateTimeOverflow();
         time_t value = 0;
         if (element.isString())
         {
-            auto data = element.getString();
-            /// With schema-inference parsing accept a string only if it would be inferred as a date time on
-            /// its own; the strict parser rejects numeric and fractional strings and out-of-range values.
-            const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
-                ? tryInferDateTimeFromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone)
-                : tryParse(value, data, format_settings);
-            if (!parsed)
+            if (!tryParse(value, element.getString(), format_settings.date_time_input_format, !format_settings.throwOnDateTimeOverflow()))
             {
-                error = fmt::format("cannot parse DateTime value here: {}", data);
+                error = fmt::format("cannot parse DateTime value here: {}", element.getString());
                 return false;
             }
         }
@@ -921,7 +837,7 @@ public:
                     return false;
                 }
                 value = element.getInt64();
-                if (!saturate && (value < 0 || value > 0xFFFFFFFF))
+                if (format_settings.throwOnDateTimeOverflow() && (value < 0 || value > 0xFFFFFFFF))
                 {
                     error = fmt::format("value {} is out of bounds of type DateTime", value);
                     return false;
@@ -932,7 +848,7 @@ public:
                 /// Clamp in the unsigned domain before narrowing to time_t,
                 /// because values above INT64_MAX would wrap to negative on cast.
                 UInt64 raw = element.getUInt64();
-                if (!saturate && raw > 0xFFFFFFFF)
+                if (format_settings.throwOnDateTimeOverflow() && raw > 0xFFFFFFFF)
                 {
                     error = fmt::format("value {} is out of bounds of type DateTime", raw);
                     return false;
@@ -949,7 +865,7 @@ public:
             /// exactly can cross the second boundary (`1703363853.9999999` arrives here as `1703363854.0`).
             String str_value = jsonElementToString<JSONParser>(element, format_settings);
             ReadBufferFromMemory buf(str_value);
-            if (!tryReadDateTimeAsNumber(value, buf, saturate) || !buf.eof())
+            if (!tryReadDateTimeAsNumber(value, buf, !format_settings.throwOnDateTimeOverflow()) || !buf.eof())
             {
                 error = fmt::format("cannot read DateTime value from JSON element: {}", str_value);
                 return false;
@@ -965,24 +881,22 @@ public:
         return true;
     }
 
-    bool tryParse(time_t & value, std::string_view data, const FormatSettings & format_settings) const
+    bool tryParse(time_t & value, std::string_view data, FormatSettings::DateTimeInputFormat date_time_input_format, bool saturate_on_overflow) const
     {
-        const bool saturate_on_overflow = !format_settings.throwOnDateTimeOverflow();
         const auto overflow = saturate_on_overflow ? DateTimeOverflow::Saturate : DateTimeOverflow::Report;
         ReadBufferFromMemory buf(data);
-        const auto & parse_time_zone = getTimeZoneToParseIn(*this, format_settings);
-        switch (format_settings.date_time_input_format)
+        switch (date_time_input_format)
         {
             case FormatSettings::DateTimeInputFormat::Basic:
-                if (tryReadDateTimeText(value, buf, parse_time_zone, nullptr, nullptr, saturate_on_overflow) && buf.eof())
+                if (tryReadDateTimeText(value, buf, time_zone, nullptr, nullptr, saturate_on_overflow) && buf.eof())
                     return true;
                 break;
             case FormatSettings::DateTimeInputFormat::BestEffort:
-                if (tryParseDateTimeBestEffort(value, buf, parse_time_zone, utc_time_zone, overflow) && buf.eof())
+                if (tryParseDateTimeBestEffort(value, buf, time_zone, utc_time_zone, overflow) && buf.eof())
                     return true;
                 break;
             case FormatSettings::DateTimeInputFormat::BestEffortUS:
-                if (tryParseDateTimeBestEffortUS(value, buf, parse_time_zone, utc_time_zone, overflow) && buf.eof())
+                if (tryParseDateTimeBestEffortUS(value, buf, time_zone, utc_time_zone, overflow) && buf.eof())
                     return true;
                 break;
         }
@@ -1025,16 +939,6 @@ public:
         }
         else if (insert_settings.allow_type_conversion && (element.isInt64() || element.isUInt64()))
         {
-            /// 999:59:59, the largest `Time` value.
-            constexpr Int64 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
-            const bool out_of_range = element.isInt64()
-                ? element.getInt64() < -max_time_seconds || element.getInt64() > max_time_seconds
-                : element.getUInt64() > static_cast<UInt64>(max_time_seconds);
-            if (out_of_range)
-            {
-                error = fmt::format("value {} is out of bounds of type Time", jsonElementToStringForError<JSONParser>(element, format_settings));
-                return false;
-            }
             value = element.isInt64() ? element.getInt64() : element.getUInt64();
         }
         else
@@ -1088,28 +992,16 @@ public:
                     break;
                 }
 
-                /// Use the non-throwing conversion so that an out-of-range number degrades to the default value,
-                /// matching the `STRING` case below and the best-effort contract of `JSONExtract`.
-                if (!tryConvertToDecimal<DataTypeNumber<Float64>, DataTypeDecimal<DecimalType>>(element.getDouble(), scale, value))
-                {
-                    error = fmt::format("cannot convert double value {} to Decimal", element.getDouble());
-                    return false;
-                }
+                // Fallback to original conversion if string parsing fails
+                // This ensures backward compatibility and robustness
+                value = convertToDecimal<DataTypeNumber<Float64>, DataTypeDecimal<DecimalType>>(element.getDouble(), scale);
                 break;
             }
             case ElementType::UINT64:
-                if (!tryConvertToDecimal<DataTypeNumber<UInt64>, DataTypeDecimal<DecimalType>>(element.getUInt64(), scale, value))
-                {
-                    error = fmt::format("cannot convert UInt64 value {} to Decimal", element.getUInt64());
-                    return false;
-                }
+                value = convertToDecimal<DataTypeNumber<UInt64>, DataTypeDecimal<DecimalType>>(element.getUInt64(), scale);
                 break;
             case ElementType::INT64:
-                if (!tryConvertToDecimal<DataTypeNumber<Int64>, DataTypeDecimal<DecimalType>>(element.getInt64(), scale, value))
-                {
-                    error = fmt::format("cannot convert Int64 value {} to Decimal", element.getInt64());
-                    return false;
-                }
+                value = convertToDecimal<DataTypeNumber<Int64>, DataTypeDecimal<DecimalType>>(element.getInt64(), scale);
                 break;
             case ElementType::STRING:
             {
@@ -1171,15 +1063,9 @@ public:
         DateTime64 value;
         if (element.isString())
         {
-            auto data = element.getString();
-            /// Accept a string only if it would be inferred as a date time on its own; the strict parser
-            /// rejects numeric and fractional strings and out-of-range values.
-            const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
-                ? tryInferDateTime64FromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone, scale)
-                : tryParse(value, data, format_settings);
-            if (!parsed)
+            if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
             {
-                error = fmt::format("cannot parse DateTime64 value here: {}", data);
+                error = fmt::format("cannot parse DateTime64 value here: {}", element.getString());
                 return false;
             }
         }
@@ -1248,22 +1134,21 @@ public:
         return true;
     }
 
-    bool tryParse(DateTime64 & value, std::string_view data, const FormatSettings & format_settings) const
+    bool tryParse(DateTime64 & value, std::string_view data, FormatSettings::DateTimeInputFormat date_time_input_format) const
     {
         ReadBufferFromMemory buf(data);
-        const auto & parse_time_zone = getTimeZoneToParseIn(*this, format_settings);
-        switch (format_settings.date_time_input_format)
+        switch (date_time_input_format)
         {
             case FormatSettings::DateTimeInputFormat::Basic:
-                if (tryReadDateTime64Text(value, scale, buf, parse_time_zone) && buf.eof())
+                if (tryReadDateTime64Text(value, scale, buf, time_zone) && buf.eof())
                     return true;
                 break;
             case FormatSettings::DateTimeInputFormat::BestEffort:
-                if (tryParseDateTime64BestEffort(value, scale, buf, parse_time_zone, utc_time_zone) && buf.eof())
+                if (tryParseDateTime64BestEffort(value, scale, buf, time_zone, utc_time_zone) && buf.eof())
                     return true;
                 break;
             case FormatSettings::DateTimeInputFormat::BestEffortUS:
-                if (tryParseDateTime64BestEffortUS(value, scale, buf, parse_time_zone, utc_time_zone) && buf.eof())
+                if (tryParseDateTime64BestEffortUS(value, scale, buf, time_zone, utc_time_zone) && buf.eof())
                     return true;
                 break;
         }
@@ -1282,8 +1167,7 @@ template <typename JSONParser>
 class Time64Node : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit Time64Node(const DataTypeTime64 & time64_type)
-        : scale(time64_type.getScale()), max_ticks(maxTicksForTime64(time64_type.getScaleMultiplier().value))
+    explicit Time64Node(const DataTypeTime64 & time64_type) : scale(time64_type.getScale())
     {
     }
 
@@ -1317,20 +1201,9 @@ public:
             switch (element.type())
             {
                 case ElementType::DOUBLE:
-                    /// Use the non-throwing conversion so that an out-of-range number degrades to the default value.
-                    if (!tryConvertToDecimal<DataTypeNumber<Float64>, DataTypeDecimal<Time64>>(element.getDouble(), scale, value))
-                    {
-                        error = fmt::format("cannot convert double value {} to Time64", element.getDouble());
-                        return false;
-                    }
+                    value = convertToDecimal<DataTypeNumber<Float64>, DataTypeDecimal<Time64>>(element.getDouble(), scale);
                     break;
                 case ElementType::UINT64:
-                    /// Ticks above the `Int64` range would wrap into a negative time.
-                    if (element.getUInt64() > static_cast<UInt64>(std::numeric_limits<Time64::NativeType>::max()))
-                    {
-                        error = fmt::format("cannot convert UInt64 value {} to Time64", element.getUInt64());
-                        return false;
-                    }
                     value.value = element.getUInt64();
                     break;
                 case ElementType::INT64:
@@ -1339,12 +1212,6 @@ public:
                 default:
                     error = fmt::format("cannot read Time64 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
                     return false;
-            }
-
-            if (value.value < -max_ticks || value.value > max_ticks)
-            {
-                error = fmt::format("value {} is out of bounds of type Time64", jsonElementToStringForError<JSONParser>(element, format_settings));
-                return false;
             }
         }
 
@@ -1365,15 +1232,13 @@ public:
 
 private:
     UInt32 scale;
-    Int64 max_ticks;
 };
 
 template <typename JSONParser, typename Type>
 class EnumNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit EnumNode(const typename EnumValues<Type>::Values & name_value_pairs_, Type default_value_)
-        : name_value_pairs(name_value_pairs_.begin(), name_value_pairs_.end()), default_value(default_value_)
+    explicit EnumNode(const std::vector<std::pair<String, Type>> & name_value_pairs_, Type default_value_) : name_value_pairs(name_value_pairs_), default_value(default_value_)
     {
         for (const auto & name_value_pair : name_value_pairs)
         {
@@ -1444,9 +1309,9 @@ public:
     }
 
 private:
-    VectorWithMemoryTracking<std::pair<String, Type>> name_value_pairs;
-    UnorderedMapWithMemoryTracking<std::string_view, Type> name_to_value_map;
-    UnorderedSetWithMemoryTracking<Type> only_values;
+    std::vector<std::pair<String, Type>> name_value_pairs;
+    std::unordered_map<std::string_view, Type> name_to_value_map;
+    std::unordered_set<Type> only_values;
     Type default_value;
 };
 
@@ -1588,10 +1453,7 @@ public:
         }
 
         auto & col_lc = assert_cast<ColumnLowCardinality &>(column);
-        /// `cloneEmpty` after `removeNullable` yields a fresh uniquely-owned column. Cloning first and then
-        /// calling `removeNullable` would return the inner column still referenced by the freshly cloned
-        /// `Nullable` wrapper, so the following `assumeMutable` would trip `chassert(use_count() == 1)`.
-        auto tmp_nested = removeNullable(col_lc.getDictionary().getNestedColumn())->cloneEmpty();
+        auto tmp_nested = removeNullable(col_lc.getDictionary().getNestedColumn()->cloneEmpty())->assumeMutable();
         if (!nested->insertResultToColumn(*tmp_nested, element, insert_settings, format_settings, error))
             return false;
 
@@ -1608,10 +1470,7 @@ template <typename JSONParser>
 class ArrayNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    ArrayNode(std::unique_ptr<JSONExtractTreeNode<JSONParser>> nested_, const DataTypePtr & nested_type)
-        : nested(std::move(nested_)), nested_type_for_default(getTypeForDefault(nested_type))
-    {
-    }
+    explicit ArrayNode(std::unique_ptr<JSONExtractTreeNode<JSONParser>> nested_) : nested(std::move(nested_)) { }
 
     bool insertResultToColumn(
         IColumn & column,
@@ -1620,7 +1479,7 @@ public:
         const FormatSettings & format_settings,
         String & error) const override
     {
-        if (element.isNull() && format_settings.null_as_default && insert_settings.null_as_default_in_complex_types)
+        if (element.isNull() && format_settings.null_as_default)
         {
             column.insertDefault();
             return true;
@@ -1647,7 +1506,7 @@ public:
             }
             else if (insert_settings.insert_default_on_invalid_elements_in_complex_types)
             {
-                insertDefaultOfType(data, nested_type_for_default);
+                data.insertDefault();
             }
             else
             {
@@ -1668,23 +1527,17 @@ public:
 
 private:
     std::unique_ptr<JSONExtractTreeNode<JSONParser>> nested;
-    DataTypePtr nested_type_for_default;
 };
 
 template <typename JSONParser>
 class TupleNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    TupleNode(
-        VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested_,
-        const Strings & explicit_names_,
-        const DataTypePtr & type)
-        : nested(std::move(nested_)), explicit_names(explicit_names_.begin(), explicit_names_.end()), type_for_default(getTypeForDefault(type))
+    TupleNode(std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested_, const std::vector<String> & explicit_names_)
+        : nested(std::move(nested_)), explicit_names(explicit_names_)
     {
         for (size_t i = 0; i != explicit_names.size(); ++i)
             name_to_index_map.emplace(explicit_names[i], i);
-        for (const auto & element : assert_cast<const DataTypeTuple &>(*type).getElements())
-            element_types_for_default.push_back(getTypeForDefault(element));
     }
 
     bool insertResultToColumn(
@@ -1694,9 +1547,9 @@ public:
         const FormatSettings & format_settings,
         String & error) const override
     {
-        if (element.isNull() && format_settings.null_as_default && insert_settings.null_as_default_in_complex_types)
+        if (element.isNull() && format_settings.null_as_default)
         {
-            insertDefaultOfType(column, type_for_default);
+            column.insertDefault();
             return true;
         }
 
@@ -1721,7 +1574,7 @@ public:
                         col.popBack(col.size() - size);
                     else
                         while (col.size() < size)
-                            insertDefaultOfType(col, element_types_for_default[i]);
+                            col.insertDefault();
                 }
             }
         };
@@ -1763,23 +1616,22 @@ public:
             auto array = element.getArray();
             auto it = array.begin();
 
-            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index, ++it)
+            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index)
             {
-                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it, insert_settings, format_settings, error))
+                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it++, insert_settings, format_settings, error))
                 {
                     were_valid_elements = true;
                     note_inserted_element(index);
                 }
                 else if (insert_settings.insert_default_on_invalid_elements_in_complex_types)
                 {
-                    insertDefaultOfType(tuple.getColumn(index), element_types_for_default[index]);
+                    tuple.getColumn(index).insertDefault();
                     note_inserted_element(index);
                 }
                 else
                 {
                     set_size(old_size);
-                    if (insert_settings.build_error_messages)
-                        error += fmt::format(" (during reading tuple {} element)", index);
+                    error += fmt::format(" (during reading tuple {} element)", index);
                     return false;
                 }
             }
@@ -1794,23 +1646,22 @@ public:
             if (name_to_index_map.empty())
             {
                 auto it = object.begin();
-                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index, ++it)
+                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index)
                 {
-                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it).second, insert_settings, format_settings, error))
+                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it++).second, insert_settings, format_settings, error))
                     {
                         were_valid_elements = true;
                         note_inserted_element(index);
                     }
                     else if (insert_settings.insert_default_on_invalid_elements_in_complex_types)
                     {
-                        insertDefaultOfType(tuple.getColumn(index), element_types_for_default[index]);
+                        tuple.getColumn(index).insertDefault();
                         note_inserted_element(index);
                     }
                     else
                     {
                         set_size(old_size);
-                        if (insert_settings.build_error_messages)
-                            error += fmt::format(" (during reading tuple {} element)", index);
+                        error += fmt::format(" (during reading tuple {} element)", index);
                         return false;
                     }
                 }
@@ -1852,8 +1703,7 @@ public:
                     else if (!insert_settings.insert_default_on_invalid_elements_in_complex_types)
                     {
                         set_size(old_size);
-                        if (insert_settings.build_error_messages)
-                            error += fmt::format(" (during reading tuple element \"{}\")", key);
+                        error += fmt::format(" (during reading tuple element \"{}\")", key);
                         return false;
                     }
                 }
@@ -1868,21 +1718,16 @@ public:
     }
 
 private:
-    VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested;
-    VectorWithMemoryTracking<String> explicit_names;
-    UnorderedMapWithMemoryTracking<std::string_view, size_t> name_to_index_map;
-    DataTypePtr type_for_default;
-    DataTypes element_types_for_default;
+    std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> nested;
+    std::vector<String> explicit_names;
+    std::unordered_map<std::string_view, size_t> name_to_index_map;
 };
 
 template <typename JSONParser>
 class MapNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    MapNode(std::unique_ptr<JSONExtractTreeNode<JSONParser>> value_, const DataTypePtr & value_type)
-        : value(std::move(value_)), value_type_for_default(getTypeForDefault(value_type))
-    {
-    }
+    explicit MapNode(std::unique_ptr<JSONExtractTreeNode<JSONParser>> value_) : value(std::move(value_)) { }
 
     bool insertResultToColumn(
         IColumn & column,
@@ -1891,7 +1736,7 @@ public:
         const FormatSettings & format_settings,
         String & error) const override
     {
-        if (element.isNull() && format_settings.null_as_default && insert_settings.null_as_default_in_complex_types)
+        if (element.isNull() && format_settings.null_as_default)
         {
             column.insertDefault();
             return true;
@@ -1924,14 +1769,13 @@ public:
             {
                 if (insert_settings.insert_default_on_invalid_elements_in_complex_types)
                 {
-                    insertDefaultOfType(value_col, value_type_for_default);
+                    value_col.insertDefault();
                 }
                 else
                 {
                     key_col.popBack(key_col.size() - offsets.back());
                     value_col.popBack(value_col.size() - offsets.back());
-                    if (insert_settings.build_error_messages)
-                        error += fmt::format(" (during reading value of key \"{}\")", pair.first);
+                    error += fmt::format(" (during reading value of key \"{}\")", pair.first);
                     return false;
                 }
             }
@@ -1943,14 +1787,13 @@ public:
 
 private:
     std::unique_ptr<JSONExtractTreeNode<JSONParser>> value;
-    DataTypePtr value_type_for_default;
 };
 
 template <typename JSONParser>
 class VariantNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    VariantNode(VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes_, VectorWithMemoryTracking<size_t> order_)
+    VariantNode(std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes_, std::vector<size_t> order_)
         : variant_nodes(std::move(variant_nodes_)), order(std::move(order_))
     {
     }
@@ -1971,8 +1814,7 @@ public:
             return true;
         }
 
-        /// First pass: try variants without truncating fractional JSON numbers to integer types
-        /// or converting numbers to `Bool`.
+        /// First pass: try variants without truncating fractional JSON numbers to integer types.
         /// This ensures that for `Variant(IntT, FloatT)` the float member claims a fractional
         /// value like `3.14` instead of an integer member silently truncating it to `3`.
         ///
@@ -1982,11 +1824,6 @@ public:
         {
             auto strict_settings = insert_settings;
             strict_settings.no_int_truncation_from_double = true;
-            strict_settings.no_number_to_bool_conversion = true;
-            /// A child rejected by the strict pass must fail the whole alternative,
-            /// not be replaced with a default inside an `Array`, `Tuple`, `Map` or `JSON`.
-            strict_settings.insert_default_on_invalid_elements_in_complex_types = false;
-            strict_settings.skip_invalid_typed_paths = false;
             for (size_t i : order)
             {
                 auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
@@ -2018,40 +1855,18 @@ public:
     }
 
 private:
-    VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
+    std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
     /// Order in which we should try variants nodes.
     /// For example, String should be always the last one.
-    VectorWithMemoryTracking<size_t> order;
+    std::vector<size_t> order;
 };
-
-
-/// Helper to insert a numeric value directly into a ColumnVariant discriminator/offset slot.
-/// Used by DynamicNode and ObjectJSONNode fast paths to avoid full type-inference overhead.
-template <typename ColumnType, typename ValueType>
-void insertValueIntoDynamicVariant(const ColumnDynamic::VariantInfo & variant_info, ColumnVariant & variant_column, ValueType value, const String & type_name)
-{
-    auto global_discr = variant_info.variant_name_to_discriminator.at(type_name);
-    auto & variant = variant_column.getVariantByGlobalDiscriminator(global_discr);
-    assert_cast<ColumnType &>(variant).insertValue(value);
-    variant_column.getOffsets().push_back(variant.size() - 1);
-    variant_column.getLocalDiscriminators().push_back(variant_column.localDiscriminatorByGlobal(global_discr));
-}
-
-/// Helper to insert a string value directly into a ColumnVariant string slot.
-void insertStringIntoDynamicVariant(ColumnVariant & variant_column, std::string_view data, UInt8 global_discr)
-{
-    auto & variant = variant_column.getVariantByGlobalDiscriminator(global_discr);
-    assert_cast<ColumnString &>(variant).insertData(data.data(), data.size());
-    variant_column.getOffsets().push_back(variant.size() - 1);
-    variant_column.getLocalDiscriminators().push_back(variant_column.localDiscriminatorByGlobal(global_discr));
-}
 
 
 template <typename JSONParser>
 class DynamicNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit DynamicNode(DataTypePtr object_type_ = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON))
+    explicit DynamicNode(DataTypePtr object_type_ = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON))
         :  object_type(std::move(object_type_))
     {
     }
@@ -2075,123 +1890,6 @@ public:
         const auto & variant_info = column_dynamic.getVariantInfo();
         const auto & variant_types = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariants();
 
-        /// Fast path for simple JSON element types: we know the exact ClickHouse type
-        /// without running full type inference, so try to insert directly into the
-        /// corresponding variant. If the variant can't be added (max types reached),
-        /// fall through to the generic path which handles shared variant insertion.
-        switch (element.type())
-        {
-            case ElementType::BOOL:
-            {
-                if (variant_info.variant_name_to_discriminator.contains("Bool")
-                    || column_dynamic.addNewVariant(getDataTypesCache().getType("Bool"), "Bool"))
-                {
-                    insertValueIntoDynamicVariant<ColumnUInt8, UInt8>(variant_info, variant_column, element.getBool(), "Bool");
-                    return true;
-                }
-                break;
-            }
-            case ElementType::INT64:
-            {
-                if (variant_info.variant_name_to_discriminator.contains("Int64")
-                    || column_dynamic.addNewVariant(getDataTypesCache().getType("Int64"), "Int64"))
-                {
-                    insertValueIntoDynamicVariant<ColumnInt64, Int64>(variant_info, variant_column, element.getInt64(), "Int64");
-                    return true;
-                }
-                break;
-            }
-            case ElementType::UINT64:
-            {
-                if (variant_info.variant_name_to_discriminator.contains("UInt64")
-                    || column_dynamic.addNewVariant(getDataTypesCache().getType("UInt64"), "UInt64"))
-                {
-                    insertValueIntoDynamicVariant<ColumnUInt64, UInt64>(variant_info, variant_column, element.getUInt64(), "UInt64");
-                    return true;
-                }
-                break;
-            }
-            case ElementType::DOUBLE:
-            {
-                if (variant_info.variant_name_to_discriminator.contains("Float64")
-                    || column_dynamic.addNewVariant(getDataTypesCache().getType("Float64"), "Float64"))
-                {
-                    insertValueIntoDynamicVariant<ColumnFloat64, Float64>(variant_info, variant_column, element.getDouble(), "Float64");
-                    return true;
-                }
-                break;
-            }
-            case ElementType::STRING:
-            {
-                /// When try_infer_numbers_from_strings is enabled, skip the fast path entirely
-                /// and fall through to the generic inference path which handles number inference
-                /// from strings (e.g., "123" should be inferred as Int64, not stored as String).
-                if (format_settings.json.try_infer_numbers_from_strings)
-                    break;
-
-                std::string_view data = element.getString();
-
-                /// Without date/datetime inference, insert as String directly.
-                if (!format_settings.try_infer_dates && !format_settings.try_infer_datetimes)
-                {
-                    if (variant_info.variant_name_to_discriminator.contains("String")
-                        || column_dynamic.addNewVariant(getDataTypesCache().getType("String"), "String"))
-                    {
-                        insertStringIntoDynamicVariant(variant_column, data, variant_info.variant_name_to_discriminator.at("String"));
-                        return true;
-                    }
-                    break;
-                }
-
-                /// Reusing an existing temporal or String variant is only valid when existing variants may be
-                /// tried first. When that is disabled (e.g. heterogeneous array elements in shared data),
-                /// each element must be inferred independently, so fall through to inference below.
-                if (insert_settings.try_existing_variants_in_dynamic_first)
-                {
-                    /// Try existing Date/DateTime/DateTime64 variants before falling back to String.
-                    if (auto it = variant_info.variant_name_to_discriminator.find("Date"); it != variant_info.variant_name_to_discriminator.end())
-                    {
-                        DayNum date;
-                        if (tryInferDateFromString(data, date, timeZoneForSchemaInference(format_settings)))
-                        {
-                            insertValueIntoDynamicVariant<ColumnDate, DayNum>(variant_info, variant_column, date, "Date");
-                            return true;
-                        }
-                    }
-
-                    if (auto it = variant_info.variant_name_to_discriminator.find("DateTime"); it != variant_info.variant_name_to_discriminator.end())
-                    {
-                        time_t value = 0;
-                        if (tryInferDateTimeFromString(data, value, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference))
-                        {
-                            insertValueIntoDynamicVariant<ColumnDateTime, UInt32>(variant_info, variant_column, static_cast<UInt32>(value), "DateTime");
-                            return true;
-                        }
-                    }
-
-                    if (auto it = variant_info.variant_name_to_discriminator.find("DateTime64(9)"); it != variant_info.variant_name_to_discriminator.end())
-                    {
-                        DateTime64 value;
-                        if (tryInferDateTime64FromString(data, value, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference))
-                        {
-                            insertValueIntoDynamicVariant<ColumnDateTime64, DateTime64>(variant_info, variant_column, value, "DateTime64(9)");
-                            return true;
-                        }
-                    }
-
-                    if (auto it = variant_info.variant_name_to_discriminator.find("String"); it != variant_info.variant_name_to_discriminator.end())
-                    {
-                        insertStringIntoDynamicVariant(variant_column, data, it->second);
-                        return true;
-                    }
-                }
-
-                break;
-            }
-            default:
-                break;
-        }
-
         if (insert_settings.try_existing_variants_in_dynamic_first)
         {
             /// Try to insert element into current variants but with no types conversion.
@@ -2201,12 +1899,6 @@ public:
             auto shared_variant_discr = column_dynamic.getSharedVariantDiscriminator();
             auto insert_settings_with_no_type_conversion = insert_settings;
             insert_settings_with_no_type_conversion.allow_type_conversion = false;
-            /// A value that does not fit a variant as is gets its own type instead of being changed to fit.
-            insert_settings_with_no_type_conversion.insert_default_on_invalid_elements_in_complex_types = false;
-            insert_settings_with_no_type_conversion.null_as_default_in_complex_types = false;
-            /// A string like `1` is inferred as `String`, so it must not enter an existing Date/DateTime/DateTime64
-            /// variant either: accept a string only if inference would infer that type for it on its own.
-            insert_settings_with_no_type_conversion.parse_date_time_strings_as_schema_inference = true;
 
             /// Check if we already have variants order for this Variant type in cache.
             auto variants_order_it = variants_order_cache.find(variant_info.variant_name);
@@ -2248,9 +1940,6 @@ public:
         }
 
         auto element_type_name = element_type->getName();
-        if (!variant_info.variant_name_to_discriminator.contains(element_type_name) && !checkTypeNameDepth(element_type_name, element, format_settings, error))
-            return false;
-
         if (column_dynamic.addNewVariant(element_type, element_type_name))
         {
             auto it = json_extract_nodes_cache.find(element_type_name);
@@ -2289,18 +1978,6 @@ public:
         return type;
     }
 
-    bool checkTypeNameDepth(const String & type_name, const typename JSONParser::Element & element, const FormatSettings & format_settings, String & error) const
-    {
-        if (!DataTypeFactory::isTypeNameTooDeep(type_name))
-            return true;
-
-        error = fmt::format(
-            "The type of JSON element {} is nested too deep: the data type parser would not read its name back (maximum depth {})",
-            jsonElementToStringForError<JSONParser>(element, format_settings),
-            DataTypeFactory::data_type_max_parse_depth);
-        return false;
-    }
-
 private:
     DataTypePtr elementToDataTypeImpl(const typename JSONParser::Element & element, const FormatSettings & format_settings, JSONInferenceInfo & json_inference_info, size_t depth, String & error) const
     {
@@ -2317,24 +1994,24 @@ private:
         switch (element.type())
         {
             case ElementType::NULL_VALUE:
-                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
+                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
             case ElementType::BOOL:
                 return DataTypeFactory::instance().get("Bool");
             case ElementType::INT64:
             {
                 if (element.getInt64() < 0)
                     return json_inference_info.getNegativeInt64();
-                return make_intrusive<DataTypeInt64>();
+                return std::make_shared<DataTypeInt64>();
             }
             case ElementType::UINT64:
-                return make_intrusive<DataTypeUInt64>();
+                return std::make_shared<DataTypeUInt64>();
             case ElementType::DOUBLE:
-                return make_intrusive<DataTypeFloat64>();
+                return std::make_shared<DataTypeFloat64>();
             case ElementType::STRING:
             {
                 auto data = element.getString();
 
-                if (auto type = tryInferDateOrDateTimeFromString(data, format_settings, timeZoneForSchemaInference(format_settings)))
+                if (auto type = tryInferDateOrDateTimeFromString(data, format_settings))
                     return type;
 
                 if (format_settings.json.try_infer_numbers_from_strings)
@@ -2343,7 +2020,7 @@ private:
                         return json_inference_info.getNumberParsedFromString(type);
                 }
 
-                return make_intrusive<DataTypeString>();
+                return std::make_shared<DataTypeString>();
             }
             case ElementType::ARRAY:
             {
@@ -2359,10 +2036,10 @@ private:
                 }
 
                 if (types.empty())
-                    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>());
+                    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeNothing>());
 
                 if (checkIfTypesAreEqual(types))
-                    return make_intrusive<DataTypeArray>(types.back());
+                    return std::make_shared<DataTypeArray>(types.back());
 
                 /// For JSON if we have not complete types, we should not try to transform them
                 /// and return it as a Tuple.
@@ -2375,7 +2052,7 @@ private:
                 for (const auto & type : types)
                 {
                     if (!checkIfTypeIsComplete(type))
-                        return make_intrusive<DataTypeTuple>(types);
+                        return std::make_shared<DataTypeTuple>(types);
                 }
 
                 auto types_copy = types;
@@ -2387,9 +2064,9 @@ private:
                 transformInferredJSONTypesIfNeeded(types_copy, format_settings_copy, &json_inference_info);
 
                 if (checkIfTypesAreEqual(types_copy))
-                    return make_intrusive<DataTypeArray>(types_copy.back());
+                    return std::make_shared<DataTypeArray>(types_copy.back());
 
-                return make_intrusive<DataTypeTuple>(types);
+                return std::make_shared<DataTypeTuple>(types);
             }
             case ElementType::OBJECT:
                 return object_type;
@@ -2398,20 +2075,10 @@ private:
 
     DataTypePtr object_type;
 
-    /// Time zone references for Date/DateTime inference from strings.
-    const DateLUTImpl & time_zone_for_schema_inference = DateLUT::instance();
-    const DateLUTImpl & utc_time_zone_for_schema_inference = DateLUT::instance("UTC");
-
-    /// Settings that carry no zone keep the one captured when the node was built.
-    const DateLUTImpl & timeZoneForSchemaInference(const FormatSettings & format_settings) const
-    {
-        return format_settings.session_time_zone ? *format_settings.session_time_zone : time_zone_for_schema_inference;
-    }
-
     /// Avoid building JSONExtractTreeNode for the same data types on each row by using cache.
-    mutable UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> json_extract_nodes_cache;
+    mutable std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> json_extract_nodes_cache;
     /// Avoid calling getVariantsDeserializeTextOrder for the same data types on each row by using cache.
-    mutable UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> variants_order_cache;
+    mutable std::unordered_map<String, std::vector<size_t>> variants_order_cache;
 };
 
 template <typename JSONParser>
@@ -2420,14 +2087,21 @@ class ObjectJSONNode : public JSONExtractTreeNode<JSONParser>
 public:
     ObjectJSONNode(
         const DataTypeObject::TypedPathsMap & typed_paths_types_,
-        UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
-        const DataTypeObject::PathsToSkipPtr & paths_to_skip_,
+        std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
+        const std::unordered_set<String> & paths_to_skip_,
+        const std::vector<String> & path_regexps_to_skip_,
         const DataTypePtr & type_of_nested_objects)
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
         , paths_to_skip(paths_to_skip_)
         , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
+        , dynamic_serialization(DataTypeDynamic().getDefaultSerialization())
     {
+        sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
+        std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
+        for (const auto & regexp : path_regexps_to_skip_)
+            path_regexps_to_skip.emplace_back(regexp);
+
         all_typed_paths_have_trivial_defaults = std::all_of(
             typed_paths_types_.begin(), typed_paths_types_.end(),
             [](const auto & pair) { return pair.second->isDefaultInsertTrivial(); });
@@ -2437,7 +2111,7 @@ public:
     {
         SerializationObject::updateMaxDynamicPathsLimitIfNeeded(column, format_settings);
 
-        if (element.isNull() && format_settings.null_as_default && insert_settings.null_as_default_in_complex_types)
+        if (element.isNull() && format_settings.null_as_default)
         {
             auto & column_object = assert_cast<ColumnObject &>(column);
             if (all_typed_paths_have_trivial_defaults)
@@ -2468,10 +2142,9 @@ public:
         /// Paths in shared data should be sorted, so we cannot insert paths there during traverse.
         /// Instead we collect all paths and values that should go to shared data, sort them and insert later.
         /// It's not optimal, but it's a price we pay for faster reading of subcolumns.
-        VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
-        /// One reused buffer accumulates the current path as the traversal descends and pops as it returns.
-        String current_path;
-        if (!traverseAndInsert(column_object, element, current_path, 0, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
+        std::vector<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
+        /// Temporary Dynamic column that will be used to create and serialize values in shared data.
+        if (!traverseAndInsert(column_object, element, "", insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
         {
             /// If there was an error, restore previous state.
             SerializationObject::restoreColumnObject(column_object, prev_size);
@@ -2491,6 +2164,7 @@ public:
         auto & shared_data_values_chars = shared_data_values->getChars();
         auto & shared_data_values_offsets = shared_data_values->getOffsets();
         shared_data_values_offsets.reserve(shared_data_values_offsets.size() + paths_and_values_for_shared_data.size());
+        MutableColumnPtr tmp_dynamic_column;
         for (size_t i = 0; i != paths_and_values_for_shared_data.size(); ++i)
         {
             const auto & [path, value] = paths_and_values_for_shared_data[i];
@@ -2508,14 +2182,13 @@ public:
             {
                 /// Serialize value directly into shared data chars.
                 WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_chars, AppendModeTag(), format_settings.json_max_string_column_growth_step);
-                bool inserted = insertIntoSharedData(value_buf, value, insert_settings, format_settings, error);
+                bool inserted = insertIntoSharedData(value_buf, value, insert_settings, format_settings, error, tmp_dynamic_column);
                 /// Finalize the buffer before `restoreColumnObject`: finalizing resizes the chars to the
                 /// buffer position, so doing it after the restore would bring back the popped values.
                 value_buf.finalize();
                 if (!inserted)
                 {
-                    if (insert_settings.build_error_messages)
-                        error += fmt::format(" (while reading path {})", path);
+                    error += fmt::format(" (while reading path {})", path);
                     SerializationObject::restoreColumnObject(column_object, prev_size);
                     return false;
                 }
@@ -2544,7 +2217,10 @@ public:
         }
 
         for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-            dynamic_column->insertDefaultIfSizeIs(prev_size);
+        {
+            if (dynamic_column->size() == prev_size)
+                dynamic_column->insertDefault();
+        }
 
         return true;
     }
@@ -2553,17 +2229,15 @@ private:
     bool traverseAndInsert(
         ColumnObject & column_object,
         const typename JSONParser::Element & element,
-        String & current_path,
-        size_t key_start,
+        const String & current_path,
         const JSONExtractInsertSettings & insert_settings,
         const FormatSettings & format_settings,
-        VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
+        std::vector<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
         size_t current_size,
         String & error,
         bool is_root,
         size_t depth,
-        bool skip_typed_path_check = false,
-        bool inside_skipped_object = false) const
+        bool skip_typed_path_check = false) const
     {
         /// Object nesting depth is bounded only by the input; the limit also keeps the memory spent
         /// on paths, which every level appends to, from growing quadratically with the depth.
@@ -2575,53 +2249,31 @@ private:
             return false;
         }
 
-        /// Typed paths are never skipped, so a skipped object is still traversed for the typed paths inside it.
-        /// The paths under a typed path still inherit the skip state of its ancestors.
-        const bool skipped = inside_skipped_object || shouldSkipPath(current_path, key_start, insert_settings);
-        if (skipped && !typed_path_nodes.contains(current_path)
-            && !(element.isObject() && hasTypedPathWithPrefix(current_path.empty() ? current_path : current_path + ".")))
+        if (shouldSkipPath(current_path, insert_settings))
             return true;
 
         if (element.isObject() && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
         {
-            if (format_settings.json.type_json_skip_duplicate_key_detection)
-            {
-                /// The user guarantees objects have no duplicated keys, so skip the two-pass duplicate
-                /// bookkeeping and insert each key directly. A real duplicate still cannot corrupt the column:
-                /// two occurrences that resolve to the same path are rejected or skipped by the per-path size
-                /// checks (typed and dynamic) and the sorted shared-data scan below, rolling the row back.
-                for (auto [key, value] : element.getObject())
-                {
-                    size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
-                    size_t child_key_start = is_root ? 0 : parent_size + 1;
-                    bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, false, skipped);
-                    current_path.resize(parent_size);
-                    if (!ok)
-                        return false;
-                }
-                return true;
-            }
-
             /// First pass: collect the set of distinct element types (LITERAL/OBJECT) per key.
             /// This lets us detect all duplicates upfront so we can:
             ///  - throw errors immediately for invalid duplicates (before any data is inserted),
             ///  - handle both orderings of literal+object duplicates in the main loop
             ///    (e.g. {"a":42,"a":{"b":42}} and {"a":{"b":42},"a":42} are both valid).
-            UnorderedMapWithMemoryTracking<std::string_view, KeyTypes> key_element_types;
+            std::unordered_map<std::string_view, std::unordered_set<JSONElementType>> key_element_types;
             for (auto [key, value] : element.getObject())
             {
                 auto value_element_type = getJSONElementType(value);
                 auto & types = key_element_types[key];
 
-                if (types.acceptedEmpty())
+                if (types.empty())
                 {
                     /// First occurrence of this key — just record its type.
-                    types.accept(value_element_type);
+                    types.insert(value_element_type);
                     continue;
                 }
 
                 /// Duplicate key detected. Decide whether to allow or reject.
-                if (types.accepted(value_element_type))
+                if (types.contains(value_element_type))
                 {
                     /// Same-type duplicate (e.g. two literals or two objects for the same key).
                     /// This is never allowed by type_json_allow_duplicated_key_with_literal_and_nested_object
@@ -2639,7 +2291,7 @@ private:
                 if (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object)
                 {
                     /// Setting enabled — record the second type so the main loop processes both.
-                    types.accept(value_element_type);
+                    types.insert(value_element_type);
                 }
                 else
                 {
@@ -2660,11 +2312,13 @@ private:
             /// Second pass: process each key-value pair in original order.
             /// All invalid duplicates have already been rejected in the first pass,
             /// so here we only need to skip already-processed (key, type) combinations.
+            std::unordered_map<std::string_view, std::unordered_set<JSONElementType>> visited_keys;
             for (auto [key, value] : element.getObject())
             {
+                String path = buildChildPath(current_path, key, insert_settings, is_root);
                 auto value_element_type = getJSONElementType(value);
-                auto & types = key_element_types[key];
-                if (!types.emittedEmpty())
+                auto it = visited_keys.find(key);
+                if (it != visited_keys.end())
                 {
                     /// We have seen this key before. Skip if:
                     ///  - we already processed a value with this element type for this key
@@ -2672,16 +2326,14 @@ private:
                     ///  - the first pass rejected this type for this key (different-type duplicate
                     ///    that was skipped because type_json_allow_duplicated_key_with_literal_and_nested_object
                     ///    is disabled but type_json_skip_duplicated_paths is enabled).
-                    if (types.emitted(value_element_type) || !types.accepted(value_element_type))
+                    if (it->second.contains(value_element_type) || !key_element_types[key].contains(value_element_type))
                         continue;
-                    types.emit(value_element_type);
+                    it->second.insert(value_element_type);
                 }
                 else
                 {
-                    types.emit(value_element_type);
+                    visited_keys[key].insert(value_element_type);
                 }
-
-                size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
 
                 /// When a key has both literal and object values (key_element_types has 2 types),
                 /// and the key corresponds to a typed path with a non-nested type (e.g. Int32, String —
@@ -2689,15 +2341,12 @@ private:
                 /// inserted into the typed path. Instead, pass skip_typed_path_check=true so the
                 /// recursive call enters object traversal and sends the object's children to
                 /// dynamic/shared data. The literal value will fill the typed path via normal recursion.
-                bool skip_typed = types.acceptedMoreThanOne()
+                bool skip_typed = key_element_types[key].size() > 1
                     && value_element_type == JSONElementType::OBJECT
-                    && typed_path_nodes.contains(current_path)
-                    && !canParseObjectValue(typed_paths_types.at(current_path));
+                    && typed_path_nodes.contains(path)
+                    && !canParseObjectValue(typed_paths_types.at(path));
 
-                size_t child_key_start = is_root ? 0 : parent_size + 1;
-                bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed, skipped);
-                current_path.resize(parent_size);
-                if (!ok)
+                if (!traverseAndInsert(column_object, value, path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed))
                     return false;
             }
 
@@ -2722,8 +2371,7 @@ private:
             {
                 if (!insert_settings.skip_invalid_typed_paths)
                 {
-                    if (insert_settings.build_error_messages)
-                        error += fmt::format(" (while reading path {})", current_path);
+                    error += fmt::format(" (while reading path {})", current_path);
                     return false;
                 }
                 /// Otherwise skip this field and continue
@@ -2753,8 +2401,7 @@ private:
             }
             else if (!insertIntoDynamicPath(*dynamic_it->second, element, insert_settings, format_settings, error))
             {
-                if (insert_settings.build_error_messages)
-                    error += fmt::format(" (while reading path {})", current_path);
+                error += fmt::format(" (while reading path {})", current_path);
                 return false;
             }
         }
@@ -2763,8 +2410,7 @@ private:
         {
             if (!insertIntoDynamicPath(*dynamic_column, element, insert_settings, format_settings, error))
             {
-                if (insert_settings.build_error_messages)
-                    error += fmt::format(" (while reading path {})", current_path);
+                error += fmt::format(" (while reading path {})", current_path);
                 return false;
             }
         }
@@ -2777,293 +2423,293 @@ private:
         return true;
     }
 
-    /// Append a child key to the running path buffer in place, returning the parent length so the caller can
-    /// restore the buffer after recursing. Reusing one buffer avoids allocating a fresh path string per key.
-    size_t pushChildKey(String & path, std::string_view key, const JSONExtractInsertSettings & insert_settings, bool is_root) const
-    {
-        size_t parent_size = path.size();
-        if (!is_root)
-            path += '.';
-        if (insert_settings.escape_dots_in_json_keys)
-            escapeDotInJSONKey(path, key);
-        else
-            path += key;
-        return parent_size;
-    }
-
     /// Build the full path for a child key within the current object.
-    [[nodiscard]] String buildChildPath(const String & current_path, std::string_view key, const JSONExtractInsertSettings & insert_settings, bool is_root) const
+    String buildChildPath(const String & current_path, std::string_view key, const JSONExtractInsertSettings & insert_settings, bool is_root) const
     {
         String path = current_path;
         if (!is_root)
             path.append(".");
         if (insert_settings.escape_dots_in_json_keys)
-            escapeDotInJSONKey(path, key);
+            path += escapeDotInJSONKey(String(key));
         else
             path += key;
         return path;
     }
 
-    [[nodiscard]] bool shouldSkipPath(const String & path, size_t key_start, const JSONExtractInsertSettings & insert_settings) const
+    bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings) const
     {
-        /// The parser descends into objects one by one and checks each of them, so only the current key is left,
-        /// which is several objects deep if it contains dots.
-        return paths_to_skip->shouldSkipKey(path, key_start, insert_settings.use_partial_match_to_skip_paths_by_regexp);
+        if (paths_to_skip.contains(path))
+            return true;
+
+        if (!sorted_paths_to_skip.empty())
+        {
+            auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
+            if (it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it) + "."))
+                return true;
+        }
+
+        for (const auto & regexp : path_regexps_to_skip)
+        {
+            if (insert_settings.use_partial_match_to_skip_paths_by_regexp)
+            {
+                if (re2::RE2::PartialMatch(path, regexp))
+                    return true;
+            }
+            else
+            {
+                if (re2::RE2::FullMatch(path, regexp))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
-    /// The fast-path logic for simple types (Bool, Int64, UInt64, Float64, String)
-    /// now lives in DynamicNode::insertResultToColumn, so this just delegates.
     bool insertIntoDynamicPath(ColumnDynamic & column_dynamic, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
     {
-        return dynamic_node->insertResultToColumn(column_dynamic, element, insert_settings, format_settings, error);
-    }
-
-    bool insertIntoSharedData(WriteBuffer & buf, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
-    {
-        /// Fast track where we process simple data types explicitly and serialize them into
-        /// shared data without inserting value into Dynamic column with subsequent binary serialization.
-        /// A string is left to the generic path when numbers are inferred from strings, which inferScalar does not do.
-        InferredScalar scalar;
-        if (inferScalar(element, format_settings, scalar)
-            && !(scalar.kind == ScalarKind::String && format_settings.json.try_infer_numbers_from_strings))
+        /// Check if element is NULL.
+        if (element.isNull())
         {
-            writeString(getEncodedScalarType(scalar.kind), buf);
-            writeScalarValue(buf, element, scalar);
+            column_dynamic.insertDefault();
             return true;
         }
 
-        if (element.isArray() && trySerializeScalarArrayIntoSharedData(buf, element, format_settings))
-            return true;
+        auto & variant_column = column_dynamic.getVariantColumn();
+        const auto & variant_info = column_dynamic.getVariantInfo();
 
-        /// Non-scalar value. SerializationDynamic::serializeBinary writes encodeDataType(removeNullable(inferred))
-        /// followed by that type's binary value, so reproduce those bytes directly instead of routing the value
-        /// through a temporary Dynamic column. A per-inferred-type cache reuses the extract node and a scratch
-        /// column, avoiding the variant bookkeeping and the column allocation that dominate for large objects.
-        auto inferred_type = dynamic_node->elementToDataType(element, format_settings, error);
-        if (!inferred_type)
-            return false;
-
-        auto value_type = removeNullable(inferred_type);
-        if (!checkIfTypeIsComplete(value_type))
-        {
-            error = fmt::format(
-                "Cannot infer the type of JSON element {}, because it contains only nulls. To use String type for elements with "
-                "incomplete type, enable setting input_format_json_infer_incomplete_types_as_strings",
-                jsonElementToStringForError<JSONParser>(element, format_settings));
-            return false;
-        }
-
-        auto type_name = value_type->getName();
-        auto builder_it = shared_data_value_builders.find(type_name);
-        if (builder_it == shared_data_value_builders.end())
-        {
-            if (!dynamic_node->checkTypeNameDepth(type_name, element, format_settings, error))
-                return false;
-
-            /// Cap the cache so inputs with many distinct types cannot grow it without bound.
-            if (shared_data_value_builders.size() >= MAX_SHARED_DATA_VALUE_BUILDERS)
-                shared_data_value_builders.clear();
-
-            SharedDataValueBuilder builder;
-            builder.node = buildJSONExtractTree<JSONParser>(value_type, "Dynamic inference");
-            builder.serialization = getDataTypesCache().getSerialization(type_name, value_type);
-            /// A column with dynamic subcolumns keeps the paths and variants it created after popBack, and they would
-            /// steer the type inference of later values, so only columns without them are reused.
-            if (!value_type->hasDynamicSubcolumns())
-                builder.column = value_type->createColumn();
-            builder_it = shared_data_value_builders.emplace(type_name, std::move(builder)).first;
-        }
-
-        auto & builder = builder_it->second;
-        /// Infer a new type for every value and don't reuse existing variants, matching serialization through a
-        /// Dynamic column: a nested Dynamic value must not latch onto a variant created for a previous value.
-        JSONExtractInsertSettings insert_settings_for_shared_data = insert_settings;
-        insert_settings_for_shared_data.try_existing_variants_in_dynamic_first = false;
-
-        MutableColumnPtr fresh_column;
-        IColumn & column = builder.column ? *builder.column : *(fresh_column = value_type->createColumn());
-        size_t size_before = column.size();
-        if (!builder.node->insertResultToColumn(column, element, insert_settings_for_shared_data, format_settings, error))
-        {
-            /// A failed insert may leave the reused column partially filled, so drop it instead of relying on
-            /// popBack to find the right amount to remove.
-            if (builder.column)
-                builder.column = value_type->createColumn();
-            return false;
-        }
-
-        encodeDataType(value_type, buf);
-        /// Use default format settings for binary serialization. Non-default settings may change
-        /// the binary representation of the values and break the future deserialization.
-        builder.serialization->serializeBinary(column, size_before, buf, getDefaultFormatSettings());
-        if (builder.column)
-            builder.column->popBack(builder.column->size() - size_before);
-        return true;
-    }
-
-    /// Type of a scalar JSON element in shared data.
-    enum class ScalarKind : uint8_t
-    {
-        Bool,
-        Int64,
-        UInt64,
-        Float64,
-        String,
-        Date,
-        DateTime,
-        DateTime64,
-    };
-
-    /// Kind of a scalar element and, for the date and time kinds, the value parsed from the string.
-    struct InferredScalar
-    {
-        ScalarKind kind = ScalarKind::String;
-        DayNum date;
-        time_t datetime = 0;
-        DateTime64 datetime64 = 0;
-    };
-
-    /// Returns false for elements that are not scalars (null, array, object).
-    bool inferScalar(const typename JSONParser::Element & element, const FormatSettings & format_settings, InferredScalar & scalar) const
-    {
+        /// Fast track where we process simple data types explicitly to avoid
+        /// additional costs of generic code in DynamicNode::insertResultToColumn.
         switch (element.type())
         {
             case ElementType::BOOL:
-                scalar.kind = ScalarKind::Bool;
-                return true;
+            {
+                if (variant_info.variant_name_to_discriminator.contains("Bool") || column_dynamic.addNewVariant(getDataTypesCache().getType("Bool"), "Bool"))
+                {
+                    insertValueIntoNumericVariant<ColumnUInt8, UInt8>(variant_info, variant_column, element.getBool(), "Bool");
+                    return true;
+                }
+
+                break;
+            }
             case ElementType::INT64:
-                scalar.kind = ScalarKind::Int64;
-                return true;
+            {
+                if (variant_info.variant_name_to_discriminator.contains("Int64") || column_dynamic.addNewVariant(getDataTypesCache().getType("Int64"), "Int64"))
+                {
+                    insertValueIntoNumericVariant<ColumnInt64, Int64>(variant_info, variant_column, element.getInt64(), "Int64");
+                    return true;
+                }
+
+                break;
+            }
             case ElementType::UINT64:
-                scalar.kind = ScalarKind::UInt64;
-                return true;
+            {
+                if (variant_info.variant_name_to_discriminator.contains("UInt64") || column_dynamic.addNewVariant(getDataTypesCache().getType("UInt64"), "UInt64"))
+                {
+                    insertValueIntoNumericVariant<ColumnUInt64, UInt64>(variant_info, variant_column, element.getUInt64(), "UInt64");
+                    return true;
+                }
+
+                break;
+            }
             case ElementType::DOUBLE:
-                scalar.kind = ScalarKind::Float64;
-                return true;
+            {
+                if (variant_info.variant_name_to_discriminator.contains("Float64") || column_dynamic.addNewVariant(getDataTypesCache().getType("Float64"), "Float64"))
+                {
+                    insertValueIntoNumericVariant<ColumnFloat64, Float64>(variant_info, variant_column, element.getDouble(), "Float64");
+                    return true;
+                }
+
+                break;
+            }
             case ElementType::STRING:
             {
                 std::string_view data = element.getString();
-                bool is_datetime64 = false;
-                if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date, timeZoneForSchemaInference(format_settings)))
-                    scalar.kind = ScalarKind::Date;
-                else if (format_settings.try_infer_datetimes && tryInferDateTimeOrDateTime64FromString(
-                             data, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference,
-                             is_datetime64, scalar.datetime, scalar.datetime64))
-                    scalar.kind = is_datetime64 ? ScalarKind::DateTime64 : ScalarKind::DateTime;
-                else
-                    scalar.kind = ScalarKind::String;
+
+                /// With String value we should consider Date/DateTime/DateTime64 inference.
+                /// If inference is disabled, just insert String.
+                if (!format_settings.try_infer_dates && !format_settings.try_infer_datetimes)
+                {
+                    if (variant_info.variant_name_to_discriminator.contains("String") || column_dynamic.addNewVariant(getDataTypesCache().getType("String"), "String"))
+                    {
+                        insertValueIntoStringVariant(variant_column, data, variant_info.variant_name_to_discriminator.at("String"));
+                        return true;
+                    }
+                }
+
+                /// In most cases data is consistent and the same path contains the same type of values.
+                /// So for Date/DateTime/DateTime64 we check if variant info already has these types and try
+                /// to parse data from string into existing variant.
+                if (auto it = variant_info.variant_name_to_discriminator.find("Date"); it != variant_info.variant_name_to_discriminator.end())
+                {
+                    DayNum date;
+                    if (tryInferDateFromString(data, date))
+                    {
+                        insertValueIntoNumericVariant<ColumnDate, DayNum>(variant_info, variant_column, date, "Date");
+                        return true;
+                    }
+                }
+
+                if (auto it = variant_info.variant_name_to_discriminator.find("DateTime"); it != variant_info.variant_name_to_discriminator.end())
+                {
+                    time_t value = 0;
+                    if (tryInferDateTimeFromString(data, value, format_settings, time_zone_for_schema_inference, utc_time_zone_for_schema_inference))
+                    {
+                        insertValueIntoNumericVariant<ColumnDateTime, UInt32>(variant_info, variant_column, static_cast<UInt32>(value), "DateTime");
+                        return true;
+                    }
+                }
+
+                if (auto it = variant_info.variant_name_to_discriminator.find("DateTime64(9)"); it != variant_info.variant_name_to_discriminator.end())
+                {
+                    DateTime64 value;
+                    if (tryInferDateTime64FromString(data, value, format_settings, time_zone_for_schema_inference, utc_time_zone_for_schema_inference))
+                    {
+                        insertValueIntoNumericVariant<ColumnDateTime64, DateTime64>(variant_info, variant_column, value, "DateTime64(9)");
+                        return true;
+                    }
+                }
+
+                if (auto it = variant_info.variant_name_to_discriminator.find("String"); it != variant_info.variant_name_to_discriminator.end())
+                {
+                    insertValueIntoStringVariant(variant_column, data, it->second);
+                    return true;
+                }
+
+                break;
+            }
+            default:
+                break;
+        }
+
+        return dynamic_node->insertResultToColumn(column_dynamic, element, insert_settings, format_settings, error);
+    }
+
+    bool insertIntoSharedData(WriteBuffer & buf, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error, MutableColumnPtr & tmp_dynamic_column) const
+    {
+        /// Fast track where we process simple data types explicitly and serialize them into
+        /// shared data without inserting value into Dynamic column with subsequent binary serialization.
+        switch (element.type())
+        {
+            case ElementType::BOOL:
+            {
+                encodeDataType(getDataTypesCache().getType("Bool"), buf);
+                writeBinary(element.getBool(), buf);
+                return true;
+            }
+            case ElementType::INT64:
+            {
+                encodeDataType(getDataTypesCache().getType("Int64"), buf);
+                writeBinaryLittleEndian(element.getInt64(), buf);
+                return true;
+            }
+            case ElementType::UINT64:
+            {
+                encodeDataType(getDataTypesCache().getType("UInt64"), buf);
+                writeBinaryLittleEndian(element.getUInt64(), buf);
+                return true;
+            }
+            case ElementType::DOUBLE:
+            {
+                encodeDataType(getDataTypesCache().getType("Float64"), buf);
+                writeBinaryLittleEndian(element.getDouble(), buf);
+                return true;
+            }
+            case ElementType::STRING:
+            {
+                std::string_view data = element.getString();
+
+                if (!format_settings.try_infer_dates && !format_settings.try_infer_datetimes)
+                {
+                    encodeDataType(getDataTypesCache().getType("String"), buf);
+                    writeStringBinary(data, buf);
+                    return true;
+                }
+
+                if (format_settings.try_infer_dates)
+                {
+                    DayNum date;
+                    if (tryInferDateFromString(data, date))
+                    {
+                        encodeDataType(getDataTypesCache().getType("Date"), buf);
+                        writeBinaryLittleEndian(static_cast<UInt16>(date), buf);
+                        return true;
+                    }
+                }
+
+                if (format_settings.try_infer_datetimes && !format_settings.try_infer_datetimes_only_datetime64)
+                {
+                    time_t value = 0;
+                    if (tryInferDateTimeFromString(data, value, format_settings, time_zone_for_schema_inference, utc_time_zone_for_schema_inference))
+                    {
+                        encodeDataType(getDataTypesCache().getType("DateTime"), buf);
+                        writeBinaryLittleEndian(static_cast<UInt32>(value), buf);
+                        return true;
+                    }
+                }
+
+                if (format_settings.try_infer_datetimes)
+                {
+                    DateTime64 value;
+                    if (tryInferDateTime64FromString(data, value, format_settings, time_zone_for_schema_inference, utc_time_zone_for_schema_inference))
+                    {
+                        encodeDataType(getDataTypesCache().getType("DateTime64(9)"), buf);
+                        writeBinaryLittleEndian(value, buf);
+                        return true;
+                    }
+                }
+
+                encodeDataType(getDataTypesCache().getType("String"), buf);
+                writeStringBinary(data, buf);
                 return true;
             }
             default:
-                return false;
-        }
-    }
-
-    static DataTypePtr getScalarType(ScalarKind kind)
-    {
-        static const String names[] = {"Bool", "Int64", "UInt64", "Float64", "String", "Date", "DateTime", "DateTime64(9)"};
-        return getDataTypesCache().getType(names[static_cast<size_t>(kind)]);
-    }
-
-    /// The types carry no time zone, so their binary encoding does not depend on the query.
-    [[nodiscard]] static std::string_view getEncodedScalarType(ScalarKind kind)
-    {
-        static const auto encoded = []
-        {
-            std::array<String, static_cast<size_t>(ScalarKind::DateTime64) + 1> result;
-            for (size_t i = 0; i < result.size(); ++i)
-                result[i] = encodeDataType(getScalarType(static_cast<ScalarKind>(i)));
-            return result;
-        }();
-        return encoded[static_cast<size_t>(kind)];
-    }
-
-    void writeScalarValue(WriteBuffer & buf, const typename JSONParser::Element & element, const InferredScalar & scalar) const
-    {
-        switch (scalar.kind)
-        {
-            case ScalarKind::Bool:
-                writeBinary(element.getBool(), buf);
-                return;
-            case ScalarKind::Int64:
-                writeBinaryLittleEndian(element.getInt64(), buf);
-                return;
-            case ScalarKind::UInt64:
-                writeBinaryLittleEndian(element.getUInt64(), buf);
-                return;
-            case ScalarKind::Float64:
-                writeBinaryLittleEndian(element.getDouble(), buf);
-                return;
-            case ScalarKind::String:
-                writeStringBinary(element.getString(), buf);
-                return;
-            case ScalarKind::Date:
-                writeBinaryLittleEndian(static_cast<UInt16>(scalar.date), buf);
-                return;
-            case ScalarKind::DateTime:
-                writeBinaryLittleEndian(static_cast<UInt32>(scalar.datetime), buf);
-                return;
-            case ScalarKind::DateTime64:
-                writeBinaryLittleEndian(scalar.datetime64, buf);
-                return;
-        }
-    }
-
-    /// Schema inference gives an array of scalars of one kind T the type Array(T), or Array(Nullable(T)) with
-    /// schema_inference_make_columns_nullable, so serialize such an array directly. Returns false without writing
-    /// anything for other arrays, which go through the generic path.
-    bool trySerializeScalarArrayIntoSharedData(WriteBuffer & buf, const typename JSONParser::Element & element, const FormatSettings & format_settings) const
-    {
-        auto array = element.getArray();
-        /// Schema inference counts the array and its elements as two more levels of depth.
-        if (array.size() == 0 || format_settings.json.max_depth < 2)
-            return false;
-
-        /// The type is written before the values, so all elements are checked first. Values parsed from strings
-        /// (all elements have the first element's kind, so it decides) are kept to be written without parsing again.
-        VectorWithMemoryTracking<InferredScalar> parsed_scalars;
-        InferredScalar scalar;
-        bool is_first = true;
-        bool is_parsed_from_string = false;
-        ScalarKind kind = ScalarKind::String;
-        for (auto value : array)
-        {
-            if (!inferScalar(value, format_settings, scalar) || (!is_first && scalar.kind != kind))
-                return false;
-
-            if (is_first)
-            {
-                kind = scalar.kind;
-                is_parsed_from_string = kind == ScalarKind::Date || kind == ScalarKind::DateTime || kind == ScalarKind::DateTime64;
-                if (is_parsed_from_string)
-                    parsed_scalars.reserve(array.size());
-                is_first = false;
-            }
-
-            if (is_parsed_from_string)
-                parsed_scalars.push_back(scalar);
+                break;
         }
 
-        /// Schema inference also tries to infer numbers from strings.
-        if (kind == ScalarKind::String && format_settings.json.try_infer_numbers_from_strings)
-            return false;
+        if (!tmp_dynamic_column)
+            tmp_dynamic_column = ColumnDynamic::create();
 
-        auto element_type = getScalarType(kind);
-        bool is_nullable = format_settings.schema_inference_make_columns_nullable;
-        encodeDataType(make_intrusive<DataTypeArray>(is_nullable ? makeNullable(element_type) : element_type), buf);
-        writeVarUInt(array.size(), buf);
-        size_t i = 0;
-        for (auto value : array)
+        JSONExtractInsertSettings insert_settings_for_shared_data = insert_settings;
+        /// We use single temporary Dynamic column for all shared data paths because
+        /// creating it every time is very slow. And so we need to always infer
+        /// new type for new value and don't reuse existing variants.
+        insert_settings_for_shared_data.try_existing_variants_in_dynamic_first = false;
+        if (dynamic_node->insertResultToColumn(*tmp_dynamic_column, element, insert_settings_for_shared_data, format_settings, error))
         {
-            if (is_nullable)
-                writeBinary(UInt8(0), buf);
-            writeScalarValue(buf, value, is_parsed_from_string ? parsed_scalars[i] : scalar);
-            ++i;
+            /// Use default format settings for binary serialization. Non-default settings may change
+            /// the binary representation of the values and break the future deserialization.
+            dynamic_serialization->serializeBinary(*tmp_dynamic_column, tmp_dynamic_column->size() - 1, buf, getDefaultFormatSettings());
+            return true;
         }
-        return true;
+
+        return false;
     }
 
-    [[nodiscard]] bool hasTypedPathWithPrefix(const String & prefix) const
+    template <typename ColumnType, typename ElementType>
+    void insertValueIntoNumericVariant(const ColumnDynamic::VariantInfo & variant_info, ColumnVariant & variant_column, ElementType value, const String & type_name) const
+    {
+        auto global_discr = variant_info.variant_name_to_discriminator.at(type_name);
+        auto & variant = variant_column.getVariantByGlobalDiscriminator(global_discr);
+        assert_cast<ColumnType &>(variant).insertValue(value);
+        variant_column.getOffsets().push_back(variant.size() - 1);
+        variant_column.getLocalDiscriminators().push_back(variant_column.localDiscriminatorByGlobal(global_discr));
+    }
+
+    void insertValueIntoStringVariant(ColumnVariant & variant_column, std::string_view data, UInt8 global_discr) const
+    {
+        auto & variant = variant_column.getVariantByGlobalDiscriminator(global_discr);
+        assert_cast<ColumnString &>(variant).insertData(data.data(), data.size());
+        variant_column.getOffsets().push_back(variant.size() - 1);
+        variant_column.getLocalDiscriminators().push_back(variant_column.localDiscriminatorByGlobal(global_discr));
+    }
+
+    const FormatSettings & getDefaultFormatSettings() const
+    {
+        static const FormatSettings settings;
+        return settings;
+    }
+
+    bool hasTypedPathWithPrefix(const String & prefix) const
     {
         for (const auto & [path, _] : typed_paths_types)
         {
@@ -3075,30 +2721,15 @@ private:
     }
 
     DataTypeObject::TypedPathsMap typed_paths_types;
-    UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
+    std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
     bool all_typed_paths_have_trivial_defaults = true;
-    DataTypeObject::PathsToSkipPtr paths_to_skip;
+    std::unordered_set<String> paths_to_skip;
+    std::vector<String> sorted_paths_to_skip;
+    std::list<re2::RE2> path_regexps_to_skip;
     std::unique_ptr<DynamicNode<JSONParser>> dynamic_node;
-
-    /// Reused per-inferred-type machinery for serializing non-scalar values into shared data.
-    struct SharedDataValueBuilder
-    {
-        std::unique_ptr<JSONExtractTreeNode<JSONParser>> node;
-        /// Reused scratch column, nullptr for types with dynamic subcolumns.
-        MutableColumnPtr column;
-        SerializationPtr serialization;
-    };
-    mutable UnorderedMapWithMemoryTracking<String, SharedDataValueBuilder> shared_data_value_builders;
-    static constexpr size_t MAX_SHARED_DATA_VALUE_BUILDERS = 256;
-
+    SerializationPtr dynamic_serialization;
     const DateLUTImpl & time_zone_for_schema_inference = DateLUT::instance();
     const DateLUTImpl & utc_time_zone_for_schema_inference = DateLUT::instance("UTC");
-
-    /// Settings that carry no zone keep the one captured when the node was built.
-    const DateLUTImpl & timeZoneForSchemaInference(const FormatSettings & format_settings) const
-    {
-        return format_settings.session_time_zone ? *format_settings.session_time_zone : time_zone_for_schema_inference;
-    }
 
     enum class JSONElementType
     {
@@ -3106,29 +2737,7 @@ private:
         OBJECT = 1,
     };
 
-    /// Per-key state of the two object traversal passes, one entry per key of the object being
-    /// traversed. `accepted` is the set of element types the first pass admitted for the key,
-    /// `emitted` the set the second pass has already sent down the recursion. Both sets range over
-    /// `JSONElementType`, which has two enumerators, so each is a two-bit mask.
-    struct KeyTypes
-    {
-        static unsigned bit(JSONElementType type) { return 1U << static_cast<unsigned>(type); }
-
-        [[nodiscard]] bool acceptedEmpty() const { return accepted_mask == 0; }
-        [[nodiscard]] bool accepted(JSONElementType type) const { return accepted_mask & bit(type); }
-        [[nodiscard]] bool acceptedMoreThanOne() const { return std::popcount(accepted_mask) > 1; }
-        void accept(JSONElementType type) { accepted_mask |= bit(type); }
-
-        [[nodiscard]] bool emittedEmpty() const { return emitted_mask == 0; }
-        [[nodiscard]] bool emitted(JSONElementType type) const { return emitted_mask & bit(type); }
-        void emit(JSONElementType type) { emitted_mask |= bit(type); }
-
-    private:
-        unsigned accepted_mask = 0;
-        unsigned emitted_mask = 0;
-    };
-
-    [[nodiscard]] JSONElementType getJSONElementType(const typename JSONParser::Element & element) const
+    JSONElementType getJSONElementType(const typename JSONParser::Element & element) const
     {
         switch (element.type())
         {
@@ -3143,7 +2752,7 @@ private:
     /// Types like JSON, Map, Tuple represent structured data and should receive
     /// the object value when there is a literal+object duplicate key.
     /// Scalar types (Int, String, etc.) should receive the literal value instead.
-    [[nodiscard]] bool canParseObjectValue(const DataTypePtr & type) const
+    bool canParseObjectValue(const DataTypePtr & type) const
     {
         auto id = removeNullable(removeLowCardinality(type))->getTypeId();
         return id == TypeIndex::Object || id == TypeIndex::Map || id == TypeIndex::Tuple;
@@ -3158,7 +2767,7 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
     switch (type->getTypeId())
     {
         case TypeIndex::UInt8:
-            return std::make_unique<NumericNode<JSONParser, UInt8>>(isBool(type) || isSimpleAggregateFunctionOfBool(*type));
+            return std::make_unique<NumericNode<JSONParser, UInt8>>(isBool(type));
         case TypeIndex::UInt16:
             return std::make_unique<NumericNode<JSONParser, UInt16>>();
         case TypeIndex::UInt32:
@@ -3169,8 +2778,6 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
             return std::make_unique<NumericNode<JSONParser, UInt128>>();
         case TypeIndex::UInt256:
             return std::make_unique<NumericNode<JSONParser, UInt256>>();
-        case TypeIndex::UInt512:
-            return std::make_unique<NumericNode<JSONParser, UInt512>>();
         case TypeIndex::Int8:
             return std::make_unique<NumericNode<JSONParser, Int8>>();
         case TypeIndex::Int16:
@@ -3183,8 +2790,6 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
             return std::make_unique<NumericNode<JSONParser, Int128>>();
         case TypeIndex::Int256:
             return std::make_unique<NumericNode<JSONParser, Int256>>();
-        case TypeIndex::Int512:
-            return std::make_unique<NumericNode<JSONParser, Int512>>();
         case TypeIndex::Float32:
             return std::make_unique<NumericNode<JSONParser, Float32>>();
         case TypeIndex::Float64:
@@ -3219,8 +2824,6 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
             return std::make_unique<DecimalNode<JSONParser, Decimal128>>(type);
         case TypeIndex::Decimal256:
             return std::make_unique<DecimalNode<JSONParser, Decimal256>>(type);
-        case TypeIndex::Decimal512:
-            return std::make_unique<DecimalNode<JSONParser, Decimal512>>(type);
         case TypeIndex::Enum8:
         {
             const auto & enum_type = assert_cast<const DataTypeEnum8 &>(*type);
@@ -3241,8 +2844,7 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
             switch (dictionary_type->getTypeId())
             {
                 case TypeIndex::UInt8:
-                    return std::make_unique<LowCardinalityNumericNode<JSONParser, UInt8>>(
-                        is_nullable, isBool(dictionary_type) || isSimpleAggregateFunctionOfBool(*dictionary_type));
+                    return std::make_unique<LowCardinalityNumericNode<JSONParser, UInt8>>(is_nullable, isBool(type));
                 case TypeIndex::UInt16:
                     return std::make_unique<LowCardinalityNumericNode<JSONParser, UInt16>>(is_nullable);
                 case TypeIndex::UInt32:
@@ -3274,19 +2876,16 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
         case TypeIndex::Nullable:
             return std::make_unique<NullableNode<JSONParser>>(buildJSONExtractTree<JSONParser>(assert_cast<const DataTypeNullable &>(*type).getNestedType(), source_for_exception_message));
         case TypeIndex::Array:
-        {
-            const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
-            return std::make_unique<ArrayNode<JSONParser>>(buildJSONExtractTree<JSONParser>(nested_type, source_for_exception_message), nested_type);
-        }
+            return std::make_unique<ArrayNode<JSONParser>>(buildJSONExtractTree<JSONParser>(assert_cast<const DataTypeArray &>(*type).getNestedType(), source_for_exception_message));
         case TypeIndex::Tuple:
         {
             const auto & tuple = assert_cast<const DataTypeTuple &>(*type);
             const auto & tuple_elements = tuple.getElements();
-            VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> elements;
+            std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> elements;
             elements.reserve(tuple_elements.size());
             for (const auto & tuple_element : tuple_elements)
                 elements.emplace_back(buildJSONExtractTree<JSONParser>(tuple_element, source_for_exception_message));
-            return std::make_unique<TupleNode<JSONParser>>(std::move(elements), tuple.hasExplicitNames() ? tuple.getElementNames() : Strings{}, type);
+            return std::make_unique<TupleNode<JSONParser>>(std::move(elements), tuple.hasExplicitNames() ? tuple.getElementNames() : Strings{});
         }
         case TypeIndex::Map:
         {
@@ -3300,13 +2899,13 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                     type->getName());
 
             const auto & value_type = map_type.getValueType();
-            return std::make_unique<MapNode<JSONParser>>(buildJSONExtractTree<JSONParser>(value_type, source_for_exception_message), value_type);
+            return std::make_unique<MapNode<JSONParser>>(buildJSONExtractTree<JSONParser>(value_type, source_for_exception_message));
         }
         case TypeIndex::Variant:
         {
             const auto & variant_type = assert_cast<const DataTypeVariant &>(*type);
             const auto & variants = variant_type.getVariants();
-            VectorWithMemoryTracking<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
+            std::vector<std::unique_ptr<JSONExtractTreeNode<JSONParser>>> variant_nodes;
             variant_nodes.reserve(variants.size());
             for (const auto & variant : variants)
                 variant_nodes.push_back(buildJSONExtractTree<JSONParser>(variant, source_for_exception_message));
@@ -3318,7 +2917,7 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
         {
             const auto & object_type = assert_cast<const DataTypeObject &>(*type);
             const auto & typed_paths = object_type.getTypedPaths();
-            UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
+            std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
             typed_path_nodes.reserve(typed_paths.size());
             for (const auto & [path, path_type] : typed_paths)
                 typed_path_nodes[path] = buildJSONExtractTree<JSONParser>(path_type, source_for_exception_message);
@@ -3330,6 +2929,7 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                         typed_paths,
                         std::move(typed_path_nodes),
                         object_type.getPathsToSkip(),
+                        object_type.getPathRegexpsToSkip(),
                         object_type.getTypeOfNestedObjects());
             }
         }
@@ -3350,13 +2950,13 @@ template std::unique_ptr<JSONExtractTreeNode<SimdJSONParser>> buildJSONExtractTr
 #if USE_RAPIDJSON
 template bool jsonElementToString<RapidJSONParser>(const RapidJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<RapidJSONParser>> buildJSONExtractTree<RapidJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
-template bool tryGetNumericValueFromJSONElement<RapidJSONParser, Float64>(Float64 & value, const RapidJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
+template bool tryGetNumericValueFromJSONElement<RapidJSONParser, Float64>(Float64 & value, const RapidJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 #else
 template bool jsonElementToString<DummyJSONParser>(const DummyJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<DummyJSONParser>> buildJSONExtractTree<DummyJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
-template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Float64>(Float64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
-template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Int64>(Int64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
-template bool tryGetNumericValueFromJSONElement<DummyJSONParser, UInt64>(UInt64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
+template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Float64>(Float64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Int64>(Int64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<DummyJSONParser, UInt64>(UInt64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
 #endif
 
 }

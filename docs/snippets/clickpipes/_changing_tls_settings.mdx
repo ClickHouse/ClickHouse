@@ -18,7 +18,5 @@ Where:
 
 - `Disable TLS` toggles TLS for the connection on or off. Turning TLS off means data is sent as plaintext over the network, potentially including secrets and sensitive data.
 - `Skip certificate verification` toggles on or off the verification of the certificate presented by the source database. Take into consideration the security implications of skipping certificate verification.
-- `TLS Host` (optional, defaults to the source _Host_) is the hostname the certificate must list as a Subject Alternative Name (SAN) when certificate verification is enabled. The Common Name (CN) isn't used for this check.
+- `TLS Host` (optional, defaults to the source _Host_) is the hostname the certificate's CN must match when certificate verification is enabled.
 - `Upload CA` can be used to provide a CA used when certificate verification is enabled.
-
-When you connect through a [reverse private endpoint](/integrations/clickpipes/networking#managed-private-endpoints), ClickPipes connects to a DNS name of the endpoint. If the certificate's SAN list doesn't include that name, certificate verification fails. In that case, set `TLS Host` to a hostname from the SAN list, such as the database's own endpoint.

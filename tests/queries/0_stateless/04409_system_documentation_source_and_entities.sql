@@ -48,8 +48,6 @@ SELECT count() > 0 FROM system.documentation WHERE type = 'System Table' AND sou
 -- System-table sources point to where the documentation text is defined: regular table comments are owned by
 -- `attachSystemTables.cpp`, system-log comments by `SystemLog.h`, and the separately owned asynchronous-metrics
 -- comment by `StorageSystemAsynchronousMetrics.cpp`.
--- The flush creates `query_log` if the server has not done it yet.
-SYSTEM FLUSH LOGS query_log;
 SELECT name, source FROM system.documentation
 WHERE type = 'System Table' AND name IN ('asynchronous_metrics', 'documentation', 'query_log')
 ORDER BY name;

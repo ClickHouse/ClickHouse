@@ -89,8 +89,7 @@ class CIBuddy:
                     url, headers=self._HEADERS, data=json.dumps(data), timeout=10
                 )
         except Exception as e:
-            # The text of a `requests` exception contains the URL, which is the webhook
-            print(f"ERROR: Failed to post message, ex {type(e).__name__}")
+            print(f"ERROR: Failed to post message, ex {e}")
 
     def _post_formatted(
         self,

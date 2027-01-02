@@ -36,13 +36,13 @@ public:
     {
     public:
         explicit ArgumentTreeNode(const IQueryTreeNode * argument_) : argument(argument_) {}
-        [[nodiscard]] std::unique_ptr<AbstractFunction> getFunction() const override
+        std::unique_ptr<AbstractFunction> getFunction() const override
         {
             if (const auto * f = argument->as<FunctionNode>())
                 return std::make_unique<FunctionTreeNodeImpl<FunctionNode>>(*f);
             return nullptr;
         }
-        [[nodiscard]] bool isIdentifier() const override { return argument->as<IdentifierNode>(); }
+        bool isIdentifier() const override { return argument->as<IdentifierNode>(); }
         bool tryGetString(String * res, bool allow_identifier) const override
         {
             if (const auto * literal = argument->as<ConstantNode>())
@@ -83,29 +83,24 @@ public:
     {
     public:
         explicit ArgumentsTreeNode(const QueryTreeNodes * arguments_) : arguments(arguments_) {}
-        [[nodiscard]] size_t size() const override { return arguments ? arguments->size() : 0; }
-        [[nodiscard]] std::unique_ptr<Argument> at(size_t n) const override { return std::make_unique<ArgumentTreeNode>(arguments->at(n).get()); }
+        size_t size() const override { return arguments ? arguments->size() : 0; }
+        std::unique_ptr<Argument> at(size_t n) const override { return std::make_unique<ArgumentTreeNode>(arguments->at(n).get()); }
     private:
         const QueryTreeNodes * arguments = nullptr;
     };
 
-    explicit FunctionTreeNodeImpl(const FunctionNodeType & function_) : FunctionTreeNodeImpl(function_, getFunctionNameImpl(&function_)) {}
-    FunctionTreeNodeImpl(const FunctionNodeType & function_, String function_name_)
-        : function(&function_), function_name(std::move(function_name_))
+    explicit FunctionTreeNodeImpl(const FunctionNodeType & function_) : function(&function_)
     {
         if (const auto & nodes = function->getArguments().getNodes(); !nodes.empty())
             arguments = std::make_unique<ArgumentsTreeNode>(&nodes);
     }
-    [[nodiscard]] String name() const override { return function_name; }
+    String name() const override { return getFunctionNameImpl(function); }
 private:
     const FunctionNodeType * function = nullptr;
-    String function_name;
 };
 
 /// Finds the secret arguments of a function or a table function of the query tree.
 SecretArgumentsResult findSecretArguments(const FunctionNode & function);
-/// The same for a call that is not resolved yet and whose function is registered as `function_name`.
-SecretArgumentsResult findSecretArguments(const FunctionNode & function, const String & function_name);
 SecretArgumentsResult findSecretArguments(const TableFunctionNode & function);
 
 /// Visits the secret value slots selected by a finder result in a resolved argument list, for the

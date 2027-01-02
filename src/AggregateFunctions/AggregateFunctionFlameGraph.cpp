@@ -1,4 +1,3 @@
-#include <base/arithmeticOverflow.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -19,7 +18,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
-#include <new>
 
 namespace DB
 {
@@ -52,18 +50,42 @@ static void checkIntrospectionAllowed(const ContextPtr & context)
 
 struct AggregateFunctionFlameGraphTree
 {
+    struct ListNode;
+
     struct TreeNode
     {
         TreeNode * parent = nullptr;
-        TreeNode * children = nullptr;
-        TreeNode * next_sibling = nullptr;
+        ListNode * children = nullptr;
         UInt64 ptr = 0;
         size_t allocated = 0;
-        /// Bytes from `ptr = 0` allocations ending at this node. Tracked allocations are merged separately via `entries`.
-        UInt64 untracked_self = 0;
+    };
+
+    struct ListNode
+    {
+        ListNode * next = nullptr;
+        TreeNode * child = nullptr;
     };
 
     TreeNode root;
+
+    static ListNode * createChild(TreeNode * parent, UInt64 ptr, Arena * arena)
+    {
+        /// Aligned allocation is required: the arena is also used to intern
+        /// arbitrary-sized strings for Array(String) traces, which can leave
+        /// the bump pointer at an offset that is not aligned for these structs.
+        ListNode * list_node = arena->alloc<ListNode>();
+        TreeNode * tree_node = arena->alloc<TreeNode>();
+
+        list_node->child = tree_node;
+        list_node->next = nullptr;
+
+        tree_node->parent =parent;
+        tree_node->children = nullptr;
+        tree_node->ptr = ptr;
+        tree_node->allocated = 0;
+
+        return list_node;
+    }
 
     TreeNode * find(const UInt64 * stack, size_t stack_size, Arena * arena)
     {
@@ -75,14 +97,25 @@ struct AggregateFunctionFlameGraphTree
             if (ptr == 0)
                 continue;
 
-            TreeNode ** child = &node->children;
-            while (*child && (*child)->ptr != ptr)
-                child = &(*child)->next_sibling;
+            if (!node->children)
+            {
+                node->children = createChild(node, ptr, arena);
+                node = node->children->child;
+            }
+            else
+            {
+                ListNode * list = node->children;
+                while (list->child->ptr != ptr && list->next)
+                    list = list->next;
 
-            /// Use aligned allocation because the arena also holds arbitrary-sized strings for `Array(String)` traces.
-            if (!*child)
-                *child = new (arena->alloc<TreeNode>()) TreeNode{.parent = node, .ptr = ptr};
-            node = *child;
+                if (list->child->ptr != ptr)
+                {
+                    list->next = createChild(node, ptr, arena);
+                    list = list->next;
+                }
+
+                node = list->child;
+            }
         }
 
         return node;
@@ -112,13 +145,13 @@ struct AggregateFunctionFlameGraphTree
 
     using Traces = VectorWithMemoryTracking<Trace>;
 
-    [[nodiscard]] Traces dump(size_t max_depth, size_t min_bytes) const
+    Traces dump(size_t max_depth, size_t min_bytes) const
     {
         Traces traces;
         Trace::Frames frames;
         VectorWithMemoryTracking<size_t> allocated_total;
         VectorWithMemoryTracking<size_t> allocated_self;
-        VectorWithMemoryTracking<const TreeNode *> nodes;
+        VectorWithMemoryTracking<ListNode *> nodes;
 
         nodes.push_back(root.children);
         allocated_total.push_back(root.allocated);
@@ -141,8 +174,8 @@ struct AggregateFunctionFlameGraphTree
                 continue;
             }
 
-            const auto * current = nodes.back();
-            nodes.back() = current->next_sibling;
+            TreeNode * current = nodes.back()->child;
+            nodes.back() = nodes.back()->next;
 
             bool enough_bytes = current->allocated >= min_bytes;
             bool enough_depth = max_depth == 0 || nodes.size() < max_depth;
@@ -150,7 +183,7 @@ struct AggregateFunctionFlameGraphTree
             if (enough_bytes)
             {
                 frames.push_back(current->ptr);
-                allocated_self.back() = common::subIgnoreOverflow(allocated_self.back(), current->allocated);
+                allocated_self.back() -= current->allocated;
 
                 if (enough_depth)
                 {
@@ -222,7 +255,7 @@ static void dumpFlameGraphImpl(
 
     UnorderedMapWithMemoryTracking<uintptr_t, size_t> mapping;
 
-#if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
+#if defined(__ELF__) && !defined(OS_FREEBSD)
     const SymbolIndex & symbol_index = SymbolIndex::instance();
 #endif
 
@@ -245,14 +278,9 @@ static void dumpFlameGraphImpl(
 
             const void * ptr = reinterpret_cast<const void *>(trace.frames[i]);
 
-#if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
+#if defined(__ELF__) && !defined(OS_FREEBSD)
             if (const auto * symbol = symbol_index.findSymbol(ptr))
-            {
-                if (const char * symbol_name = symbol_index.getSymbolNameCString(*symbol); *symbol_name)
-                    writeString(demangle(symbol_name), out);
-                else
-                    writePointerHex(ptr, out);
-            }
+                writeString(demangle(symbol->name), out);
             else
                 writePointerHex(ptr, out);
 #else
@@ -330,13 +358,12 @@ struct AggregateFunctionFlameGraphData
         free_list = entry;
     }
 
-    /// The counters are sums modulo 2^64: `untrack` exactly reverts `track`, and the `self` size in the dump
-    /// is the difference of such sums.
-    static void track(AggregateFunctionFlameGraphTree::TreeNode * node, UInt64 size)
+    static void track(Entry * allocation)
     {
+        auto * node = allocation->trace;
         while (node)
         {
-            node->allocated = common::addIgnoreOverflow(node->allocated, size);
+            node->allocated += allocation->size;
             node = node->parent;
         }
     }
@@ -346,7 +373,7 @@ struct AggregateFunctionFlameGraphData
         auto * node = allocation->trace;
         while (node)
         {
-            node->allocated = common::subIgnoreOverflow(node->allocated, allocation->size);
+            node->allocated -= allocation->size;
             node = node->parent;
         }
     }
@@ -377,20 +404,17 @@ struct AggregateFunctionFlameGraphData
         return nullptr;
     }
 
-    void addUntracked(UInt64 size, const UInt64 * stack, size_t stack_size, Arena * arena)
-    {
-        auto * node = tree.find(stack, stack_size, arena);
-        node->untracked_self = common::addIgnoreOverflow(node->untracked_self, size);
-        track(node, size);
-    }
-
     void add(UInt64 ptr, Int64 size, const UInt64 * stack, size_t stack_size, Arena * arena)
     {
-        /// Without an address, a positive sample cannot be matched to a later deallocation.
+        /// In case if argument is nullptr, only track allocations.
         if (ptr == 0)
         {
             if (size > 0)
-                addUntracked(UInt64(size), stack, stack_size, arena);
+            {
+                auto * node = tree.find(stack, stack_size, arena);
+                Entry entry{.trace = node, .size = UInt64(size)};
+                track(&entry);
+            }
 
             return;
         }
@@ -410,7 +434,7 @@ struct AggregateFunctionFlameGraphData
                 allocation->size = UInt64(size);
                 allocation->trace = node;
 
-                track(node, allocation->size);
+                track(allocation);
 
                 allocation->next = place.allocation;
                 place.allocation = allocation;
@@ -418,7 +442,7 @@ struct AggregateFunctionFlameGraphData
         }
         else if (size < 0)
         {
-            UInt64 abs_size = common::negateIgnoreOverflow(static_cast<UInt64>(size));
+            UInt64 abs_size = -static_cast<UInt64>(size);
             if (auto * allocation = tryFindMatchAndRemove(place.allocation, abs_size))
             {
                 untrack(allocation);
@@ -435,14 +459,11 @@ struct AggregateFunctionFlameGraphData
         }
     }
 
-    void mergeUntracked(const AggregateFunctionFlameGraphTree & other_tree,
-                        const VectorWithMemoryTracking<std::string_view> * other_id_to_string, Arena * arena)
+    void merge(const AggregateFunctionFlameGraphTree & other_tree,
+               const VectorWithMemoryTracking<std::string_view> * other_id_to_string, Arena * arena)
     {
         AggregateFunctionFlameGraphTree::Trace::Frames frames;
-        VectorWithMemoryTracking<const AggregateFunctionFlameGraphTree::TreeNode *> nodes;
-
-        if (other_tree.root.untracked_self)
-            addUntracked(other_tree.root.untracked_self, nullptr, 0, arena);
+        VectorWithMemoryTracking<AggregateFunctionFlameGraphTree::ListNode *> nodes;
 
         nodes.push_back(other_tree.root.children);
 
@@ -452,28 +473,30 @@ struct AggregateFunctionFlameGraphData
             {
                 nodes.pop_back();
 
-                /// The root has no frame.
+                /// We don't have root's frame so framers are empty in the end.
                 if (!frames.empty())
                     frames.pop_back();
 
                 continue;
             }
 
-            const auto * current = nodes.back();
-            nodes.back() = current->next_sibling;
+            AggregateFunctionFlameGraphTree::TreeNode * current = nodes.back()->child;
+            nodes.back() = nodes.back()->next;
 
             UInt64 ptr_value = current->ptr;
             if (other_id_to_string)
                 ptr_value = internString((*other_id_to_string)[ptr_value - 1], arena);
             frames.push_back(ptr_value);
 
-            if (current->untracked_self)
-                addUntracked(current->untracked_self, frames.data(), frames.size(), arena);
-
             if (current->children)
                 nodes.push_back(current->children);
             else
+            {
+                if (current->allocated)
+                    add(0, current->allocated, frames.data(), frames.size(), arena);
+
                 frames.pop_back();
+            }
         }
     }
 
@@ -485,7 +508,7 @@ struct AggregateFunctionFlameGraphData
         AggregateFunctionFlameGraphTree::Trace::Frames frames;
         for (const auto & entry : other.entries)
         {
-            for (const auto * allocation = entry.value.second.allocation; allocation; allocation = allocation->next)
+            for (auto * allocation = entry.value.second.allocation; allocation; allocation = allocation->next)
             {
                 frames.clear();
                 const auto * node = allocation->trace;
@@ -500,15 +523,16 @@ struct AggregateFunctionFlameGraphData
 
                 std::reverse(frames.begin(), frames.end());
                 add(entry.value.first, allocation->size, frames.data(), frames.size(), arena);
+                untrack(allocation);
             }
 
-            for (const auto * deallocation = entry.value.second.deallocation; deallocation; deallocation = deallocation->next)
+            for (auto * deallocation = entry.value.second.deallocation; deallocation; deallocation = deallocation->next)
             {
-                add(entry.value.first, static_cast<Int64>(common::negateIgnoreOverflow(deallocation->size)), nullptr, 0, arena);
+                add(entry.value.first, static_cast<Int64>(-deallocation->size), nullptr, 0, arena);
             }
         }
 
-        mergeUntracked(other.tree, other_id_to_string, arena);
+        merge(other.tree, other_id_to_string, arena);
     }
 
     void dumpFlameGraph(
@@ -582,7 +606,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
     bool allocatesMemoryInArena() const override { return true; }
@@ -594,7 +618,7 @@ public:
         const auto & trace_offsets = trace.getOffsets();
         UInt64 prev_offset = 0;
         if (row_num)
-            prev_offset = trace_offsets[static_cast<ssize_t>(row_num) - 1];
+            prev_offset = trace_offsets[row_num - 1];
         UInt64 trace_size = trace_offsets[row_num] - prev_offset;
 
         Int64 allocated = 1;
@@ -671,10 +695,10 @@ static void check(const std::string & name, const DataTypes & argument_types, co
             "Aggregate function {} requires 1 to 3 arguments : trace, [size = 1], [ptr = 0]",
             name);
 
-    auto ptr_type = make_intrusive<DataTypeUInt64>();
-    auto trace_uint_type = make_intrusive<DataTypeArray>(ptr_type);
-    auto trace_string_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
-    auto size_type = make_intrusive<DataTypeInt64>();
+    auto ptr_type = std::make_shared<DataTypeUInt64>();
+    auto trace_uint_type = std::make_shared<DataTypeArray>(ptr_type);
+    auto trace_string_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto size_type = std::make_shared<DataTypeInt64>();
 
     if (!argument_types[0]->equals(*trace_uint_type) && !argument_types[0]->equals(*trace_string_type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

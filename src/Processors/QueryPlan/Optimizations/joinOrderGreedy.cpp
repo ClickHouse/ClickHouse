@@ -1,6 +1,4 @@
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/DequeWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderDP.h>
@@ -32,7 +30,7 @@ namespace
 /// An equality does not wait when its equivalence class already connects `left` and `right`.
 /// A part that covers the sorting key of a table is likely unique in it, so it counts as a key of its own.
 bool joinsByPartOfKey(
-    const QueryGraph & query_graph, const VectorWithMemoryTracking<JoinActionRef *> & edges, const BitSet & left, const BitSet & right)
+    const QueryGraph & query_graph, const std::vector<JoinActionRef *> & edges, const BitSet & left, const BitSet & right)
 {
     if (query_graph.edge_conflict_ops.size() != query_graph.edges.size())
         return false;
@@ -147,7 +145,7 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
     dp_table.clear();
     expression_selectivity.clear();
 
-    DequeWithMemoryTracking<std::shared_ptr<DPJoinEntry>> components;
+    std::deque<std::shared_ptr<DPJoinEntry>> components;
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
@@ -158,7 +156,7 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
     /// compete with a raised one.
     const bool all_row_counts_known = std::ranges::all_of(query_graph.relation_stats, [](const auto & rel) { return rel.estimated_rows.has_value(); });
 
-    VectorWithMemoryTracking<JoinActionRef *> applied_edges;
+    std::vector<JoinActionRef *> applied_edges;
     /// Iteratively join components until we have a single plan
     while (components.size() > 1)
     {

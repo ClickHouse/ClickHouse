@@ -1,7 +1,7 @@
 #include <Backups/BackupEntryFromImmutableFile.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <Disks/IDisk.h>
-#include <base/pathToString.h>
+#include <filesystem>
 
 
 namespace DB
@@ -33,7 +33,7 @@ BackupEntryFromImmutableFile::~BackupEntryFromImmutableFile() = default;
 
 String BackupEntryFromImmutableFile::getFilePath() const
 {
-    return pathToGenericString(pathFromString(directory->path) / pathFromString(file_name));
+    return std::filesystem::path(directory->path) / file_name;
 }
 
 DataSourceDescription BackupEntryFromImmutableFile::getDataSourceDescription() const

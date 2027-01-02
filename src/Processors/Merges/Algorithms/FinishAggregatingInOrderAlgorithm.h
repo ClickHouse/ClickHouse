@@ -39,19 +39,20 @@ class FinishAggregatingInOrderAlgorithm final : public IMergingAlgorithm
 {
 public:
     FinishAggregatingInOrderAlgorithm(
+        SharedHeader header_,
         size_t num_inputs_,
         AggregatingTransformParamsPtr params_,
-        const PositionalSortDescription & description_,
+        const SortDescription & description_,
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_,
         size_t limit_hint_ = 0);
 
-    [[nodiscard]] const char * getName() const override { return "FinishAggregatingInOrderAlgorithm"; }
+    const char * getName() const override { return "FinishAggregatingInOrderAlgorithm"; }
     void initialize(Inputs inputs) override;
     void consume(Input & input, size_t source_num) override;
     Status merge() override;
 
-    [[nodiscard]] MergedStats getMergedStats() const override { return {.bytes = accumulated_bytes, .rows = accumulated_rows, .blocks = chunk_num}; }
+    MergedStats getMergedStats() const override { return {.bytes = accumulated_bytes, .rows = accumulated_rows, .blocks = chunk_num}; }
 
 private:
     Chunk prepareToMerge();
@@ -73,15 +74,15 @@ private:
         /// Number of bytes in all columns + number of bytes in arena, related to current chunk.
         size_t total_bytes = 0;
 
-        State(const Chunk & chunk, const PositionalSortDescription & description, Int64 total_bytes_);
+        State(const Chunk & chunk, const SortDescriptionWithPositions & description, Int64 total_bytes_);
         State() = default;
 
-        [[nodiscard]] bool isValid() const { return current_row < num_rows; }
+        bool isValid() const { return current_row < num_rows; }
     };
 
     size_t num_inputs;
     AggregatingTransformParamsPtr params;
-    PositionalSortDescription description;
+    SortDescriptionWithPositions description;
     size_t max_block_size_rows;
     size_t max_block_size_bytes;
 
@@ -90,7 +91,7 @@ private:
     VectorWithMemoryTracking<State> states;
     VectorWithMemoryTracking<size_t> inputs_to_update;
 
-    Chunks chunks;
+    VectorWithMemoryTracking<Chunk> chunks;
     UInt64 chunk_num = 0;
     size_t accumulated_rows = 0;
     size_t accumulated_bytes = 0;

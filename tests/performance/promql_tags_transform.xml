@@ -100,9 +100,9 @@
     </fill_query>
 
     <!-- Empty by() should use the constant empty group instead of transforming every input tag group. -->
-    <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'sum by() (foo)', time = 100) SETTINGS max_threads = 1 FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'sum by (namespace) (foo)', time = 100) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'foo / on(pod) bar', time = 100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'sum by() (foo)', 100) SETTINGS max_threads = 1 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'sum by (namespace) (foo)', 100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'foo / on(pod) bar', 100) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_tags_transform</drop_query>
 </test>

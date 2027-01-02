@@ -2,7 +2,7 @@
 #include <Access/AccessChangesNotifier.h>
 #include <base/scope_guard.h>
 #include <boost/container/flat_set.hpp>
-#include <ranges>
+#include <boost/range/adaptor/map.hpp>
 
 
 namespace DB
@@ -10,14 +10,6 @@ namespace DB
 MemoryAccessStorage::MemoryAccessStorage(const String & storage_name_, AccessChangesNotifier & changes_notifier_, bool allow_backup_)
     : IAccessStorage(storage_name_), changes_notifier(changes_notifier_), backup_allowed(allow_backup_)
 {
-}
-
-
-size_t MemoryAccessStorage::getGranteeCountHint() const
-{
-    std::lock_guard lock{mutex};
-    return entries_by_name_and_type[static_cast<size_t>(AccessEntityType::USER)].size()
-        + entries_by_name_and_type[static_cast<size_t>(AccessEntityType::ROLE)].size();
 }
 
 

@@ -16,7 +16,7 @@ $CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --query "CREATE TABL
 
 # The error message quotes the query, so it carries the NUL padding - strip it, `grep` treats input
 # with NUL bytes as binary and matches nothing.
-timeout 60 $CLICKHOUSE_CLIENT --query "SELECT count() FROM prometheusQuery(ts, toFixedString('rate(up[2d])', 262144), time = 1000)" 2>&1 |
+timeout 60 $CLICKHOUSE_CLIENT --query "SELECT count() FROM prometheusQuery(ts, toFixedString('rate(up[2d])', 262144), 1000)" 2>&1 |
     tr -d '\0' | grep -o -m1 'CANNOT_PARSE_PROMQL_QUERY' || echo 'FAILED: the parse did not finish in time'
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE ts"

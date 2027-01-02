@@ -9,9 +9,9 @@ namespace DB
 class NormalizedPath : public std::filesystem::path
 {
 public:
-    [[nodiscard]] NormalizedPath parent_path() const;
+    NormalizedPath parent_path() const;
 };
 
-NormalizedPath normalizePath(const std::string & path);
+NormalizedPath normalizePath(std::string path);
 
 }

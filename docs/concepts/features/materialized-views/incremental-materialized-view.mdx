@@ -1,10 +1,13 @@
 ---
+slug: /materialized-view/incremental-materialized-view
 title: 'Incremental materialized view'
 description: 'How to use incremental materialized views to speed up queries'
 keywords: ['incremental materialized views', 'speed up queries', 'query optimization']
 score: 10000
 doc_type: 'guide'
 ---
+
+import { Image } from "/snippets/components/Image.jsx";
 
 ## Background {#background}
 
@@ -16,19 +19,9 @@ The principal motivation for Materialized Views is that the results inserted int
 
 Materialized views in ClickHouse are updated in real time as data flows into the table they're based on, functioning more like continually updating indexes. This is in contrast to other databases where Materialized Views are typically static snapshots of a query that must be refreshed (similar to ClickHouse [Refreshable Materialized Views](/reference/statements/create/view#refreshable-materialized-view)).
 
-<div className="ch-image-md">
-
-<Frame>
-
-![Materialized view diagram](/images/materialized-view/materialized-view-diagram.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/materialized-view/materialized-view-diagram.webp" size="md" alt="Materialized view diagram"/>
 
 ## Example {#example}
-
-You can try the read-only queries that use `datasets.stackoverflow_` tables on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To follow the materialized view examples on your own server, use the local tables without that prefix.
 
 For example purposes we'll use the Stack Overflow dataset documented in ["Schema Design"](/guides/clickhouse/data-modelling/schema-design).
 
@@ -45,7 +38,7 @@ CREATE TABLE votes
     `BountyAmount` UInt8
 )
 ENGINE = MergeTree
-ORDER BY (VoteTypeId, CreationDate, PostId);
+ORDER BY (VoteTypeId, CreationDate, PostId)
 
 INSERT INTO votes SELECT * FROM s3('https://datasets-documentation.s3.eu-west-3.amazonaws.com/stackoverflow/parquet/votes/*.parquet')
 ```
@@ -60,7 +53,7 @@ This is a reasonably simple query in ClickHouse thanks to the [`toStartOfDay`](/
 SELECT toStartOfDay(CreationDate) AS day,
        countIf(VoteTypeId = 2) AS UpVotes,
        countIf(VoteTypeId = 3) AS DownVotes
-FROM datasets.stackoverflow_votes
+FROM votes
 GROUP BY day
 ORDER BY day ASC
 LIMIT 10
@@ -208,7 +201,7 @@ SELECT
         toStartOfDay(CreationDate) AS Day,
         quantile(0.999)(Score) AS Score_99th,
         avg(CommentCount) AS AvgCommentCount
-FROM datasets.stackoverflow_posts
+FROM posts
 GROUP BY Day
 ORDER BY Day DESC
 LIMIT 10
@@ -346,7 +339,7 @@ Suppose a user wishes to filter on a specific `UserId` and compute their average
 
 ```sql
 SELECT avg(Score)
-FROM datasets.stackoverflow_comments
+FROM comments
 WHERE UserId = 8592047
 ```
 
@@ -848,14 +841,14 @@ FROM
  CreationDate AS event_time,
         Text AS description,
         'comment' AS activity_type
-    FROM datasets.stackoverflow_comments
+    FROM stackoverflow.comments
     UNION ALL
     SELECT
  UserId,
         Date AS event_time,
         Name AS description,
         'badge' AS activity_type
-    FROM datasets.stackoverflow_badges
+    FROM stackoverflow.badges
 )
 GROUP BY UserId
 ORDER BY last_activity DESC
@@ -1282,12 +1275,9 @@ For example,
 
 ```sql
 WITH recent_users AS (
-  SELECT Id FROM datasets.stackoverflow_users
-  WHERE CreationDate > (SELECT max(CreationDate) FROM datasets.stackoverflow_users) - INTERVAL 7 DAY
+  SELECT Id FROM stackoverflow.users WHERE CreationDate > now() - INTERVAL 7 DAY
 )
-SELECT * FROM datasets.stackoverflow_posts
-WHERE OwnerUserId IN (SELECT Id FROM recent_users)
-LIMIT 10
+SELECT * FROM stackoverflow.posts WHERE OwnerUserId IN (SELECT Id FROM recent_users)
 ```
 
 In this case, the users CTE is re-evaluated on every insert into posts, and the materialized view won't update when new users are inserted - only when posts are.

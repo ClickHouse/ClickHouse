@@ -14,10 +14,9 @@
 namespace DB
 {
 
-/// Reads from and writes to a Google BigQuery table.
-/// Reading uses `tabledata.list` of the BigQuery v2 REST API or, with the setting `bigquery_use_storage_read_api`,
-/// the BigQuery Storage Read API (see `ReadFromBigQueryStorage`). Both work for native tables, not for views.
-/// Writing uses `tabledata.insertAll` (streaming inserts).
+/// Reads from and writes to a Google BigQuery table over the BigQuery v2 REST API.
+/// Reading uses `tabledata.list` (works for native tables, not for views),
+/// writing uses `tabledata.insertAll` (streaming inserts).
 class StorageBigQuery final : public IStorage
 {
 public:
@@ -41,18 +40,6 @@ public:
     /// local replica.
     bool isExternalDatabase() const override { return true; }
 
-    /// Reads through the BigQuery Storage Read API if the setting `bigquery_use_storage_read_api` is enabled,
-    /// and through `tabledata.list` (the other `read`) otherwise.
-    void read(
-        QueryPlan & query_plan,
-        const Names & column_names,
-        const StorageSnapshotPtr & storage_snapshot,
-        SelectQueryInfo & query_info,
-        ContextPtr context,
-        QueryProcessingStage::Enum processed_stage,
-        size_t max_block_size,
-        size_t num_streams) override;
-
     Pipe read(
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,
@@ -61,9 +48,6 @@ public:
         QueryProcessingStage::Enum processed_stage,
         size_t max_block_size,
         size_t num_streams) override;
-
-    /// The columns the Storage Read API cannot read, if the query reads through it.
-    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
 
     SinkToStoragePtr write(
         const ASTPtr & query,

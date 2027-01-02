@@ -2,9 +2,8 @@
 #include <Interpreters/FileCache/IFileCachePriority.h>
 #include <Interpreters/FileCache/CacheUsage.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
-#include <Common/AbslFlatHashMap.h>
-#include <Common/AbslFlatHashSet.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <absl/container/flat_hash_map.h>
+#include <absl/container/flat_hash_set.h>
 #include <deque>
 
 namespace DB
@@ -40,9 +39,9 @@ struct QueueEvictionInfo
     /// release. No-op if null.
     void absorbHoldSpace(IFileCachePriority::HoldSpacePtr other_hold);
 
-    [[nodiscard]] std::string toString() const;
+    std::string toString() const;
     /// Whether actual eviction is needed to be done.
-    [[nodiscard]] bool requiresEviction() const { return size_to_evict || elements_to_evict; }
+    bool requiresEviction() const { return size_to_evict || elements_to_evict; }
     /// Release hold space if still hold.
     void releaseHoldSpace(const CacheStateGuard::Lock & lock);
 };
@@ -54,7 +53,7 @@ using EvictionInfoPtr = std::unique_ptr<EvictionInfo>;
 /// Aggregated eviction info:
 /// - contains QueueEvictionInfo per queue_id
 /// - aggregates all methods among all QueueEvictionInfo's.
-class EvictionInfo : public AbslFlatHashMap<QueueID, QueueEvictionInfoPtr>, private boost::noncopyable
+class EvictionInfo : public absl::flat_hash_map<QueueID, QueueEvictionInfoPtr>, private boost::noncopyable
 {
 public:
     EvictionInfo() = default;
@@ -68,24 +67,24 @@ public:
     ~EvictionInfo() { clear(); }
 
     /// Get eviction info by queue id.
-    [[nodiscard]] const QueueEvictionInfo & get(const QueueID & queue_id) const;
+    const QueueEvictionInfo & get(const QueueID & queue_id) const;
     /// Add eviction info under the queue_id.
     /// Throws exception if eviction info with the same queue_id already exists.
     void add(EvictionInfoPtr && info);
     void addOrUpdate(EvictionInfoPtr && info);
 
-    [[nodiscard]] size_t getSizeToEvict() const { return size_to_evict; }
-    [[nodiscard]] size_t getElementsToEvict() const { return elements_to_evict; }
-    [[nodiscard]] size_t getHoldSize() const { return hold_size; }
-    [[nodiscard]] size_t getHoldElements() const { return hold_elements; }
+    size_t getSizeToEvict() const { return size_to_evict; }
+    size_t getElementsToEvict() const { return elements_to_evict; }
+    size_t getHoldSize() const { return hold_size; }
+    size_t getHoldElements() const { return hold_elements; }
     /// Whether actual eviction is needed to be done.
-    [[nodiscard]] bool requiresEviction() const { return size_to_evict || elements_to_evict; }
+    bool requiresEviction() const { return size_to_evict || elements_to_evict; }
     /// Whether we "hold" some space.
-    [[nodiscard]] bool hasHoldSpace() const { return hold_size || hold_elements; }
+    bool hasHoldSpace() const { return hold_size || hold_elements; }
     /// Release hold space if still hold.
     void releaseHoldSpace(const CacheStateGuard::Lock & lock);
 
-    [[nodiscard]] std::string toString() const;
+    std::string toString() const;
 
     /// Keep `usage` alive so a concurrent `cache_usage.snapshot` cannot destroy
     /// the user's per-user priority while we hold raw pointers into it.
@@ -109,20 +108,7 @@ private:
     size_t hold_size = 0;     /// Total hold size among all eviction infos.
     size_t hold_elements = 0; /// Total hold elements among all eviction infos.
 
-    AbslFlatHashSet<CacheUsagePtr> kept_alive_cache_usage;
-};
-
-/// A file segment chosen for eviction. Its queue entry is evicting or removed, which hides it from everyone else.
-struct EvictionCandidate
-{
-    explicit EvictionCandidate(const FileSegmentMetadataPtr & metadata_);
-
-    [[nodiscard]] const FileSegment & fileSegment() const;
-
-    FileSegmentMetadataPtr metadata;
-    /// Taken while the file segment is attached: after the detach `FileSegment::getDiskAccountedSize`
-    /// returns the reserved size, not the aligned one which `FilesystemCacheSize` counts.
-    size_t disk_accounted_size;
+    absl::flat_hash_set<CacheUsagePtr> kept_alive_cache_usage;
 };
 
 class EvictionCandidates : private boost::noncopyable
@@ -191,7 +177,7 @@ public:
         KeyMetadataPtr key_metadata;
         /// Guard of the queue holding these entries; all candidates of one key share it.
         CachePriorityGuard * guard;
-        std::vector<EvictionCandidate> candidates;
+        std::vector<FileSegmentMetadataPtr> candidates;
         std::vector<std::string> error_messages;
     };
     struct FailedCandidates
@@ -200,9 +186,9 @@ public:
         size_t total_cache_size = 0;
         size_t total_cache_elements = 0;
 
-        [[nodiscard]] size_t size() const { return failed_candidates_per_key.size(); }
+        size_t size() const { return failed_candidates_per_key.size(); }
 
-        [[nodiscard]] std::string getFirstErrorMessage() const;
+        std::string getFirstErrorMessage() const;
     };
 
     /// Get eviction candidates which failed to be evicted during `evict`.
@@ -224,25 +210,10 @@ private:
         const CachePriorityGuard::WriteLock & lock,
         const CacheStateGuard::Lock & state_lock,
         const KeyMetadataPtr & key_metadata,
-        const std::vector<EvictionCandidate> & key_candidates);
-
-    /// `evict` handles the candidates of a key in chunks: one key lock hold per chunk.
-    using CandidatesChunk = VectorWithMemoryTracking<EvictionCandidate>;
-    static constexpr size_t max_candidates_chunk_size = 100;
-
-    /// Moves up to `max_candidates_chunk_size` candidates out of `key_candidates`:
-    /// to the returned chunk, or to `failed_key_candidates` if the check fails.
-    CandidatesChunk takeCandidatesChunk(
-        KeyCandidates & key_candidates,
-        KeyCandidates & failed_key_candidates);
-    void assertCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const;
-
-    void eraseCandidateFromKeyMetadata(const EvictionCandidate & candidate, LockedKey & locked_key);
-
-    void callOnEvictCallbacks(const CandidatesChunk & chunk, const FileCacheOriginInfo::UserID & user_id) const;
+        const std::vector<FileSegmentMetadataPtr> & key_candidates);
 
     /// Eviction candidates grouped by key.
-    AbslFlatHashMap<FileCacheKey, KeyCandidates, std::hash<FileCacheKey>> candidates;
+    absl::flat_hash_map<FileCacheKey, KeyCandidates, std::hash<FileCacheKey>> candidates;
     /// Candidate keys grouped by the guard protecting their queue entries;
     /// `removeQueueEntries` and `afterEvictWrite` take one write lock per group.
     std::unordered_map<CachePriorityGuard *, std::vector<FileCacheKey>> candidates_by_priority_guard;

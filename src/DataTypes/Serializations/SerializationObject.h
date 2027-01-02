@@ -74,7 +74,8 @@ public:
         const DataTypeObject::TypedPathsMap & typed_paths_types_,
         const std::unordered_map<String, SerializationPtr> & typed_paths_serializations_,
         const std::unordered_set<String> & shared_typed_paths_,
-        const DataTypeObject::PathsToSkipPtr & paths_to_skip_,
+        const std::unordered_set<String> & paths_to_skip_,
+        const std::vector<String> & path_regexps_to_skip_,
         const DataTypePtr & dynamic_type_,
         const SerializationPtr & dynamic_serialization_);
 
@@ -165,9 +166,13 @@ private:
         SubstreamsDeserializeStatesCache * cache);
 
 protected:
+    bool shouldSkipPath(const String & path) const;
+
     DataTypeObject::TypedPathsMap typed_paths_types;
     std::unordered_map<String, SerializationPtr> typed_paths_serializations;
-    DataTypeObject::PathsToSkipPtr paths_to_skip;
+    std::unordered_set<String> paths_to_skip;
+    std::vector<String> sorted_paths_to_skip;
+    std::list<re2::RE2> path_regexps_to_skip;
     DataTypePtr dynamic_type;
     SerializationPtr dynamic_serialization;
 

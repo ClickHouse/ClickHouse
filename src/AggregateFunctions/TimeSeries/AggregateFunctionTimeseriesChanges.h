@@ -36,10 +36,6 @@ struct AggregateFunctionTimeseriesChangesTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
-    using Bucket = typename Samples::Bucket;
-    using Sample = typename Samples::Sample;
-
     /// Per-bucket summary for changes/resets and, once combined over a window, the window summary too: the first
     /// and last value, the sample count, and the transition count. `merge` adds a summary at the back of the window
     /// and `unmerge` drops one from the front, each accounting for the transition across the boundary between
@@ -96,26 +92,22 @@ struct AggregateFunctionTimeseriesChangesTraits
     {
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
 
-        /// `Summary::merge` depends on the order, so it needs the running sum which the sliding sum keeps for a summary
-        /// with `unmerge`: only there the values are merged in time order.
+        /// `Summary::merge` is order-dependent (not commutative), so it must take the invertible running-sum path,
+        /// not the two-stacks path which combines values out of time order.
         static_assert(decltype(sliding_sum)::is_invertible);
 
-        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
         {
-            /// Preaggregate the bucket's samples (`forEachChunk` visits them in ascending timestamp order) into a per-bucket summary.
+            /// Preaggregate the bucket's samples (`forEachSample` visits them in ascending timestamp order) into a per-bucket summary.
             Summary summary;
-            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            samples.forEachSample([&summary](TimestampType, ValueType value)
             {
-                for (const auto & sample : samples)
-                {
-                    const ValueType value = sample.second;
-                    if (summary.count == 0)
-                        summary.first_value = value;
-                    else if (Summary::isCounted(summary.last_value, value))
-                        ++summary.changes;
-                    summary.last_value = value;
-                    ++summary.count;
-                }
+                if (summary.count == 0)
+                    summary.first_value = value;
+                else if (Summary::isCounted(summary.last_value, value))
+                    ++summary.changes;
+                summary.last_value = value;
+                ++summary.count;
             });
             add(std::move(summary), bucket_end_timestamp);
         }
@@ -132,7 +124,7 @@ struct AggregateFunctionTimeseriesChangesTraits
             sliding_sum.removeBefore(cut_off);
         }
 
-        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
             const Summary combined = sliding_sum.getCurrentSum();
             if (combined.count == 0)
@@ -141,7 +133,10 @@ struct AggregateFunctionTimeseriesChangesTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 5;
+    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
+    using Bucket = Samples;
+
+    static constexpr UInt16 FORMAT_VERSION = 4;
 };
 
 
@@ -161,7 +156,7 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesChanges, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator() const
+    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
         return {};
     }

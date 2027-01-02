@@ -46,23 +46,19 @@ public:
     }
 
     /// This function is used by YQL - innovative transactional DBMS that depends on ClickHouse by source code.
-    [[nodiscard]] Strings getAllNames() const;
+    Strings getAllNames() const;
 
-    [[nodiscard]] bool has(const std::string & name) const;
+    bool has(const std::string & name) const;
 
     /// Throws an exception if not found.
-    [[nodiscard]] FunctionOverloadResolverPtr get(const std::string & name, ContextPtr context) const;
+    FunctionOverloadResolverPtr get(const std::string & name, ContextPtr context) const;
 
-    /// Returns nullptr if not found. With `Case::Insensitive`, an exact miss falls back to the name
-    /// registered ignoring case; the returned resolver's `getName` is that registered spelling.
-    [[nodiscard]] FunctionOverloadResolverPtr tryGet(const std::string & name, ContextPtr context, Case case_sensitiveness = Case::Sensitive) const;
-
-    /// Throws `UNKNOWN_FUNCTION` for a name that was not found, with the hints of this factory.
-    [[noreturn]] void throwUnknownFunction(const std::string & name) const;
+    /// Returns nullptr if not found.
+    FunctionOverloadResolverPtr tryGet(const std::string & name, ContextPtr context) const;
 
     /// The same methods to get developer interface implementation.
-    [[nodiscard]] FunctionOverloadResolverPtr getImpl(const std::string & name, ContextPtr context) const;
-    [[nodiscard]] FunctionOverloadResolverPtr tryGetImpl(const std::string & name, ContextPtr context) const;
+    FunctionOverloadResolverPtr getImpl(const std::string & name, ContextPtr context) const;
+    FunctionOverloadResolverPtr tryGetImpl(const std::string & name, ContextPtr context) const;
 
     /// Register a function by its name.
     /// No locking, you must register all functions before usage of get.
@@ -78,10 +74,10 @@ public:
         FunctionDocumentation documentation,
         Case case_sensitiveness = Case::Sensitive);
 
-    [[nodiscard]] FunctionDocumentation getDocumentation(const std::string & name) const;
+    FunctionDocumentation getDocumentation(const std::string & name) const;
 
-    [[nodiscard]] const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const std::string & name) const;
-    [[nodiscard]] bool hasArgumentSecretsIgnoringCase(const std::string & name) const;
+    const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const std::string & name) const;
+    bool hasArgumentSecretsIgnoringCase(const std::string & name) const;
 
 private:
     using Functions = std::unordered_map<std::string, Value>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
@@ -90,11 +86,11 @@ private:
     Functions case_insensitive_functions;
     std::unordered_map<std::string, SecretArgumentsSpec> secret_arguments; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
-    [[nodiscard]] const Functions & getMap() const override { return functions; }
+    const Functions & getMap() const override { return functions; }
 
-    [[nodiscard]] const Functions & getCaseInsensitiveMap() const override { return case_insensitive_functions; }
+    const Functions & getCaseInsensitiveMap() const override { return case_insensitive_functions; }
 
-    [[nodiscard]] String getFactoryName() const override { return "FunctionFactory"; }
+    String getFactoryName() const override { return "FunctionFactory"; }
 
     template <typename Function>
     void registerFunction(const std::string & name, FunctionDocumentation documentation, Case case_sensitiveness = Case::Sensitive)

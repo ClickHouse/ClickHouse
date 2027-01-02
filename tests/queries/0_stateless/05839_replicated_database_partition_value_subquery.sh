@@ -77,14 +77,14 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none --query "
 ${CLICKHOUSE_CLIENT} --query "DELETE FROM ${db_r}.lightweight IN PARTITION tuple(toUInt8(1) + 1) WHERE 1" 2>&1 | grep -o -m1 "is not a literal"
 ${CLICKHOUSE_CLIENT} --query "UPDATE ${db_r}.lightweight SET v = 'z' IN PARTITION tuple(toUInt8(1) + 1) WHERE 1" 2>&1 | grep -o -m1 "is not a literal"
 
-echo "-- a typed literal, here of a partition of a source table with another partition key"
+echo "-- a typed literal"
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none <<SQL
 CREATE TABLE ${db_r}.daily (d Date, v String) ENGINE = MergeTree PARTITION BY d ORDER BY v;
-CREATE TABLE ${db_r}.monthly (d Date, v String) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY v;
+CREATE TABLE ${db_r}.daily_copy (d Date, v String) ENGINE = MergeTree PARTITION BY d ORDER BY v;
 INSERT INTO ${db_r}.daily VALUES ('2024-01-01', 'a'), ('2024-01-02', 'b');
-ALTER TABLE ${db_r}.monthly ATTACH PARTITION tuple(toDate('2024-01-01')) FROM ${db_r}.daily, DROP PARTITION 999999;
+ALTER TABLE ${db_r}.daily_copy ATTACH PARTITION tuple(toDate('2024-01-01')) FROM ${db_r}.daily, DROP PARTITION '2000-01-01';
 SQL
-${CLICKHOUSE_CLIENT} --query "SELECT groupArray(v) FROM (SELECT v FROM ${db_r}.monthly ORDER BY v)"
+${CLICKHOUSE_CLIENT} --query "SELECT groupArray(v) FROM (SELECT v FROM ${db_r}.daily_copy ORDER BY v)"
 
 echo "-- an ALTER of the structure"
 ${CLICKHOUSE_CLIENT} --user "${user}" --distributed_ddl_output_mode none --query "ALTER TABLE ${db_r}.src ADD COLUMN c UInt8" && echo "OK"

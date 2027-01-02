@@ -9,7 +9,6 @@
 #include <Interpreters/Context.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnTuple.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/AggregationUtils.h>
@@ -121,7 +120,7 @@ public:
         if (readsGroupByKey(node) || readsGroupByKey(lhs_argument) || readsGroupByKey(rhs_argument))
             return;
 
-        if (function_node->getResultType()->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
+        if (function_node->getResultType()->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
             /** The function `equals` can return Nullable(Nothing), e.g., in the case of (a, b) == (NULL, 1).
               * On the other hand, `AND` returns Nullable(UInt8), so we would need to convert types.
               * It's better to just skip this trivial case.
@@ -164,7 +163,7 @@ public:
     }
 
 private:
-    [[nodiscard]] QueryTreeNodePtr tryOptimizeComparisonTupleFunctions(
+    QueryTreeNodePtr tryOptimizeComparisonTupleFunctions(
         const QueryTreeNodePtr & lhs_function_node,
         const QueryTreeNodePtr & rhs_function_node,
         const std::string & comparison_function_name) const
@@ -201,7 +200,7 @@ private:
         return makeEquivalentTupleComparisonFunction(std::move(tuple_arguments_equals_functions), comparison_function_name);
     }
 
-    [[nodiscard]] QueryTreeNodePtr tryOptimizeComparisonTupleFunctionAndConstant(
+    QueryTreeNodePtr tryOptimizeComparisonTupleFunctionAndConstant(
         const QueryTreeNodePtr & function_node,
         const QueryTreeNodePtr & constant_node,
         const std::string & comparison_function_name) const
@@ -231,20 +230,9 @@ private:
         if (tuple_data_type_elements.size() != function_arguments_nodes_size)
             return {};
 
-        /// Build the element constants from the tuple column rather than from `Field`s: a `Field` loses
-        /// the `Variant` discriminator and the `Dynamic` type, so re-inserting it may produce a different value.
-        const auto * tuple_column = typeid_cast<const ColumnTuple *>(constant_node_typed.getColumn()->getDataColumnPtr().get());
-        if (!tuple_column || tuple_column->tupleSize() != function_arguments_nodes_size)
-            return {};
-
-        auto make_element_constant_node = [&](size_t i)
-        {
-            return std::make_shared<ConstantNode>(ColumnConst::create(tuple_column->getColumnPtr(i), 1), tuple_data_type_elements[i]);
-        };
-
         if (function_arguments_nodes_size == 1)
         {
-            auto comparison_argument_constant_node = make_element_constant_node(0);
+            auto comparison_argument_constant_node = std::make_shared<ConstantNode>(constant_tuple[0], tuple_data_type_elements[0]);
             return makeNonFoldingComparisonFunction(function_arguments_nodes[0], std::move(comparison_argument_constant_node), comparison_function_name);
         }
 
@@ -253,7 +241,7 @@ private:
 
         for (size_t i = 0; i < function_arguments_nodes_size; ++i)
         {
-            auto equals_argument_constant_node = make_element_constant_node(i);
+            auto equals_argument_constant_node = std::make_shared<ConstantNode>(constant_tuple[i], tuple_data_type_elements[i]);
             auto equals_function = makeEqualsFunction(function_arguments_nodes[i], std::move(equals_argument_constant_node));
             tuple_arguments_equals_functions.push_back(std::move(equals_function));
         }
@@ -261,7 +249,7 @@ private:
         return makeEquivalentTupleComparisonFunction(std::move(tuple_arguments_equals_functions), comparison_function_name);
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeEquivalentTupleComparisonFunction(QueryTreeNodes tuple_arguments_equals_functions,
+    QueryTreeNodePtr makeEquivalentTupleComparisonFunction(QueryTreeNodes tuple_arguments_equals_functions,
         const std::string & comparison_function_name) const
     {
         /// A remote server analyzes the query again and names a folded constant that depends on a column differently.
@@ -294,12 +282,12 @@ private:
         return result_function;
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeEqualsFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument) const
+    QueryTreeNodePtr makeEqualsFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument) const
     {
         return makeComparisonFunction(std::move(lhs_argument), std::move(rhs_argument), "equals");
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeComparisonFunction(QueryTreeNodePtr lhs_argument,
+    QueryTreeNodePtr makeComparisonFunction(QueryTreeNodePtr lhs_argument,
         QueryTreeNodePtr rhs_argument,
         const std::string & comparison_function_name) const
     {
@@ -313,7 +301,7 @@ private:
         return comparison_function;
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeNonFoldingComparisonFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument,
+    QueryTreeNodePtr makeNonFoldingComparisonFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument,
         const std::string & comparison_function_name) const
     {
         auto comparison_function = makeComparisonFunction(std::move(lhs_argument), std::move(rhs_argument), comparison_function_name);

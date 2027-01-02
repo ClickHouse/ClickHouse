@@ -22,8 +22,8 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
     ('m', map('host', 'h4', 'dc', 'b'), [(toDateTime64(100, 3), 4), (toDateTime64(130, 3), 4)]);
 
 SELECT '-- quantile by (dc) (0.5, m), range';
-SELECT * FROM prometheusQuery('prometheus', 'quantile by (dc) (0.5, m)', start_time = 100, end_time = 140, step = 10) ORDER BY tags;
+SELECT * FROM prometheusQueryRange('prometheus', 'quantile by (dc) (0.5, m)', 100, 140, 10) ORDER BY tags;
 SELECT '-- quantile without (host) (0.5, m), range';
-SELECT * FROM prometheusQuery('prometheus', 'quantile without (host) (0.5, m)', start_time = 100, end_time = 140, step = 10) ORDER BY tags;
+SELECT * FROM prometheusQueryRange('prometheus', 'quantile without (host) (0.5, m)', 100, 140, 10) ORDER BY tags;
 
 DROP TABLE prometheus;

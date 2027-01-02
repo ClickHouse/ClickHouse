@@ -6,7 +6,6 @@
 #include <Interpreters/ArrayJoin.h>
 #include <Functions/IFunction.h>
 #include <Common/typeid_cast.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -33,10 +32,11 @@ static bool unpadArrayJoinArgument(ActionsDAG & before, const String & name)
     return false;
 }
 
-/// Peels one join per call
+/// Lower an `arrayJoin` function into a real ArrayJoinStep so it gets lazy replication and filter fusion.
+/// Peels one join per call; the driver repeats for the rest (independent joins are a cross product).
 size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
-    if (parent_node->children.size() != 1)
+    if (!settings.lower_array_join_function || parent_node->children.size() != 1)
         return 0;
 
     auto & parent = parent_node->step;
@@ -45,32 +45,25 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     if (!expression_step && !filter_step)
         return 0;
 
-    const auto & dag = expression_step ? expression_step->getExpression() : filter_step->getExpression();
+    auto & dag = expression_step ? expression_step->getExpression() : filter_step->getExpression();
     if (!dag.hasArrayJoin())
         return 0;
 
-    auto extracted = dag.extractFirstArrayJoin();
+    /// a stateful function sees other blocks after the step
+    if (settings.legacy_array_join_function_nondeterministic_evaluation && dag.hasStatefulFunctions())
+        return 0;
+
+    auto extracted = dag.extractFirstArrayJoin(settings.legacy_array_join_function_nondeterministic_evaluation);
     if (!extracted)
         return 0;
 
     auto * child_node = parent_node->children.front();
     bool is_left = unpadArrayJoinArgument(extracted->before, extracted->array_join_column_name);
 
-    /// ARRAY JOIN returns the columns of its input in their order, so `after` reads what `before` returns.
-    const auto & bound_expression = expression_step ? expression_step->getBoundExpression() : filter_step->getBoundExpression();
-    auto parts = tryBindSplit(
-        bound_expression,
-        *parent->getInputHeaders().front(),
-        ActionsDAG::SplitResult{
-            std::move(extracted->before), std::move(extracted->after), {},
-            std::move(extracted->before_input_origins), std::move(extracted->after_input_origins)});
-    if (!parts)
-        return 0;
-
     /// Expression/Filter(after) -> ArrayJoin -> Expression(before) -> child
     auto & before_node = nodes.emplace_back();
     before_node.children.push_back(child_node);
-    before_node.step = std::make_unique<ExpressionStep>(child_node->step->getOutputHeader(), std::move(parts->first));
+    before_node.step = std::make_unique<ExpressionStep>(child_node->step->getOutputHeader(), std::move(extracted->before));
     before_node.step->setStepDescription("Before ARRAY JOIN");
 
     auto & array_join_node = nodes.emplace_back();
@@ -86,38 +79,15 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     const auto & array_join_output = array_join_node.step->getOutputHeader();
     QueryPlanStepPtr after_step;
     if (filter_step)
-    {
-        /// The outputs of `after` are the outputs of the whole expression.
-        auto after_filter_step = std::make_unique<FilterStep>(
-            array_join_output, std::move(parts->second), filter_step->getFilterOutput(), filter_step->removesFilterColumn());
-        after_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
-        after_step = std::move(after_filter_step);
-    }
+        after_step = std::make_unique<FilterStep>(
+            array_join_output, std::move(extracted->after), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
     else
-        after_step = std::make_unique<ExpressionStep>(array_join_output, std::move(parts->second));
+        after_step = std::make_unique<ExpressionStep>(array_join_output, std::move(extracted->after));
     after_step->setStepDescription(*parent);
 
     parent = std::move(after_step);
     parent_node->children = {&array_join_node};
     return 3;
-}
-
-void lowerArrayJoinFunctions(QueryPlan::Node & root, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
-{
-    if (!settings.lower_array_join_function)
-        return;
-
-    VectorWithMemoryTracking<QueryPlan::Node *> stack{&root};
-    while (!stack.empty())
-    {
-        auto * node = stack.back();
-        stack.pop_back();
-        /// the rest of the actions can have another `arrayJoin`, independent joins are a cross product
-        if (tryLowerArrayJoinFunction(node, nodes, settings))
-            stack.push_back(node);
-        else
-            stack.insert(stack.end(), node->children.begin(), node->children.end());
-    }
 }
 
 }

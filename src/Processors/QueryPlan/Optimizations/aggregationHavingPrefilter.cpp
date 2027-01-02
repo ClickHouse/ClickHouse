@@ -6,8 +6,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -67,10 +65,7 @@ const ActionsDAG::Node * unwrapAlias(const ActionsDAG::Node * node)
 }
 
 /// Each conjunct of an `and` is a necessary condition for the row to survive the filter.
-void collectConjuncts(
-    const ActionsDAG::Node * node,
-    VectorWithMemoryTracking<const ActionsDAG::Node *> & out,
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & expanded)
+void collectConjuncts(const ActionsDAG::Node * node, std::vector<const ActionsDAG::Node *> & out)
 {
     node = unwrapAlias(node);
     if (!node)
@@ -78,10 +73,8 @@ void collectConjuncts(
     if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
         && node->function_base->getName() == "and")
     {
-        if (!expanded.insert(node).second)
-            return;
         for (const auto * child : node->children)
-            collectConjuncts(child, out, expanded);
+            collectConjuncts(child, out);
         return;
     }
     out.push_back(node);
@@ -112,19 +105,18 @@ size_t tryPushHavingPrefilterIntoAggregation(
     if (!aggregating)
         return 0;
 
-    const auto & aggregation = aggregating->getDescription();
-    const auto & hints = aggregating->getHints();
+    const auto & params = aggregating->getParams();
     /// None of these counts is the group's own: a non-final aggregation's is partial, `overflow_row`'s stands for
     /// everything past `max_rows_to_group_by`, and a grouping-sets level is derived from this conversion's output.
-    if (!aggregating->isFinal() || aggregating->isGroupingSets() || aggregation.overflow_row || aggregation.keys.empty())
+    if (!aggregating->isFinal() || aggregating->isGroupingSets() || params.overflow_row || params.keys_size == 0)
         return 0;
-    if (aggregation.only_merge || aggregating->inOrder())
+    if (params.only_merge || aggregating->inOrder())
         return 0;
     /// `skip_merging` squashes the per-bucket chunks by row and byte thresholds, so a sparser chunk lands more
     /// buckets in one output block, which `rowNumberInBlock` can see.
     if (aggregating->isMergingSkipped())
         return 0;
-    if (hints.bucket_top_k.hasRank() || aggregation.top_k || hints.having_prefilter_op != Op::Disabled)
+    if (params.bucket_top_k || params.top_k || params.having_prefilter_op != Op::Disabled)
         return 0;
 
     const auto & expression = filter->getExpression();
@@ -135,9 +127,8 @@ size_t tryPushHavingPrefilterIntoAggregation(
     if (!filter_node)
         return 0;
 
-    VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
-    collectConjuncts(filter_node, conjuncts, expanded);
+    std::vector<const ActionsDAG::Node *> conjuncts;
+    collectConjuncts(filter_node, conjuncts);
 
     for (const auto * conjunct : conjuncts)
     {
@@ -169,10 +160,9 @@ size_t tryPushHavingPrefilterIntoAggregation(
         if (!exactCountThreshold((*rhs->column)[0], threshold) || boundKeepsEverything(op, threshold))
             continue;
 
-        const AggregateDescriptions aggregates = aggregating->getAggregateDescriptions();
-        for (size_t i = 0; i < aggregates.size(); ++i)
+        for (size_t i = 0; i < params.aggregates.size(); ++i)
         {
-            const auto & aggregate = aggregates[i];
+            const auto & aggregate = params.aggregates[i];
             /// The filter's input header is the aggregation's output header, so this name match is exact.
             if (aggregate.column_name != lhs->result_name)
                 continue;

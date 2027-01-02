@@ -38,8 +38,7 @@ namespace ErrorCodes
 namespace
 {
 
-void parseAndInsertValues(
-    MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, bool tuple_arguments_are_rows, ContextPtr context)
+void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, ContextPtr context)
 {
     /// The query's format settings, so that a constant outside the window of a `DateTime64` / `Time64` column
     /// follows `date_time_overflow_behavior` exactly as the same constant does in `INSERT ... VALUES`.
@@ -50,20 +49,8 @@ void parseAndInsertValues(
         for (size_t i = start; i < args.size(); ++i)
         {
             const auto value = evaluateConstantExpressionAsColumn(args[i], context);
-            ColumnPtr value_column = value.getColumn();
-            DataTypePtr value_type = value.getType();
-
-            /// The structure was inferred from the elements of the tuple (`getTypesFromArgument`), possibly with other settings.
-            const auto * type_tuple = typeid_cast<const DataTypeTuple *>(value_type.get());
-            if (tuple_arguments_are_rows && type_tuple)
-            {
-                if (type_tuple->getElements().size() != 1)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Values size should match with the number of columns");
-
-                ColumnPtr full_tuple = value_column->convertToFullColumnIfConst();
-                value_column = assert_cast<const ColumnTuple &>(*full_tuple).getColumnPtr(0);
-                value_type = type_tuple->getElement(0);
-            }
+            const auto & value_column = value.getColumn();
+            const auto & value_type = value.getType();
 
             ColumnPtr converted = convertColumnToTypeOrThrow(
                 *value_column, value_type, sample_block.getByPosition(0).type, format_settings, /*convert_inexact_floats=*/true);
@@ -110,14 +97,14 @@ DataTypes getTypesFromArgument(const ASTPtr & arg, ContextPtr context)
     return {value_type};
 }
 
-Block evaluateRows(const ColumnsDescription & structure, const ASTs & args, size_t start, bool tuple_arguments_are_rows, ContextPtr context)
+Block evaluateRows(const ColumnsDescription & structure, const ASTs & args, size_t start, ContextPtr context)
 {
     Block sample_block;
     for (const auto & name_type : structure.getOrdinary())
         sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
 
     MutableColumns res_columns = sample_block.cloneEmptyColumns();
-    parseAndInsertValues(res_columns, args, sample_block, start, tuple_arguments_are_rows, context);
+    parseAndInsertValues(res_columns, args, sample_block, start, context);
     return sample_block.cloneWithColumns(std::move(res_columns));
 }
 
@@ -164,26 +151,22 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     if (args.empty())
         throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Table function '{}' requires at least 1 argument", getName());
 
-    /// A stored definition was validated on creation, do not apply the settings of the attaching query to it: neither to the types
-    /// in its structure nor to the expressions in it (the defaults of the structure, the values that the types are inferred from).
-    ContextPtr types_context = arguments_from_stored_definition ? createContextForStoredDefinition(context) : context;
-
     if constexpr (interpret_first_argument_as_structure)
     {
         const auto & literal = args[0]->as<const ASTLiteral>();
         String value;
         String error;
-        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
+        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, context, error))
         {
-            data = evaluateRows(structure, args, 1, /*tuple_arguments_are_rows=*/ false, getContextToEvaluateArguments(types_context));
+            data = evaluateRows(structure, args, 1, context);
             return;
         }
     }
 
-    DataTypes data_types = getTypesFromArgument(args[0], types_context);
+    DataTypes data_types = getTypesFromArgument(args[0], context);
     for (size_t i = 1; i < args.size(); ++i)
     {
-        auto arg_types = getTypesFromArgument(args[i], types_context);
+        auto arg_types = getTypesFromArgument(args[i], context);
         if (data_types.size() != arg_types.size())
             throw Exception(
                 ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
@@ -197,7 +180,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     for (size_t i = 0; i != data_types.size(); ++i)
         names_and_types.emplace_back("c" + std::to_string(i + 1), data_types[i]);
     structure = ColumnsDescription(names_and_types);
-    data = evaluateRows(structure, args, 0, /*tuple_arguments_are_rows=*/ true, getContextToEvaluateArguments(types_context));
+    data = evaluateRows(structure, args, 0, context);
 }
 
 template <bool interpret_first_argument_as_structure>

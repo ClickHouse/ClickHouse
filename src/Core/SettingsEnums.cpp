@@ -4,6 +4,8 @@
 #include <Common/Exception.h>
 #include <Formats/FormatSettings.h>
 
+#include <boost/range/adaptor/map.hpp>
+
 
 namespace DB
 {
@@ -18,7 +20,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_MYSQL_DATATYPES_SUPPORT_LEVEL;
     extern const int UNKNOWN_UNION;
-    extern const int UNKNOWN_FORMAT;
 }
 
 template <typename Type>
@@ -27,48 +28,8 @@ constexpr auto getEnumValues()
     std::array<std::pair<std::string_view, Type>, magic_enum::enum_count<Type>()> enum_values{};
     size_t index = 0;
     for (auto value : magic_enum::enum_values<Type>())
-    {
-        enum_values[index] = std::pair{magic_enum::enum_name(value), value};
-        ++index;
-    }
+        enum_values[index++] = std::pair{magic_enum::enum_name(value), value};
     return enum_values;
-}
-
-SettingFieldEnumNames::SettingFieldEnumNames(
-    const char * setting_name_, int error_code_, const VectorWithMemoryTracking<std::pair<std::string_view, UInt64>> & names_and_values)
-    : setting_name(setting_name_)
-    , error_code(error_code_)
-{
-    for (const auto & [name, value] : names_and_values)
-    {
-        names.emplace(value, name);
-        values.emplace(name, value);
-    }
-}
-
-const String * SettingFieldEnumNames::findName(UInt64 value) const
-{
-    auto it = names.find(value);
-    if (it == names.end())
-        return nullptr;
-    return &it->second;
-}
-
-UInt64 SettingFieldEnumNames::getValue(std::string_view name) const
-{
-    auto it = values.find(name);
-    if (it != values.end())
-        return it->second;
-
-    String msg;
-    bool need_comma = false;
-    for (const auto & [known_name, value] : values)
-    {
-        if (std::exchange(need_comma, true))
-            msg += ", ";
-        msg += "'" + String{known_name} + "'";
-    }
-    throw Exception(error_code, "Unexpected value of {}: '{}'. Must be one of [{}]", setting_name, String{name}, msg);
 }
 
 IMPLEMENT_SETTING_ENUM(LoadBalancing, ErrorCodes::UNKNOWN_LOAD_BALANCING,
@@ -94,31 +55,12 @@ IMPLEMENT_SETTING_MULTI_ENUM(JoinAlgorithm, ErrorCodes::UNKNOWN_JOIN,
      {"hash",                 JoinAlgorithm::HASH},
      {"partial_merge",        JoinAlgorithm::PARTIAL_MERGE},
      {"prefer_partial_merge", JoinAlgorithm::PREFER_PARTIAL_MERGE},
-     {"parallel_hash",        JoinAlgorithm::HASH},
+     {"parallel_hash",        JoinAlgorithm::PARALLEL_HASH},
      {"direct",               JoinAlgorithm::DIRECT},
      {"full_sorting_merge",   JoinAlgorithm::FULL_SORTING_MERGE},
      {"parallel_full_sorting_merge", JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE},
      {"grace_hash",           JoinAlgorithm::GRACE_HASH},
-     {"inequality",           JoinAlgorithm::INEQUALITY},
-     /// The former name of `inequality`, kept for compatibility. Listed after it, so `inequality` is the name it is shown with.
-     {"ie_join",              JoinAlgorithm::INEQUALITY}})
-
-/// Keep the names here in sync with `JoinAlgorithm` above. The difference is that `ie_join` goes before
-/// `inequality`, so it is the name written into a serialized query plan: a server released before the
-/// rename rejects `inequality`. Both names are read.
-IMPLEMENT_SETTING_MULTI_ENUM_WITH_RENAME(QueryPlanJoinAlgorithm, ErrorCodes::UNKNOWN_JOIN,
-    {{"default",              JoinAlgorithm::DEFAULT},
-     {"auto",                 JoinAlgorithm::AUTO},
-     {"hash",                 JoinAlgorithm::HASH},
-     {"partial_merge",        JoinAlgorithm::PARTIAL_MERGE},
-     {"prefer_partial_merge", JoinAlgorithm::PREFER_PARTIAL_MERGE},
-     {"parallel_hash",        JoinAlgorithm::HASH},
-     {"direct",               JoinAlgorithm::DIRECT},
-     {"full_sorting_merge",   JoinAlgorithm::FULL_SORTING_MERGE},
-     {"parallel_full_sorting_merge", JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE},
-     {"grace_hash",           JoinAlgorithm::GRACE_HASH},
-     {"ie_join",              JoinAlgorithm::INEQUALITY},
-     {"inequality",           JoinAlgorithm::INEQUALITY}})
+     {"ie_join",              JoinAlgorithm::IE_JOIN}})
 
 
 IMPLEMENT_SETTING_MULTI_ENUM(JoinOrderAlgorithm, ErrorCodes::BAD_ARGUMENTS,
@@ -132,23 +74,6 @@ IMPLEMENT_SETTING_ENUM(JoinOrderConflictDetector, ErrorCodes::BAD_ARGUMENTS,
     {{"",  JoinOrderConflictDetector::NONE},
      {"a", JoinOrderConflictDetector::CD_A},
      {"c", JoinOrderConflictDetector::CD_C}})
-
-
-IMPLEMENT_SETTING_ENUM(HashJoinLayout, ErrorCodes::BAD_ARGUMENTS,
-    {{"auto",     HashJoinLayout::AUTO},
-     {"serial",   HashJoinLayout::SERIAL},
-     {"parallel", HashJoinLayout::PARALLEL}})
-
-IMPLEMENT_SETTING_ENUM(JoinRuntimeBloomFilterBuiltByJoin, ErrorCodes::BAD_ARGUMENTS,
-    {{"auto",   JoinRuntimeBloomFilterBuiltByJoin::AUTO},
-     {"forced", JoinRuntimeBloomFilterBuiltByJoin::FORCED},
-     {"off",    JoinRuntimeBloomFilterBuiltByJoin::OFF}})
-
-
-IMPLEMENT_SETTING_ENUM(HashJoinAmacMode, ErrorCodes::BAD_ARGUMENTS,
-    {{"auto", HashJoinAmacMode::AUTO},
-     {"on",   HashJoinAmacMode::ON},
-     {"off",  HashJoinAmacMode::OFF}})
 
 
 IMPLEMENT_SETTING_ENUM(TotalsMode, ErrorCodes::UNKNOWN_TOTALS_MODE,
@@ -273,9 +198,9 @@ IMPLEMENT_SETTING_ENUM(SnappyMode, ErrorCodes::BAD_ARGUMENTS,
      {"framed", SnappyMode::Framed}})
 
 IMPLEMENT_SETTING_ENUM(TransactionsWaitCSNMode, ErrorCodes::BAD_ARGUMENTS,
-    {{"wait_commit",    TransactionsWaitCSNMode::WAIT_COMMIT},
-     {"wait_unknown",   TransactionsWaitCSNMode::WAIT_UNKNOWN},
-     {"wait_visible",   TransactionsWaitCSNMode::WAIT_VISIBLE}})
+    {{"async",          TransactionsWaitCSNMode::ASYNC},
+     {"wait",           TransactionsWaitCSNMode::WAIT},
+     {"wait_unknown",   TransactionsWaitCSNMode::WAIT_UNKNOWN}})
 
 IMPLEMENT_SETTING_ENUM(CapnProtoEnumComparingMode, ErrorCodes::BAD_ARGUMENTS,
     {{"by_names",   FormatSettings::CapnProtoEnumComparingMode::BY_NAMES},
@@ -377,30 +302,12 @@ IMPLEMENT_SETTING_ENUM(ArrowUnsupportedTypes, ErrorCodes::BAD_ARGUMENTS,
      {"text", FormatSettings::ArrowUnsupportedTypes::TEXT},
      {"binary", FormatSettings::ArrowUnsupportedTypes::BINARY}})
 
-IMPLEMENT_SETTING_ENUM(ChartType, ErrorCodes::BAD_ARGUMENTS,
-    {{"auto", FormatSettings::ChartType::Auto},
-     {"line", FormatSettings::ChartType::Line},
-     {"bar", FormatSettings::ChartType::Bar},
-     {"scatter", FormatSettings::ChartType::Scatter},
-     {"heatmap", FormatSettings::ChartType::Heatmap},
-     {"sparkline", FormatSettings::ChartType::Sparkline},
-     {"horizon", FormatSettings::ChartType::Horizon}})
-
-IMPLEMENT_SETTING_ENUM(ChartOutput, ErrorCodes::BAD_ARGUMENTS,
-    {{"auto", FormatSettings::ChartOutput::Auto},
-     {"unicode", FormatSettings::ChartOutput::Unicode},
-     {"svg", FormatSettings::ChartOutput::SVG}})
-
 IMPLEMENT_SETTING_ENUM(ORCCompression, ErrorCodes::BAD_ARGUMENTS,
     {{"none", FormatSettings::ORCCompression::NONE},
      {"snappy", FormatSettings::ORCCompression::SNAPPY},
      {"zstd", FormatSettings::ORCCompression::ZSTD},
      {"zlib", FormatSettings::ORCCompression::ZLIB},
      {"lz4", FormatSettings::ORCCompression::LZ4}})
-
-IMPLEMENT_SETTING_ENUM(VortexCompression, ErrorCodes::BAD_ARGUMENTS,
-    {{"default", FormatSettings::VortexCompression::DEFAULT},
-     {"compact", FormatSettings::VortexCompression::COMPACT}})
 
 IMPLEMENT_SETTING_ENUM(ObjectStorageQueueMode, ErrorCodes::BAD_ARGUMENTS,
                        {{"ordered", ObjectStorageQueueMode::ORDERED},
@@ -484,13 +391,6 @@ IMPLEMENT_SETTING_ENUM(
      {"kill", SeccompMode::Kill}})
 
 IMPLEMENT_SETTING_ENUM(
-    FilesystemIsolationMode,
-    ErrorCodes::BAD_ARGUMENTS,
-    {{"disabled", FilesystemIsolationMode::Disabled},
-     {"best_effort", FilesystemIsolationMode::BestEffort},
-     {"enforce", FilesystemIsolationMode::Enforce}})
-
-IMPLEMENT_SETTING_ENUM(
     IdentifierQuotingStyle,
     ErrorCodes::BAD_ARGUMENTS,
     {{"Backticks", IdentifierQuotingStyle::Backticks},
@@ -524,15 +424,7 @@ IMPLEMENT_SETTING_ENUM(
      {"paimon_rest", DatabaseDataLakeCatalogType::PAIMON_REST},
      {"horizon", DatabaseDataLakeCatalogType::ICEBERG_HORIZON},
      {"s3tables", DatabaseDataLakeCatalogType::S3_TABLES},
-     {"delta_sharing", DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING},
-     {"clickhouse", DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE}})
-
-IMPLEMENT_SETTING_ENUM(
-    DatabaseDataLakeSnapshotLoadingMode,
-    ErrorCodes::BAD_ARGUMENTS,
-    {{"auto", DatabaseDataLakeSnapshotLoadingMode::AUTO},
-     {"all", DatabaseDataLakeSnapshotLoadingMode::ALL},
-     {"refs", DatabaseDataLakeSnapshotLoadingMode::REFS}})
+     {"delta_sharing", DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING}})
 
 IMPLEMENT_SETTING_ENUM(
     FileCachePolicy,
@@ -583,8 +475,7 @@ IMPLEMENT_SETTING_ENUM(
     MergeTreeNullableSerializationVersion,
     ErrorCodes::BAD_ARGUMENTS,
     {{"basic", MergeTreeNullableSerializationVersion::BASIC},
-     {"allow_sparse", MergeTreeNullableSerializationVersion::ALLOW_SPARSE},
-     {"compact_null_map", MergeTreeNullableSerializationVersion::COMPACT_NULL_MAP}})
+     {"allow_sparse", MergeTreeNullableSerializationVersion::ALLOW_SPARSE}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreeObjectSerializationVersion,
@@ -624,14 +515,7 @@ IMPLEMENT_SETTING_ENUM(
 IMPLEMENT_SETTING_ENUM(
     MergeTreeObjectTypedSharedDataSerializationVersion,
     ErrorCodes::BAD_ARGUMENTS,
-    {{"v1", MergeTreeObjectTypedSharedDataSerializationVersion::V1},
-     {"v2", MergeTreeObjectTypedSharedDataSerializationVersion::V2}})
-
-IMPLEMENT_SETTING_ENUM(
-    MergeTreeSerializationSpillErrorMode,
-    ErrorCodes::BAD_ARGUMENTS,
-    {{"throw", MergeTreeSerializationSpillErrorMode::THROW},
-     {"skip", MergeTreeSerializationSpillErrorMode::SKIP}})
+    {{"v1", MergeTreeObjectTypedSharedDataSerializationVersion::V1}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreePatchPartsVersion,
@@ -658,8 +542,7 @@ IMPLEMENT_SETTING_ENUM(
     ErrorCodes::BAD_ARGUMENTS,
     {{"v0_initial", MergeTreeTextIndexSerializationVersion::V0_Initial},
      {"v1_with_codec", MergeTreeTextIndexSerializationVersion::V1_WithCodec},
-     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions},
-     {"v3_with_scoring", MergeTreeTextIndexSerializationVersion::V3_WithScoring}})
+     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreePartMinMaxIndexColumns,
@@ -720,10 +603,6 @@ IMPLEMENT_SETTING_ENUM(S3UriStyle, ErrorCodes::BAD_ARGUMENTS,
      {"path", S3UriStyle::PATH},
      {"virtual_hosted", S3UriStyle::VIRTUAL_HOSTED}})
 
-IMPLEMENT_SETTING_ENUM(S3RequestPayer, ErrorCodes::BAD_ARGUMENTS,
-    {{"none", S3RequestPayer::NONE},
-     {"requester", S3RequestPayer::REQUESTER}})
-
 IMPLEMENT_SETTING_ENUM(ExplainQueryPlanDefault, ErrorCodes::BAD_ARGUMENTS,
     {{"legacy", ExplainQueryPlanDefault::LEGACY},
      {"pretty", ExplainQueryPlanDefault::PRETTY}})
@@ -733,6 +612,4 @@ IMPLEMENT_SETTING_ENUM(
     ErrorCodes::BAD_ARGUMENTS,
     {{"wildcard", FileLikeEngineDefaultPartitionStrategy::WILDCARD},
      {"hive", FileLikeEngineDefaultPartitionStrategy::HIVE}})
-
-IMPLEMENT_SETTING_AUTO_ENUM(FramingOutputFormat, ErrorCodes::UNKNOWN_FORMAT)
 }

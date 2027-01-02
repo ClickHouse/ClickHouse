@@ -9,11 +9,11 @@ DROP TABLE IF EXISTS prometheus;
 CREATE TABLE prometheus ENGINE = TimeSeries;
 
 SELECT *
-FROM prometheusQuery('prometheus', 'absent(nonexistent{job="api"})', time = 130)
+FROM prometheusQuery('prometheus', 'absent(nonexistent{job="api"})', 130)
 ORDER BY tags;
 
 SELECT *
-FROM prometheusQuery('prometheus', 'scalar(nonexistent)', time = 130)
+FROM prometheusQuery('prometheus', 'scalar(nonexistent)', 130)
 ORDER BY value;
 
 SELECT getSetting('empty_result_for_aggregation_by_empty_set');

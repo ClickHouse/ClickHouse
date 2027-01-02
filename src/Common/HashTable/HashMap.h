@@ -75,22 +75,22 @@ struct HashMapCell
     HashMapCell(const value_type & value_, const State &) : value(value_) {}
 
     /// Get the key (externally).
-    [[nodiscard]] external_key_type getKey() const { return static_cast<external_key_type>(value.first); }
+    external_key_type getKey() const { return static_cast<external_key_type>(value.first); }
     Mapped & getMapped() { return value.second; }
-    [[nodiscard]] const Mapped & getMapped() const { return value.second; }
-    [[nodiscard]] const value_type & getValue() const { return value; }
+    const Mapped & getMapped() const { return value.second; }
+    const value_type & getValue() const { return value; }
 
     /// Get the key (internally).
     static const Key & getKey(const value_type & value) { return value.first; }
 
-    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_) const { return bitEquals(value.first, key_); }
-    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/) const { return bitEquals(value.first, key_); }
-    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/, const State & /*state*/) const { return bitEquals(value.first, key_); }
+    bool ALWAYS_INLINE keyEquals(const Key & key_) const { return bitEquals(value.first, key_); }
+    bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/) const { return bitEquals(value.first, key_); }
+    bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/, const State & /*state*/) const { return bitEquals(value.first, key_); }
 
     void setHash(size_t /*hash_value*/) {}
-    [[nodiscard]] size_t getHash(const Hash & hash) const { return hash(value.first); }
+    size_t getHash(const Hash & hash) const { return hash(value.first); }
 
-    [[nodiscard]] bool isZero(const State & state) const { return isZero(value.first, state); }
+    bool isZero(const State & state) const { return isZero(value.first, state); }
     static bool isZero(const Key & key, const State & /*state*/) { return ZeroTraits::check(key); }
 
     /// Set the key value to zero.
@@ -101,31 +101,11 @@ struct HashMapCell
 
     void setMapped(const value_type & value_) { value.second = value_.second; }
 
-    /// Numbers are little-endian in the binary form, on every platform: it is what the states of aggregate functions
-    /// are stored and sent to other servers in.
-    template <typename T>
-    static void writeBinaryPortable(const T & x, DB::WriteBuffer & wb)
-    {
-        if constexpr (requires (T & number) { DB::transformEndianness<std::endian::little, std::endian::native>(number); })
-            DB::writeBinaryLittleEndian(x, wb);
-        else
-            DB::writeBinary(x, wb);
-    }
-
-    template <typename T>
-    static void readBinaryPortable(T & x, DB::ReadBuffer & rb)
-    {
-        if constexpr (requires (T & number) { DB::transformEndianness<std::endian::little, std::endian::native>(number); })
-            DB::readBinaryLittleEndian(x, rb);
-        else
-            DB::readBinary(x, rb);
-    }
-
     /// Serialization, in binary and text form.
     void write(DB::WriteBuffer & wb) const
     {
-        writeBinaryPortable(value.first, wb);
-        writeBinaryPortable(value.second, wb);
+        DB::writeBinary(value.first, wb);
+        DB::writeBinary(value.second, wb);
     }
 
     void writeText(DB::WriteBuffer & wb) const
@@ -138,8 +118,8 @@ struct HashMapCell
     /// Deserialization, in binary and text form.
     void read(DB::ReadBuffer & rb)
     {
-        readBinaryPortable(value.first, rb);
-        readBinaryPortable(value.second, rb);
+        DB::readBinary(value.first, rb);
+        DB::readBinary(value.second, rb);
     }
 
     void readText(DB::ReadBuffer & rb)
@@ -156,7 +136,7 @@ struct HashMapCell
     }
 
     template <size_t I>
-    [[nodiscard]] auto const & get() const & {
+    auto const & get() const & {
         if constexpr (I == 0) return value.first;
         else if constexpr (I == 1) return value.second;
     }
@@ -191,12 +171,12 @@ struct HashMapCellWithSavedHash : public HashMapCell<Key, TMapped, Hash, TState>
 
     using Base::Base; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - see the note on the cell type above
 
-    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_) const { return bitEquals(this->value.first, key_); }
-    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_, size_t hash_) const { return saved_hash == hash_ && bitEquals(this->value.first, key_); }
-    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_, size_t hash_, const typename Base::State &) const { return keyEquals(key_, hash_); }
+    bool ALWAYS_INLINE keyEquals(const Key & key_) const { return bitEquals(this->value.first, key_); }
+    bool ALWAYS_INLINE keyEquals(const Key & key_, size_t hash_) const { return saved_hash == hash_ && bitEquals(this->value.first, key_); }
+    bool ALWAYS_INLINE keyEquals(const Key & key_, size_t hash_, const typename Base::State &) const { return keyEquals(key_, hash_); }
 
     void setHash(size_t hash_value) { saved_hash = hash_value; }
-    [[nodiscard]] size_t getHash(const Hash & /*hash_function*/) const { return saved_hash; }
+    size_t getHash(const Hash & /*hash_function*/) const { return saved_hash; }
 };
 
 template <
@@ -361,7 +341,7 @@ public:
         }
     }
 
-    [[nodiscard]] const typename Cell::Mapped & ALWAYS_INLINE at(const Key & x) const
+    const typename Cell::Mapped & ALWAYS_INLINE at(const Key & x) const
     {
         if (auto it = this->find(x); it != this->end())
             return it->getMapped();

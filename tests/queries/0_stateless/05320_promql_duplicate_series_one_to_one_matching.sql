@@ -22,39 +22,39 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('g', map('dc', 'y'), [(toDateTime64(100, 3), 1)]);
 
 SELECT '-- one-to-one matching merges series with values at different steps';
-SELECT * FROM prometheusQuery(ts, 'last_over_time(a[50s]) + on(dc) last_over_time(c[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time(a[50s]) + on(dc) last_over_time(c[50s])', 100, 200, 100) ORDER BY ALL;
 
 SELECT '-- one-to-one matching still reports series with values at the same step';
-SELECT * FROM prometheusQuery(ts, 'last_over_time(b[50s]) + on(dc) last_over_time(c[50s])', start_time = 100, end_time = 200, step = 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time(b[50s]) + on(dc) last_over_time(c[50s])', 100, 200, 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SELECT '-- the same for series of the right side';
-SELECT * FROM prometheusQuery(ts, 'last_over_time(a[50s]) + on(dc) last_over_time(b[50s])', start_time = 100, end_time = 200, step = 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time(a[50s]) + on(dc) last_over_time(b[50s])', 100, 200, 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SELECT '-- duplicates on the right side do not matter at steps where the matched left series has no value';
-SELECT * FROM prometheusQuery(ts, 'last_over_time({__name__=~"f|g"}[50s]) + on(dc) last_over_time({__name__=~"a|b"}[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time({__name__=~"f|g"}[50s]) + on(dc) last_over_time({__name__=~"a|b"}[50s])', 100, 200, 100) ORDER BY ALL;
 
 SELECT '-- duplicates on the left side do not matter at steps where the matched right series has no value';
-SELECT * FROM prometheusQuery(ts, 'last_over_time({__name__=~"a|b"}[50s]) + on(dc) last_over_time({__name__=~"f|g"}[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time({__name__=~"a|b"}[50s]) + on(dc) last_over_time({__name__=~"f|g"}[50s])', 100, 200, 100) ORDER BY ALL;
 
 SELECT '-- the same when the left side keeps the metric name';
-SELECT * FROM prometheusQuery(ts, 'last_over_time({__name__=~"a|b"}[50s]) < ignoring(host) last_over_time(f[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time({__name__=~"a|b"}[50s]) < ignoring(host) last_over_time(f[50s])', 100, 200, 100) ORDER BY ALL;
 
 SELECT '-- a comparison keeps the metric name of its left side, series which get the same tags at different steps are still merged';
-SELECT * FROM prometheusQuery(ts, 'last_over_time(a[50s]) < ignoring(host) last_over_time(c[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time(a[50s]) < ignoring(host) last_over_time(c[50s])', 100, 200, 100) ORDER BY ALL;
 
 SELECT '-- a comparison with `on` keeps only the listed labels';
-SELECT * FROM prometheusQuery(ts, 'last_over_time(a[50s]) < on(dc) last_over_time(c[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time(a[50s]) < on(dc) last_over_time(c[50s])', 100, 200, 100) ORDER BY ALL;
 
 SELECT '-- series with different metric names give different result series';
-SELECT * FROM prometheusQuery(ts, 'last_over_time({__name__=~"a|b", host="2"}[50s]) < ignoring(host) last_over_time(c[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time({__name__=~"a|b", host="2"}[50s]) < ignoring(host) last_over_time(c[50s])', 100, 200, 100) ORDER BY ALL;
 
 SELECT '-- series with different metric names are still duplicates if they have values at the same step';
-SELECT * FROM prometheusQuery(ts, 'last_over_time({__name__=~"a|b", host="1"}[50s]) < ignoring(host) last_over_time(c[50s])', start_time = 100, end_time = 200, step = 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time({__name__=~"a|b", host="1"}[50s]) < ignoring(host) last_over_time(c[50s])', 100, 200, 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SELECT '-- series of the left side with values at the same step are duplicates even if the comparison keeps only one of them';
-SELECT * FROM prometheusQuery(ts, 'last_over_time({__name__=~"a|b", host="1"}[50s]) > ignoring(host) last_over_time(d[50s])', start_time = 100, end_time = 200, step = 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'last_over_time({__name__=~"a|b", host="1"}[50s]) > ignoring(host) last_over_time(d[50s])', 100, 200, 100); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SELECT '-- a series without values on the left side of a comparison is skipped';
-SELECT * FROM prometheusQuery(ts, '(last_over_time(a[50s]) and last_over_time(b[50s])) < ignoring(host) last_over_time(d[50s])', start_time = 100, end_time = 200, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, '(last_over_time(a[50s]) and last_over_time(b[50s])) < ignoring(host) last_over_time(d[50s])', 100, 200, 100) ORDER BY ALL;
 
 DROP TABLE ts;

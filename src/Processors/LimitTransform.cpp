@@ -5,7 +5,6 @@
 #include <Processors/Port.h>
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
-#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -22,13 +21,14 @@ LimitTransform::LimitTransform(
     size_t num_streams,
     bool always_read_till_end_,
     bool with_ties_,
-    PositionalSortDescription description_,
+    SortDescription description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr updater_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit(limit_)
     , offset(offset_)
     , always_read_till_end(always_read_till_end_)
     , with_ties(with_ties_)
+    , description(std::move(description_))
     , updater(std::move(updater_))
 {
     if (num_streams != 1 && with_ties)
@@ -52,15 +52,8 @@ LimitTransform::LimitTransform(
         ++cur_stream;
     }
 
-    for (auto & desc : description_)
-    {
-        /// A constant column has the same value in every row, so it never ends a run of ties.
-        const auto & column = header_->getByPosition(desc.column_number).column;
-        if (column && isColumnConst(*column))
-            continue;
-        sort_column_positions.push_back(desc.column_number);
-        description.push_back(std::move(desc));
-    }
+    for (const auto & desc : description)
+        sort_column_positions.push_back(header_->getPositionByName(desc.column_name));
 }
 
 Chunk LimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const
@@ -155,7 +148,6 @@ LimitTransform::Status LimitTransform::prepare()
     return prepare({ports_data.front().input_port}, {ports_data.front().output_port});
 }
 
-NO_SANITIZE_UNSIGNED_OVERFLOW
 LimitTransform::Status LimitTransform::preparePair(PortsData & data)
 {
     auto & output = *data.output_port;
@@ -352,7 +344,7 @@ void LimitTransform::splitChunk(PortsData & data)
 
     /// Check if other rows in current block equals to last one in limit
     /// when rows read >= offset + limit.
-    if (with_ties && !limit_is_unreachable && offset + limit <= rows_read && length)
+    if (with_ties && offset + limit <= rows_read && length)
     {
         UInt64 current_row_num = start + length;
         previous_row_chunk = makeChunkWithPreviousRow(data.current_chunk, current_row_num - 1);

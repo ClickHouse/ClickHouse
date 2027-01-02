@@ -10,7 +10,7 @@ namespace DB
 class CheckSortedTransform final : public ISimpleTransform
 {
 public:
-    CheckSortedTransform(SharedHeader header, const PositionalSortDescription & sort_description);
+    CheckSortedTransform(SharedHeader header, const SortDescription & sort_description);
 
     String getName() const override { return "CheckSortedTransform"; }
     void setDescription(const String & str) { description = str; }
@@ -19,7 +19,7 @@ protected:
     void transform(Chunk & chunk) override;
 
 private:
-    PositionalSortDescription sort_description_map;
+    SortDescriptionWithPositions sort_description_map;
     Columns last_row;
     String description;
     size_t chunk_num = 0;

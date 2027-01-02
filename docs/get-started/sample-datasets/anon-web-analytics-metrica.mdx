@@ -2,6 +2,7 @@
 description: 'Dataset consisting of two tables containing anonymized web analytics
   data with hits and visits'
 sidebarTitle: 'Anonymized web analytics'
+slug: /getting-started/example-datasets/metrica
 keywords: ['web analytics data', 'anonymized data', 'website traffic data', 'example dataset', 'getting started']
 title: 'Anonymized web analytics'
 doc_type: 'guide'
@@ -92,10 +93,8 @@ routines, this is one of the queries from the test suite. The rest
 of the tests are referenced in the *Next Steps* section at the
 end of this page.
 
-Run this example on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). For the local tables, replace `metrica_hits` and `metrica_visits` with `hits_v1` and `visits_v1`, respectively.
-
 ```sql
-SELECT
+clickhouse-client --query "SELECT
     EventDate,
     hits,
     visits
@@ -104,19 +103,20 @@ FROM
     SELECT
         EventDate,
         count() AS hits
-    FROM datasets.metrica_hits
+    FROM datasets.hits_v1
     GROUP BY EventDate
-) AS h ANY LEFT JOIN
+) ANY LEFT JOIN
 (
     SELECT
         StartDate AS EventDate,
         sum(Sign) AS visits
-    FROM datasets.metrica_visits
+    FROM datasets.visits_v1
     GROUP BY EventDate
-) AS v USING EventDate
+) USING EventDate
 ORDER BY hits DESC
 LIMIT 10
-FORMAT PrettyCompact
+SETTINGS joined_subquery_requires_alias = 0
+FORMAT PrettyCompact"
 ```
 
 ```response

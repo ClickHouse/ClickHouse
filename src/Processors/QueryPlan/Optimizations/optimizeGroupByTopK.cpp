@@ -1,6 +1,4 @@
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/hasNullable.h>
-#include <Formats/FormatFilterInfo.h>
 #include <Functions/FunctionTopKFilter.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -19,10 +17,8 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ReadFromParallelReplicas.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -59,21 +55,21 @@ static AggregatingStep * validateAggregatingStep(QueryPlan::Node * node, bool fi
     if (aggregating_step->isFinal() != final)
         return nullptr;
 
-    const auto & description = aggregating_step->getDescription();
+    const auto & params = aggregating_step->getParams();
 
-    if (description.top_k)
+    if (params.top_k)
         return nullptr;
 
-    if (description.only_merge)
+    if (params.only_merge)
         return nullptr;
 
-    if (description.overflow_row)
+    if (params.overflow_row)
         return nullptr;
 
-    if (aggregating_step->getSettings().max_rows_to_group_by > 0)
+    if (params.max_rows_to_group_by > 0)
         return nullptr;
 
-    if (description.keys.empty())
+    if (params.keys.empty())
         return nullptr;
 
     return aggregating_step;
@@ -172,128 +168,7 @@ static std::optional<ActionsDAG> buildMissingDefaults(const ReadFromMergeTree & 
     return evaluateMissingDefaults(present_in_all_parts, missing_read_columns, columns, context);
 }
 
-static UInt64 groupByTopKPlanHash(
-    const String & key_name,
-    const DataTypePtr & key_type,
-    size_t num_key_columns,
-    size_t limit,
-    const AggregatingStep & aggregating_step,
-    const VectorWithMemoryTracking<const ActionsDAG *> & path_expressions,
-    const ActionsDAG * missing_defaults,
-    const VectorWithMemoryTracking<int> & directions,
-    const VectorWithMemoryTracking<int> & nulls_directions)
-{
-    SipHash hash;
-    hash.update(std::string_view("group_by_top_k"));
-    hash.update(key_name);
-    const String type_name = key_type->getName();
-    hash.update(type_name);
-    hash.update(num_key_columns);
-    hash.update(limit);
-
-    const Names aggregation_keys = aggregating_step.getKeyNames();
-    const auto & aggregation_input_header = *aggregating_step.getInputHeaders().front();
-    hash.update(aggregation_keys.size());
-    for (const auto & aggregation_key : aggregation_keys)
-    {
-        hash.update(aggregation_key);
-        hash.update(aggregation_input_header.getByName(aggregation_key).type->getName());
-    }
-
-    hash.update(path_expressions.size());
-    for (const auto * expression : path_expressions)
-        expression->updateHash(hash);
-    if (missing_defaults)
-        missing_defaults->updateHash(hash);
-
-    hash.update(directions.size());
-    for (size_t i = 0; i < directions.size(); ++i)
-    {
-        hash.update(directions[i]);
-        hash.update(nulls_directions[i]);
-    }
-    return hash.get64();
-}
-
-/// Links the top-K heap of the aggregation to a reading step of a format (Parquet) below it, through
-/// `FormatTopKFilterInfo` the way `tryOptimizeTopK` does for `ORDER BY column LIMIT n`: the reader drops
-/// the rows beyond the boundary and skips whole row groups by their statistics. The reader only ever acts
-/// on "every row beyond the boundary", which holds for a group as well as for a row, so the same filter
-/// serves the heap of the aggregation. Its query condition cache entries are keyed by `plan_hash`, which
-/// covers all grouping keys, so they are never shared with an `ORDER BY` read.
-static TopKThresholdTrackerPtr tryAttachFormatDynamicFilter(
-    IQueryPlanStep & step,
-    const String & key_name,
-    int direction,
-    int nulls_direction,
-    UInt64 plan_hash,
-    const NameSet & columns_deciding_threshold,
-    bool has_non_deterministic_expression,
-    const Optimization::ExtraSettings & settings,
-    const LoggerPtr & log)
-{
-    auto * source_step = dynamic_cast<SourceStepWithFilterBase *>(&step);
-    if (!source_step)
-        return nullptr;
-
-    /// Formats apply the row-level filter after the threshold filter.
-    const auto & prewhere_info = source_step->getPrewhereInfo();
-    const auto & row_level_filter = source_step->getRowLevelFilter();
-    if ((prewhere_info && dependsOnItsBlock(prewhere_info->prewhere_actions))
-        || (row_level_filter && dependsOnItsBlock(row_level_filter->actions)))
-    {
-        LOG_TRACE(log, "No dynamic filter: the filter of the reading step depends on its block");
-        return nullptr;
-    }
-
-    const auto * key_column = source_step->getOutputHeader()->findByName(key_name);
-    if (!key_column)
-    {
-        LOG_TRACE(log, "No dynamic filter: the key {} is not read from the source", key_name);
-        return nullptr;
-    }
-
-    const auto * key_tuple_type = typeid_cast<const DataTypeTuple *>(key_column->type.get());
-    if (hasRuntimeTypedType(key_column->type) || (key_tuple_type && key_tuple_type->getElements().empty())
-        || (!key_column->type->haveMaximumSizeOfValue() && !settings.use_top_k_dynamic_filtering_for_variable_length_types))
-    {
-        LOG_TRACE(log, "No dynamic filter: the key {} has type {}", key_name, key_column->type->getName());
-        return nullptr;
-    }
-
-    if (!source_step->supportsTopKDynamicFilter(*key_column))
-    {
-        LOG_TRACE(log, "No dynamic filter: the source does not filter by the key {} itself", key_name);
-        return nullptr;
-    }
-
-    if (has_non_deterministic_expression)
-    {
-        auto * read_from_object_storage = typeid_cast<ReadFromObjectStorageStep *>(source_step);
-        if (!read_from_object_storage)
-        {
-            LOG_TRACE(log, "No dynamic filter: an expression between the read and the aggregation is not deterministic");
-            return nullptr;
-        }
-        read_from_object_storage->disableTopKQueryConditionCache();
-    }
-
-    SortColumnDescription key_sort_description(key_name, direction, nulls_direction);
-    auto threshold_tracker = createTopKThresholdTracker(key_sort_description, *key_column->type);
-
-    auto info = std::make_shared<FormatTopKFilterInfo>();
-    info->column_name = key_name;
-    info->threshold_tracker = threshold_tracker;
-    info->plan_hash = plan_hash;
-    info->filter_rows = true;
-    info->columns_deciding_threshold.assign(columns_deciding_threshold.begin(), columns_deciding_threshold.end());
-    source_step->setTopKFilter(std::move(info));
-
-    LOG_TRACE(log, "Filtering rows and skipping row groups of {} by the top-K boundary of the aggregation", key_name);
-    return threshold_tracker;
-}
-
-/// Links the top-K heap of the aggregation to the reading step below it.
+/// Links the top-K heap of the aggregation to the `ReadFromMergeTree` step below it.
 ///
 /// The heap admits only keys not worse than its boundary once it holds `LIMIT` of them, so a row whose
 /// first ranked key column is beyond the boundary can never reach the result. When that column is a
@@ -311,8 +186,8 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     const AggregatingStep & aggregating_step,
     size_t limit,
     size_t num_key_columns,
-    const VectorWithMemoryTracking<int> & directions,
-    const VectorWithMemoryTracking<int> & nulls_directions,
+    const std::vector<int> & directions,
+    const std::vector<int> & nulls_directions,
     const Optimization::ExtraSettings & settings,
     QueryPlan::Nodes & nodes)
 {
@@ -327,7 +202,7 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
 
     /// The name of the key column at the current step; it changes on the way down, as the steps
     /// may alias the column (`__table1.a` at the aggregation is `a` at the read).
-    String key_name = aggregating_step.getKeyNames().front();
+    String key_name = aggregating_step.getParams().keys.front();
     auto log = getLogger("optimizeGroupByTopK");
 
     /// Descend through the steps that pass the key column through without computing anything
@@ -339,8 +214,8 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     /// like `_disk_name`) changes the boundary, as a filter or a grouping key, through data the query condition cache key does not include.
     bool has_non_deterministic_expression = false;
     /// The expressions between the read and the aggregation, for the query condition cache salt below.
-    VectorWithMemoryTracking<const ActionsDAG *> path_expressions;
-    const Names aggregation_keys = aggregating_step.getKeyNames();
+    std::vector<const ActionsDAG *> path_expressions;
+    const auto & aggregation_keys = aggregating_step.getParams().keys;
     NameSet columns_deciding_threshold(aggregation_keys.begin(), aggregation_keys.end());
 
     while (!read_step)
@@ -400,16 +275,6 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
             read_step = read;
             break;
         }
-        else if (dynamic_cast<SourceStepWithFilterBase *>(node->step.get()))
-        {
-            UInt64 plan_hash = groupByTopKPlanHash(
-                key_name,
-                aggregating_step.getInputHeaders().front()->getByName(aggregation_keys.front()).type,
-                num_key_columns, limit, aggregating_step, path_expressions, /*missing_defaults=*/ nullptr, directions, nulls_directions);
-            return tryAttachFormatDynamicFilter(
-                *node->step, key_name, direction, nulls_direction, plan_hash, columns_deciding_threshold,
-                has_non_deterministic_expression, settings, log);
-        }
         else
         {
             LOG_TRACE(log, "No dynamic filter: step {} between the aggregation and the reading step", node->step->getName());
@@ -446,10 +311,10 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
 
     const auto & key_column = header.getByName(key_name);
 
-    /// The same type restrictions as `tryOptimizeTopK`: no Dynamic, Variant or JSON anywhere in the key, no empty
-    /// tuples, and comparing variable-length values row by row may cost more than it saves.
+    /// The same type restrictions as `tryOptimizeTopK`: `__topKFilter` cannot compare `Dynamic`, `Variant`
+    /// and empty tuples, and comparing variable-length values row by row may cost more than it saves.
     const auto * key_tuple_type = typeid_cast<const DataTypeTuple *>(key_column.type.get());
-    if (hasRuntimeTypedType(key_column.type) || (key_tuple_type && key_tuple_type->getElements().empty())
+    if (isDynamic(key_column.type) || isVariant(key_column.type) || (key_tuple_type && key_tuple_type->getElements().empty())
         || (!key_column.type->haveMaximumSizeOfValue() && !settings.use_top_k_dynamic_filtering_for_variable_length_types))
     {
         LOG_TRACE(log, "No dynamic filter: the key {} has type {}", key_name, key_column.type->getName());
@@ -534,9 +399,35 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     /// key has to be passed through unchanged, the others may be computed between the read and the aggregation
     /// (`GROUP BY a, g` over `SELECT a, b % 100 AS g`), and the name of a computed key does not always identify its
     /// expression (a column of a subquery), so the salt also includes every expression between the read and the aggregation.
-    info.condition_hash = groupByTopKPlanHash(
-        info.column_name, info.data_type, info.num_sort_columns, info.limit_n, aggregating_step, path_expressions,
-        missing_defaults ? &*missing_defaults : nullptr, directions, nulls_directions);
+    SipHash hash;
+    hash.update(std::string_view("group_by_top_k"));
+    hash.update(info.column_name);
+    const String type_name = info.data_type->getName();
+    hash.update(type_name);
+    hash.update(info.num_sort_columns);
+    hash.update(info.limit_n);
+
+    const auto & aggregation_input_header = *aggregating_step.getInputHeaders().front();
+    hash.update(aggregation_keys.size());
+    for (const auto & aggregation_key : aggregation_keys)
+    {
+        hash.update(aggregation_key);
+        hash.update(aggregation_input_header.getByName(aggregation_key).type->getName());
+    }
+
+    hash.update(path_expressions.size());
+    for (const auto * expression : path_expressions)
+        expression->updateHash(hash);
+    if (missing_defaults)
+        missing_defaults->updateHash(hash);
+
+    hash.update(directions.size());
+    for (size_t i = 0; i < directions.size(); ++i)
+    {
+        hash.update(directions[i]);
+        hash.update(nulls_directions[i]);
+    }
+    info.condition_hash = hash.get64();
 
     read_step->setTopKColumn(info);
 
@@ -587,8 +478,8 @@ static Aggregator::Params::TopKParams topKByAllKeys(size_t num_key_columns, size
 {
     return Aggregator::Params::TopKParams{
         .k = limit,
-        .directions = VectorWithMemoryTracking<int>(num_key_columns, 1),
-        .nulls_directions = VectorWithMemoryTracking<int>(num_key_columns, 1),
+        .directions = std::vector<int>(num_key_columns, 1),
+        .nulls_directions = std::vector<int>(num_key_columns, 1),
         .key_columns = num_key_columns,
         .observation_rows = 0,
         .shared_boundary = settings.top_k_optimization_shared_boundary,
@@ -616,10 +507,10 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     QueryPlan::Nodes & nodes)
 {
     const auto & merging_step = typeid_cast<const MergingAggregatedStep &>(*merging_node->step);
-    const auto & description = merging_step.getDescription();
+    const auto & params = merging_step.getParams();
     /// Under `max_rows_to_group_by` no replica would take the heap, and the sort would only cost.
-    if (!merging_step.isFinal() || merging_step.isGroupingSets() || description.overflow_row || settings.max_rows_to_group_by > 0
-        || description.keys.empty() || merging_node->children.size() != 1)
+    if (!merging_step.isFinal() || merging_step.isGroupingSets() || params.overflow_row || settings.max_rows_to_group_by > 0
+        || params.keys.empty() || merging_node->children.size() != 1)
         return;
 
     /// The merge streams in the order of the keys and lets `LIMIT` stop it early, and the replicas aggregate in order,
@@ -628,7 +519,7 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
         return;
 
     QueryPlan::Node * input_node = merging_node->children.front();
-    VectorWithMemoryTracking<QueryPlan::Node *> sources;
+    std::vector<QueryPlan::Node *> sources;
     if (typeid_cast<const UnionStep *>(input_node->step.get()))
         sources = input_node->children;
     else
@@ -657,8 +548,8 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
         return;
 
     SortDescription sort_description;
-    sort_description.reserve(description.keys.size());
-    for (const auto & key : description.getKeyNames())
+    sort_description.reserve(params.keys.size());
+    for (const auto & key : params.keys)
         sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
     auto synthesized_sort = std::make_unique<SortingStep>(
@@ -682,7 +573,7 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     for (auto * aggregating_node : local_aggregating_nodes)
     {
         auto & aggregating_step = typeid_cast<AggregatingStep &>(*aggregating_node->step);
-        auto top_k_params = topKByAllKeys(aggregating_step.getDescription().keys.size(), limit, settings);
+        auto top_k_params = topKByAllKeys(aggregating_step.getParams().keys.size(), limit, settings);
         applyTopK(aggregating_node, aggregating_step, std::move(top_k_params), settings, nodes);
     }
 }
@@ -717,16 +608,16 @@ static size_t tryOptimizeGroupByTopKImpl(
     /// so only the link to the reading step is added here.
     if (auto * aggregating_step = typeid_cast<AggregatingStep *>(parent_node->step.get()))
     {
-        const auto & top_k = aggregating_step->getDescription().top_k;
-        if (top_k && !aggregating_step->getHints().top_k_threshold_tracker)
+        const auto & params = aggregating_step->getParams();
+        if (params.top_k && !params.top_k->threshold_tracker)
         {
             auto threshold_tracker = tryAttachDynamicFilter(
                 parent_node,
                 *aggregating_step,
-                top_k->k,
-                top_k->key_columns,
-                top_k->directions,
-                top_k->nulls_directions,
+                params.top_k->k,
+                params.top_k->key_columns,
+                params.top_k->directions,
+                params.top_k->nulls_directions,
                 settings,
                 nodes);
             if (threshold_tracker)
@@ -810,18 +701,17 @@ static size_t tryOptimizeGroupByTopKImpl(
         return 0;
 
     QueryPlan::Node * aggregating_node = next_node;
-    const Names keys = aggregating_step->getKeyNames();
-    const auto & stats_collecting_params = aggregating_step->getSettings().stats_collecting_params;
+    const auto & params = aggregating_step->getParams();
 
-    if (!settings.is_explain && stats_collecting_params.isCollectionAndUseEnabled())
+    if (!settings.is_explain && params.stats_collecting_params.isCollectionAndUseEnabled())
     {
-        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(stats_collecting_params);
+        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.stats_collecting_params);
         if (hint && static_cast<Float64>(hint->sum_of_sizes) <= static_cast<Float64>(limit) * 1.5)
             return 0;
     }
 
-    VectorWithMemoryTracking<int> directions;
-    VectorWithMemoryTracking<int> nulls_directions;
+    std::vector<int> directions;
+    std::vector<int> nulls_directions;
     size_t num_key_columns = 0;
 
     if (sorting_step)
@@ -830,17 +720,17 @@ static size_t tryOptimizeGroupByTopKImpl(
         if (sort_description.empty())
             return 0;
 
-        num_key_columns = std::min(sort_description.size(), keys.size());
+        num_key_columns = std::min(sort_description.size(), params.keys.size());
 
         directions.reserve(num_key_columns);
         nulls_directions.reserve(num_key_columns);
 
         for (size_t i = 0; i < num_key_columns; ++i)
         {
-            if (sort_description[i].column_name != keys[i])
+            if (sort_description[i].column_name != params.keys[i])
                 return 0;
 
-            if (expression_step && !isSortKeyPassThrough(expression_step->getExpression(), keys[i]))
+            if (expression_step && !isSortKeyPassThrough(expression_step->getExpression(), params.keys[i]))
                 return 0;
 
             if (sort_description[i].collator)
@@ -852,14 +742,14 @@ static size_t tryOptimizeGroupByTopKImpl(
     }
     else
     {
-        num_key_columns = keys.size();
+        num_key_columns = params.keys.size();
         directions.assign(num_key_columns, 1);
         nulls_directions.assign(num_key_columns, 1);
 
         SortDescription sort_description;
         sort_description.reserve(num_key_columns);
 
-        for (const auto & key : keys)
+        for (const auto & key : params.keys)
             sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
         auto synthesized_sort = std::make_unique<SortingStep>(
@@ -944,7 +834,7 @@ void applyGroupByTopKOfInitiator(
         node = node->children.front();
 
     if (auto * aggregating_step = validateAggregatingStep(node, /*final=*/ false))
-        applyTopK(node, *aggregating_step, topKByAllKeys(aggregating_step->getDescription().keys.size(), limit, settings), settings, nodes);
+        applyTopK(node, *aggregating_step, topKByAllKeys(aggregating_step->getParams().keys.size(), limit, settings), settings, nodes);
 }
 
 }

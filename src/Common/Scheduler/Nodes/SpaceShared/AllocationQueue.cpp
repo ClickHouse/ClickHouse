@@ -62,8 +62,7 @@ void AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
     }
 
     // Prepare allocation
-    ++last_unique_id;
-    allocation.unique_id = last_unique_id;
+    allocation.unique_id = ++last_unique_id;
 
     if (initial_size > 0) // Enqueue as a pending new allocation
     {
@@ -81,7 +80,7 @@ void AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
     }
 }
 
-void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size, bool non_evicting)
+void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size)
 {
     chassert(increase_size > 0);
 
@@ -96,8 +95,7 @@ void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, Resour
     // into the hierarchy (it makes `apply(IncreaseRequest)` increment `allocations`). Use the
     // sticky `admitted` flag — not `allocated == 0` — because an allocation that has been admitted
     // and then shrunk back to zero must not be re-admitted on a later grow.
-    allocation.increase.prepare(
-        increase_size, allocation.admitted ? IncreaseRequest::Kind::Regular : IncreaseRequest::Kind::Initial, non_evicting);
+    allocation.increase.prepare(increase_size, allocation.admitted ? IncreaseRequest::Kind::Regular : IncreaseRequest::Kind::Initial);
     increasing_allocations.insert(allocation);
     if (&allocation == &*increasing_allocations.begin())
         scheduleActivation();
@@ -223,27 +221,9 @@ void AllocationQueue::removeAllocation(ResourceAllocation & allocation)
     // freed object.
     if (!allocation.pending_hook.is_linked() && !allocation.running_hook.is_linked())
         return;
-    // A cancellation of this allocation is not processed yet: turn it into a full removal
-    allocation.cancel_only_if_pending = false;
     ResourceCost previous_available = getAvailableReclaimable(allocation);
     allocation.reclaimable = 0;
     applyReclaimable(allocation, previous_available);
-    if (allocation.removing_hook.is_linked())
-        return;
-    removing_allocations.push_back(allocation);
-    if (&allocation == &*removing_allocations.begin())
-        scheduleActivation();
-}
-
-void AllocationQueue::cancelPendingAllocation(ResourceAllocation & allocation)
-{
-    std::lock_guard lock(mutex);
-    if (is_not_usable)
-        return; // Queue has been purged — `allocationFailed` has already notified the owner.
-    // Not pending: it has been admitted (`increaseApproved` was called under this mutex) or failed.
-    if (!allocation.pending_hook.is_linked() || allocation.removing_hook.is_linked())
-        return;
-    allocation.cancel_only_if_pending = true;
     removing_allocations.push_back(allocation);
     if (&allocation == &*removing_allocations.begin())
         scheduleActivation();
@@ -317,7 +297,6 @@ void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
 {
     std::unique_lock lock(mutex);
     min_max_allocated = new_value;
-    published_hard_limit.store(new_value, std::memory_order_relaxed);
 
     // Reject pending allocations that can never succeed because they exceed the new limit.
     // Unlink the allocation from every intrusive container before notifying the owner — see
@@ -517,9 +496,6 @@ void AllocationQueue::processActivation()
         {
             ResourceAllocation & allocation = removing_allocations.front();
             removing_allocations.pop_front(); // Unlink before calling allocationFailed() to avoid use-after-free race
-            // Admitted before the cancellation was processed - keep it untouched
-            if (std::exchange(allocation.cancel_only_if_pending, false) && !allocation.pending_hook.is_linked())
-                continue;
 
             ResourceCost previous_available = getAvailableReclaimable(allocation);
             allocation.reclaimable = 0;
@@ -562,15 +538,6 @@ void AllocationQueue::processActivation()
                 if (!allocation.decreasing_hook.is_linked())
                     decreasing_allocations.push_back(allocation);
             }
-        }
-
-        // Withdraw the increase that a limit refused, if it is still the next one
-        if (!increasing_allocations.empty() && increasing_allocations.begin()->increase.refused)
-        {
-            ResourceAllocation & allocation = *increasing_allocations.begin();
-            increasing_allocations.erase(increasing_allocations.iterator_to(allocation));
-            updateFairKey(allocation, allocation.allocated - allocation.reclaiming);
-            allocation.increaseRefused();
         }
 
         // Update requests

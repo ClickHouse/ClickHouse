@@ -32,19 +32,11 @@ struct AggregateFunctionTimeseriesVarianceTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`,
-    /// so samples sharing a timestamp collapse to one before they contribute to the moments.
-    using Bucket = typename Samples::Bucket;
-    using Sample = typename Samples::Sample;
-
     /// Welford/Chan centered moments, as in `varPopStable`: no cancellation like in the naive `sum2 - sum * sum / n`
     /// formula, and `merge` is commutative and associative up to rounding. There is no `unmerge` because subtracting
-    /// a bucket back out would lose precision.
+    /// a bucket back out would lose precision, so the sliding sum uses its two-stacks or recompute strategy.
     struct Summary
     {
-        /// The sliding sum adds up a window of at most this many summaries again when it changes, and keeps a larger one in two stacks.
-        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 2;
-
         UInt64 count = 0;
         Float64 mean = 0;  /// running mean
         Float64 m2 = 0;    /// sum of (x - mean)^2
@@ -65,16 +57,6 @@ struct AggregateFunctionTimeseriesVarianceTraits
             if (other.count == 0)
                 return;
 
-            /// An empty summary is the identity, so the merge must reproduce `other` exactly.
-            if (count == 0)
-            {
-                /// Field by field: a whole-struct copy keeps the sum of `getCurrentSum` in memory instead of registers.
-                count = other.count;
-                mean = other.mean;
-                m2 = other.m2;
-                return;
-            }
-
             const Float64 na = static_cast<Float64>(count);
             const Float64 nb = static_cast<Float64>(other.count);
             const Float64 total = na + nb;
@@ -87,24 +69,27 @@ struct AggregateFunctionTimeseriesVarianceTraits
     };
 
     /// Sliding aggregator: preaggregates each bucket into `{count, mean, m2}`, keeps the running combine over the
-    /// window in a `SlidingSum` and derives the (population) variance or standard deviation from it at each grid point.
+    /// window in a `SlidingSum` (two-stacks or recompute, chosen by the base from the thresholds below) and derives
+    /// the (population) variance or standard deviation from it at each grid point.
     struct Aggregator
     {
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
 
-        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
+        explicit Aggregator(size_t stack_size) : sliding_sum(stack_size)
+        {
+        }
+
+        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            samples.forEachSample([&summary](TimestampType, ValueType value)
             {
-                for (const auto & sample : samples)
-                    summary.add(sample.second);
+                summary.add(value);
             });
             add(std::move(summary), bucket_end_timestamp);
         }
 
-        /// Inlined, so that the summary is not copied through the stack.
-        ALWAYS_INLINE void add(Summary summary, GridScaleTimestampType bucket_end_timestamp)
+        void add(Summary summary, GridScaleTimestampType bucket_end_timestamp)
         {
             if (summary.count == 0)
                 return;
@@ -116,9 +101,9 @@ struct AggregateFunctionTimeseriesVarianceTraits
             sliding_sum.removeBefore(cut_off);
         }
 
-        [[nodiscard]] std::optional<Float64> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        std::optional<Float64> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
-            const Summary & combined = sliding_sum.getCurrentSum();
+            const Summary combined = sliding_sum.getCurrentSum();
             if (combined.count == 0)
                 return std::nullopt;
 
@@ -132,7 +117,16 @@ struct AggregateFunctionTimeseriesVarianceTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`,
+    /// so samples sharing a timestamp collapse to one before they contribute to the moments.
+    using Bucket = Samples;
+
+    static constexpr UInt16 FORMAT_VERSION = 1;
+
+    /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
+    /// two-stacks first wins at 4 buckets per window and is 2x faster from 10.
+    static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 4;
+    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 10;
 };
 
 
@@ -150,9 +144,9 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesVariance, Traits>;
     using Base::Base;
 
-    typename Traits::Aggregator createAggregator() const
+    typename Traits::Aggregator createAggregator(size_t stack_size_for_two_stacks) const
     {
-        return typename Traits::Aggregator{};
+        return typename Traits::Aggregator{stack_size_for_two_stacks};
     }
 };
 

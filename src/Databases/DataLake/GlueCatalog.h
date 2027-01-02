@@ -8,12 +8,10 @@
 #include <aws/glue/model/Table.h>
 #include <aws/glue/model/TableInput.h>
 #include <Databases/DataLake/ICatalog.h>
-#include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/Context_fwd.h>
 #include <Poco/JSON/Object.h>
+#include <Poco/LRUCache.h>
 
-#include <Common/Logger.h>
-#include <Common/SecretString.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 
@@ -37,19 +35,18 @@ public:
         const String & endpoint,
         DB::ContextPtr context_,
         const CatalogSettings & settings_,
-        const DB::SecretString & table_engine_definition_,
-        DB::LoadingStrictnessLevel table_definition_mode_,
+        DB::ASTPtr table_engine_definition_,
         bool allow_server_credentials_in_user_queries_);
 
     ~GlueCatalog() override;
 
-    [[nodiscard]] bool empty() const override;
+    bool empty() const override;
 
-    [[nodiscard]] CatalogTables getTables() const override;
+    CatalogTables getTables() const override;
 
-    [[nodiscard]] Namespaces getNamespaces() const override;
+    Namespaces getNamespaces() const override;
 
-    [[nodiscard]] bool existsTable(const std::string & database_name, const std::string & table_name) const override;
+    bool existsTable(const std::string & database_name, const std::string & table_name) const override;
 
     void getTableMetadata(
         const std::string & database_name,
@@ -61,20 +58,20 @@ public:
         const std::string & table_name,
         TableMetadata & result) const override;
 
-    [[nodiscard]] std::optional<StorageType> getStorageType() const override
+    std::optional<StorageType> getStorageType() const override
     {
         /// Glue catalog is AWS service, so it supports only data in S3
         return StorageType::S3;
     }
 
-    [[nodiscard]] DB::DatabaseDataLakeCatalogType getCatalogType() const override
+    DB::DatabaseDataLakeCatalogType getCatalogType() const override
     {
         return DB::DatabaseDataLakeCatalogType::GLUE;
     }
 
-    [[nodiscard]] DataLakeTableFormat getTableFormat(const TableMetadata &) const override { return DataLakeTableFormat::ICEBERG; }
+    DataLakeTableFormat getTableFormat(const TableMetadata &) const override { return DataLakeTableFormat::ICEBERG; }
 
-    [[nodiscard]] std::optional<std::string> getDefaultTableLocation(
+    std::optional<std::string> getDefaultTableLocation(
         const std::string & namespace_name,
         const std::string & table_name) const override;
 
@@ -84,9 +81,9 @@ public:
 
     [[nodiscard]] bool supportsMetadataUpdates() const override { return true; }
 
-    [[nodiscard]] bool updateMetadata(const String & namespace_name, const String & table_name, const String & new_metadata_path, const String & base_catalog_metadata_location, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr new_metadata) const override;
+    bool updateMetadata(const String & namespace_name, const String & table_name, const String & new_metadata_path, const String & base_catalog_metadata_location, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr new_metadata) const override;
 
-    [[nodiscard]] bool updateSchema(
+    bool updateSchema(
         const String & namespace_name,
         const String & table_name,
         const String & new_metadata_path,
@@ -95,6 +92,13 @@ public:
         Int32 previous_schema_id) const override;
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
+
+    /// Returns a callback that re-vends fresh AWS credentials from the configured
+    /// credentials provider chain. Invoked by `ReadBufferFromS3` when an S3 call
+    /// fails with `ExpiredToken`, so that a long-running read can recover without
+    /// the user having to restart the query.
+    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
+        const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
 
     /// Converts top-level Iceberg fields to Glue columns with Hive types and `iceberg.field.*` parameters.
     static Aws::Vector<Aws::Glue::Model::Column> glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema);
@@ -113,7 +117,7 @@ private:
 
     /// Moves `metadata_location` to `new_metadata_path` with `UpdateTable` guarded by `VersionId`.
     /// Returns `false` if the pointer no longer names `base_catalog_metadata_location`.
-    [[nodiscard]] bool commitTableUpdate(
+    bool commitTableUpdate(
         const String & namespace_name,
         const String & table_name,
         const String & new_metadata_path,
@@ -126,16 +130,14 @@ private:
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
     std::string region;
     CatalogSettings settings;
-    DB::SecretString table_engine_definition;
-    /// See `DatabaseDataLake::table_definition_mode`.
-    DB::LoadingStrictnessLevel table_definition_mode;
+    DB::ASTPtr table_engine_definition;
 
-    [[nodiscard]] DataLake::ICatalog::Namespaces getDatabases(const std::string & prefix, size_t limit = 0) const;
-    [[nodiscard]] CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0) const;
-    [[nodiscard]] CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const override;
+    DataLake::ICatalog::Namespaces getDatabases(const std::string & prefix, size_t limit = 0) const;
+    CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0) const;
+    CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const override;
     void setCredentials(TableMetadata & metadata) const;
 
-    [[nodiscard]] String resolveMetadataPathFromTableLocation(const String & table_location, const TableMetadata & table_metadata) const;
+    String resolveMetadataPathFromTableLocation(const String & table_location, const TableMetadata & table_metadata) const;
 
     struct ObjectStorageWithPath
     {
@@ -144,7 +146,7 @@ private:
         String table_path;  /// Path within bucket
     };
 
-    [[nodiscard]] ObjectStorageWithPath createObjectStorageForEarlyTableAccess(const String & s3_location, const TableMetadata & table_metadata) const;
+    ObjectStorageWithPath createObjectStorageForEarlyTableAccess(const String & s3_location, const TableMetadata & table_metadata) const;
 };
 
 }

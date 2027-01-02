@@ -18,7 +18,7 @@ public:
     CollapsingSortedTransform(
         SharedHeader header,
         size_t num_inputs,
-        PositionalSortDescription description_,
+        SortDescription description_,
         const String & sign_column,
         bool only_positive_sign,
         size_t max_block_size_rows,

@@ -24,18 +24,18 @@ public:
     AggregatingSortedAlgorithm(
         SharedHeader header,
         size_t num_inputs,
-        PositionalSortDescription description_,
+        SortDescription description_,
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_,
         std::optional<size_t> max_dynamic_subcolumns_,
         bool allow_tuple_element_aggregation_);
 
-    [[nodiscard]] const char * getName() const override { return "AggregatingSortedAlgorithm"; }
+    const char * getName() const override { return "AggregatingSortedAlgorithm"; }
     void initialize(Inputs inputs) override;
     void consume(Input & input, size_t source_num) override;
     Status merge() override;
 
-    [[nodiscard]] MergedStats getMergedStats() const override { return merged_data.getMergedStats(); }
+    MergedStats getMergedStats() const override { return merged_data.getMergedStats(); }
 
     /// Stores information for aggregation of SimpleAggregateFunction columns
     struct SimpleAggregateDescription
@@ -105,8 +105,6 @@ public:
 
         /// Record the origin header before tuple flattening.
         SharedHeader origin_header;
-        /// The sort columns in `origin_header`.
-        PositionalSortDescription origin_description;
 
         bool allow_tuple_element_aggregation = false;
     };
@@ -134,7 +132,7 @@ private:
         void startGroup(const ColumnRawPtrs & raw_columns, size_t row);
         void finishGroup();
 
-        [[nodiscard]] bool isGroupStarted() const { return is_group_started; }
+        bool isGroupStarted() const { return is_group_started; }
         void addRow(SortCursor & cursor); /// Possible only when group was started.
 
         Chunk pull(); /// Possible only if group was finished.

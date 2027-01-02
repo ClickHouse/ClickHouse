@@ -85,9 +85,7 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root)
 
         if (frame.next_child < frame.node->children.size())
         {
-            auto next_frame = Frame{.node = frame.node->children[frame.next_child]};
-            ++frame.next_child;
-            stack.push_back(next_frame);
+            stack.push_back({.node = frame.node->children[frame.next_child++]});
             continue;
         }
 
@@ -126,7 +124,7 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root)
                 /// overflow_row is set by WITH TOTALS.
                 if (!aggregating_step->inOrder()
                     || !aggregating_step->getFinal()
-                    || aggregating_step->getDescription().overflow_row
+                    || aggregating_step->getParams().overflow_row
                     || aggregating_step->isGroupingSets())
                     break;
 

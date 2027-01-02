@@ -14,16 +14,13 @@
 
 DROP TABLE IF EXISTS t_pr_read_in_order;
 
--- No implicit min-max index on `a`: a skip index over the sort column makes `tryOptimizeTopK` pick the
--- skip-index top-K path, and `mergeTreeReadCanBeShipped` then keeps such a read local, so the plan-based
--- split would never engage. That precedence is independent of this test - an explicit `INDEX a TYPE minmax`
--- has the same effect - so opt out of the implicit index instead of testing the interaction here.
 CREATE TABLE t_pr_read_in_order (a UInt64, b UInt64)
-ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
+ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 128;
 
 INSERT INTO t_pr_read_in_order SELECT number, number % 10 FROM numbers(100000);
 OPTIMIZE TABLE t_pr_read_in_order FINAL;
 
+SET enable_analyzer = 1;
 SET enable_parallel_replicas = 1;
 SET parallel_replicas_for_non_replicated_merge_tree = 1;
 SET max_parallel_replicas = 3;
@@ -114,8 +111,10 @@ SELECT '--- explain pipeline: in-order read pool for ORDER BY a DESC ---';
 SELECT countIf(explain LIKE '%ReadPoolParallelReplicasInOrder%') > 0
 FROM (EXPLAIN PIPELINE SELECT a FROM t_pr_read_in_order ORDER BY a DESC LIMIT 5);
 
--- A top-N is restated as a `LimitStep` inside the fragment, because the sort's own limit is not applied to an in-order
--- read with one stream. With `exact_rows_before_limit` it reads till the end, so `rows_before_limit_at_least` still counts all rows.
+-- A top-N is restated as a `LimitStep` inside the fragment, because `SortingStep::serialize` drops the sort's
+-- own limit. That row cut must not be shipped when `exact_rows_before_limit` is on: it would truncate a
+-- replica's stream before `rows_before_limit_at_least` is counted. So the "local top-N" step is expected only
+-- when the statistic is not requested.
 SELECT '--- explain: local top-N shipped, exact_rows_before_limit = 0 ---';
 SELECT countIf(explain LIKE '%local top-N%') > 0
 FROM (EXPLAIN pretty = 0 SELECT a FROM t_pr_read_in_order ORDER BY a LIMIT 5 SETTINGS exact_rows_before_limit = 0);
@@ -123,7 +122,10 @@ SELECT '--- explain: local top-N shipped, exact_rows_before_limit = 1 ---';
 SELECT countIf(explain LIKE '%local top-N%') > 0
 FROM (EXPLAIN pretty = 0 SELECT a FROM t_pr_read_in_order ORDER BY a LIMIT 5 SETTINGS exact_rows_before_limit = 1);
 
--- The rows are still correct with the statistic requested, in both directions.
+-- The rows are still correct with the statistic requested, in both directions. (The value of
+-- `rows_before_limit_at_least` itself is not asserted: it is still inexact under
+-- `parallel_replicas_local_plan = 1`, the same as classic parallel replicas - see the FIXME in
+-- `applyParallelReplicas.cpp` and https://github.com/ClickHouse/ClickHouse/issues/114723.)
 SELECT '--- exact_rows_before_limit = 1, ORDER BY a, local ---';
 SELECT a FROM t_pr_read_in_order ORDER BY a      LIMIT 5 SETTINGS exact_rows_before_limit = 1, enable_parallel_replicas = 0;
 SELECT '--- exact_rows_before_limit = 1, ORDER BY a, plan_based = 1 ---';

@@ -6,6 +6,8 @@ import re
 from typing import Dict, Union
 from urllib.parse import quote
 
+from unidiff import PatchSet  # type: ignore
+
 from build_download_helper import get_gh_api
 from env_helper import (
     GITHUB_EVENT_PATH,
@@ -420,8 +422,6 @@ class PRInfo:
     def fetch_changed_files(self):
         if self.changed_files_requested:
             return
-
-        from unidiff import PatchSet  # type: ignore
 
         for diff_url in self.diff_urls:
             response = get_gh_api(

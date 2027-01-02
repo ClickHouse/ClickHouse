@@ -86,21 +86,10 @@ set -euo pipefail
 #   --timeout SECONDS     Total time budget per PR, shared across all
 #                         continuation turns (default: 7200). Raised because a
 #                         verify-build after merging master can be slow.
-#   --command-timeout SECONDS
-#                         Longest single foreground command a `claude` worker
-#                         may run (default: 3600), passed to it as
-#                         `BASH_MAX_TIMEOUT_MS`. With the built-in limit of 10
-#                         minutes a worker runs `ninja` in short chunks, and a
-#                         link slower than one chunk is killed and restarted
-#                         until the per-PR budget is gone.
 #   --ccache-dir PATH     Shared ccache directory for all workers (default:
 #                         existing $CCACHE_DIR, else ~/.cache/ccache). A warm
-#                         shared cache keeps post-merge rebuilds fast; workers
-#                         set `CCACHE_BASEDIR`, so they reuse each other's
-#                         results too.
-#   --ccache-size SIZE    ccache max size (default: 200G). It is written to the
-#                         `ccache.conf` of that directory, so that other builds
-#                         using it apply the same limit, not the 5 GiB default.
+#                         shared cache keeps post-merge rebuilds fast.
+#   --ccache-size SIZE    ccache max size via CCACHE_MAXSIZE (default: 200G).
 #   --agent AGENT         Agent CLI for each worker: claude (default) or codex.
 #   --model MODEL         Model for each worker. By default, use the selected
 #                         agent's configured default. Codex accepts Codex and
@@ -187,7 +176,6 @@ RESET=$'\033[0m'
 WORKERS=1
 WORKTREE_BASE=""
 TIMEOUT=7200
-COMMAND_TIMEOUT=3600   # longest single foreground command of a `claude` worker, in seconds
 MAX_CONTINUE=4
 RELATED_STALE_DAYS=7   # a "related" PR is processed only if nobody but me has acted within this many days
 STALE_BRANCH_DAYS=7    # a green PR whose last commit is older than this needs the base branch merged in
@@ -201,7 +189,7 @@ SKIP_SUBMODULES=0
 COLOR_WHEN="auto"
 DRY_RUN=0
 CCACHE_DIR_OPT=""      # shared ccache dir for all workers (default: existing $CCACHE_DIR, else ~/.cache/ccache)
-CCACHE_SIZE="200G"     # ccache max size, exported as CCACHE_MAXSIZE and written to the cache's ccache.conf
+CCACHE_SIZE="200G"     # ccache max size, applied via CCACHE_MAXSIZE env (not persisted to ccache.conf)
 EFFORT="medium"        # reasoning effort passed to each worker
 AGENT="claude"         # agent CLI used by workers: claude or codex
 MODEL=""               # model passed to the selected agent (empty -> its configured default)
@@ -230,7 +218,6 @@ while [[ $# -gt 0 ]]; do
         --workers)        WORKERS="$2"; shift 2 ;;
         --worktree-base)  WORKTREE_BASE="$2"; shift 2 ;;
         --timeout)        TIMEOUT="$2"; shift 2 ;;
-        --command-timeout) COMMAND_TIMEOUT="$2"; shift 2 ;;
         --max-continue)   MAX_CONTINUE="$2"; shift 2 ;;
         --ccache-dir)     CCACHE_DIR_OPT="$2"; shift 2 ;;
         --ccache-size)    CCACHE_SIZE="$2"; shift 2 ;;
@@ -255,11 +242,6 @@ done
 
 if ! [[ "$WORKERS" =~ ^[0-9]+$ ]] || (( WORKERS < 1 )); then
     echo "${S}Error: --workers must be a positive integer${R}" >&2
-    exit 1
-fi
-
-if ! [[ "$COMMAND_TIMEOUT" =~ ^[0-9]+$ ]] || (( COMMAND_TIMEOUT < 1 )); then
-    echo "${S}Error: --command-timeout must be a positive integer${R}" >&2
     exit 1
 fi
 
@@ -401,8 +383,8 @@ fi
 # Shared ccache. Every worker builds against one warm cache so a rebuild after
 # merging master reuses cached objects instead of compiling cold (the main
 # reason verify-builds were blowing past the per-PR budget). ClickHouse's build
-# picks up ccache automatically; we only point all workers at the same dir, set
-# its size limit, and make the cache keys independent of the worker directory.
+# picks up ccache automatically; we only point all workers at the same dir and
+# raise the size via env (not persisted to ccache.conf).
 # ----------------------------------------------------------------------------
 if [[ -n "$CCACHE_DIR_OPT" ]]; then
     export CCACHE_DIR="$CCACHE_DIR_OPT"
@@ -413,64 +395,6 @@ else
 fi
 export CCACHE_MAXSIZE="$CCACHE_SIZE"
 mkdir -p "$CCACHE_DIR" 2>/dev/null || true
-# The environment only covers the workers. Every other build that uses the
-# directory applies the limit from its `ccache.conf` - 5 GiB unless configured -
-# and trims the cache towards it whenever it stores a result, which leaves the
-# workers with a fraction of the requested size. Persist the limit so that all
-# users of the directory agree on it.
-if (( ! DRY_RUN )) && command -v ccache >/dev/null 2>&1; then
-    ccache --set-config "max_size=$CCACHE_SIZE"
-fi
-
-# ccache keys a compilation on its command line, and CMake passes every source
-# file and include directory by absolute path, so identical sources in two
-# worker worktrees never share a cache entry: each worker only hits what it
-# compiled itself. `CCACHE_BASEDIR` makes ccache rewrite the paths below the
-# worktree to paths relative to the build directory before hashing.
-#
-# ccache hands the rewritten command line to the compiler as well, where it no
-# longer matches the `-ffile-prefix-map=<source directory>/=` that the
-# ClickHouse build passes to strip the source directory when
-# `ENABLE_BUILD_PATH_MAPPING` is on (the default, except for Debug).
-# `__FILE__`, `std::source_location` and the debug info would then read
-# `../src/...` instead of `src/...`, and tests printing such paths fail on a
-# binary built that way. `CCC_OVERRIDE_OPTIONS` makes clang rewrite that option
-# into `-ffile-prefix-map=../=`, which strips the relative prefix instead; its
-# leading `#` silences the note clang prints about the edit. The map assumes a
-# build directory directly below the worktree root, which is where workers are
-# told to build. What remains different from a build without ccache is
-# cosmetic: include directories spelled with `..` are normalized in the debug
-# info, and files generated into the build directory lose their `build/` prefix.
-#
-# The edit is a substitution on purpose, not an added option. A build without
-# path mapping keeps the absolute build directory as its compilation directory,
-# so stripping `../` there would point the debug info at `build/src/...`, which
-# does not exist. Such a build has no option to substitute and is left with
-# `../src/...`, which still resolves to the source.
-#
-# ccache does not hash `CCC_OVERRIDE_OPTIONS`, so by itself the edit is
-# invisible to the cache: a worker would be handed an object compiled without
-# it (by an earlier run, or by any other build that sets `CCACHE_BASEDIR`), and
-# would hand its own objects to such a build. `CCACHE_NAMESPACE` is hashed, and
-# it carries the edit, so entries are only shared between builds that apply the
-# same one.
-use_worker_ccache_base_dir()
-{
-    export CCACHE_BASEDIR="$1"
-    export CCC_OVERRIDE_OPTIONS='# s/^-ffile-prefix-map=.*=$/-ffile-prefix-map=../=/'
-    export CCACHE_NAMESPACE="continue-all-prs ${CCC_OVERRIDE_OPTIONS}"
-}
-
-# ----------------------------------------------------------------------------
-# Foreground command limit. Workers must not background anything (see
-# STEER_PROMPT), so a build is one foreground command, and Claude Code caps
-# such a command at 10 minutes unless told otherwise. A worker then runs
-# `ninja` in chunks of that length, each one killed at the limit. Compilation
-# survives that, but the archive and link steps at the end start over from
-# scratch every time: on a loaded machine, where they need longer than one
-# chunk, the build never finishes and the PR runs into its timeout.
-# ----------------------------------------------------------------------------
-export BASH_MAX_TIMEOUT_MS=$(( COMMAND_TIMEOUT * 1000 ))
 
 # ----------------------------------------------------------------------------
 # Color handling
@@ -1190,14 +1114,6 @@ HANDOFF_MARKER='<<<CONTINUE-PR-HANDOFF>>>'
 # never comes in single-shot `--print` mode).
 STEER_PROMPT="You are running in a non-interactive, single-shot batch session. Do NOT run any commands in the background and do NOT defer work expecting to be notified later - there is no later notification, and any background process is killed when your turn ends. Run builds, tests, and every long-running command synchronously in the foreground so they finish within your turn, and complete ALL work - including pushing your commits with 'git push' - before you end your turn. Preserve the existing remote PR history: only add commits, never rebase, reset onto another base, amend published commits, force-push, use a '+' refspec, bypass hooks with --no-verify, or delete the remote branch. Before committing, inspect the staged name-status and stat, stage only explicit intended paths, and reject unrelated files or mass changes. Before pushing, require the freshly fetched remote PR head to be an ancestor of local HEAD and inspect the complete diff against the base branch; a scope or lineage anomaly is a hard safety stop to report, never something to work around. A passing (green) CI does NOT mean the PR is done: always fetch and address unresolved review comments and reviewer feedback - including automated or bot reviews such as clickhouse-gh[bot], and review threads that are merely COMMENTED rather than blocking - even when every check passes or the PR is already approved. Do not signal done while there are unaddressed review comments, unless addressing them genuinely requires a human decision. If the PR is CONFLICTING, resolve the conflicts (merge the base branch, resolve, and rework to build) and push whenever you have access; a contested/reserved/superseded note does not block mechanical conflict resolution. Determine pushability from repository and author ownership before maintainerCanModify: a same-repository PR and any PR authored by the authenticated gh user are pushable regardless of maintainerCanModify; that field only blocks pushing another author's cross-repository fork. If you cannot push (e.g. another author's fork with maintainer edits disabled), supersede it: open your own PR from the main repo (crediting the author; re-author the commits yourself if the author has not signed the CLA) and close theirs with a comment linking the new PR - unless the change is obsolete, already fixed, or already superseded, in which case say so specifically rather than a bare 'needs attention'. Every GitHub comment you post (PR comments, issue comments, and review-thread replies) MUST begin with the 🕵 symbol followed by a space, so automated comments are identifiable. When, and only when, the PR is fully handled (changes pushed, or you have determined that no change is needed or that it needs a human decision), end your final message with a line containing exactly: ${DONE_MARKER}"
 
-# Appended to the build guidance of every `claude` worker. Its Bash tool
-# advertises the raised limit (see `BASH_MAX_TIMEOUT_MS` above), but a worker
-# that is not told about it keeps splitting a build into ten-minute chunks.
-COMMAND_TIMEOUT_STEER=""
-if [[ "$AGENT" == "claude" ]]; then
-    COMMAND_TIMEOUT_STEER=" A single foreground command may run for up to ${COMMAND_TIMEOUT} seconds when you pass that timeout to the Bash tool explicitly. Run a build as one 'ninja' command with a timeout long enough for it to finish, never as a series of shorter chunks: an interrupted archive or link step starts over from scratch."
-fi
-
 # Sent on each resume to nudge the worker to finish.
 NUDGE_PROMPT="Continue where you left off and finish the task. Reminder: do not use background tasks - run everything synchronously and push your commits before finishing. Preserve remote PR history and obey the staged-diff, full-PR-diff, and fast-forward-only safety gates; never force-push or bypass the pre-push hook. A green CI does NOT mean you are done - also address unresolved review comments and reviewer feedback (including automated/bot reviews and COMMENTED, non-blocking threads). A same-repository PR or a PR authored by the authenticated gh user is pushable even when maintainerCanModify is false; only use that field for another author's cross-repository fork. Any build started in a previous turn was killed when that turn ended; re-run it in the foreground if you still need to verify. When the PR is fully handled, end your final message with a line containing exactly: ${DONE_MARKER}"
 
@@ -1664,7 +1580,7 @@ run_continue_pr()
             # does not contain the merge being validated. Keep triage builds
             # in its writable private clone instead.
             mkdir -p "$active_wt/build" || return 1
-            build_steer="A persistent, ccache-backed build directory for this worktree is at ${active_wt}/build. Reuse it for any build - do not delete it; let ninja rebuild incrementally - and build only the affected targets. ccache is shared and warm across all workers (CCACHE_DIR=${CCACHE_DIR}), so a rebuild after merging master should be far faster than a cold build; never run a full from-scratch rebuild when an incremental one suffices.${COMMAND_TIMEOUT_STEER}"
+            build_steer="A persistent, ccache-backed build directory for this worktree is at ${active_wt}/build. Reuse it for any build - do not delete it; let ninja rebuild incrementally - and build only the affected targets. ccache is shared and warm across all workers (CCACHE_DIR=${CCACHE_DIR}), so a rebuild after merging master should be far faster than a cold build; never run a full from-scratch rebuild when an incremental one suffices."
             # The orchestrator's pre-check (what is pending on this PR), if any.
             [[ -n "$hint" ]] && build_steer="$build_steer $hint"
             system_prompt="$STEER_PROMPT $build_steer $TRIAGE_STEER_PROMPT"
@@ -1672,15 +1588,12 @@ run_continue_pr()
         else
             active_model="$MODEL"
             active_wt="$wt"
-            build_steer="A persistent, ccache-backed build directory for this worktree is at ${active_wt}/build. Reuse it for any build - do not delete it; let ninja rebuild incrementally - and build only the affected targets. ccache is shared and warm across all workers (CCACHE_DIR=${CCACHE_DIR}), so a rebuild after merging master should be far faster than a cold build; never run a full from-scratch rebuild when an incremental one suffices.${COMMAND_TIMEOUT_STEER}"
+            build_steer="A persistent, ccache-backed build directory for this worktree is at ${active_wt}/build. Reuse it for any build - do not delete it; let ninja rebuild incrementally - and build only the affected targets. ccache is shared and warm across all workers (CCACHE_DIR=${CCACHE_DIR}), so a rebuild after merging master should be far faster than a cold build; never run a full from-scratch rebuild when an incremental one suffices."
             # The orchestrator's pre-check (what is pending on this PR), if any.
             [[ -n "$hint" ]] && build_steer="$build_steer $hint"
             system_prompt="$STEER_PROMPT $build_steer"
             turn_prompt="$NUDGE_PROMPT"
         fi
-        # Key the shared ccache on paths relative to the worktree this turn
-        # builds in, so that workers reuse each other's results.
-        use_worker_ccache_base_dir "$active_wt"
         model_args=()
         [[ -n "$active_model" ]] && model_args=(--model "$active_model")
         active_codex_env=("${codex_env[@]}")
@@ -2476,7 +2389,6 @@ if [[ -n "$TRIAGE_MODEL" ]]; then
 else
     banner "Per-PR timeout:  ${TIMEOUT}s (shared across up to ${MAX_CONTINUE} turns)"
 fi
-[[ "$AGENT" == "claude" ]] && banner "Command timeout: ${COMMAND_TIMEOUT}s per foreground command"
 banner "ccache:          ${CCACHE_DIR} (max ${CCACHE_MAXSIZE})"
 banner "Agent:           ${AGENT}"
 if [[ -n "$TRIAGE_MODEL" ]]; then

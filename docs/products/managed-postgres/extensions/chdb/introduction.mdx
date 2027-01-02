@@ -1,7 +1,8 @@
 ---
 sidebarTitle: 'Introduction'
 description: 'Import and export data from Postgres to a wide variety of data formats and object stores.'
-title: 'chdb Extensions documentation'
+slug: '/cloud/managed-postgres/extensions/chdb'
+title: 'chdb Extension reference documentation'
 doc_type: 'landing-page'
 keywords: ['PostgreSQL', 'Postgres', 'COPY', 'Import', 'Export', 'extension', 'chdb', 'Parquet', 'CSV', 'TSV']
 ---
@@ -147,8 +148,8 @@ A helper that dies triggers an error only in the backend that started it,
 leaving other sessions untouched.
 
 <Important>
-For each query, the helper connects to a new temporary chDB database on disk
-to execute it. As a consequence, each query currently runs in complete
+For each query, the helper connects to a new temporary chDB database on disck
+to execute it. As a consequence, each query currently runs in completae
 isolation from all other queries. Don't create a table and expect to query it
 in a subsequent query.
 </Important>
@@ -156,7 +157,7 @@ in a subsequent query.
 ## Dependencies {#dependencies}
 
 The `chdb` extension requires PostgreSQL 15 or higher and the [chDB] library
-v26.7.3 or greater (currently available only for Linux and macOS). The
+v26.7.0 or greater (currently available only for Linux and macOS). The
 simplest way to install it is via the [lib.chdb.io] shell script:
 
 ```sh
@@ -257,13 +258,6 @@ To disable the `file://` scheme in the `COPY` hook, define `NO_FILE_SCHEME`:
 
 ```sh
 make NO_FILE_SCHEME=1
-```
-
-To disable all file access and also the `file://` scheme in the `COPY` hook,
-use [chDB] library v26.12 or later and define `NO_FILE_ACCESS`:
-
-```sh
-make NO_FILE_ACCESS=1
 ```
 
 To install the extension in a custom prefix on PostgreSQL 18 or later, pass

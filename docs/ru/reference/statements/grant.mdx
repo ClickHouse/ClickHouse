@@ -15,10 +15,6 @@ import { CloudNotSupportedBadge } from "/snippets/ru/components/CloudNotSupporte
 
 Для отзыва привилегий используйте оператор [REVOKE](/ru/reference/statements/revoke). Список выданных привилегий также можно вывести с помощью оператора [SHOW GRANTS](/ru/reference/statements/show#show-grants).
 
-<Note>
-  ClickHouse Cloud не поддерживает `GRANT ALL` и `GRANT TABLE ENGINE`. Другие способы выдать широкий доступ к сервису или базе данных описаны в разделе [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
-</Note>
-
 ## Синтаксис предоставления привилегий {#granting-privilege-syntax}
 
 ```sql
@@ -80,23 +76,11 @@ GRANT SELECT(x,y) ON db.table TO john WITH GRANT OPTION
 Доступ к базе данных `system` всегда разрешён (поскольку эта база данных используется для обработки запросов).
 
 <Note>
-  Хотя по умолчанию новым пользователям доступно множество системных таблиц, без соответствующих привилегий они могут не иметь доступа ко всем системным таблицам. Доступ к некоторым системным таблицам в ClickHouse Cloud ограничен; см. [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
+  Хотя по умолчанию новым пользователям доступно множество системных таблиц, без соответствующих grants они могут не иметь доступа ко всем системным таблицам.
+  Кроме того, доступ к некоторым системным таблицам, таким как `system.zookeeper`, ограничен для пользователей Cloud по соображениям безопасности.
 </Note>
 
 В одном запросе можно предоставить несколько привилегий нескольким учётным записям. Запрос `GRANT SELECT, INSERT ON *.* TO john, robin` позволяет учётным записям `john` и `robin` выполнять запросы `INSERT` и `SELECT` для всех таблиц во всех базах данных на сервере.
-
-## GRANT в ClickHouse Cloud {#grant-in-clickhouse-cloud}
-
-Всё остальное на этой странице относится как к ClickHouse Cloud, так и к самоуправляемому ClickHouse. [Отличия ClickHouse Cloud](/ru/products/cloud/guides/cloud-compatibility), влияющие на `GRANT`:
-
-* Привилегии [`ALL`](#all) и [`TABLE ENGINE`](#table-engine) не поддерживаются. `GRANT ALL` и `GRANT TABLE ENGINE` завершаются ошибкой для любого пользователя, включая `default`.
-* Доступ к некоторым системным таблицам, например к `system.zookeeper`, ограничен из соображений безопасности.
-
-Вместо `GRANT ALL`:
-
-* Чтобы предоставить пользователю полный административный доступ к сервису, назначьте ему `default_role`. См. раздел [Управление пользователями базы данных](/ru/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
-* Чтобы предоставить роли все привилегии, которые вы можете выдать на одну базу данных, используйте `GRANT CURRENT GRANTS ON db.* TO role`. Эта команда копирует ваши привилегии в том виде, в каком они существуют на момент её выполнения. См. статью [Как создать пользователя и роль с полным доступом к одной базе данных в ClickHouse Cloud](/ru/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
-* Если нужен более ограниченный доступ, создайте роль с помощью [`CREATE ROLE`](/ru/reference/statements/create/role) и предоставьте ей только необходимые [привилегии](#privileges). Кроме того, в консоли Cloud можно управлять доступом к базам данных с помощью [пользовательских ролей](/ru/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Привилегии с подстановочными знаками {#wildcard-grants}
 
@@ -183,15 +167,6 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
       * `SHOW ROW POLICIES`
       * `SHOW SETTINGS PROFILES`
       * `SHOW USERS`
-  * [`AI FUNCTIONS`](#ai-functions)
-    * `aiClassify`
-    * `aiEmbed`
-    * `aiExtract`
-    * `aiFilter`
-    * `aiGenerate`
-    * `aiRedact`
-    * `aiSimilarity`
-    * `aiTranslate`
   * [`ALTER`](#alter)
     * `ALTER DATABASE`
       * `ALTER DATABASE SETTINGS`
@@ -243,25 +218,20 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
     * `CREATE DATABASE`
     * `CREATE DICTIONARY`
     * `CREATE FUNCTION`
+    * `CREATE RESOURCE`
     * `CREATE TABLE`
     * `CREATE VIEW`
-  * `CREATE RESOURCE`
-  * `CREATE WORKLOAD`
+    * `CREATE WORKLOAD`
   * [`dictGet`](#dictget)
   * [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   * [`DROP`](#drop)
     * `DROP DATABASE`
     * `DROP DICTIONARY`
     * `DROP FUNCTION`
+    * `DROP RESOURCE`
     * `DROP TABLE`
     * `DROP VIEW`
-  * `DROP RESOURCE`
-  * `DROP WORKLOAD`
-  * `HANDLER ADMIN`
-    * `ALTER HANDLER`
-    * `CREATE HANDLER`
-    * `DROP HANDLER`
-    * `SHOW HANDLERS`
+    * `DROP WORKLOAD`
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -297,11 +267,9 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
     * `JDBC`
     * `KAFKA`
     * `MONGO`
-    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
-    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -647,7 +615,7 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
   * `SYSTEM RESTART REPLICA`. Уровень: `TABLE`. Псевдонимы: `RESTART REPLICA`
   * `SYSTEM BACKGROUND`. Уровень: `GROUP`
     * `SYSTEM STREAMING ENGINES`. Уровень: `TABLE`
-    * `SYSTEM VIEWS`. Уровень: `VIEW`. Псевдонимы: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
+    * `SYSTEM VIEWS`. Уровень: `VIEW`. Псевдонимы: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
   * `SYSTEM FLUSH`. Уровень: `GROUP`
     * `SYSTEM FLUSH DISTRIBUTED`. Уровень: `TABLE`. Псевдонимы: `FLUSH DISTRIBUTED`
     * `SYSTEM FLUSH LOGS`. Уровень: `GLOBAL`. Псевдонимы: `FLUSH LOGS`
@@ -666,26 +634,7 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
   * `addressToSymbol`. Уровень: `GLOBAL`
   * `demangle`. Уровень: `GLOBAL`
 
-### AI FUNCTIONS {#ai-functions}
-
-Разрешает использование [функций ИИ](/ru/reference/functions/regular-functions/ai-functions). Для вызова функции ИИ также требуется привилегия `NAMED COLLECTION` на выбранные учётные данные.
-
-* `AI FUNCTIONS`. Уровень: `GROUP`
-  * `aiClassify`. Уровень: `GLOBAL`
-  * `aiEmbed`. Уровень: `GLOBAL`
-  * `aiExtract`. Уровень: `GLOBAL`
-  * `aiFilter`. Уровень: `GLOBAL`
-  * `aiGenerate`. Уровень: `GLOBAL`
-  * `aiRedact`. Уровень: `GLOBAL`
-  * `aiSimilarity`. Уровень: `GLOBAL`
-  * `aiTranslate`. Уровень: `GLOBAL`
-
-Примеры:
-
-* `GRANT AI FUNCTIONS ON *.* TO john`
-* `GRANT aiGenerate, aiClassify ON *.* TO john`
-
-### источники {#sources}
+### SOURCES {#sources}
 
 Разрешает использовать внешние источники данных. Применяется к [движкам баз данных](/ru/reference/engines/database-engines/index), [движкам таблиц](/ru/reference/engines/table-engines/index) и [табличным функциям](/ru/reference/functions/table-functions/index), работающим на основе источников.
 Также требуется для расположений резервных копий: `BACKUP`/`RESTORE` и `ENGINE = Backup` проверяют права доступа к своему расположению по этим привилегиям.
@@ -698,18 +647,15 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
 * `AZURE`
 * `BIGQUERY`
 * `DISK`
-* `ELASTICSEARCH`
 * `FILE`
 * `HDFS`
 * `HIVE`
 * `JDBC`
 * `KAFKA`
 * `MONGO`
-* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
-* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -764,7 +710,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
 <Warning>
-  Фильтр источников использует **regexp** в качестве параметра, поэтому grant
+  Фильтр источника использует **regexp** в качестве параметра, поэтому grant
   `GRANT READ ON URL('http://www.google.com') TO john;`
 
   позволит выполнять запросы
@@ -782,7 +728,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
   ```
 </Warning>
 
-**Повторная выдача с GRANT OPTION:**
+**Повторная выдача с `GRANT OPTION`:**
 
 Если исходный grant содержит `WITH GRANT OPTION`, его можно выдать повторно с помощью `GRANT CURRENT GRANTS`:
 
@@ -794,19 +740,8 @@ GRANT READ ON S3('s3://foo/.*') TO john WITH GRANT OPTION
 GRANT CURRENT GRANTS(READ ON S3) TO alice
 ```
 
-**Отзыв:**
-
-```sql
--- Revokes only this filter, other filters on S3 are kept
-REVOKE READ ON S3('s3://foo/.*') FROM john
-
--- Revokes READ on S3, including all filters
-REVOKE READ ON S3 FROM john
-```
-
 **Важные ограничения:**
 
-* **Фильтры сравниваются как строки:** `REVOKE` удаляет только тот фильтр, который в точности совпадает с выданным. Отзыв `S3('s3://foo/bar/.*')` генерирует исключение, а не сужает grant на `S3('s3://foo/.*')`.
 * **Частичный отзыв не допускается:** Нельзя отозвать только часть ранее выданного шаблона фильтра. При необходимости нужно отозвать весь grant и выдать его заново с новыми шаблонами.
 * **grant с подстановочными знаками не допускается:** Нельзя использовать `GRANT READ ON *('regexp')` или аналогичные шаблоны, состоящие только из подстановочных знаков. Необходимо указать конкретный источник.
 
@@ -854,8 +789,6 @@ REVOKE READ ON S3 FROM john
 
 <CloudNotSupportedBadge />
 
-`GRANT TABLE ENGINE` не поддерживается в ClickHouse Cloud. Другие особенности Cloud описаны в разделе [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
-
 Разрешает использовать указанный движок таблицы при создании таблицы. Относится к [движкам таблицы](/ru/reference/engines/table-engines/index).
 
 **Примеры**
@@ -864,7 +797,7 @@ REVOKE READ ON S3 FROM john
 * `GRANT TABLE ENGINE ON TinyLog TO john`
 
 <Note>
-  By default, for backward compatibility reasons, creating a table with a specific table engine ignores привилегии,
+  By default, for backward compatibility reasons, creating a table with a specific table engine ignores grants,
   however you can change this behaviour by setting [`table_engines_require_grant` to true](https://github.com/ClickHouse/ClickHouse/blob/df970ed64eaf472de1e7af44c21ec95956607ebb/programs/server/config.xml#L853-L855)
   in config.xml.
 </Note>
@@ -879,10 +812,11 @@ REVOKE READ ON S3 FROM john
 
 <CloudNotSupportedBadge />
 
-Предоставляет все привилегии на регулируемую сущность учётной записи пользователя или роли.
+Предоставляет все привилегии на регулируемую сущность пользователю или роли.
 
 <Note>
-  `GRANT ALL` не поддерживается в ClickHouse Cloud. Альтернативные варианты см. в разделе [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
+  Привилегия `ALL` не поддерживается в ClickHouse Cloud, где у пользователя `default` ограниченные разрешения. Пользователи могут выдать другому пользователю максимальные разрешения, назначив `default_role`. Подробнее см. [здесь](/ru/products/cloud/guides/security/cloud-access-management/manage-cloud-users).
+  Пользователи также могут использовать `GRANT CURRENT GRANTS` от имени пользователя `default`, чтобы добиться эффекта, аналогичного `ALL`.
 </Note>
 
 ### NONE {#none}

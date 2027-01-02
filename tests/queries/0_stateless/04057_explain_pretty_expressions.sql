@@ -1,4 +1,5 @@
 SET explain_query_plan_default = 'legacy';
+SET enable_analyzer = 1;
 SET parallel_hash_join_threshold = 0;
 SET enable_join_runtime_filters = 0;
 SET query_plan_join_swap_table = 0;
@@ -29,9 +30,8 @@ SELECT * FROM t1 WHERE a > 5 AND a != 10 AND c <= 3.0;
 
 SELECT '--- Logical AND OR NOT ---';
 
--- Every value of `a` is greater than 1 or less than 10: the chain is kept to show how `OR` inside `AND` is printed.
 EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
-SELECT * FROM t1 WHERE (a > 1 OR a < 10) AND NOT b = 'x' SETTINGS optimize_redundant_comparisons = 0;
+SELECT * FROM t1 WHERE (a > 1 OR a < 10) AND NOT b = 'x';
 
 SELECT '--- Precedence: OR inside AND needs parens ---';
 

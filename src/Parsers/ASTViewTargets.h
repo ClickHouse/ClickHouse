@@ -1,11 +1,10 @@
 #pragma once
 
 #include <Parsers/IAST.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Core/UUID.h>
 
 #include <optional>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -85,7 +84,7 @@ struct ViewTarget
 class ASTViewTargets : public IAST
 {
 public:
-    VectorWithMemoryTracking<ViewTarget> targets;
+    std::vector<ViewTarget> targets;
 
     /// Manipulates AST of the target table which has query parameters in its definition.
     /// Passing nullptr to setTableASTWithQueryParams removes that AST.
@@ -116,14 +115,14 @@ public:
     /// That engine can be seen for example after "ENGINE" in a statement like CREATE MATERIALIZED VIEW ... ENGINE ...
     void setInnerEngine(ViewTarget::Kind kind, ASTPtr new_inner_engine);
     ASTStorage * getInnerEngine(ViewTarget::Kind kind) const;
-    VectorWithMemoryTracking<ASTStorage *> getInnerEngines() const;
+    std::vector<ASTStorage *> getInnerEngines() const;
 
     /// Sets the column list for the inner target table.
     void setInnerColumns(ViewTarget::Kind kind, ASTPtr new_inner_columns);
     ASTColumns * getInnerColumns(ViewTarget::Kind kind) const;
 
     /// Returns a list of all kinds of views in this ASTViewTargets.
-    VectorWithMemoryTracking<ViewTarget::Kind> getKinds() const;
+    std::vector<ViewTarget::Kind> getKinds() const;
 
     /// Returns information about a target table.
     /// The function returns null if such target doesn't exist.
@@ -145,16 +144,12 @@ public:
 
     /// Formats information only about a specific target table.
     /// `time_series_version` may be set for a TimeSeries table (see TimeSeriesVersion.h), it affects the keywords.
-    void formatTarget(ViewTarget::Kind kind, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, const FormatStateStacked & frame, std::optional<UInt64> time_series_version = {}) const;
-    static void formatTarget(const ViewTarget & target, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, const FormatStateStacked & frame, std::optional<UInt64> time_series_version = {});
+    void formatTarget(ViewTarget::Kind kind, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame, std::optional<UInt64> time_series_version = {}) const;
+    static void formatTarget(const ViewTarget & target, WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame, std::optional<UInt64> time_series_version = {});
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
-
-private:
-    /// Rebuilds `children` from `targets` in the order `formatTarget` writes the clauses.
-    void normalizeChildrenOrder();
 };
 
 }

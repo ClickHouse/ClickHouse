@@ -2,6 +2,7 @@
 description: 'A benchmark dataset used for comparing the performance of data warehousing
   solutions.'
 sidebarTitle: 'AMPLab big data benchmark'
+slug: /getting-started/example-datasets/amplab-benchmark
 title: 'AMPLab Big Data Benchmark'
 keywords: ['AMPLab benchmark', 'big data benchmark', 'data warehousing performance', 'benchmark dataset', 'getting started']
 doc_type: 'guide'
@@ -104,32 +105,26 @@ $ for i in 5nodes/rankings/*.deflate; do echo $i; zlib-flate -uncompress < $i | 
 $ for i in 5nodes/uservisits/*.deflate; do echo $i; zlib-flate -uncompress < $i | clickhouse-client --host=example-perftest01j --query="INSERT INTO uservisits_5nodes_on_single FORMAT CSV"; done
 ```
 
-Try the following queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). Remove the `datasets.amplab_` prefix to use the tables you loaded.
+Queries for obtaining data samples:
 
 ```sql
-SELECT pageURL, pageRank FROM datasets.amplab_rankings_1node WHERE pageRank > 1000
-LIMIT 100
-```
+SELECT pageURL, pageRank FROM rankings_1node WHERE pageRank > 1000
 
-```sql
-SELECT substring(sourceIP, 1, 8), sum(adRevenue) FROM datasets.amplab_uservisits_1node GROUP BY substring(sourceIP, 1, 8)
-LIMIT 100
-```
+SELECT substring(sourceIP, 1, 8), sum(adRevenue) FROM uservisits_1node GROUP BY substring(sourceIP, 1, 8)
 
-```sql
 SELECT
     sourceIP,
     sum(adRevenue) AS totalRevenue,
     avg(pageRank) AS pageRank
-FROM datasets.amplab_rankings_1node ALL INNER JOIN
+FROM rankings_1node ALL INNER JOIN
 (
     SELECT
         sourceIP,
         destinationURL AS pageURL,
         adRevenue
-    FROM datasets.amplab_uservisits_1node
+    FROM uservisits_1node
     WHERE (visitDate > '1980-01-01') AND (visitDate < '1980-04-01')
-) AS visits USING pageURL
+) USING pageURL
 GROUP BY sourceIP
 ORDER BY totalRevenue DESC
 LIMIT 1

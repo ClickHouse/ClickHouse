@@ -14,12 +14,12 @@ size_t tryMinMaxFromFormatStatistics(QueryPlan::Node * parent_node, QueryPlan::N
     if (!aggregating || parent_node->children.size() != 1 || aggregating->isGroupingSets())
         return 0;
 
-    const auto & aggregation = aggregating->getDescription();
-    if (!aggregation.keys.empty() || aggregation.aggregates.empty())
+    const auto & params = aggregating->getParams();
+    if (!params.keys.empty() || params.aggregates.empty())
         return 0;
 
     NameSet arguments;
-    for (const auto & aggregate : aggregation.getAggregateDescriptions())
+    for (const auto & aggregate : params.aggregates)
     {
         const String function_name = aggregate.function->getName();
         if ((function_name != "min" && function_name != "max") || aggregate.argument_names.size() != 1 || !aggregate.parameters.empty())

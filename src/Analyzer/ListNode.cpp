@@ -13,11 +13,11 @@ namespace DB
 {
 
 ListNode::ListNode()
-    : IQueryTreeNode(QueryTreeNodeType::LIST, 0 /*children_size*/)
+    : IQueryTreeNode(0 /*children_size*/)
 {}
 
 ListNode::ListNode(QueryTreeNodes nodes)
-    : IQueryTreeNode(QueryTreeNodeType::LIST, 0 /*children_size*/)
+    : IQueryTreeNode(0 /*children_size*/)
 {
     children = std::move(nodes);
 }

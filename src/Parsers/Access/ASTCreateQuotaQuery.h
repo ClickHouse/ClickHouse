@@ -4,8 +4,6 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Access/Common/QuotaDefs.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,7 +14,7 @@ class ASTRolesOrUsersSet;
 /** CREATE QUOTA [IF NOT EXISTS | OR REPLACE] name
   *      [KEYED BY {none | user_name | ip_address | client_key | client_key, user_name | client_key, ip_address} | NOT KEYED]
   *      [FOR [RANDOMIZED] INTERVAL number {second | minute | hour | day | week | month | quarter | year}
-  *       {MAX {{queries | errors | result_rows | result_bytes | read_rows | read_bytes | execution_time | profile_event_name} = number} [,...] |
+  *       {MAX {{queries | errors | result_rows | result_bytes | read_rows | read_bytes | execution_time} = number} [,...] |
   *        NO LIMITS | TRACKING ONLY} [,...]]
   *      [TO {role [,...] | ALL | ALL EXCEPT role [,...]}]
   *
@@ -24,7 +22,7 @@ class ASTRolesOrUsersSet;
   *      [RENAME TO new_name]
   *      [KEYED BY {none | user_name | ip_address | client_key | client_key, user_name | client_key, ip_address} | NOT KEYED]
   *      [FOR [RANDOMIZED] INTERVAL number {second | minute | hour | day | week | month | quarter | year}
-  *       {MAX {{queries | errors | result_rows | result_bytes | read_rows | read_bytes | execution_time | profile_event_name} = number} [,...] |
+  *       {MAX {{queries | errors | result_rows | result_bytes | read_rows | read_bytes | execution_time} = number} [,...] |
   *        NO LIMITS | TRACKING ONLY} [,...]]
   *      [TO {role [,...] | ALL | ALL EXCEPT role [,...]}]
   */
@@ -48,13 +46,11 @@ public:
     struct Limits
     {
         std::optional<QuotaValue> max[static_cast<size_t>(QuotaType::MAX)];
-        /// Limits over arbitrary profile events, keyed by the event name.
-        MapWithMemoryTracking<String, QuotaValue> profile_events_max;
         bool drop = false;
         std::chrono::seconds duration = std::chrono::seconds::zero();
         bool randomize_interval = false;
     };
-    VectorWithMemoryTracking<Limits> all_limits;
+    std::vector<Limits> all_limits;
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 

@@ -2,7 +2,6 @@
 #if USE_AVRO
 
 #include <chrono>
-#include <filesystem>
 #include <unordered_set>
 
 #include <Common/Exception.h>
@@ -13,12 +12,9 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 
@@ -120,46 +116,20 @@ OrphanScanResult findOrphanFiles(
     const std::unordered_set<String> & reachable,
     time_t older_than_threshold,
     ObjectStoragePtr object_storage,
-    const ContextPtr & context,
     LoggerPtr log)
 {
     OrphanScanResult scan;
-
-    /// A filesystem names `a//b` and `a/./b` as `a/b`; an object key is a byte string.
-    const auto storage_type = object_storage->getType();
-    const bool is_filesystem = storage_type == ObjectStorageType::Local || storage_type == ObjectStorageType::HDFS;
-    const String key_prefix = object_storage->getCommonKeyPrefix();
-    /// The local storage opens a relative key as `resolvePathRelativelyToBase` maps it, from the current directory.
-    auto normalize = [&](const String & path)
-    {
-        std::filesystem::path file(path);
-        if (storage_type == ObjectStorageType::Local && file.is_relative())
-            file = std::filesystem::absolute(resolvePathRelativelyToBase(path, key_prefix));
-        return file.lexically_normal().string();
-    };
-    std::unordered_set<String> normalized_reachable;
-    if (is_filesystem)
-        for (const auto & reachable_path : reachable)
-            normalized_reachable.insert(normalize(reachable_path));
-
-    auto is_reachable = [&](const String & path)
-    {
-        if (is_filesystem)
-            return normalized_reachable.contains(normalize(path));
-        return reachable.contains(path);
-    };
 
     for (const auto & file_ptr : actual_files)
     {
         const String & path = file_ptr->relative_path;
 
-        if (is_reachable(path))
+        if (reachable.contains(path))
             continue;
 
         std::optional<ObjectMetadata> fetched_metadata;
         if (!file_ptr->metadata.has_value())
         {
-            throwIfQueryCancelled(context, "remove_orphan_files");
             fetched_metadata = object_storage->tryGetObjectMetadata(path, /* with_tags = */ false);
             if (!fetched_metadata)
             {
@@ -198,38 +168,23 @@ struct DeleteOrphanResult
 DeleteOrphanResult deleteOrphanFiles(
     const std::vector<String> & orphan_paths,
     ObjectStoragePtr object_storage,
-    const ContextPtr & context,
     LoggerPtr log)
 {
     DeleteOrphanResult result;
 
-    try
+    for (const auto & path : orphan_paths)
     {
-        for (const auto & path : orphan_paths)
+        try
         {
-            throwIfQueryCancelled(context, "remove_orphan_files");
-            try
-            {
-                object_storage->removeObjectIfExists(StoredObject(path));
-                LOG_DEBUG(log, "Deleted orphan file {}", path);
-                result.deleted_paths.push_back(path);
-            }
-            catch (...)
-            {
-                /// The request also fails when the query is stopped.
-                throwIfQueryCancelled(context, "remove_orphan_files");
-                ++result.failed_count;
-                LOG_WARNING(log, "Failed to delete orphan file {}: {}", path, getCurrentExceptionMessage(false));
-            }
+            object_storage->removeObjectIfExists(StoredObject(path));
+            LOG_DEBUG(log, "Deleted orphan file {}", path);
+            result.deleted_paths.push_back(path);
         }
-        throwIfQueryCancelled(context, "remove_orphan_files");
-    }
-    catch (Exception & e)
-    {
-        e.addMessage(
-            "remove_orphan_files stopped after deleting {} of {} orphan files ({} failed)",
-            result.deleted_paths.size(), orphan_paths.size(), result.failed_count);
-        throw;
+        catch (...)
+        {
+            ++result.failed_count;
+            LOG_WARNING(log, "Failed to delete orphan file {}: {}", path, getCurrentExceptionMessage(false));
+        }
     }
 
     return result;
@@ -266,8 +221,8 @@ RemoveOrphanFilesResult tallyByCategory(const std::vector<String> & paths, Int64
 Pipe resultToPipe(const RemoveOrphanFilesResult & result)
 {
     Block header{
-        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "metric_name"),
-        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), "metric_value"),
+        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "metric_name"),
+        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), "metric_value"),
     };
 
     MutableColumns columns = header.cloneEmptyColumns();
@@ -309,42 +264,31 @@ RemoveOrphanFilesResult removeOrphanFiles(
     auto log = getLogger("IcebergRemoveOrphanFiles");
 
     auto [reachable, metadata_version, metadata_path] = collectReachableFiles(
-        object_storage, persistent_table_components, data_lake_settings, context, log, "remove_orphan_files", catalog, table_name);
+        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
 
     String scan_path = resolveScanPath(persistent_table_components.table_path, params);
-    RelativePathsWithMetadata actual_files;
-    throwIfQueryCancelled(context, "remove_orphan_files");
-    auto files_iterator = object_storage->iterate(scan_path, /* max_keys = */ 0, /* with_tags = */ false, /* start_after = */ std::nullopt);
-    files_iterator->setStopCheck([context] { throwIfQueryCancelled(context, "remove_orphan_files"); });
-    while (true)
-    {
-        auto batch = files_iterator->getCurrentBatchAndScheduleNext();
-        throwIfQueryCancelled(context, "remove_orphan_files");
-        if (!batch)
-            break;
-        actual_files.insert(actual_files.end(), std::make_move_iterator(batch->begin()), std::make_move_iterator(batch->end()));
-    }
-    /// Only a local directory can exist with no file under it.
-    if (actual_files.empty() && (object_storage->isRemote() || !object_storage->existsOrHasAnyChild(scan_path)))
+    if (!object_storage->existsOrHasAnyChild(scan_path))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Scan path '{}' does not exist", scan_path);
+    RelativePathsWithMetadata actual_files;
+    object_storage->listObjects(scan_path, actual_files, /* max_keys = */ 0);
     LOG_INFO(log, "Found {} actual files under scan path '{}'", actual_files.size(), scan_path);
 
     chassert(params.older_than.has_value());
-    auto scan = findOrphanFiles(actual_files, reachable, *params.older_than, object_storage, context, log);
+    auto scan = findOrphanFiles(actual_files, reachable, *params.older_than, object_storage, log);
     LOG_INFO(log, "Found {} orphan files (dry_run={})", scan.orphan_paths.size(), params.dry_run);
 
     if (params.dry_run || scan.orphan_paths.empty())
         return tallyByCategory(scan.orphan_paths, scan.skipped_missing_metadata);
 
     auto [_recheck_files, recheck_version, recheck_path] = collectReachableFiles(
-        object_storage, persistent_table_components, data_lake_settings, context, log, "remove_orphan_files", catalog, table_name);
+        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
     if (recheck_path != metadata_path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Current metadata file changed during orphan scan ('{}' v{} -> '{}' v{}); "
             "aborting to avoid deleting files referenced by a concurrent commit",
             metadata_path, metadata_version, recheck_path, recheck_version);
 
-    auto delete_result = deleteOrphanFiles(scan.orphan_paths, object_storage, context, log);
+    auto delete_result = deleteOrphanFiles(scan.orphan_paths, object_storage, log);
     LOG_INFO(log, "Deleted {}/{} orphan files ({} failed)",
         delete_result.deleted_paths.size(), scan.orphan_paths.size(), delete_result.failed_count);
 
@@ -393,6 +337,7 @@ Pipe executeRemoveOrphanFiles(
         persistent_components.metadata_cache,
         context,
         log,
+        compression_method,
         persistent_components.table_uuid);
 
     Int32 current_format_version = latest_metadata->getValue<Int32>(f_format_version);

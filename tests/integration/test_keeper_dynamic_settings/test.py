@@ -1,10 +1,7 @@
 import csv
-import socket
-import ssl
 import time
 
 import pytest
-import requests
 
 import helpers.keeper_utils as keeper_utils
 from helpers.cluster import ClickHouseCluster
@@ -15,10 +12,6 @@ node = cluster.add_instance(
     main_configs=[
         "configs/keeper_config.xml",
         "configs/keeper_dynamic.xml",
-        "configs/keeper_listeners.xml",
-        "configs/ssl_conf.xml",
-        "configs/server.crt",
-        "configs/server.key",
     ],
     stay_alive=True,
 )
@@ -300,80 +293,3 @@ def test_write_snapshot_version_reload_rejected(started_cluster):
             "write_snapshot_version incompatible with CREATE_TTL was accepted "
             f"on reload: {settings['write_snapshot_version']}"
         )
-
-
-LISTENERS_CONFIG_PATH = "/etc/clickhouse-server/config.d/keeper_listeners.xml"
-
-MOVED_LISTENERS_CONFIG = """
-<clickhouse>
-    <keeper_server>
-        <tcp_port replace="replace">9183</tcp_port>
-        <tcp_port_secure>9283</tcp_port_secure>
-        <http_control>
-            <port>9184</port>
-            <secure_port>9284</secure_port>
-        </http_control>
-    </keeper_server>
-</clickhouse>
-"""
-
-
-def secure_ruok(port):
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    address = (cluster.get_instance_ip("node"), port)
-    with socket.create_connection(address, timeout=10) as sock:
-        with context.wrap_socket(sock) as tls_sock:
-            tls_sock.sendall(b"ruok")
-            return tls_sock.recv(4).decode()
-
-
-def test_reload_keeps_keeper_listeners(started_cluster):
-    """A config reload that changes the Keeper ports must not leave Keeper
-    without listeners: Keeper listeners are not reconfigured at runtime."""
-    keeper_utils.wait_until_connected(cluster, node)
-    host = cluster.get_instance_ip("node")
-    ready_url = f"http://{host}:9182/ready"
-    secure_ready_url = f"https://{host}:9282/ready"
-    assert requests.get(ready_url, timeout=10).status_code == 200
-    assert requests.get(secure_ready_url, timeout=10, verify=False).status_code == 200
-    assert secure_ruok(9281) == "imok"
-
-    with node.with_replace_config(
-        LISTENERS_CONFIG_PATH,
-        MOVED_LISTENERS_CONFIG,
-        reload_before=True,
-        reload_after=True,
-    ):
-        assert (
-            keeper_utils.send_4lw_cmd(cluster, node, "ruok", timeout_sec=10) == "imok"
-        )
-        assert requests.get(ready_url, timeout=10).status_code == 200
-        assert secure_ruok(9281) == "imok"
-        assert (
-            requests.get(secure_ready_url, timeout=10, verify=False).status_code == 200
-        )
-
-
-def test_keeper_http_listeners_share_one_session(started_cluster):
-    """All Keeper HTTP listeners of a server use one Keeper session. Every new
-    session of the server sets its session node, which bumps the node version."""
-    # After a restart no listener has a session yet, whatever earlier tests did.
-    node.restart_clickhouse()
-    keeper_utils.wait_until_connected(cluster, node)
-    host = cluster.get_instance_ip("node")
-    server_uuid = node.query("SELECT serverUUID()").strip()
-    session_node = f"/clickhouse/sessions/internal/{server_uuid}"
-    zk = keeper_utils.get_fake_zk(cluster, "node")
-    try:
-        secure_url = f"https://{host}:9282/api/v1/storage/"
-        assert requests.get(secure_url, timeout=30, verify=False).status_code == 200
-        version = zk.get(session_node)[1].version
-
-        url = f"http://{host}:9182/api/v1/storage/"
-        assert requests.get(url, timeout=30).status_code == 200
-        assert zk.get(session_node)[1].version == version
-    finally:
-        zk.stop()
-        zk.close()

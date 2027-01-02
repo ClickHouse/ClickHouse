@@ -1,6 +1,7 @@
 ---
 description: 'Documentation for GROUP BY Clause'
 sidebarTitle: 'GROUP BY'
+slug: /sql-reference/statements/select/group-by
 title: 'GROUP BY'
 doc_type: 'reference'
 ---
@@ -215,8 +216,6 @@ SELECT year, month, day, count(*) FROM t GROUP BY year, month, day WITH CUBE;
 
 If the `WITH TOTALS` modifier is specified, another row will be calculated. This row will have key columns containing default values (zeros or empty lines), and columns of aggregate functions with the values calculated across all the rows (the "total" values).
 
-With [group_by_use_nulls](/reference/settings/session-settings/group-by#group_by_use_nulls) `= 1`, the real `GROUP BY` key columns whose types can be wrapped in [Nullable](/reference/data-types/nullable) are converted to `Nullable` and are reported as `NULL` (instead of their default value) in the totals row. Keys whose types cannot be made `Nullable` (for example `Array` or `Map`) keep their default value. A constant key that is folded away before aggregation is not a real key column, so it also keeps its constant value in the totals row. This requires [group_by_use_nulls_with_totals](/reference/settings/session-settings/group-by#group_by_use_nulls_with_totals), which is enabled by default.
-
 This extra row is only produced in `JSON*`, `TabSeparated*`, and `Pretty*` formats, separately from the other rows:
 
 - In `XML` and `JSON*` formats, this row is output as a separate 'totals' field.
@@ -304,9 +303,9 @@ Example:
 ```sql
 SELECT
     count(),
-    median(least(FetchTiming, 60)),
+    median(FetchTiming > 60 ? 60 : FetchTiming),
     count() - sum(Refresh)
-FROM datasets.metrica_hits
+FROM hits
 ```
 
 As opposed to MySQL (and conforming to standard SQL), you can't get some value of some column that is not in a key or aggregate function (except constant expressions). To work around this, you can use the 'any' aggregate function (get the first encountered value) or 'min/max'.
@@ -318,10 +317,8 @@ SELECT
     domainWithoutWWW(URL) AS domain,
     count(),
     any(Title) AS title -- getting the first occurred page header for each domain.
-FROM datasets.metrica_hits
+FROM hits
 GROUP BY domain
-ORDER BY count() DESC
-LIMIT 10
 ```
 
 For every different key value encountered, `GROUP BY` calculates a set of aggregate function values.
@@ -376,8 +373,6 @@ The aggregation can be performed more effectively, if a table is sorted by some 
 You can enable dumping temporary data to the disk to restrict memory usage during `GROUP BY`.
 The [max_bytes_before_external_group_by](/reference/settings/session-settings/max-bytes#max_bytes_before_external_group_by) setting determines the threshold RAM consumption for dumping `GROUP BY` temporary data to the file system. If set to 0 (the default), it is disabled.
 Alternatively, you can set [max_bytes_ratio_before_external_group_by](/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_group_by), which allows to use `GROUP BY` in external memory only once the query reaches certain threshold of used memory.
-
-If the query is over the threshold because of other operators, for example a hash join that holds a large table, each thread writes every block it aggregates to disk as a separate small file, and reading many small files back costs more memory than the writes saved. The [min_bytes_before_external_group_by](/reference/settings/session-settings/min-bytes#min_bytes_before_external_group_by) setting makes a thread keep aggregating until its own state reaches the given size before it is written out.
 
 When using `max_bytes_before_external_group_by`, we recommend that you set `max_memory_usage` about twice as high (or `max_bytes_ratio_before_external_group_by=0.5`). This is necessary because there are two stages to aggregation: reading the data and forming intermediate data (1) and merging the intermediate data (2). Dumping data to the file system can only occur during stage 1. If the temporary data wasn't dumped, then stage 2 might require up to the same amount of memory as in stage 1.
 

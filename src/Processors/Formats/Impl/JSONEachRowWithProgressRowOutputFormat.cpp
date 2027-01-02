@@ -121,7 +121,6 @@ void registerOutputFormatJSONEachRowWithProgress(FormatFactory & factory)
         return std::make_shared<JSONEachRowWithProgressRowOutputFormat>(buf, std::make_shared<const Block>(sample), settings);
     });
     factory.setContentType("JSONEachRowWithProgress", "application/json; charset=UTF-8");
-    factory.markOutputFormatWritesProgress("JSONEachRowWithProgress");
 
     factory.registerOutputFormat("JSONStringsEachRowWithProgress", [](
             WriteBuffer & buf,
@@ -134,7 +133,6 @@ void registerOutputFormatJSONEachRowWithProgress(FormatFactory & factory)
         return std::make_shared<JSONEachRowWithProgressRowOutputFormat>(buf, std::make_shared<const Block>(sample), settings);
     });
     factory.setContentType("JSONStringsEachRowWithProgress", "application/json; charset=UTF-8");
-    factory.markOutputFormatWritesProgress("JSONStringsEachRowWithProgress");
 
     factory.setDocumentation("JSONEachRowWithProgress", Documentation{
         .description = R"DOCS_MD(

@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/resolveStorages.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
-#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -33,14 +32,12 @@
 #include <Core/Settings.h>
 
 #include <stack>
-#include <Common/StackWithMemoryTracking.h>
 
 namespace DB
 {
 
 namespace Setting
 {
-    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
@@ -57,7 +54,6 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int UNKNOWN_TABLE;
     extern const int CANNOT_PARSE_TEXT;
-    extern const int ILLEGAL_PREWHERE;
 }
 
 Identifier parseTableIdentifier(const std::string & str, const ContextPtr & context)
@@ -78,9 +74,7 @@ Identifier parseTableIdentifier(const std::string & str, const ContextPtr & cont
 
 std::shared_ptr<TableNode> resolveTable(const Identifier & identifier, const ContextPtr & context)
 {
-    /// The plan names a resolved table: `db`.`table` is read as written, not as a table path in the current database.
-    auto resolve_result = IdentifierResolver::tryResolveTableIdentifier(
-        identifier, context, /*allow_compound_table_identifier_qualification=*/ false);
+    auto resolve_result = IdentifierResolver::tryResolveTableIdentifier(identifier, context);
     if (!resolve_result)
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Unknown table {}", identifier.getFullName());
 
@@ -215,30 +209,15 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         select_query_info.table_expression_modifiers = reading_from_table_function->getTableExpressionModifiers();
     }
 
+    if (select_query_info.table_expression_modifiers)
+        snapshot = snapshot->clone(extendMetadataWithModifiers(snapshot->metadata, *select_query_info.table_expression_modifiers), snapshot->data);
+
     auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     /// The `SelectQueryInfo` built above has no query: the step carries only a table name and the
     /// table expression modifiers. Reads that need one get a `SELECT` over that table synthesized
     /// and re-analyzed below; the rest read the storage directly.
     const bool read_via_interpreter = storage->readRequiresAnalyzedQuery();
-
-    if (reading_from_table && reading_from_table->getRowLevelFilter())
-    {
-        const auto & row_level_filter = reading_from_table->getRowLevelFilter();
-        const auto required_columns = row_level_filter->actions.getRequiredColumnsNames();
-        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
-            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
-                "Table {} cannot apply the row policy filter of the serialized query plan", storage->getStorageID().getNameForLogs());
-
-        checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
-
-        for (const auto & name : required_columns)
-            if (!header->has(name))
-                column_names.push_back(name);
-
-        select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
-            row_level_filter->actions.clone(), row_level_filter->column_name, row_level_filter->do_remove_column);
-    }
 
     ASTPtr query;
     if (read_via_interpreter)
@@ -287,22 +266,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     {
         SelectQueryOptions options(QueryProcessingStage::FetchColumns);
         options.ignore_rename_columns = true;
-        /// The synthesized query names a resolved table: it is read as written, like in `resolveTable`. A table function is user-written.
-        ContextPtr analysis_context = context;
-        if (reading_from_table)
-        {
-            auto as_written_context = Context::createCopy(context);
-            as_written_context->setAllowCompoundTableIdentifierQualification(false);
-            if (as_written_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
-                as_written_context->setSetting("enable_case_insensitive_syntax", false);
-            analysis_context = std::move(as_written_context);
-        }
-
-        InterpreterSelectQueryAnalyzer interpreter(wrapWithUnion(std::move(query)), analysis_context, options);
+        InterpreterSelectQueryAnalyzer interpreter(wrapWithUnion(std::move(query)), context, options);
         reading_plan = std::move(interpreter).extractQueryPlan();
         reading_plan.addInterpreterContext(context);
-        if (analysis_context != context)
-            reading_plan.addInterpreterContext(analysis_context);
     }
     else
     {
@@ -320,9 +286,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
         /// A direct read bypasses the planner, which checks `SELECT` on the columns.
-        /// like the planner, skip the columns that only the row policy reads
         if (storage_id_to_check)
-            checkAccessRights(storage, *storage_id_to_check, snapshot, header->getNames(), context);
+            checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
 
         storage->read(
             reading_plan,
@@ -334,10 +299,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
             context->getSettingsRef()[Setting::max_block_size],
             context->getSettingsRef()[Setting::max_threads]
         );
-
-        /// Reads of a serialized plan bypass the planner, which records what a read accesses.
-        if (context->hasQueryContext())
-            context->getQueryContext()->addQueryAccessInfo(storage->getStorageID(), column_names);
 
         /// Preserve the mutable_context for the lifetime of query execution
         /// because source processors (e.g., StorageKeeperMapSource) may hold weak_ptr to it
@@ -377,7 +338,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
 
 void QueryPlan::resolveStorages(const ContextPtr & context)
 {
-    StackWithMemoryTracking<QueryPlan::Node *> stack;
+    std::stack<QueryPlan::Node *> stack;
     stack.push(getRootNode());
     while (!stack.empty())
     {

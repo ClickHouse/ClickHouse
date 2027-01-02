@@ -16,4 +16,4 @@ target_link_libraries(serialization_variant_fuzzer PRIVATE clickhouse_aggregate_
 
 clickhouse_add_executable(serialization_dynamic_fuzzer serialization_dynamic_fuzzer.cpp ${SRCS})
 
-target_link_libraries(serialization_dynamic_fuzzer PRIVATE clickhouse_aggregate_functions clickhouse_functions dbms)
+target_link_libraries(serialization_dynamic_fuzzer PRIVATE clickhouse_aggregate_functions dbms)

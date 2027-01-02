@@ -45,11 +45,8 @@ private:
     void finalizeImpl() override;
     void resetFormatterImpl() override;
 
-    /// Writes one chunk as record batches of at most `output_format_arrow_row_group_size` rows,
-    /// preceded by the dictionary batches it references.
+    /// Encodes one chunk as exactly one record batch, preceded by the dictionary batches it references.
     void writeChunk(Chunk chunk);
-    /// Rejects `output_format_arrow_row_group_size = 0`.
-    void checkRowGroupSize() const;
 
     void writeSchemaIfNeeded();
     /// Writes rows [begin, end) of the already dictionary-substituted `columns` as one record batch.

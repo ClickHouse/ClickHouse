@@ -5,7 +5,7 @@
 namespace DB
 {
 
-/** Disable parallel replicas in case of correlated subquery, or if the query reads a temporary table that is not sent to the replicas.
+/** Disable parallel replicas in case of correleated subquery
  */
 class DisableParallelReplicasPass final : public IQueryTreePass
 {
@@ -14,7 +14,7 @@ public:
 
     String getDescription() override
     {
-        return "Disable parallel replicas if correlated subquery is present or a temporary table that is not sent to the replicas is read";
+        return "Disable parallel replicas if correlated subquery is present";
     }
 
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;

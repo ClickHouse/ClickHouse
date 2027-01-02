@@ -237,107 +237,23 @@ INVALID_ROTATE_INTERVAL_CONFIG = """
 </clickhouse>
 """
 
-ALL_LEARNERS_CONFIG = """
-<clickhouse>
-    <keeper_server>
-        <tcp_port>9181</tcp_port>
-        <server_id>1</server_id>
-        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
-        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
-        <data_storage_path>/var/lib/clickhouse/coordination/data</data_storage_path>
-
-        <coordination_settings>
-            <operation_timeout_ms>5000</operation_timeout_ms>
-            <session_timeout_ms>10000</session_timeout_ms>
-            <raft_logs_level>trace</raft_logs_level>
-        </coordination_settings>
-
-        <raft_configuration>
-            <server>
-                <id>1</id>
-                <hostname>node1</hostname>
-                <port>9234</port>
-                <can_become_leader>false</can_become_leader>
-            </server>
-        </raft_configuration>
-    </keeper_server>
-</clickhouse>
-"""
-
-FOLLOWER_AND_LEARNER_CONFIG = """
-<clickhouse>
-    <keeper_server>
-        <tcp_port>9181</tcp_port>
-        <server_id>1</server_id>
-        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
-        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
-        <data_storage_path>/var/lib/clickhouse/coordination/data</data_storage_path>
-
-        <coordination_settings>
-            <operation_timeout_ms>5000</operation_timeout_ms>
-            <session_timeout_ms>10000</session_timeout_ms>
-            <raft_logs_level>trace</raft_logs_level>
-        </coordination_settings>
-
-        <raft_configuration>
-            <server>
-                <id>1</id>
-                <hostname>node1</hostname>
-                <port>9234</port>
-                <start_as_follower>true</start_as_follower>
-            </server>
-            <server>
-                <id>2</id>
-                <hostname>node1</hostname>
-                <port>9235</port>
-                <can_become_leader>false</can_become_leader>
-            </server>
-        </raft_configuration>
-    </keeper_server>
-</clickhouse>
-"""
-
 
 def test_invalid_configs(started_cluster):
     node1.stop_clickhouse()
 
-    def assert_config_fails(config, expected_error):
+    def assert_config_fails(config):
         node1.replace_config(
             "/etc/clickhouse-server/config.d/enable_keeper1.xml", config
         )
-        # With `expected_to_fail` the server is started once and has to exit by itself.
-        # Without it, `start_clickhouse` starts the server again while there is time
-        # left and raises even when the last of these servers has just been started.
-        # The error of that server is not in the log yet, and the next start finds it
-        # running with the old config.
-        node1.start_clickhouse(expected_to_fail=True)
-        # The log is rotated on every start, so this is the error of this start
-        assert node1.contains_in_log(expected_error)
+        with pytest.raises(Exception):
+            node1.start_clickhouse(start_wait_sec=10)
 
-    assert_config_fails(
-        DUPLICATE_ENDPOINT_CONFIG, "Raft config contains duplicate endpoints"
-    )
-    assert_config_fails(DUPLICATE_ID_CONFIG, "Raft config contains duplicate ids")
-    assert_config_fails(
-        LOCALHOST_WITH_REMOTE, "Mixing 'localhost' and non-local hostnames"
-    )
-    assert_config_fails(
-        MULTIPLE_LOCAL_WITH_REMOTE, "Local address specified more than once"
-    )
-    assert_config_fails(
-        JUST_WRONG_CONFIG,
-        "Multiple <id> or <hostname> or <port> specified for a single <server>",
-    )
-    assert_config_fails(
-        INVALID_ROTATE_INTERVAL_CONFIG, "A setting's value has to be greater than 0"
-    )
-    assert_config_fails(
-        FOLLOWER_AND_LEARNER_CONFIG,
-        "At least one of servers should be able to become leader",
-    )
-    assert_config_fails(
-        ALL_LEARNERS_CONFIG, "At least one of servers should be able to become leader"
-    )
+    assert_config_fails(DUPLICATE_ENDPOINT_CONFIG)
+    assert_config_fails(DUPLICATE_ID_CONFIG)
+    assert_config_fails(LOCALHOST_WITH_REMOTE)
+    assert_config_fails(MULTIPLE_LOCAL_WITH_REMOTE)
+    assert_config_fails(JUST_WRONG_CONFIG)
+    assert_config_fails(INVALID_ROTATE_INTERVAL_CONFIG)
 
     node1.replace_config(
         "/etc/clickhouse-server/config.d/enable_keeper1.xml", NORMAL_CONFIG

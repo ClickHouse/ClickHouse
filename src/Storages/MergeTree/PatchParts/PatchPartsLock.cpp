@@ -1,6 +1,4 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsLock.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
-#include <Common/timespanFromSeconds.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Analyzer/Utils.h>
@@ -9,6 +7,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
+#include <filesystem>
 #include <boost/algorithm/string/join.hpp>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -21,6 +20,8 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/ProcessList.h>
 #include <thread>
+
+namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
@@ -39,7 +40,6 @@ namespace FailPoints
 
 namespace Setting
 {
-    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUpdateParallelMode update_parallel_mode;
 }
@@ -91,9 +91,7 @@ bool waitInterruptibly(const ContextPtr & context, const Stopwatch & watch, Int6
 
 void waitInterruptibly(const ContextPtr & context, Poco::Event & event, const Stopwatch & watch, Int64 timeout_ms)
 {
-    /// `chunk_ms` is non-negative here: `waitInterruptibly` clamps it to the remaining time, which
-    /// is positive inside the loop.
-    waitInterruptibly(context, watch, timeout_ms, [&](Int64 chunk_ms) { return event.tryWait(toPocoMilliseconds(static_cast<UInt64>(chunk_ms))); });
+    waitInterruptibly(context, watch, timeout_ms, [&](Int64 chunk_ms) { return event.tryWait(chunk_ms); });
 }
 
 zkutil::EphemeralNodeHolderPtr getLockForSyncMode(
@@ -103,7 +101,7 @@ zkutil::EphemeralNodeHolderPtr getLockForSyncMode(
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::PatchesAcquireLockMicroseconds);
 
-    auto lock_path = zkutil::joinZooKeeperPath(zookeeper_path, "lightweight_updates", "lock");
+    auto lock_path = fs::path(zookeeper_path) / "lightweight_updates" / "lock";
     auto lock_acquire_timeout = context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds();
     Stopwatch acquire_watch;
 
@@ -111,12 +109,12 @@ zkutil::EphemeralNodeHolderPtr getLockForSyncMode(
     for (size_t num_try = 0;; ++num_try)
     {
         ProfileEvents::increment(ProfileEvents::PatchesAcquireLockTries);
-        LOG_TRACE(getLogger("getLockForSyncMode"), "Trying to get lock (try: {}, path: {}) for lightweight update", num_try, lock_path);
+        LOG_TRACE(getLogger("getLockForSyncMode"), "Trying to get lock (try: {}, path: {}) for lightweight update", num_try, lock_path.string());
         auto code = zookeeper->tryCreate(lock_path, "", zkutil::CreateMode::Ephemeral);
 
         if (code == Coordination::Error::ZOK)
         {
-            LOG_TRACE(getLogger("getLockForSyncMode"), "Got lock (try: {}, path: {}) for lightweight update", num_try, lock_path);
+            LOG_TRACE(getLogger("getLockForSyncMode"), "Got lock (try: {}, path: {}) for lightweight update", num_try, lock_path.string());
             return zkutil::EphemeralNodeHolder::existing(lock_path, *zookeeper);
         }
 
@@ -145,7 +143,7 @@ zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::PatchesAcquireLockMicroseconds);
 
     auto affected_columns = getUpdateAffectedColumns(commands, context);
-    auto in_progress_path = zkutil::joinZooKeeperPath(zookeeper_path, "lightweight_updates", "in_progress");
+    auto in_progress_path = fs::path(zookeeper_path) / "lightweight_updates" / "in_progress";
     auto lock_acquire_timeout = context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds();
     auto affected_columns_str = affected_columns.toString();
 
@@ -163,7 +161,7 @@ zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
     for (size_t num_try = 0;; ++num_try)
     {
         ProfileEvents::increment(ProfileEvents::PatchesAcquireLockTries);
-        LOG_TRACE(getLogger("getLockForAutoMode"), "Trying to get lock (try: {}, path: {}) for lightweight update", num_try, in_progress_path);
+        LOG_TRACE(getLogger("getLockForAutoMode"), "Trying to get lock (try: {}, path: {}) for lightweight update", num_try, in_progress_path.string());
 
         auto in_progress_ids = zookeeper->getChildren(in_progress_path, &parent_stat);
 
@@ -171,7 +169,7 @@ zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
         multiget_paths.reserve(in_progress_ids.size());
 
         for (const auto & id : in_progress_ids)
-            multiget_paths.push_back(zkutil::joinZooKeeperPath(in_progress_path, id));
+            multiget_paths.push_back(in_progress_path / id);
 
         auto contents = zookeeper->tryGet(multiget_paths);
         String conflicting_path;
@@ -217,7 +215,7 @@ zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
         }
 
         Coordination::Requests ops;
-        ops.push_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(in_progress_path, "update-"), affected_columns_str, zkutil::CreateMode::EphemeralSequential));
+        ops.push_back(zkutil::makeCreateRequest(in_progress_path / "update-", affected_columns_str, zkutil::CreateMode::EphemeralSequential));
         ops.push_back(zkutil::makeSetRequest(in_progress_path, "", parent_stat.version));
 
         /// `parent_stat.version` was read above, so anything committing here makes the request below
@@ -344,8 +342,7 @@ void UpdateAffectedColumnsWithCounters::remove(const UpdateAffectedColumns & oth
                 std::terminate();
             }
 
-            --it->second;
-            if (it->second == 0)
+            if (--it->second == 0)
                 map.erase(it);
         }
     };
@@ -425,15 +422,6 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
 {
     UpdateAffectedColumns res;
 
-    /// The "used" identifier names are compared with the real "updated" column names: read them as written.
-    ContextPtr build_context = context;
-    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
-    {
-        auto context_copy = Context::createCopy(context);
-        context_copy->setSetting("enable_case_insensitive_syntax", false);
-        build_context = std::move(context_copy);
-    }
-
     for (const auto & command : commands)
     {
         auto alter = command.ast();
@@ -447,7 +435,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
         if (predicate)
             normalizeSetOperations(predicate, context);
 
-        auto query_tree = buildQueryTree(predicate, build_context);
+        auto query_tree = buildQueryTree(predicate, context);
         auto identifiers = collectIdentifiersFullNames(query_tree);
         std::move(identifiers.begin(), identifiers.end(), std::inserter(res.used, res.used.end()));
 
@@ -462,7 +450,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
             ASTPtr assignment_expression = assignment.expression();
             normalizeSetOperations(assignment_expression, context);
 
-            query_tree = buildQueryTree(assignment_expression, build_context);
+            query_tree = buildQueryTree(assignment_expression, context);
             identifiers = collectIdentifiersFullNames(query_tree);
             std::move(identifiers.begin(), identifiers.end(), std::inserter(res.used, res.used.end()));
         }

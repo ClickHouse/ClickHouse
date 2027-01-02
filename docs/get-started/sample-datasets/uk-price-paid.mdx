@@ -16,7 +16,7 @@ For this tutorial, you'll need:
 
 <Steps titleSize="h2">
     <Step title="Create the table">
-        1. Select **SQL console** from the left hand menu
+        1. Select **SQL console** from the the left hand menu
         2. Click the **+** tab next to the home icon to create a new query
         3. In the SQL editor type the following query, then click **Run**:
 
@@ -128,7 +128,7 @@ For this tutorial, you'll need:
 
     <Step title="Run some queries" id="run-queries">
 
-        Run the queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To use the table you loaded, replace `datasets.uk_price_paid` with `uk.uk_price_paid`.
+        With the data loaded, try out the following queries to get a sense of how fast analytical queries return results.
         The query below finds the average price per year across all of the data:
 
             ```sql
@@ -137,7 +137,7 @@ For this tutorial, you'll need:
               round(avg(price)) AS price,
               bar(price, 0, 1000000, 80
             )
-            FROM datasets.uk_price_paid
+            FROM uk.uk_price_paid
             GROUP BY year
             ORDER BY year
             ```
@@ -150,7 +150,7 @@ For this tutorial, you'll need:
               round(avg(price)) AS price,
               bar(price, 0, 2000000, 100
             )
-            FROM datasets.uk_price_paid
+            FROM uk.uk_price_paid
             WHERE town = 'LONDON'
             GROUP BY year
             ORDER BY year
@@ -167,7 +167,7 @@ For this tutorial, you'll need:
               count() AS c,
               round(avg(price)) AS price,
               bar(price, 0, 5000000, 100)
-            FROM datasets.uk_price_paid
+            FROM uk.uk_price_paid
             WHERE date >= '2020-01-01'
             GROUP BY
               town,

@@ -109,7 +109,7 @@ public:
         : IAggregateFunctionDataHelper<Data, AggregateFunctionVarianceMatrix<Data>>(argument_types_, {}, createResultType())
     {}
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         switch (Data::kind)
         {
@@ -126,10 +126,10 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()));
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>()));
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -171,7 +171,7 @@ AggregateFunctionPtr createAggregateFunctionVarianceMatrix(
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Aggregate function {} requires at least one argument", name);
     for (const auto & argument_type : argument_types)
-        if (!isNumber(argument_type))
+        if (!isNativeNumber(argument_type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} only supports numerical types", name);
 
     return std::make_shared<FunctionTemplate>(argument_types);
@@ -222,7 +222,7 @@ FROM test
     FunctionDocumentation::Category covarSampMatrix_category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation::IntroducedIn covarSampMatrix_introduced_in = {23, 2};
     FunctionDocumentation covarSampMatrix_documentation = {covarSampMatrix_description, covarSampMatrix_syntax, covarSampMatrix_arguments, covarSampMatrix_parameters, covarSampMatrix_returned_value, covarSampMatrix_examples, covarSampMatrix_introduced_in, covarSampMatrix_category};
-    factory.registerFunction("covarSampMatrix", {createAggregateFunctionVarianceMatrix<AggregateFunctionCovarSampMatrix>, covarSampMatrix_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("covarSampMatrix", {createAggregateFunctionVarianceMatrix<AggregateFunctionCovarSampMatrix>, covarSampMatrix_documentation});
 
     FunctionDocumentation::Description covarPopMatrix_description = R"(
 Returns the population covariance matrix over N variables.
@@ -265,14 +265,14 @@ FROM test
     FunctionDocumentation::IntroducedIn covarPopMatrix_introduced_in = {23, 2};
     FunctionDocumentation covarPopMatrix_documentation = {covarPopMatrix_description, covarPopMatrix_syntax, covarPopMatrix_arguments, covarPopMatrix_parameters, covarPopMatrix_returned_value, covarPopMatrix_examples, covarPopMatrix_introduced_in, covarPopMatrix_category};
 
-    factory.registerFunction("covarPopMatrix", {createAggregateFunctionVarianceMatrix<AggregateFunctionCovarPopMatrix>, covarPopMatrix_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("covarPopMatrix", {createAggregateFunctionVarianceMatrix<AggregateFunctionCovarPopMatrix>, covarPopMatrix_documentation});
 
     FunctionDocumentation::Description corrMatrix_description = R"(
 Computes the correlation matrix over N variables.
     )";
     FunctionDocumentation::Syntax corrMatrix_syntax = "corrMatrix(x1[, x2, ...])";
     FunctionDocumentation::Arguments corrMatrix_arguments = {
-        {"x1[, x2, ...]", "One or more parameters for which to compute the correlation matrix over.", {"(U)Int*", "Float*", "Decimal"}}
+        {"x1[, x2, ...]", "One or more parameters for which to compute the correlation matrix over.", {"(U)Int8/16/32/64", "Float*"}}
     };
     FunctionDocumentation::Parameters corrMatrix_parameters = {};
     FunctionDocumentation::ReturnedValue corrMatrix_returned_value = {"Returns the correlation matrix.", {"Array(Array(Float64))"}};
@@ -308,7 +308,7 @@ FROM test
     FunctionDocumentation::IntroducedIn corrMatrix_introduced_in = {23, 2};
     FunctionDocumentation corrMatrix_documentation = {corrMatrix_description, corrMatrix_syntax, corrMatrix_arguments, corrMatrix_parameters, corrMatrix_returned_value, corrMatrix_examples, corrMatrix_introduced_in, corrMatrix_category};
 
-    factory.registerFunction("corrMatrix", {createAggregateFunctionVarianceMatrix<AggregateFunctionCorrMatrix>, corrMatrix_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("corrMatrix", {createAggregateFunctionVarianceMatrix<AggregateFunctionCorrMatrix>, corrMatrix_documentation});
 }
 
 }

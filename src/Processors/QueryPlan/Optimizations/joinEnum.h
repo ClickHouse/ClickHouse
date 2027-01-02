@@ -1,13 +1,11 @@
 #pragma once
 
 #include <bit>
-#include <Common/VectorWithMemoryTracking.h>
 #include <concepts>
 #include <optional>
 #include <vector>
 #include <Common/logger_useful.h>
 #include <base/types.h>
-#include <base/sanitizer_defs.h>
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
 
 namespace DB
@@ -22,7 +20,7 @@ class NonEmptySubmasks
 public:
     using Bitvector = UInt;
     constexpr explicit NonEmptySubmasks(const Bitvector start_) noexcept : start(start_) {}
-    [[nodiscard]] constexpr UInt getFullSet() const noexcept { return start; }
+    constexpr UInt getFullSet() const noexcept { return start; }
     class Iterator
     {
     public:
@@ -34,7 +32,6 @@ public:
 
         constexpr UInt operator*() const noexcept { return current; }
 
-        NO_SANITIZE_UNSIGNED_OVERFLOW
         constexpr Iterator& operator++() noexcept
         {
             current = (start & (current - start));
@@ -48,7 +45,6 @@ public:
             return temp;
         }
 
-        NO_SANITIZE_UNSIGNED_OVERFLOW
         constexpr bool operator==(const Iterator& other) const noexcept
         {
             return current == other.current;
@@ -57,9 +53,8 @@ public:
         UInt start;
         UInt current;
     };
-    [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW
     constexpr Iterator begin() const noexcept { return Iterator(start, start & (-start)); }
-    [[nodiscard]] constexpr Iterator end() const noexcept   { return Iterator(start, start); }
+    constexpr Iterator end() const noexcept   { return Iterator(start, start); }
 private:
     Bitvector start;
 };
@@ -73,11 +68,9 @@ class EnumCcpSub
     using UInt = TDPTable::Key;
 public:
     EnumCcpSub(UInt64 nr_relations_, LoggerPtr log_);
-    [[nodiscard]] UInt64 n() const { return nr_relations; }
+    UInt64 n() const { return nr_relations; }
     void initDPTable(Dptable & dp_table, const Graph & query_graph);
     bool isConnected(const Dptable & dp_table, UInt S1, UInt S2) const;
-    /// Whether the relations of the set are connected to each other.
-    bool isConnectedSet(const Dptable & dp_table, UInt S) const;
     void setTableNeighbor(Dptable & dp_table, UInt S1, UInt S2) const;
     void enumerate(Consumer & consumer, const Graph & query_graph);
 private:
@@ -108,7 +101,7 @@ void EnumCcpSub<TConsumer, TDPTable, TQueryGraph>::initDPTable(TDPTable & dp_tab
 
         LOG_TEST(log, "Edge contains relations: {} edge info: {}", toString(edge_sources), edge.dump());
 
-        VectorWithMemoryTracking<UInt> relations;
+        std::vector<UInt> relations;
         relations.reserve(edge_sources.count());
 
         // Fill relations with bit positions set in edge_sources
@@ -186,19 +179,6 @@ bool EnumCcpSub<TConsumer, TDPTable, TQueryGraph>::isConnected(const TDPTable & 
 }
 
 template <class TConsumer, class TDPTable, class TQueryGraph>
-bool EnumCcpSub<TConsumer, TDPTable, TQueryGraph>::isConnectedSet(const TDPTable & dp_table, const UInt S) const
-{
-    UInt reached = S & (~S + 1);
-    for (UInt pending = reached; pending;)
-    {
-        const UInt found = dp_table[pending & (~pending + 1)].neighbor & S & ~reached;
-        reached |= found;
-        pending = (pending & (pending - 1)) | found;
-    }
-    return reached == S;
-}
-
-template <class TConsumer, class TDPTable, class TQueryGraph>
 void EnumCcpSub<TConsumer, TDPTable, TQueryGraph>::setTableNeighbor(TDPTable & dp_table, const UInt S1, const UInt S2) const
 {
     dp_table.insert(S1 | S2, S1, S2);
@@ -227,10 +207,6 @@ void EnumCcpSub<TConsumer, TDPTable, TQueryGraph>::enumerate(TConsumer & consume
 
         auto & dp_table = consumer.getDPTable();
 
-        /// A set that is not connected has no split into two connected sides.
-        if (!isConnectedSet(dp_table, s))
-            continue;
-
         NonEmptySubmasks<UInt> subsets(s);
         for (auto s_iter : subsets)
         {
@@ -241,12 +217,36 @@ void EnumCcpSub<TConsumer, TDPTable, TQueryGraph>::enumerate(TConsumer & consume
             if (lhs > rhs)
                 continue;
 
-            if (!dp_table.isConnected(lhs) || !dp_table.isConnected(rhs) || !isConnected(dp_table, lhs, rhs))
-                continue;
-
             LOG_TEST(log, "Enumerating subset S: {}, lhs: {}, rhs: {}", toBinaryString(s), toBinaryString(lhs), toBinaryString(rhs));
-            setTableNeighbor(dp_table, lhs, rhs);
-            consumer.accept(lhs | rhs, lhs, rhs);
+
+            if (!(dp_table.isConnected(lhs)))
+            {
+                LOG_TEST(log, "lhs subset '{}' not connected", toBinaryString(lhs));
+                continue;
+            }
+
+            if (!(dp_table.isConnected(rhs)))
+            {
+                LOG_TEST(log, "rhs subset '{}' not connected", toBinaryString(rhs));
+                continue;
+            }
+
+            if (isConnected(dp_table, lhs, rhs))
+            {
+                setTableNeighbor(dp_table, lhs, rhs);
+                consumer.accept(lhs | rhs, lhs, rhs);
+                LOG_TEST(log, "accepted lhs-rhs connected.");
+            }
+            else if (query_graph.areTransitivelyConnected(BitSet::fromUInt(lhs), BitSet::fromUInt(rhs)))
+            {
+                setTableNeighbor(dp_table, lhs, rhs);
+                consumer.accept(lhs | rhs, lhs, rhs);
+                LOG_TEST(log, "lhs-rhs transitively connected through equivalences, but not directly connected.");
+            }
+            else
+            {
+                LOG_TEST(log, "lhs-rhs not connected.");
+            }
         }
     }
 }

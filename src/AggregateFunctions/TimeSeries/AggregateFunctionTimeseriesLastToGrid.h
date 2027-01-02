@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <optional>
 #include <type_traits>
-#include <utility>
 
 #include <base/defines.h>
 
@@ -12,7 +11,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
 
 
 namespace DB
@@ -23,60 +22,47 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
 }
 
-/// Traits of the functions returning the latest sample or a part of it:
-///   timeSeriesLastToGrid (PromQL last_over_time)                  - the value of the latest sample;
-///   timeSeriesTimestampOfLastToGrid (PromQL ts_of_last_over_time) - the timestamp of the latest sample;
-///   timeSeriesLastSampleToGrid                                    - both the timestamp and the value.
+/// Traits of timeSeriesLastToGrid (PromQL last_over_time) and timeSeriesTimestampOfLastToGrid (PromQL ts_of_last_over_time).
 ///
 /// The bucket is its latest sample: the duplicate-timestamp rule keeps the greatest value at a timestamp, which
 /// doesn't change which timestamp is the latest one.
-template <typename TimestampType_, typename ValueType_, bool return_timestamp_, bool return_value_>
+template <typename TimestampType_, typename ValueType_, bool return_timestamp_>
 struct AggregateFunctionTimeseriesLastToGridTraits
 {
-    /// Which parts of the latest sample are returned, at least one of them must be set.
+    /// Return the timestamp of the latest sample (ts_of_last_over_time) instead of its value.
     static constexpr bool return_timestamp = return_timestamp_;
-    static constexpr bool return_value = return_value_;
-    static_assert(return_timestamp || return_value, "Either the timestamp or the value of the latest sample must be returned");
-
     using GridScaleTimestampType = DateTime64;
     using ValueType = ValueType_;
     using TimestampType = TimestampType_;
 
     /// The timestamp is returned as is, with the type of the timestamps in the input columns.
-    using ResultType = std::conditional_t<return_timestamp && return_value, std::pair<TimestampType, ValueType>,
-        std::conditional_t<return_timestamp, TimestampType, ValueType>>;
+    using ResultType = std::conditional_t<return_timestamp, TimestampType, ValueType>;
 
     static String getName()
     {
-        if constexpr (return_timestamp && return_value)
-            return "timeSeriesLastSampleToGrid";
-        else if constexpr (return_timestamp)
-            return "timeSeriesTimestampOfLastToGrid";
-        else
-            return "timeSeriesLastToGrid";
+        return return_timestamp ? "timeSeriesTimestampOfLastToGrid" : "timeSeriesLastToGrid";
     }
 
-    static Strings getResultTupleElementNames() requires (return_timestamp && return_value)
-    {
-        return {"timestamp", "value"};
-    }
-
-    /// The latest sample of a bucket. Of samples at the same timestamp the one preferred by `TimeSeriesDuplicateTimestampRule::compareFloats` is kept.
-    struct Bucket
+    /// The latest sample. Samples at the same timestamp are collapsed by `timeseriesMaxValueForDuplicateTimestamp`.
+    struct Summary
     {
         TimestampType timestamp{};
         ValueType value{};
         bool has_value = false;
 
-        [[nodiscard]] bool empty() const { return !has_value; }
+        bool empty() const { return !has_value; }
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
-            if (isEarlier(sample_timestamp, sample_value))
+            if (!has_value || sample_timestamp > timestamp)
             {
                 timestamp = sample_timestamp;
                 value = sample_value;
                 has_value = true;
+            }
+            else if (sample_timestamp == timestamp)
+            {
+                value = timeseriesMaxValueForDuplicateTimestamp(value, sample_value);
             }
         }
 
@@ -87,7 +73,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
                 add(timestamps[i], values[i]);
         }
 
-        void merge(const Bucket & other)
+        void merge(const Summary & other)
         {
             if (other.has_value)
                 add(other.timestamp, other.value);
@@ -115,21 +101,6 @@ struct AggregateFunctionTimeseriesLastToGridTraits
                     "Cannot deserialize data: timestamp {} is outside its bucket's range",
                     static_cast<Int64>(timestamp));
         }
-
-    private:
-        /// Whether the kept sample is earlier than the given one, so the given one replaces it.
-        [[nodiscard]] ALWAYS_INLINE bool isEarlier(TimestampType sample_timestamp, ValueType sample_value) const
-        {
-            /// An empty bucket is also considered earlier than any sample.
-            if (!has_value)
-                return true;
-
-            if (timestamp != sample_timestamp)
-                return timestamp < sample_timestamp;
-
-            /// At the same timestamp the sample which is not preferred by the duplicate-timestamp rule is also considered earlier.
-            return TimeSeriesDuplicateTimestampRule::compareFloats(value, sample_value) < 0;
-        }
     };
 
     /// Sliding aggregator: the result at a grid point is the latest sample inside its window. Buckets are added in
@@ -137,7 +108,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
     /// Once that latest sample falls out of the window every older sample is out too, so the window is then empty.
     struct Aggregator
     {
-        Bucket latest;
+        Summary latest;
         Int64 column_to_grid_multiplier;
 
         explicit Aggregator(Int64 column_to_grid_multiplier_)
@@ -145,7 +116,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
         {
         }
 
-        void add(const Bucket & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
+        void add(const Summary & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
         {
             /// `merge` keeps the newer sample and ignores an empty bucket.
             latest.merge(bucket);
@@ -154,43 +125,44 @@ struct AggregateFunctionTimeseriesLastToGridTraits
         void removeBefore(GridScaleTimestampType cut_off)
         {
             if (latest.has_value && static_cast<Int64>(latest.timestamp) * column_to_grid_multiplier <= cut_off)
-                latest = Bucket{};
+                latest = Summary{};
         }
 
-        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
             if (latest.empty())
                 return std::nullopt;
-            if constexpr (return_timestamp && return_value)
-                return std::pair{latest.timestamp, latest.value};
-            else if constexpr (return_timestamp)
+            if constexpr (return_timestamp)
                 return latest.timestamp;
             else
                 return latest.value;
         }
     };
 
+    /// The summary itself, see above.
+    using Bucket = Summary;
+
     static constexpr UInt16 FORMAT_VERSION = 5;
 };
 
 
-/// Aggregate function to calculate PromQL-like last_over_time (or ts_of_last_over_time, or both of them as one sample) on a grid.
+/// Aggregate function to calculate PromQL-like last_over_time (or ts_of_last_over_time) on a grid.
 /// Missing values are filled with NULLs.
-template <typename TimestampType_, typename ValueType_, bool return_timestamp_, bool return_value_>
+template <typename TimestampType_, typename ValueType_, bool return_timestamp_>
 class AggregateFunctionTimeseriesLastToGrid final :
     public AggregateFunctionTimeseriesBase<
-        AggregateFunctionTimeseriesLastToGrid<TimestampType_, ValueType_, return_timestamp_, return_value_>,
-        AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_timestamp_, return_value_>>
+        AggregateFunctionTimeseriesLastToGrid<TimestampType_, ValueType_, return_timestamp_>,
+        AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_timestamp_>>
 {
 public:
-    using Traits = AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_timestamp_, return_value_>;
+    using Traits = AggregateFunctionTimeseriesLastToGridTraits<TimestampType_, ValueType_, return_timestamp_>;
 
     using Aggregator = typename Traits::Aggregator;
 
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesLastToGrid, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator() const
+    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
         return Aggregator{Base::column_to_grid_multiplier};
     }

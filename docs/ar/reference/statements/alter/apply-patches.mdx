@@ -23,7 +23,9 @@ ALTER TABLE [db.]table [ON CLUSTER cluster] APPLY PATCHES [IN PARTITION partitio
   * هذه عملية mutation وتُنفَّذ بشكل غير متزامن في الخلفية.
 </Note>
 
-## متى تستخدم APPLY PATCHES {#when-to-use}
+<div id="when-to-use">
+  ## متى تستخدم APPLY PATCHES
+</div>
 
 <Tip>
   بشكل عام، لا ينبغي أن تحتاج إلى استخدام `APPLY PATCHES`
@@ -36,7 +38,9 @@ ALTER TABLE [db.]table [ON CLUSTER cluster] APPLY PATCHES [IN PARTITION partitio
 * لإعداد البيانات للنسخ الاحتياطي أو التصدير بعد تجسيد التصحيحات مسبقًا
 * عندما يكون `apply_patches_on_merge` معطّلًا وتريد التحكم في توقيت تطبيق التصحيحات
 
-## أمثلة {#examples}
+<div id="examples">
+  ## أمثلة
+</div>
 
 طبِّق جميع التصحيحات المعلّقة لجدول:
 
@@ -56,7 +60,9 @@ ALTER TABLE my_table APPLY PATCHES IN PARTITION '2024-01';
 ALTER TABLE my_table APPLY PATCHES, UPDATE column = value WHERE condition;
 ```
 
-## مراقبة تطبيق التصحيح {#monitor}
+<div id="monitor">
+  ## مراقبة تطبيق التصحيح
+</div>
 
 يمكنك مراقبة تقدّم تطبيق التصحيح باستخدام جدول [`system.mutations`](/ar/reference/system-tables/mutations):
 
@@ -65,7 +71,9 @@ SELECT * FROM system.mutations
 WHERE table = 'my_table' AND command LIKE '%APPLY PATCHES%';
 ```
 
-## انظر أيضًا {#see-also}
+<div id="see-also">
+  ## انظر أيضًا
+</div>
 
 * [lightweight `UPDATE`](/ar/reference/statements/update) - إنشاء أجزاء التصحيح باستخدام عمليات `UPDATE` الخفيفة
 * [إعداد `apply_patches_on_merge`](/ar/reference/settings/merge-tree-settings/other#apply_patches_on_merge) - التحكّم في تطبيق التصحيحات تلقائيًا أثناء عمليات الدمج

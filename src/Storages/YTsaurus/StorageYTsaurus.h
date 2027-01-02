@@ -1,6 +1,9 @@
 #pragma once
 
 #include <optional>
+#include "config.h"
+
+#if USE_YTSAURUS
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/SecretArgumentsSpec.h>
@@ -18,7 +21,7 @@ struct YTsaurusStorageConfiguration
     YTsaurusSettings settings;
     VectorWithMemoryTracking<String> http_proxy_urls{};
     String cypress_path{};
-    SecretString oauth_token{};
+    String oauth_token{};
     std::optional<String> ytsaurus_columns_description{};
 
     /// Throws `BAD_ARGUMENTS` if the configuration cannot be used to read a table, e.g. when `cypress_path` is empty.
@@ -76,3 +79,4 @@ private:
 SecretArgumentsSpec ytsaurusSecretArguments();
 
 }
+#endif
