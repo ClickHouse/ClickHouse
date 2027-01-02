@@ -1,4 +1,13 @@
+--- TABLE ENGINE ON Kafka
+cluster_1	Kafka1
+cluster_2	Kafka2
+explicit_1	Kafka1
+explicit_2	Kafka2
 kafka_1	Kafka1
 kafka_2	Kafka2
-it's necessary to have the grant TABLE ENGINE ON Kafka1
-it's necessary to have the grant TABLE ENGINE ON Kafka2
+Kafka1
+Kafka2
+--- TABLE ENGINE ON Kafka1
+user1_kafka1	Kafka1
+it's necessary to have the grant TABLE ENGINE ON Kafka.
+it's necessary to have the grant TABLE ENGINE ON Kafka2.

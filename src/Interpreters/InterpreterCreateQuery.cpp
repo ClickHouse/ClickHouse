@@ -1281,6 +1281,17 @@ bool isOnlyReplicatedEngineAllowed(LoadingStrictnessLevel mode, const DatabasePt
                     "are allowed in a Replicated database");
 }
 
+/// `Kafka1` and `Kafka2` are the implementations of `Kafka`, which is stored as one of them (`default_kafka_implementation`).
+/// So `TABLE ENGINE ON Kafka` allows both, as before they had names of their own, including where the stored name is
+/// checked: the inner table of a materialized view, `ON CLUSTER`, the other replicas of a `Replicated` database.
+/// The grant on the name of an implementation allows only that implementation, and not the name `Kafka`.
+String getTableEngineNameForAccessCheck(const String & engine_name, const ContextPtr & context)
+{
+    if ((engine_name == "Kafka1" || engine_name == "Kafka2") && context->getAccess()->isGranted(AccessType::TABLE_ENGINE, "Kafka"))
+        return "Kafka";
+    return engine_name;
+}
+
 /// `TABLE ENGINE ON <name>` cannot be granted for an unregistered name, so it is reported as unknown if that is the first missing grant.
 void throwIfEngineIsUnknownAndNotGranted(
     const String & engine_name, bool is_database_engine, const AccessRightsElements & required_before, const ContextPtr & context)
@@ -1513,11 +1524,6 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
 
-    /// `TABLE ENGINE ON Kafka` allows creating `ENGINE = Kafka`, whatever implementation it is resolved to.
-    String engine_name_for_access_check;
-    if (create.storage && create.storage->engine)
-        engine_name_for_access_check = create.storage->engine->name;
-
     /// Persist the choice before sending the definition to other replicas. Old metadata must
     /// retain its original meaning, including when supplied by a full ATTACH statement.
     /// The engines of hidden inner tables, e.g. `CREATE MATERIALIZED VIEW ... ENGINE = Kafka`, are kept in
@@ -1561,10 +1567,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     if (create.storage && create.storage->engine)
     {
         throwIfEngineIsUnknownAndNotGranted(
-            engine_name_for_access_check, /*is_database_engine=*/ false, /*required_before=*/ {}, getContext());
+            create.storage->engine->name, /*is_database_engine=*/ false, /*required_before=*/ {}, getContext());
         if (create.isTemporary() && create.storage->engine->name != "Memory")
             getContext()->checkAccess(AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE);
-        getContext()->checkAccess(AccessType::TABLE_ENGINE, engine_name_for_access_check);
+        getContext()->checkAccess(AccessType::TABLE_ENGINE, getTableEngineNameForAccessCheck(create.storage->engine->name, getContext()));
     }
 
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
@@ -2835,7 +2841,7 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
     create.set(create.storage, storage);
     create.is_create_empty = false;
 
-    getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+    getContext()->checkAccess(AccessType::TABLE_ENGINE, getTableEngineNameForAccessCheck(create.storage->engine->name, getContext()));
 }
 
 void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const DatabasePtr & database) const
@@ -5316,7 +5322,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
             required_before.emplace_back(AccessType::CLUSTER);
         throwIfEngineIsUnknownAndNotGranted(
             create.storage->engine->name, /*is_database_engine=*/ !create.table, required_before, getContext());
-        required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        required_access.emplace_back(
+            AccessType::TABLE_ENGINE, getTableEngineNameForAccessCheck(create.storage->engine->name, getContext()));
     }
 
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
