@@ -65,7 +65,8 @@ CREATE TABLE ${OTHER}.t_in (id UInt64, arr Array(UInt64), v ALIAS ${F}_in(id, ar
 INSERT INTO ${OTHER}.t_in (id, arr) VALUES (1, [1]), (2, [1]);
 CREATE TABLE ${OTHER}.t_alias (id UInt64, v ALIAS ${F}_alias_column(id), w ALIAS ${F}_alias_lambda(id)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO ${OTHER}.t_alias (id) VALUES (1);
-CREATE TABLE ${OTHER}.t_default (id UInt64, d String DEFAULT 'e', v UInt64 DEFAULT ${F}_dict(id)) ENGINE = MergeTree ORDER BY id;
+-- An async insert is flushed with another current database, so the strings that INSERT looks up (here and in mv_marked) have a database.
+CREATE TABLE ${OTHER}.t_default (id UInt64, d String DEFAULT '${CLICKHOUSE_DATABASE}.e', v UInt64 DEFAULT ${F}_dict(id)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO ${OTHER}.t_default (id) VALUES (1);
 CREATE VIEW ${OTHER}.view_no_parentheses AS SELECT ${F}_no_parentheses(toUInt64(1)) AS r;
 CREATE VIEW ${OTHER}.view_alias AS SELECT ${F}_alias(toUInt64(1)) AS r;
@@ -95,9 +96,9 @@ ALTER TABLE ${OTHER}.t_marked ADD COLUMN u UInt64 ALIAS if(('${CLICKHOUSE_DATABA
 CREATE VIEW ${OTHER}.view_argument_marked AS WITH d -> ${F}_dict(toUInt64(1)) AS f SELECT f('e') AS r;
 SELECT 'view_argument_marked', * FROM ${OTHER}.view_argument_marked;
 CREATE TABLE ins_marked (id UInt64) ENGINE = MergeTree ORDER BY id;
-CREATE MATERIALIZED VIEW mv_marked ENGINE = MergeTree ORDER BY tuple() AS WITH 'e' AS d SELECT ${F}_dict(id) AS r FROM ins_marked;
+CREATE MATERIALIZED VIEW mv_marked ENGINE = MergeTree ORDER BY tuple() AS WITH '${CLICKHOUSE_DATABASE}.e' AS d SELECT ${F}_dict(id) AS r FROM ins_marked;
 INSERT INTO ins_marked VALUES (1);
-ALTER TABLE mv_marked MODIFY QUERY WITH 'e' AS d SELECT ${F}_dict(id) + 1 AS r FROM ins_marked;
+ALTER TABLE mv_marked MODIFY QUERY WITH '${CLICKHOUSE_DATABASE}.e' AS d SELECT ${F}_dict(id) + 1 AS r FROM ins_marked;
 INSERT INTO ins_marked VALUES (1);
 SELECT 'mv_marked', r FROM mv_marked ORDER BY r;
 "
