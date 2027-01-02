@@ -131,7 +131,9 @@ public:
     /// DFA accepts it, and `lower_bound` is the smallest lower bound of all DFAs.
     TextIndexDictionaryDFA::Cursor::Result nextPatternToken(std::string_view token, String & lower_bound);
     /// Appends, ascending, the tokens `addTokenToPatterns` accepts, running it only on those holding a pattern's literal.
-    void matchTokensByLiterals(const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices);
+    /// Stops once there are more than `max_matches` of them.
+    void matchTokensByLiterals(
+        const ColumnString & tokens, size_t max_matches, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices);
     /// Marks all pattern queries as bypassed (e.g. dictionary scan budget exhausted).
     void bypassPatternQueries();
     /// The number of queries with patterns, which `bypassPatternQueries` leaves to be evaluated on the rows.

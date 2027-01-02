@@ -198,6 +198,7 @@ public:
 
     [[nodiscard]] bool hasSearchPatterns() const;
     [[nodiscard]] UInt128 getSearchPatternsHash() const { return search_patterns_hash; }
+    [[nodiscard]] bool searchesPhraseWords() const { return searches_phrase_words; }
     [[nodiscard]] const std::vector<String> & getAllSearchTokens() const { return all_search_tokens; }
     [[nodiscard]] const std::unordered_map<UInt128, TextSearchQueryPtr> & getAllSearchQueries() const { return all_search_queries; }
     [[nodiscard]] TextSearchMode getGlobalSearchMode() const { return global_search_mode; }
@@ -250,6 +251,8 @@ private:
 
         Function function = FUNCTION_UNKNOWN;
         std::vector<TextSearchQueryPtr> text_search_queries;
+        /// Searches a phrase by one of its words, which only skips granules.
+        bool is_phrase_word = false;
     };
 
     using RPN = std::vector<RPNElement>;
@@ -291,6 +294,10 @@ private:
         bool allow_affix_patterns,
         bool allow_exact_mode,
         RPNElement & out) const;
+
+    /// Searches a phrase such as '%java heap%' by one of its words. This only skips granules: the predicate is still evaluated
+    /// for every row read. Returns false if the phrase has no word to search, or the tokenizer or the settings do not allow it.
+    bool trySearchPhraseWord(const String & function_name, const Field & pattern, bool case_insensitive, RPNElement & out) const;
 
     /// `position(haystack, 'needle')`, `countSubstrings(haystack, 'needle')` and their `UTF8` and `CaseInsensitive` variants,
     /// used directly as a condition or compared with a constant so that the comparison rejects the zero result.
@@ -385,6 +392,7 @@ private:
     std::unordered_map<UInt128, TextSearchQueryPtr> all_search_queries;
     /// Stable hash of the set of search queries containing patterns.
     UInt128 search_patterns_hash{};
+    bool searches_phrase_words = false;
     /// If global mode is All, then we can exit analysis earlier if any token is missing in granule.
     TextSearchMode global_search_mode = TextSearchMode::All;
     /// Reference preprocessor expression
