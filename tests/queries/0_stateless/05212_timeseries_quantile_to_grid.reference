@@ -36,3 +36,6 @@
 -- a window with only NaN samples yields NaN, a window without samples stays NULL
 [nan,nan,NULL]
 [nan,nan,NULL]
+[1e-323]
+[1e-323,1.5e-323]
+[-1e-323,-1e-323]

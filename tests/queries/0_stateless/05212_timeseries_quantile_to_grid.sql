@@ -96,3 +96,11 @@ WITH [100, 110]::Array(DateTime) AS timestamps, [nan, nan]::Array(Float64) AS va
 SELECT timeSeriesQuantileToGrid(100, 140, 20, 30)(timestamps, values, 0.5);
 WITH [100, 110]::Array(DateTime) AS timestamps, [nan, nan]::Array(Float64) AS values
 SELECT timeSeriesQuantileToGrid(100, 140, 20, 30)(timestamps, values, [0.5, 0.5, 0.5]);
+
+-- Interpolate between two and three units of the smallest positive Float64, rounding only the final result.
+WITH [0, 1]::Array(UInt32) AS timestamps, [1e-323, 1.5e-323] AS samples
+SELECT timeSeriesQuantileToGrid(1, 1, 1, 2)(timestamps, samples, 0.25);
+WITH [0, 1]::Array(UInt32) AS timestamps, [1e-323, 1.5e-323] AS samples
+SELECT timeSeriesQuantileToGrid(1, 2, 1, 3)(timestamps, samples, [0.25, 0.75]);
+WITH [0, 1]::Array(UInt32) AS timestamps, [-1.5e-323, -1e-323] AS samples
+SELECT timeSeriesQuantileToGrid(1, 2, 1, 3)(timestamps, samples, 0.75);
