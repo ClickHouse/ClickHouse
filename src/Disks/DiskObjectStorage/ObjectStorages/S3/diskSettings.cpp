@@ -90,18 +90,13 @@ namespace S3RequestSetting
     extern const S3RequestSettingsBool enable_request_logging;
 }
 
-namespace ErrorCodes
-{
-extern const int BAD_ARGUMENTS;
-}
-
 std::unique_ptr<S3::Client> getClient(
     const std::string & endpoint,
     const S3Settings & settings,
     ContextPtr context,
     bool for_disk_s3,
     std::optional<std::string> opt_disk_name,
-    std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback,
+    StorageCredentialsProviderPtr credentials_provider,
     bool is_loading_from_existing_metadata,
     bool force_anonymous_load_fallback,
     bool is_replayed_definition)
@@ -110,11 +105,11 @@ std::unique_ptr<S3::Client> getClient(
     auto url = S3::URI(endpoint, false, true, settings.auth_settings[S3AuthSetting::uri_style]);
     if (!url.key.ends_with('/'))
         url.key.push_back('/');
-    return getClient(url, settings, context, for_disk_s3, std::move(opt_disk_name), std::move(refresh_credentials_callback), is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
+    return getClient(url, settings, context, for_disk_s3, std::move(opt_disk_name), std::move(credentials_provider), is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
 }
 
 std::unique_ptr<S3::Client>
-getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition)
+getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, StorageCredentialsProviderPtr credentials_provider, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition)
 {
     const auto & auth_settings = settings.auth_settings;
     const auto & server_settings = context->getGlobalContext()->getServerSettings();
@@ -280,46 +275,27 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// Not request-auth material, so it survives the metadata-load clear above.
     headers.append(auth_settings.getRequestPayerHeaders());
 
-    if (refresh_credentials_callback)
-    {
-        auto updated_credentials = (*refresh_credentials_callback)();
-        if (updated_credentials)
-        {
-            if (auto gcs_creds = std::dynamic_pointer_cast<DataLake::GCSCredentials>(updated_credentials))
-            {
-                /// GCS Bearer token: replace the Authorization header with the refreshed token.
-                /// no_sign_request is already set from the initial configuration.
-                headers.eraseByName("Authorization");
-                headers.push_back({"Authorization", fmt::format("Bearer {}", gcs_creds->getToken())});
-            }
-            else if (auto s3_creds = std::dynamic_pointer_cast<DataLake::S3Credentials>(updated_credentials))
-            {
-                access_key_id = s3_creds->getAccessKeyId();
-                secret_access_key = s3_creds->getSecretAccessKey();
-                session_token = s3_creds->getSessionToken();
-                LOG_DEBUG(getLogger("getClient"), "Got new S3 access tokens");
-            }
-            else
-            {
-                throw DB::Exception(
-                    DB::ErrorCodes::BAD_ARGUMENTS,
-                    "Unexpected credentials type for S3 storage");
-            }
-        }
-    }
+    const bool uses_gcp_oauth = boost::iequals(client_configuration.http_client, "gcp_oauth");
+    const bool uses_bearer_token = S3::usesBearerToken(credentials_provider);
+    /// `headers` have the initial token.
+    if (uses_bearer_token)
+        headers.eraseByName("Authorization");
+    /// The keys do not sign the requests of an anonymous client and of `gcp_oauth`.
+    if (uses_bearer_token || (!credentials_configuration.no_sign_request && !uses_gcp_oauth))
+        credentials_configuration.credentials_provider = std::move(credentials_provider);
 
     /// A stored definition still loads after `http_forbid_headers` bans one of its headers: the client refuses its requests.
     if (!is_replayed_definition)
         context->getHTTPHeaderFilter().checkHeaders(headers);
     client_configuration.headers_to_check.insert(client_configuration.headers_to_check.end(), headers.begin(), headers.end());
 
-    /// `gcp_oauth` adds an `Authorization` header to every request, so it must obey the same filter.
-    if (boost::iequals(client_configuration.http_client, "gcp_oauth"))
+    /// Both add an `Authorization` header to every request, so it must obey the same filter.
+    if (uses_gcp_oauth || uses_bearer_token)
     {
-        HTTPHeaderEntries gcp_oauth_headers{{"Authorization", "Bearer"}};
+        HTTPHeaderEntries bearer_token_headers{{"Authorization", "Bearer"}};
         if (!is_replayed_definition)
-            context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);
-        client_configuration.headers_to_check.push_back(gcp_oauth_headers.front());
+            context->getHTTPHeaderFilter().checkHeaders(bearer_token_headers);
+        client_configuration.headers_to_check.push_back(bearer_token_headers.front());
     }
 
     if (!client_configuration.headers_to_check.empty())
