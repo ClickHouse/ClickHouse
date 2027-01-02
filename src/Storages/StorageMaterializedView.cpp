@@ -565,8 +565,10 @@ QueryProcessingStage::Enum StorageMaterializedView::getQueryProcessingStage(
     const StorageSnapshotPtr &,
     SelectQueryInfo & query_info) const
 {
-    const auto target_metadata = getTargetTable()->getInMemoryMetadataPtr(local_context, false);
-    return getTargetTable()->getQueryProcessingStage(local_context, to_stage, getTargetTable()->getStorageSnapshot(target_metadata, local_context), query_info);
+    const auto target = getTargetTableForRead(local_context);
+    query_info.forwarding_targets.insert_or_assign(this, target);
+    const auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
+    return target->getQueryProcessingStage(local_context, to_stage, target->getStorageSnapshot(target_metadata, local_context), query_info);
 }
 
 StorageMetadataHandle StorageMaterializedView::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const
@@ -607,18 +609,9 @@ void StorageMaterializedView::readImpl(
     /// The target read is a part of the outer plan, whose fallback decision reads the outer query's record.
     context->shareDistributedPlanLocalObject(*local_context);
 
-    StoragePtr storage;
-    TableLockHolder lock;
-
-    if (fixed_uuid)
-    {
-        storage = getTargetTable();
-        lock = storage->lockForShare(context->getCurrentQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
-    }
-    else
-    {
-        std::tie(storage, lock) = refresher->getAndLockTargetTable(getTargetTableId(), context);
-    }
+    const auto target_it = query_info.forwarding_targets.find(this);
+    auto storage = target_it != query_info.forwarding_targets.end() ? target_it->second : getTargetTableForRead(context);
+    auto lock = storage->lockForShare(context->getCurrentQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     /// For datalake target tables (e.g. IcebergLocal), we must refresh external metadata
     /// before reading. Without this call the storage snapshot will lack the
@@ -639,7 +632,8 @@ void StorageMaterializedView::readImpl(
         context->checkAccess(
             AccessType::SELECT, select_table_id, storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, context, select_table_id));
 
-    auto storage_id = storage->getStorageID();
+    /// The name in the definition: a concurrent `EXCHANGE TABLES` changes the current name.
+    auto storage_id = getTargetTableId();
 
     /// TODO: remove sql_security_type check after we turn `ignore_empty_sql_security_in_create_view_query=false`
     /// We don't need to check access if the inner table was created automatically.
@@ -1477,6 +1471,11 @@ StoragePtr StorageMaterializedView::getTargetTable() const
 {
     checkStackSize();
     return DatabaseCatalog::instance().getTable(getTargetTableId(), getContext());
+}
+
+StoragePtr StorageMaterializedView::getTargetTableForRead(const ContextPtr & query_context) const
+{
+    return fixed_uuid ? getTargetTable() : std::get<0>(refresher->getAndLockTargetTable(getTargetTableId(), query_context));
 }
 
 StoragePtr StorageMaterializedView::tryGetTargetTable() const

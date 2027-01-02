@@ -8,6 +8,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <QueryPipeline/StreamLocalLimits.h>
+#include <Storages/IStorage_fwd.h>
 
 #include <memory>
 
@@ -175,6 +176,10 @@ struct SelectQueryInfo
     ///
     /// Configured in StorageDistributed::getQueryProcessingStage()
     ClusterPtr optimized_cluster;
+
+    /// The table that a `Buffer` or a materialized view (the key) reads from, chosen in its getQueryProcessingStage().
+    /// Its read() must use the same table: by then the name can belong to another one.
+    UnorderedMapWithMemoryTracking<const IStorage *, StoragePtr> forwarding_targets;
 
     TreeRewriterResultPtr syntax_analyzer_result;
 

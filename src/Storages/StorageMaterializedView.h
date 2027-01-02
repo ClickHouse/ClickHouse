@@ -195,6 +195,8 @@ private:
 
     void checkStatementCanBeForwarded() const;
 
+    StoragePtr getTargetTableForRead(const ContextPtr & query_context) const;
+
     ContextMutablePtr createRefreshContext(const String & log_comment) const;
     /// Prepare to refresh a refreshable materialized view: create temporary table (if needed) and
     /// form the insert-select query.

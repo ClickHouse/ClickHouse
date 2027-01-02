@@ -1,0 +1,5 @@
+Buffer: the rows of one table
+refreshable view: the rows of one table
+view with parallel replicas: the rows of one table
+view: the rows of one table
+3

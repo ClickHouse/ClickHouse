@@ -1050,10 +1050,12 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
             {
                 ++selected_table_size;
                 const auto table_metadata = table->getInMemoryMetadataPtr(local_context, false);
+                /// The answer of one child (the chosen shards, for example) must not reach the read of another one.
+                auto child_query_info = query_info;
                 stage_in_source_tables = std::max(
                     stage_in_source_tables,
                     table->getQueryProcessingStage(local_context, to_stage,
-                        table->getStorageSnapshot(table_metadata, local_context), query_info));
+                        table->getStorageSnapshot(table_metadata, local_context), child_query_info));
 
                 for (const auto & child_column : table_metadata->getColumns().get(order_relevant_columns))
                 {
