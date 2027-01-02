@@ -223,7 +223,7 @@ struct CPUSlotHolder : boost::noncopyable
     UInt64 last_renew_ns = 0;
 };
 
-/// Calls `process_part(part_index)` for the parts [0, num_parts), until one of the calls returns false or throws.
+/// Calls `process_part(part_index, stopped)` for the parts [0, num_parts), until a call returns false or throws, which sets `stopped`.
 /// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
 ///
 /// With `use_concurrency_control` every thread that takes parts runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
@@ -234,11 +234,13 @@ struct CPUSlotHolder : boost::noncopyable
 template <typename ProcessPart>
 void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concurrency_control, const ProcessPart & process_part)
 {
+    std::atomic<bool> stopped = false;
+
     if (num_threads <= 1)
     {
         for (size_t part_index = 0; part_index < num_parts; ++part_index)
         {
-            if (!process_part(part_index))
+            if (!process_part(part_index, stopped))
                 return;
         }
         return;
@@ -253,7 +255,6 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
     const bool wait_for_slots = dynamic_cast<ISlotLease *>(calling_thread_slot.get()) != nullptr;
 
     std::atomic<size_t> next_part_index = 0;
-    std::atomic<bool> stopped = false;
 
     auto has_parts = [&]
     {
@@ -272,7 +273,7 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
 
         try
         {
-            if (!process_part(part_index))
+            if (!process_part(part_index, stopped))
                 stopped.store(true, std::memory_order_relaxed);
         }
         catch (...)
@@ -551,7 +552,7 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
     std::vector<size_t> part_marks(parts.size());
     std::vector<std::exception_ptr> part_exceptions(parts.size());
     std::atomic<size_t> marks_analyzed = 0;
-    processPartsInParallel(parts.size(), num_threads, settings[Setting::use_concurrency_control] && settings[Setting::use_concurrency_control_for_indexes], [&](size_t part_index)
+    processPartsInParallel(parts.size(), num_threads, settings[Setting::use_concurrency_control] && settings[Setting::use_concurrency_control_for_indexes], [&](size_t part_index, const std::atomic<bool> &)
     {
         try
         {
@@ -1723,7 +1724,11 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             params.settings,
             log,
             params.stop_at_first_match,
-            params.query_status.get());
+            params.query_status.get(),
+            ranges.search_hooks);
+
+        if (ranges.search_hooks && ranges.search_hooks->stopped.load(std::memory_order_relaxed))
+            return false;
 
         stats.primary_key.search_algorithm.store(ranges.ranges.search_algorithm, std::memory_order_relaxed);
         stats.primary_key.granules_dropped.fetch_add(total_marks_count - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -2020,11 +2025,37 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
         auto query_status = context->getProcessListElement();
 
-        // These limits are checked per part so that we can fail very quickly
+        // These limits are checked during the analysis of each part so that we can fail very quickly
         // if we hit row limits on large datasets. Row counts use an atomic
         // counter as part processing typically uses multiple threads (max_threads)
         auto [limits, leaf_limits] = filter_context.check_row_limits ? getRowLimits(*context, query_info) : RowLimits{};
         std::atomic<size_t> total_rows{0};
+
+        auto count_rows = [&](size_t rows)
+        {
+            size_t total_rows_estimate = total_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
+
+            if (query_info.trivial_limit > 0 && total_rows_estimate > query_info.trivial_limit)
+            {
+                total_rows_estimate = query_info.trivial_limit;
+            }
+
+            bool exceeds_limits = (limits.max_rows && total_rows_estimate > limits.max_rows)
+                               || (leaf_limits.max_rows && total_rows_estimate > leaf_limits.max_rows);
+
+            /// Even though we exceeded limits on parent parts, we may be able to use a projection, so return gracefully to analyze candidates.
+            if (exceeds_limits && has_projections)
+            {
+                result.exceeded_row_limits = true;
+                return;
+            }
+
+            limits.check(total_rows_estimate, 0, "rows (controlled by 'max_rows_to_read' setting)", ErrorCodes::TOO_MANY_ROWS);
+            leaf_limits.check(total_rows_estimate, 0, "rows (controlled by 'max_rows_to_read_leaf' setting)", ErrorCodes::TOO_MANY_ROWS);
+        };
+
+        /// A skip index can still filter out the accepted ranges, and with projections exceeding the limit is not an error.
+        const bool count_rows_during_search = (limits.max_rows || leaf_limits.max_rows) && skip_indexes.empty() && !has_projections;
 
         /// Precompute the part-independent PK-position -> partition-minmax-slot mapping once for all parts.
         std::vector<std::optional<size_t>> pk_to_minmax_slot;
@@ -2062,7 +2093,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         };
         const size_t num_indexes = skip_indexes.useful_indices.size();
 
-        auto process_part = [&](size_t part_index)
+        auto process_part = [&](size_t part_index, const std::atomic<bool> & stopped)
         {
             fiu_do_on(FailPoints::slowdown_index_analysis_per_part, { sleepForMilliseconds(3000); });
 
@@ -2083,16 +2114,42 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             };
             const size_t stats_offset = settings[Setting::per_part_index_stats] ? num_indexes * part_index : 0;
 
+            size_t counted_rows = 0;
+            size_t uncounted_rows = 0;
+            size_t uncounted_ranges = 0;
+
+            ExclusionSearchHooks search_hooks{.stopped = stopped, .on_accepted_rows = {}};
+            if (count_rows_during_search)
+            {
+                search_hooks.on_accepted_rows = [&](size_t rows)
+                {
+                    static constexpr size_t batch_size = 64;
+
+                    uncounted_rows += rows;
+                    ++uncounted_ranges;
+                    if (uncounted_ranges < batch_size)
+                        return;
+
+                    count_rows(uncounted_rows);
+                    counted_rows += uncounted_rows;
+                    uncounted_rows = 0;
+                    uncounted_ranges = 0;
+                };
+            }
+
             if (analyzeSinglePart(
                     params,
                     part_info,
                     get_part_for_skip_indexes,
                     per_part_index_orders.empty() ? nullptr : per_part_index_orders[part_index].get(),
                     {ranges.ranges, ranges.read_hints, ranges.exact_ranges, ranges.ranges_snapshot_after_pk_analysis,
-                     ranges.part_starting_offset_in_query},
+                     ranges.part_starting_offset_in_query, &search_hooks},
                     stats,
                     std::span(stats.skip_indexes).subspan(stats_offset, num_indexes)))
                 skip_index_used_in_part[part_index] = 1; /// thread-safe
+
+            if (stopped.load(std::memory_order_relaxed))
+                return;
 
             /// Optimize ORDER BY <col> LIMIT n - if <col> is scalar numeric / date / datetime and has a minmax index
             if (perform_top_k_optimization
@@ -2121,37 +2178,19 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             {
                 if (limits.max_rows || leaf_limits.max_rows)
                 {
-                    auto current_rows_estimate = ranges.getRowsCount();
-                    size_t prev_rows_estimate = total_rows.fetch_add(current_rows_estimate, std::memory_order_relaxed);
-                    size_t total_rows_estimate = current_rows_estimate + prev_rows_estimate;
-
-                    if (query_info.trivial_limit > 0 && total_rows_estimate > query_info.trivial_limit)
-                    {
-                        total_rows_estimate = query_info.trivial_limit;
-                    }
-
-                    bool exceeds_limits = (limits.max_rows && total_rows_estimate > limits.max_rows)
-                                       || (leaf_limits.max_rows && total_rows_estimate > leaf_limits.max_rows);
-
-                    /// Even though we exceeded limits on parent parts, we may be able to use a projection
-                    /// mark the result as unusable and return gracefully to analyze projection candidates
-                    if (exceeds_limits && has_projections)
-                    {
-                        result.exceeded_row_limits = true;
-                        return;
-                    }
-
-                    limits.check(total_rows_estimate, 0, "rows (controlled by 'max_rows_to_read' setting)", ErrorCodes::TOO_MANY_ROWS);
-                    leaf_limits.check(total_rows_estimate, 0, "rows (controlled by 'max_rows_to_read_leaf' setting)", ErrorCodes::TOO_MANY_ROWS);
+                    /// Accepted ranges can be merged across a gap, so the final ranges can have more rows than the accepted ones.
+                    const size_t part_rows = ranges.getRowsCount();
+                    chassert(counted_rows <= part_rows);
+                    count_rows(part_rows - counted_rows);
                 }
             }
         };
 
         LOG_TRACE(log, "Filtering marks by primary and secondary keys");
 
-        processPartsInParallel(parts_with_ranges.size(), num_threads, settings[Setting::use_concurrency_control] && settings[Setting::use_concurrency_control_for_indexes], [&](size_t part_index)
+        processPartsInParallel(parts_with_ranges.size(), num_threads, settings[Setting::use_concurrency_control] && settings[Setting::use_concurrency_control_for_indexes], [&](size_t part_index, const std::atomic<bool> & stopped)
         {
-            process_part(part_index);
+            process_part(part_index, stopped);
             return true;
         });
 
@@ -3044,7 +3083,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const Settings & settings,
     LoggerPtr log,
     bool stop_at_first_match,
-    QueryStatus * query_status)
+    QueryStatus * query_status,
+    const ExclusionSearchHooks * hooks)
 {
     MarkRanges res;
 
@@ -3540,9 +3580,9 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             part.getIndexGranularityInfo().fixed_index_granularity,
             part.getIndexGranularityInfo().index_granularity_bytes);
 
-        /// Set when the query reaches its execution deadline with `timeout_overflow_mode = 'break'`: `checkTimeLimit`
-        /// returns false instead of throwing, and the search accepts the remaining ranges whole.
-        bool deadline_reached = false;
+        /// Makes the search accept the remaining ranges whole. Set when another part has failed, and when the query reaches its
+        /// execution deadline with `timeout_overflow_mode = 'break'`: `checkTimeLimit` returns false instead of throwing.
+        bool stop_search = false;
 
         GenericExclusionSearchSettings search_settings
         {
@@ -3550,7 +3590,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             .max_steps = settings[Setting::merge_tree_generic_exclusion_search_max_steps],
             .min_marks_for_seek = min_marks_for_seek,
             .stop_at_first_match = stop_at_first_match,
-            .stop_requested = &deadline_reached,
+            .stop_requested = &stop_search,
         };
 
         FailPointInjection::pauseFailPoint(FailPoints::pause_before_primary_key_exclusion_search);
@@ -3559,8 +3599,14 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         /// but amortize the clock and mutex in `checkTimeLimit` when the query is still running.
         static constexpr size_t probes_per_time_limit_check = 256;
         size_t probes = 0;
-        auto check_range_with_cancellation = [&](const MarkRange & mark_range)
+        auto check_range = [&](const MarkRange & mark_range)
         {
+            if (hooks && hooks->stopped.load(std::memory_order_relaxed))
+            {
+                stop_search = true;
+                return BoolMask(true, true);
+            }
+
             if (query_status)
             {
                 const bool need_time_limit_check = query_status->isKilled() || probes % probes_per_time_limit_check == 0;
@@ -3568,11 +3614,18 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
                 if (need_time_limit_check && !query_status->checkTimeLimit())
                 {
                     /// The range is not evaluated: the search accepts it whole and not as an exact range.
-                    deadline_reached = true;
+                    stop_search = true;
                     return BoolMask(true, true);
                 }
             }
-            return check_in_range(mark_range, BoolMask());
+
+            const BoolMask mask = check_in_range(mark_range, BoolMask());
+
+            /// A range that matches wholly and a single mark that can match are never split or dropped.
+            if (hooks && hooks->on_accepted_rows && mask.can_be_true && (!mask.can_be_false || mark_range.getNumberOfMarks() == 1))
+                hooks->on_accepted_rows(part.getIndexGranularity().getRowsCountInRange(mark_range));
+
+            return mask;
         };
 
         GenericExclusionSearchResult search_result;
@@ -3582,7 +3635,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         {
             search_result = genericExclusionSearch(
                 part_ranges,
-                check_range_with_cancellation,
+                check_range,
                 search_settings,
                 /*collect_exact_ranges=*/ true);
 
@@ -3612,10 +3665,13 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
             search_result = genericExclusionSearch(
                 part_ranges,
-                check_range_with_cancellation,
+                check_range,
                 search_settings,
                 /*collect_exact_ranges=*/ false);
         }
+
+        if (stop_search && hooks && hooks->stopped.load(std::memory_order_relaxed))
+            return {};
 
         res = std::move(search_result.ranges);
         res.search_algorithm = MarkRanges::SearchAlgorithm::GenericExclusionSearch;

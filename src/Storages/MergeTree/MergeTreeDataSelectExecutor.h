@@ -13,6 +13,7 @@
 
 #include <boost/dynamic_bitset.hpp>
 
+#include <atomic>
 #include <expected>
 #include <functional>
 #include <span>
@@ -138,6 +139,14 @@ public:
     static std::vector<std::optional<size_t>> buildPrimaryKeyToMinMaxSlotMapping(
         const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettingsPtr & data_settings);
 
+    struct ExclusionSearchHooks
+    {
+        /// Once it is set, the search ends early and its result is incomplete.
+        const std::atomic<bool> & stopped;
+        /// Gets the rows of ranges that are certain to be in the result, each at most once. Not every range is reported. Can throw.
+        std::function<void(size_t rows)> on_accepted_rows;
+    };
+
     /// Works on any part description, not only on an `IMergeTreeDataPart`.
     static MarkRanges markRangesFromPKRange(
         const IMergeTreeDataPartInfoForReader & part,
@@ -152,7 +161,8 @@ public:
         const Settings & settings,
         LoggerPtr log,
         bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        QueryStatus * query_status = nullptr,
+        const ExclusionSearchHooks * hooks = nullptr);
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -467,6 +477,7 @@ public:
         MarkRanges & exact_ranges;
         std::optional<MarkRanges> & ranges_snapshot_after_pk_analysis;
         size_t part_starting_offset_in_query = 0;
+        const ExclusionSearchHooks * search_hooks = nullptr;
     };
 
     /// Primary key and offset conditions, then the skip indexes in `skip_index_order` (declaration order when null), then the

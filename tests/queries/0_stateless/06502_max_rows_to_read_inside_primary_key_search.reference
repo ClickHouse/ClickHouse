@@ -1,0 +1,19 @@
+one part
+0
+ranges merged across gaps
+0
+step limit
+0
+max_rows_to_read_leaf
+0
+projection
+0
+skip index
+0
+two parts	2
+24998
+06502_leaf	0	of	800	marks
+06502_one	0	of	800	marks
+06502_steps	0	of	800	marks
+06502_two	5	1
+06502_two_skip	5	1
