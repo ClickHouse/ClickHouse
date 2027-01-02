@@ -37,6 +37,9 @@ struct ConverterContext
     /// Subtrees that occur more than once and are converted once, set by Converter::getSQL().
     SubtreeReuse * subtree_reuse = nullptr;
 
+    /// Metrics whose name is stored by all their selectors. It's one set for the whole query, because SubtreeReuse relies on that.
+    const UnorderedSetWithMemoryTracking<String> metrics_with_used_name;
+
     /// Nodes whose result still has the metric name because their parent removes it, see dropMetricNameUnlessParentRemovesIt().
     UnorderedSetWithMemoryTracking<const Node *> metric_name_left_to_parent;
 

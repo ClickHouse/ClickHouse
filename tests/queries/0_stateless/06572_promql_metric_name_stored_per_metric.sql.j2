@@ -1,0 +1,67 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- If a part of a query uses the name of a metric, all the selectors of the metric store the tag `__name__`, because equal parts of
+-- a query are evaluated once.
+
+SET enable_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
+
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('m', {'job': 'a'}, [(toDateTime64(130, 3), 40.)]),
+    ('m', {'job': 'b'}, [(toDateTime64(130, 3), 10.)]),
+    ('e', {'d': '1'}, [(toDateTime64(120, 3), 20.), (toDateTime64(130, 3), 40.)]),
+    ('e', {'d': '2'}, [(toDateTime64(120, 3), 35.), (toDateTime64(130, 3), 75.)]),
+    ('e', {'d': '3'}, [(toDateTime64(120, 3), 5.), (toDateTime64(130, 3), 10.)]),
+    ('p', {'d': '1'}, [(toDateTime64(120, 3), 21.), (toDateTime64(130, 3), 41.)]),
+    ('p', {'d': '2'}, [(toDateTime64(120, 3), 34.), (toDateTime64(130, 3), 54.)]),
+    ('p', {'d': '4'}, [(toDateTime64(120, 3), 32.), (toDateTime64(130, 3), 52.)]);
+
+{% macro result(query) -%}
+SELECT $${{ query }}$$, groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts, $${{ query }}$$, time = 130) ORDER BY ALL);
+{%- endmacro %}
+{% macro reads_of_samples(query) -%}
+(SELECT countIf(explain ILIKE '%ReadFromMergeTree%samples%') FROM (EXPLAIN SELECT * FROM prometheusQuery(ts, $${{ query }}$$, time = 130)))
+{%- endmacro -%}
+
+SELECT '-- one part of the query uses the name of `m`, another part does not';
+{% for query in [
+    'sum(m) or m',
+    'm or sum(m)',
+    'sum(m) or limitk(2, m)',
+    'sum(m) or label_replace(m, "foo", "$1", "__name__", "(.*)")',
+    'abs(m) > 30 or m',
+    'abs(m) > 30 or label_replace(m, "n", "$1", "__name__", "(.+)")',
+    'abs(m) * on (job) group_left (__name__) m'
+] -%}
+{{ result(query) }}
+{% endfor -%}
+SELECT * FROM prometheusQuery(ts, 'abs(m) > 30 or m', start_time = 130, end_time = 140, step = 10) ORDER BY ALL;
+
+SELECT '-- `m` is still read once', {{ reads_of_samples('sum(m) or m') }}, {{ reads_of_samples('m') }};
+
+SELECT '-- the metric name is used';
+{% for query in [
+    '7 < +sort(last_over_time(e[20s:10s]))',
+    'e < p',
+    'e unless p',
+    'e / on (__name__, d) p',
+    'e * on (d) group_left (__name__) p',
+    'label_replace(e, "m", "$1", "__name__", "(.+)") * 2',
+    'sum by (d, __name__) (e > 7)',
+    'topk(1, e)',
+    'count_values by (__name__) ("v", e)'
+] -%}
+{{ result(query) }}
+{% endfor %}
+SELECT '-- a selector without an exact metric name stores it, also next to a selector of the same time series which does not';
+{{ result('{__name__=~"e|p"} and on (d) e') }}
+SELECT * FROM prometheusQuery(ts, 'rate({__name__=~"e|p"}[20s])', time = 130); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+
+SELECT '-- two PromQL queries in one statement, the first one uses the metric name and the second one does not';
+SELECT tags, value FROM (SELECT * FROM prometheusQuery(ts, 'e', time = 130) UNION ALL SELECT * FROM prometheusQuery(ts, 'e * 2', time = 130)) ORDER BY ALL;
+
+DROP TABLE ts;

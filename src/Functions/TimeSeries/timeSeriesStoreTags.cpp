@@ -3,6 +3,7 @@
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
+#include <Storages/TimeSeries/TimeSeriesTagNames.h>
 
 
 namespace DB
@@ -17,10 +18,12 @@ namespace ErrorCodes
 /// Function timeSeriesStoreTags(id, [('tag_name_1', 'tag_value_1'), ...], 'tag_name_2', 'tag_value_2', ...) returns `id`
 /// and stores the mapping between the identifier of a time series and its tags in the query context so that
 /// they can later be extracted by function timeSeriesIdToTags().
+/// Function timeSeriesStoreTagsWithoutMetricName() separately stores them without `__name__`, for timeSeriesIdToGroupWithoutMetricName().
+template <bool without_metric_name>
 class FunctionTimeSeriesStoreTags final : public IFunction
 {
 public:
-    static constexpr auto name = "timeSeriesStoreTags";
+    static constexpr auto name = without_metric_name ? "timeSeriesStoreTagsWithoutMetricName" : "timeSeriesStoreTags";
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesStoreTags>(context); }
     /// The creation context may expire before execution; without a query context only the signature is usable.
@@ -118,8 +121,9 @@ public:
     {
         if (!tags_collector)
             throw Exception(ErrorCodes::THERE_IS_NO_QUERY, "Function {} can be executed only in a query", name);
-        auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 1);
-        tags_collector->storeTags(arguments[0].column, tags_vector);
+        auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(
+            name, arguments, 1, /* tag_name_to_exclude = */ without_metric_name ? TimeSeriesTagNames::MetricName : "");
+        tags_collector->storeTags(arguments[0].column, tags_vector, without_metric_name);
         return arguments[0].column;
     }
 
@@ -167,7 +171,8 @@ SELECT 8374283493092 AS id,
     FunctionDocumentation::Category category = FunctionDocumentation::Category::TimeSeries;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionTimeSeriesStoreTags>(documentation);
+    factory.registerFunction<FunctionTimeSeriesStoreTags</* without_metric_name = */ false>>(documentation);
+    factory.registerFunction<FunctionTimeSeriesStoreTags</* without_metric_name = */ true>>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
 }
 
 }

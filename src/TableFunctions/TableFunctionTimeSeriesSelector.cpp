@@ -60,6 +60,15 @@ String getStringConstArgument(const ASTPtr & arg, const ContextPtr & context, st
     return String(value.getDataAt());
 }
 
+bool getBoolConstArgument(const ASTPtr & arg, const ContextPtr & context, std::string_view arg_name)
+{
+    const auto value = evaluateConstantExpressionAsColumn(arg, context);
+    if (!isBool(removeLowCardinalityAndNullable(value.getType())) || value.isNull())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument '{}' must be a literal with type Bool, got {}",
+                        arg_name, value.isNull() ? "NULL" : value.getType()->getName());
+    return value.getBool();
+}
+
 /// Reads the argument `selector`: a string with a selector or an array of such strings.
 VectorWithMemoryTracking<PrometheusQueryTree> getSelectorsArgument(const ASTPtr & arg, const ContextPtr & context)
 {
@@ -151,8 +160,8 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
 
     /// The optional arguments are given by name (`name = value`).
-    static constexpr std::array<std::string_view, 5> named_argument_names
-        = {"min_time", "max_time", "return_columns", "store_tags_in_context", "tag_name"};
+    static constexpr std::array<std::string_view, 6> named_argument_names
+        = {"min_time", "max_time", "return_columns", "store_tags_in_context", "omit_metric_name", "tag_name"};
 
     /// The positional arguments go first, the named arguments follow them.
     ASTs positional_args;
@@ -286,19 +295,22 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     /// false by default. The previous syntax always registers them.
     bool store_tags_in_context = is_previous_syntax;
     if (auto store_tags_arg = find_named_arg("store_tags_in_context"))
-    {
-        const auto store_tags_value = evaluateConstantExpressionAsColumn(store_tags_arg, context);
-        if (!isBool(removeLowCardinalityAndNullable(store_tags_value.getType())) || store_tags_value.isNull())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'store_tags_in_context' must be a literal with type Bool, got {}",
-                            store_tags_value.isNull() ? "NULL" : store_tags_value.getType()->getName());
-        store_tags_in_context = store_tags_value.getBool();
-    }
+        store_tags_in_context = getBoolConstArgument(store_tags_arg, context, "store_tags_in_context");
 
     if (store_tags_in_context && ((return_columns == ReturnColumns::TagName) || (return_columns == ReturnColumns::TagValue)))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' with the argument 'return_columns' = {} returns no identifiers of time series, "
             "so it can't be used with the argument 'store_tags_in_context' = true",
             name, quoteString(return_columns_str));
+
+    bool omit_metric_name = false;
+    if (auto omit_metric_name_arg = find_named_arg("omit_metric_name"))
+        omit_metric_name = getBoolConstArgument(omit_metric_name_arg, context, "omit_metric_name");
+
+    if (omit_metric_name && !store_tags_in_context)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Table function '{}' accepts the argument 'omit_metric_name' = true only with the argument 'store_tags_in_context' = true",
+            name);
 
     /// The argument `tag_name` names the tag whose values 'tag_value' returns.
     String tag_name;
@@ -343,6 +355,7 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     config.min_time = min_time;
     config.max_time = max_time;
     config.store_tags_in_context = store_tags_in_context;
+    config.omit_metric_name = omit_metric_name;
 }
 
 VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
@@ -439,8 +452,8 @@ This function is similar to [range selectors](https://prometheus.io/docs/prometh
 ## Syntax {#syntax}
 
 ```sql
-timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
-timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
+timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, omit_metric_name = ...][, tag_name = ...])
+timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, omit_metric_name = ...][, tag_name = ...])
 ```
 
 ## Arguments {#arguments}
@@ -457,6 +470,9 @@ timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...]
   or `'tag_value'`, see below. Optional, `'id_tags'` by default.
 - `store_tags_in_context` - Whether the tags of the time series are registered for the function `timeSeriesIdToTags`. Optional, `false` by default.
   It can't be `true` with `return_columns = 'tag_name'` or `'tag_value'`.
+- `omit_metric_name` - Whether the tags are registered without the metric name `__name__`. Then only the internal function
+  `timeSeriesIdToGroupWithoutMetricName` finds them, and `timeSeriesIdToTags` doesn't. Optional, `false` by default.
+  It can be `true` only with `store_tags_in_context = true`. Available since version 27.1.
 - `tag_name` - The name of the tag whose values are returned with `return_columns = 'tag_value'`. Required with it, and not allowed with other `return_columns`.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:

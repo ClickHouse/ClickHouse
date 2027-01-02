@@ -374,7 +374,8 @@ void checkArgumentTypesForTagNamesAndValues(
 VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArguments(
     std::string_view function_name,
     const ColumnsWithTypeAndName & arguments,
-    size_t start_argument_index)
+    size_t start_argument_index,
+    std::string_view tag_name_to_exclude)
 {
     chassert(start_argument_index < arguments.size());
     const auto & column_tags_array = *arguments[start_argument_index].column;
@@ -397,6 +398,13 @@ VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArgum
     }
 
     sortTagsAndRemoveDuplicates(function_name, tags_vector);
+
+    if (!tag_name_to_exclude.empty())
+    {
+        for (auto & tags : tags_vector)
+            std::erase_if(tags, [&](const auto & tag) { return tag.first == tag_name_to_exclude; });
+    }
+
     return makeTagsPtrVector(std::move(tags_vector));
 }
 

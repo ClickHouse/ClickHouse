@@ -39,7 +39,8 @@ void checkArgumentTypesForTagNamesAndValues(
 VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArguments(
     std::string_view function_name,
     const ColumnsWithTypeAndName & arguments,
-    size_t start_argument_index);
+    size_t start_argument_index,
+    std::string_view tag_name_to_exclude = {});
 
 /// Checks the type of a function argument containing a group.
 /// Group is an integer (UInt64) which is used to identify a set of tags.

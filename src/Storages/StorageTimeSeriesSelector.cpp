@@ -672,6 +672,14 @@ namespace
         return args;
     }
 
+    /// Makes the expression timeSeriesStoreTags(id, tags, '__name__', metric_name, <tag_name>, <tag_column>, ...).
+    ASTPtr makeStoreTagsFunction(ASTPtr id, const std::unordered_map<String, String> & column_name_by_tag_name, bool omit_metric_name)
+    {
+        ASTs args = makeTagsArguments(column_name_by_tag_name);
+        args.insert(args.begin(), std::move(id));
+        return makeASTFunction(omit_metric_name ? "timeSeriesStoreTagsWithoutMetricName" : "timeSeriesStoreTags", std::move(args));
+    }
+
     /// Makes the expression returning the names of the tags of a row of the tags table:
     ///
     /// arrayConcat(if(metric_name != '', ['__name__'], []), if(<tag_column> != '', ['<tag_name>'], []), ..., tags.keys)
@@ -719,6 +727,7 @@ namespace
         const StorageID & tags_table_id,
         bool select_id,
         bool store_tags_in_context,
+        bool omit_metric_name,
         bool select_all_tags,
         bool select_tag_names,
         bool select_tag_values,
@@ -746,16 +755,10 @@ namespace
 
             if (select_id)
             {
+                ASTPtr id = make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID);
                 if (store_tags_in_context)
-                {
-                    ASTs store_tags_args = makeTagsArguments(column_name_by_tag_name);
-                    store_tags_args.insert(store_tags_args.begin(), make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
-                    select_list.push_back(makeASTFunction("timeSeriesStoreTags", std::move(store_tags_args)));
-                }
-                else
-                {
-                    select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
-                }
+                    id = makeStoreTagsFunction(std::move(id), column_name_by_tag_name, omit_metric_name);
+                select_list.push_back(std::move(id));
             }
 
             if (select_all_tags)
@@ -1147,11 +1150,7 @@ namespace
             /// `tags` here is the map made below, or the column of the tags table with the setting `prefer_column_name_to_alias`,
             /// so the metric name and the tag columns are passed too.
             if ((config.return_columns == ReturnColumns::IDTags) && config.store_tags_in_context)
-            {
-                ASTs store_tags_args = makeTagsArguments(column_name_by_tag_name);
-                store_tags_args.insert(store_tags_args.begin(), std::move(id));
-                id = makeASTFunction("timeSeriesStoreTags", std::move(store_tags_args));
-            }
+                id = makeStoreTagsFunction(std::move(id), column_name_by_tag_name, config.omit_metric_name);
 
             /// _CAST(<id>, '<id type>') AS id
             /// The same type of `id` for every value of `return_columns` lets join the results of the table function by `id`.
@@ -1563,7 +1562,7 @@ void StorageTimeSeriesSelector::readImpl(
     /// (see convertToReturnColumns).
     ASTPtr select_query = makeSelectQueryFromTagsTable(
         tags_table_id, select_id, /* store_tags_in_context = */ needs_samples_table && config.store_tags_in_context,
-        select_all_tags, select_tag_names, select_tag_values, config.tag_name, distinct_from_tags_table,
+        config.omit_metric_name, select_all_tags, select_tag_names, select_tag_values, config.tag_name, distinct_from_tags_table,
         config.selectors, time_range_to_filter_ids, column_name_by_tag_name, tags_table_supports_subcolumns,
         tags_bucket_step_seconds, end_inclusive_buckets, time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
         tags_table_settings);

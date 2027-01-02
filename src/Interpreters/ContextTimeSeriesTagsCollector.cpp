@@ -565,40 +565,43 @@ void ContextTimeSeriesTagsCollector::extractTag(
 
 
 template <typename IDType>
-ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::getTypedIDMap()
+ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::getTypedIDMap(bool without_metric_name)
 {
+    auto & maps = id_maps[without_metric_name];
     if constexpr (std::is_same_v<IDType, UInt64>)
-        return id_map_uint64;
+        return maps.id_map_uint64;
     else if constexpr (std::is_same_v<IDType, UInt128>)
-        return id_map_uint128;
+        return maps.id_map_uint128;
     else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt64>>)
-        return id_map_pair_uint64_uint64;
+        return maps.id_map_pair_uint64_uint64;
     else
     {
         static_assert(std::is_same_v<IDType, std::pair<UInt64, UInt128>>);
-        return id_map_pair_uint64_uint128;
+        return maps.id_map_pair_uint64_uint128;
     }
 }
 
 
 template <typename IDType>
-const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::getTypedIDMap() const
+const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::getTypedIDMap(bool without_metric_name) const
 {
+    const auto & maps = id_maps[without_metric_name];
     if constexpr (std::is_same_v<IDType, UInt64>)
-        return id_map_uint64;
+        return maps.id_map_uint64;
     else if constexpr (std::is_same_v<IDType, UInt128>)
-        return id_map_uint128;
+        return maps.id_map_uint128;
     else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt64>>)
-        return id_map_pair_uint64_uint64;
+        return maps.id_map_pair_uint64_uint64;
     else
     {
         static_assert(std::is_same_v<IDType, std::pair<UInt64, UInt128>>);
-        return id_map_pair_uint64_uint128;
+        return maps.id_map_pair_uint64_uint128;
     }
 }
 
 
-void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
+void ContextTimeSeriesTagsCollector::storeTags(
+    const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector, bool without_metric_name)
 {
     auto unwrapped = unwrapIDColumn(id_column);
     std::optional<NullMapView> null_map = unwrapped.null_map;
@@ -615,7 +618,7 @@ void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, cons
 
     bool dispatched = dispatchIDType(*unwrapped.data, [&](const auto & id_getter)
     {
-        storeTagsTyped(id_getter, *unwrapped.data, null_map_data, num_rows_to_store, tags_vector);
+        storeTagsTyped(id_getter, *unwrapped.data, null_map_data, num_rows_to_store, tags_vector, without_metric_name);
     });
     if (dispatched)
         return;
@@ -624,14 +627,14 @@ void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, cons
     {
         dispatched = dispatchIDType(*materialized, [&](const auto & id_getter)
         {
-            storeTagsTyped(id_getter, *materialized, null_map_data, num_rows_to_store, tags_vector);
+            storeTagsTyped(id_getter, *materialized, null_map_data, num_rows_to_store, tags_vector, without_metric_name);
         });
         if (!dispatched)
-            storeTagsGeneric(*materialized, null_map_data, num_rows_to_store, tags_vector);
+            storeTagsGeneric(*materialized, null_map_data, num_rows_to_store, tags_vector, without_metric_name);
         return;
     }
 
-    storeTagsGeneric(*unwrapped.data, null_map_data, num_rows_to_store, tags_vector);
+    storeTagsGeneric(*unwrapped.data, null_map_data, num_rows_to_store, tags_vector, without_metric_name);
 }
 
 
@@ -641,7 +644,8 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
     const IColumn & id_data,
     const UInt8 * null_map,
     size_t num_rows_to_store,
-    const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
+    const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector,
+    bool without_metric_name)
 {
     using IDType = typename IDGetter::IDType;
 
@@ -655,7 +659,7 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
     {
         SharedLockGuard lock{mutex};
         /// The cast selects the const overload of getTypedIDMap, which requires only a shared lock.
-        const auto & id_map = const_cast<const ContextTimeSeriesTagsCollector *>(this)->getTypedIDMap<IDType>().map;
+        const auto & id_map = const_cast<const ContextTimeSeriesTagsCollector *>(this)->getTypedIDMap<IDType>(without_metric_name).map;
 
         for (size_t i = 0; i != num_rows; ++i)
         {
@@ -678,7 +682,7 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
 
     {
         std::lock_guard lock{mutex};
-        auto & id_map = getTypedIDMap<IDType>().map;
+        auto & id_map = getTypedIDMap<IDType>(without_metric_name).map;
 
         for (size_t i = 0; i != num_rows; ++i)
         {
@@ -707,7 +711,8 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
     const IColumn & id_data,
     const UInt8 * null_map,
     size_t num_rows_to_store,
-    const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
+    const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector,
+    bool without_metric_name)
 {
     size_t num_rows = tags_vector.size();
 
@@ -721,6 +726,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
     /// Look up the ids which are already stored, under a shared lock.
     {
         SharedLockGuard lock{mutex};
+        const auto & generic_id_map = id_maps[without_metric_name].generic_id_map;
 
         for (size_t i = 0; i != num_rows; ++i)
         {
@@ -744,6 +750,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
 
     {
         std::lock_guard lock{mutex};
+        auto & generic_id_map = id_maps[without_metric_name].generic_id_map;
 
         for (size_t i = 0; i != num_rows; ++i)
         {
@@ -769,7 +776,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
 }
 
 
-void ContextTimeSeriesTagsCollector::getGroupByID(const ColumnPtr & id_column, PaddedPODArray<Group> & res) const
+void ContextTimeSeriesTagsCollector::getGroupByID(const ColumnPtr & id_column, PaddedPODArray<Group> & res, bool without_metric_name) const
 {
     auto unwrapped = unwrapIDColumn(id_column);
     if (unwrapped.is_nullable)
@@ -778,7 +785,7 @@ void ContextTimeSeriesTagsCollector::getGroupByID(const ColumnPtr & id_column, P
 
     bool dispatched = dispatchIDType(*unwrapped.data, [&](const auto & id_getter)
     {
-        getGroupByIDTyped(id_getter, *unwrapped.data, num_rows, res);
+        getGroupByIDTyped(id_getter, *unwrapped.data, num_rows, res, without_metric_name);
     });
     if (dispatched)
         return;
@@ -787,20 +794,20 @@ void ContextTimeSeriesTagsCollector::getGroupByID(const ColumnPtr & id_column, P
     {
         dispatched = dispatchIDType(*materialized, [&](const auto & id_getter)
         {
-            getGroupByIDTyped(id_getter, *materialized, num_rows, res);
+            getGroupByIDTyped(id_getter, *materialized, num_rows, res, without_metric_name);
         });
         if (!dispatched)
-            getGroupByIDGeneric(*materialized, num_rows, res);
+            getGroupByIDGeneric(*materialized, num_rows, res, without_metric_name);
         return;
     }
 
-    getGroupByIDGeneric(*unwrapped.data, num_rows, res);
+    getGroupByIDGeneric(*unwrapped.data, num_rows, res, without_metric_name);
 }
 
 
 template <typename IDGetter>
 void ContextTimeSeriesTagsCollector::getGroupByIDTyped(
-    const IDGetter & id_getter, const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const
+    const IDGetter & id_getter, const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res, bool without_metric_name) const
 {
     using IDType = typename IDGetter::IDType;
 
@@ -808,7 +815,7 @@ void ContextTimeSeriesTagsCollector::getGroupByIDTyped(
     Group * __restrict out = res.data();
 
     SharedLockGuard lock{mutex};
-    const auto & id_map = getTypedIDMap<IDType>().map;
+    const auto & id_map = getTypedIDMap<IDType>(without_metric_name).map;
 
     /// Id columns arrive in long runs of equal values (samples are sorted by id), so reuse the previous row's group.
     IDType prev_id{};
@@ -831,7 +838,8 @@ void ContextTimeSeriesTagsCollector::getGroupByIDTyped(
 }
 
 
-void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const
+void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(
+    const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res, bool without_metric_name) const
 {
     Arena temp_arena;
 
@@ -839,6 +847,7 @@ void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(const IColumn & id_data
     Group * __restrict out = res.data();
 
     SharedLockGuard lock{mutex};
+    const auto & generic_id_map = id_maps[without_metric_name].generic_id_map;
 
     /// Id columns arrive in long runs of equal values (samples are sorted by id), so reuse the previous row's group.
     Group prev_group = INVALID_GROUP;
@@ -902,7 +911,7 @@ VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::g
     res.reserve(num_rows);
 
     SharedLockGuard lock{mutex};
-    const auto & id_map = getTypedIDMap<IDType>().map;
+    const auto & id_map = getTypedIDMap<IDType>(/* without_metric_name = */ false).map;
 
     /// Id columns arrive in long runs of equal values (samples are sorted by id), so reuse the previous row's tags.
     IDType prev_id{};
@@ -937,6 +946,7 @@ VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::g
     res.reserve(num_rows);
 
     SharedLockGuard lock{mutex};
+    const auto & generic_id_map = id_maps[/* without_metric_name = */ false].generic_id_map;
 
     for (size_t i = 0; i != num_rows; ++i)
     {

@@ -90,6 +90,9 @@ public:
         /// Whether the tags of the time series are registered for `timeSeriesIdToTags` (the argument `store_tags_in_context`
         /// of the table function); the returned rows don't depend on it.
         bool store_tags_in_context = false;
+
+        /// Whether these tags are registered without `__name__`, for `timeSeriesIdToGroupWithoutMetricName` only.
+        bool omit_metric_name = false;
     };
 
     StorageTimeSeriesSelector(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);

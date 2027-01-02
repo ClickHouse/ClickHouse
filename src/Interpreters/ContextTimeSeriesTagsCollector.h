@@ -8,6 +8,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
 #include <Core/Types.h>
+#include <array>
 #include <city.h>
 
 
@@ -30,6 +31,8 @@ class ColumnString;
 ///
 /// Different identifiers with the same set of tags are allowed in the mapping,
 /// however different sets of tags with the same identifier are not allowed.
+///
+/// Besides, an identifier can have the set of its tags without `__name__`, which is stored separately (see `without_metric_name`).
 ///
 /// Each unique set of tags is assigned an index named "group". Groups are integers 0, 1, 2, 3, ...
 /// If the same set of tags is added multiple times to the mapping only one group will be added.
@@ -63,8 +66,9 @@ public:
 
     /// Adds mapping between identifiers from a column and sets of tags to the collector.
     /// `id_column` is allowed to be Nullable, in that case rows with NULL identifiers are skipped.
-    /// `tags_vector` must contain one element per row of `id_column`.
-    void storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+    /// `tags_vector` must contain one element per row of `id_column`, without the tag `__name__` if `without_metric_name` is set.
+    void storeTags(
+        const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector, bool without_metric_name = false);
 
     /// Returns the group assigned to a specified set of tags.
     /// If that set of tags hasn't been added to the collector yet then this functions adds it.
@@ -100,7 +104,7 @@ public:
     /// the same typed maps as plain components; only the identifiers of actual rows are looked up,
     /// so a shared dictionary is allowed to also contain identifiers whose rows were all filtered
     /// out and which are therefore unknown to the collector.
-    void getGroupByID(const ColumnPtr & id_column, PaddedPODArray<Group> & res) const;
+    void getGroupByID(const ColumnPtr & id_column, PaddedPODArray<Group> & res, bool without_metric_name = false) const;
 
     /// Returns the sets of tags which were added to the collector with identifiers from a column.
     /// Throws an exception if some identifier is unknown.
@@ -224,30 +228,41 @@ private:
         Map map;
     };
 
+    /// A typed map per common fixed-size id layout, and the generic map for other id types.
+    struct IDMaps
+    {
+        IDMap<UInt64> id_map_uint64;
+        IDMap<UInt128> id_map_uint128;
+        IDMap<std::pair<UInt64, UInt64>> id_map_pair_uint64_uint64;
+        IDMap<std::pair<UInt64, UInt128>> id_map_pair_uint64_uint128;
+        GenericIDMap generic_id_map;
+    };
+
     /// Returns the typed identifier map with the specified key type.
     template <typename IDType>
-    IDMap<IDType> & getTypedIDMap() TSA_REQUIRES(mutex);
+    IDMap<IDType> & getTypedIDMap(bool without_metric_name) TSA_REQUIRES(mutex);
     template <typename IDType>
-    const IDMap<IDType> & getTypedIDMap() const TSA_REQUIRES_SHARED(mutex);
+    const IDMap<IDType> & getTypedIDMap(bool without_metric_name) const TSA_REQUIRES_SHARED(mutex);
 
     /// Implementations of storeTags, getGroupByID, getTagsByID for identifier columns
     /// matching one of the typed maps. `IDGetter` extracts the identifier for a specified row.
     template <typename IDGetter>
-    void storeTagsTyped(const IDGetter & id_getter, const IColumn & id_data, const UInt8 * null_map,
-                        size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+    void storeTagsTyped(const IDGetter & id_getter, const IColumn & id_data, const UInt8 * null_map, size_t num_rows_to_store,
+                        const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector, bool without_metric_name);
 
     template <typename IDGetter>
-    void getGroupByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
+    void getGroupByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res,
+                           bool without_metric_name) const;
 
     template <typename IDGetter>
     VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows) const;
 
     /// Implementations of storeTags, getGroupByID, getTagsByID for identifier columns
     /// which don't match any of the typed maps.
-    void storeTagsGeneric(const IColumn & id_data, const UInt8 * null_map,
-                          size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+    void storeTagsGeneric(const IColumn & id_data, const UInt8 * null_map, size_t num_rows_to_store,
+                          const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector, bool without_metric_name);
 
-    void getGroupByIDGeneric(const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
+    void getGroupByIDGeneric(const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res, bool without_metric_name) const;
 
     VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByIDGeneric(const IColumn & id_data, size_t num_rows) const;
 
@@ -260,12 +275,8 @@ private:
 
     std::unordered_map<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
 
-    /// Identifier maps: a typed map per common fixed-size id layout, and the generic map for other id types.
-    IDMap<UInt64> id_map_uint64 TSA_GUARDED_BY(mutex);
-    IDMap<UInt128> id_map_uint128 TSA_GUARDED_BY(mutex);
-    IDMap<std::pair<UInt64, UInt64>> id_map_pair_uint64_uint64 TSA_GUARDED_BY(mutex);
-    IDMap<std::pair<UInt64, UInt128>> id_map_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
-    GenericIDMap generic_id_map TSA_GUARDED_BY(mutex);
+    /// Indexed by `without_metric_name`.
+    std::array<IDMaps, 2> id_maps TSA_GUARDED_BY(mutex);
 };
 
 }

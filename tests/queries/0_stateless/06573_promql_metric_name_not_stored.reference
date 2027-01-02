@@ -1,0 +1,19 @@
+-- the metric name is not used
+rate(e[20s]) / rate(p[20s])	[({'d':'1'},1),({'d':'2'},1.875)]
+without the name:	1	all the tags:	0	removes tags:	0
+abs(e) + hour(e) + clamp_max(e, 12) + round(e, 20)	[({'d':'1'},92),({'d':'2'},167),({'d':'3'},40)]
+without the name:	1	all the tags:	0	removes tags:	0
+predict_linear(e[20s], 10) + quantile_over_time(0.5, e[20s]) + integral(e[20s]) + double_exponential_smoothing(e[20s], 0.5, 0.5)	[({'d':'1'},430),({'d':'2'},795),({'d':'3'},107.5)]
+without the name:	1	all the tags:	0	removes tags:	0
+max_over_time(e[20s:10s]) - e offset 10s + (e == bool p)	[({'d':'1'},20),({'d':'2'},40)]
+without the name:	1	all the tags:	0	removes tags:	0
+sum by (d) (topk(5, label_replace(sort(last_over_time(e[20s:10s])), "x", "$1", "d", "(.*)")) > 7)	[({'d':'1'},40),({'d':'2'},75),({'d':'3'},10)]
+without the name:	1	all the tags:	0	removes tags:	1
+-e + timestamp(e) + timestamp(-p)	[({'d':'1'},220),({'d':'2'},185)]
+without the name:	1	all the tags:	0	removes tags:	0
+histogram_quantile(0.25, h) or (e < ignoring (__name__) (p * ignoring (__name__) e))	[({'d':'1'},0.5),({'d':'2'},75)]
+without the name:	1	all the tags:	0	removes tags:	1
+vector(scalar(h{le="1"})) or count_values("v", e) unless absent(p) unless absent_over_time(p[20s])	[({},5),({'v':'10'},1),({'v':'40'},1),({'v':'75'},1)]
+without the name:	1	all the tags:	0	removes tags:	1
+sum by (d) (p > e) or (e > on (d) p)	[({'d':'1'},41),({'d':'2'},75)]
+without the name:	1	all the tags:	0	removes tags:	1

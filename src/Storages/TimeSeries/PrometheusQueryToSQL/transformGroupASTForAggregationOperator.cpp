@@ -2,6 +2,8 @@
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperatorQuantile.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <algorithm>
 
@@ -68,6 +70,14 @@ bool aggregationOperatorKeepsMetricName(const PrometheusQueryTree::AggregationOp
 {
     const auto & labels = operator_node->labels;
     return operator_node->by && (std::find(labels.begin(), labels.end(), kMetricName) != labels.end());
+}
+
+
+bool aggregationOperatorRemovesMetricName(const PrometheusQueryTree::AggregationOperator * operator_node)
+{
+    const auto & operator_name = operator_node->operator_name;
+    return (isOneArgumentAggregationOperator(operator_name) || isAggregationOperatorQuantile(operator_name))
+        && !aggregationOperatorKeepsMetricName(operator_node);
 }
 
 }
