@@ -3591,7 +3591,7 @@ dependencies = [
 [[package]]
 name = "polyglot-sql"
 version = "0.14.13"
-source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#2e07ca9566ec4319adc0f2036eddc070309971f5"
+source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#cba115dd31f89d47585563cf6e3667a08e2af5bc"
 dependencies = [
  "polyglot-sql-ast-derive",
  "serde",
@@ -3605,7 +3605,7 @@ dependencies = [
 [[package]]
 name = "polyglot-sql-ast-derive"
 version = "0.14.13"
-source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#2e07ca9566ec4319adc0f2036eddc070309971f5"
+source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#cba115dd31f89d47585563cf6e3667a08e2af5bc"
 dependencies = [
  "proc-macro2",
  "quote",
