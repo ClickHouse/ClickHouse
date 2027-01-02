@@ -1,0 +1,8 @@
+dpsub	1	1
+dpsize	1	1
+dphyp	1	1
+greedy	1	1
+left join above inner subtree	1	1
+partial statistics	1	1
+same relation two columns	1
+unrelated filter keeps domain	90000

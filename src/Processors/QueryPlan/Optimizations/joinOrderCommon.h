@@ -113,6 +113,38 @@ inline void applyEquiKeyDistinctValues(SelectivityEstimate & estimate, UInt64 ma
         estimate.reported_value = std::min(estimate.reported_value, 1.0 / static_cast<double>(max_ndv_upper_bound));
 }
 
+inline void applyEquiKeyDistinctValues(
+    SelectivityEstimate & estimate, const ColumnDistinctValues & lhs, const ColumnDistinctValues & rhs)
+{
+    applyEquiKeyDistinctValues(
+        estimate,
+        std::max(lhs.ndv.value_or(0), rhs.ndv.value_or(0)),
+        std::max(lhs.upper_bound, rhs.upper_bound));
+}
+
+/// Minimum positive NDV and upper bound of an equivalence class across distinct relations on one join side.
+struct NarrowedDistinctValues
+{
+    UInt64 ndv = 0;
+    UInt64 upper_bound = 0;
+
+    void add(const ColumnDistinctValues & stats)
+    {
+        if (stats.ndv && *stats.ndv > 0)
+            ndv = ndv == 0 ? *stats.ndv : std::min(ndv, *stats.ndv);
+        if (stats.upper_bound > 0)
+            upper_bound = upper_bound == 0 ? stats.upper_bound : std::min(upper_bound, stats.upper_bound);
+    }
+
+    [[nodiscard]] ColumnDistinctValues result() const
+    {
+        if (ndv == 0)
+            return {{}, upper_bound};
+        const UInt64 narrowed = upper_bound > 0 ? std::min(ndv, upper_bound) : ndv;
+        return {narrowed, upper_bound > 0 ? upper_bound : narrowed};
+    }
+};
+
 inline SelectivityEstimate computeSelectivity(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
@@ -136,6 +168,14 @@ inline SelectivityEstimate computeSelectivity(
         std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),
         std::max(lhs_ndv.upper_bound, rhs_ndv.upper_bound));
     return estimate;
+}
+
+inline void mergeSelectivity(SelectivityEstimate & dst, const SelectivityEstimate & src)
+{
+    dst.value = std::min(dst.value, src.value);
+    dst.reported_value = std::min(dst.reported_value, src.reported_value);
+    dst.reliable |= src.reliable;
+    dst.has_equi |= src.has_equi;
 }
 
 inline SelectivityEstimate computeSelectivity(

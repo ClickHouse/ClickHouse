@@ -221,6 +221,7 @@ private:
 
     const VectorWithMemoryTracking<JoinActionRef *> & collectJoinEdgesMask(UInt32 left_mask, UInt32 right_mask);
     SelectivityEstimate computeSelectivityMask(const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask);
+    [[nodiscard]] ColumnDistinctValues classSideDistinctValues(size_t class_idx, UInt32 relations) const;
     /// Accounts for the equality of the columns of an equivalence class within the relations.
     void applyEquivalenceClass(SelectivityEstimate & estimate, size_t class_idx, UInt32 relations) const;
     /// The fewest rows `estimateJoinedRows` may give for a join of two sides with these row estimates that make up `relations`.
@@ -262,6 +263,18 @@ private:
         };
         VectorWithMemoryTracking<VectorWithMemoryTracking<EquivMember>> equiv_classes; /// members of each distinct equivalence class
         VectorWithMemoryTracking<TUInt> class_relations;             /// per equivalence class: relations of its members
+
+        /// Precomputed equivalence-class metadata for each equality edge, avoiding per-split AST inspection.
+        struct EdgeEquiInfo
+        {
+            Int32 lhs_class = -1;
+            Int32 rhs_class = -1;
+            TUInt lhs_rel_bit = 0;
+            TUInt rhs_rel_bit = 0;
+            ColumnDistinctValues lhs_ndv;
+            ColumnDistinctValues rhs_ndv;
+        };
+        VectorWithMemoryTracking<EdgeEquiInfo> edge_equi;
 
         VectorWithMemoryTracking<JoinActionRef *> applicable_scratch; /// reused output of collectJoinEdgesMask
 
@@ -477,11 +490,46 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
                 if (!relation || *relation >= num_relations)
                     continue;
                 auto ndv = getColumnStats(query_graph, dp_table, sources, equiv_member.getColumnName());
-                members.push_back({static_cast<UInt32>(1) << *relation, ndv.ndv, ndv.upper_bound});
-                relations |= members.back().relation_bit;
+                const UInt32 relation_bit = static_cast<UInt32>(1) << *relation;
+                auto it = std::ranges::find(members, relation_bit, &DPsubMaskData<UInt32>::EquivMember::relation_bit);
+                if (it == members.end())
+                    members.push_back({relation_bit, ndv.ndv, ndv.upper_bound});
+                else
+                {
+                    if (ndv.ndv)
+                        it->ndv = std::max(it->ndv.value_or(0), *ndv.ndv);
+                    it->ndv_upper_bound = std::max(it->ndv_upper_bound, ndv.upper_bound);
+                }
+                relations |= relation_bit;
                 columns.push_back(equiv_member);
             }
         }
+    }
+    dpsub_data.edge_equi.assign(n, {});
+    for (size_t i = 0; i < n && !dpsub_data.equiv_classes.empty(); ++i)
+    {
+        if (!edges[i])
+            continue;
+        auto [op, lhs, rhs] = edges[i].asBinaryPredicate();
+        auto lhs_rel = lhs.getSourceRelations().getSingleBit();
+        auto rhs_rel = rhs.getSourceRelations().getSingleBit();
+        if ((op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+            || !lhs_rel || !rhs_rel || *lhs_rel >= num_relations || *rhs_rel >= num_relations)
+            continue;
+        auto find_class = [&](const JoinActionRef & ref) -> Int32
+        {
+            auto cls = query_graph.column_equivalences.getClass(ref.resolveAliases());
+            auto it = cls ? class_index.find(cls.get()) : class_index.end();
+            return it != class_index.end() ? static_cast<Int32>(it->second) : -1;
+        };
+        const Int32 lc = find_class(lhs);
+        const Int32 rc = find_class(rhs);
+        if (lc < 0 && rc < 0)
+            continue;
+        dpsub_data.edge_equi[i] = {
+            lc, rc, static_cast<UInt32>(1) << *lhs_rel, static_cast<UInt32>(1) << *rhs_rel,
+            lc < 0 ? getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName()) : ColumnDistinctValues{},
+            rc < 0 ? getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName()) : ColumnDistinctValues{}};
     }
     dpsub_data.bounded_relations = 0;
 
@@ -1132,15 +1180,47 @@ const VectorWithMemoryTracking<JoinActionRef *> & DPSubJoinOrderOptimizer::colle
     return out;
 }
 
+ColumnDistinctValues DPSubJoinOrderOptimizer::classSideDistinctValues(size_t class_idx, UInt32 relations) const
+{
+    NarrowedDistinctValues narrowed;
+    for (const auto & member : dpsub_data.equiv_classes[class_idx])
+        if (member.relation_bit & relations)
+            narrowed.add({member.ndv, member.ndv_upper_bound});
+    return narrowed.result();
+}
+
 SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
     const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask)
 {
-    auto estimate = DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
+    if (dpsub_data.class_relations.empty())
+        return DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
+
+    SelectivityEstimate estimate;
+    for (const auto * edge : edges)
+    {
+        const auto & info = dpsub_data.edge_equi[static_cast<size_t>(edge - query_graph.edges.data())];
+        const bool lhs_left = (info.lhs_rel_bit & left_mask) != 0;
+        const bool rhs_left = (info.rhs_rel_bit & left_mask) != 0;
+        if (lhs_left != rhs_left && ((lhs_left ? info.rhs_rel_bit : info.lhs_rel_bit) & right_mask))
+        {
+            if (info.lhs_class < 0 || info.lhs_class != info.rhs_class)
+            {
+                const UInt32 lhs_side = lhs_left ? left_mask : right_mask;
+                const UInt32 rhs_side = rhs_left ? left_mask : right_mask;
+                applyEquiKeyDistinctValues(
+                    estimate,
+                    info.lhs_class >= 0 ? classSideDistinctValues(info.lhs_class, lhs_side) : info.lhs_ndv,
+                    info.rhs_class >= 0 ? classSideDistinctValues(info.rhs_class, rhs_side) : info.rhs_ndv);
+            }
+            continue;
+        }
+        mergeSelectivity(estimate, DB::computeSelectivity(query_graph, dp_table, expression_selectivity, *edge));
+    }
 
     /// Account for transitively-equivalent columns spanning both sides.
     for (size_t c = 0; c < dpsub_data.class_relations.size(); ++c)
         if ((dpsub_data.class_relations[c] & left_mask) && (dpsub_data.class_relations[c] & right_mask))
-            applyEquivalenceClass(estimate, c, left_mask | right_mask);
+            applyEquiKeyDistinctValues(estimate, classSideDistinctValues(c, left_mask), classSideDistinctValues(c, right_mask));
 
     return estimate;
 }
