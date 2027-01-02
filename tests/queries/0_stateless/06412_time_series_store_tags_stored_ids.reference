@@ -1,0 +1,18 @@
+UInt64 identifier: the same tags in other forms in one block are one set of tags:
+['{\'a\':\'1\',\'b\':\'2\'}','{\'a\':\'1\',\'b\':\'2\'}','{\'a\':\'1\',\'b\':\'2\'}']
+UInt64 identifier: other tags for a new identifier in the same block:
+UInt64 identifier: a stored identifier with the same tags as a map:
+{'a':'1','b':'2'}
+UInt64 identifier: a stored identifier with other tags:
+String identifier: the same tags in other forms in one block are one set of tags:
+['{\'a\':\'1\',\'b\':\'2\'}','{\'a\':\'1\',\'b\':\'2\'}','{\'a\':\'1\',\'b\':\'2\'}']
+String identifier: other tags for a new identifier in the same block:
+String identifier: a stored identifier with the same tags as a map:
+{'a':'1','b':'2'}
+String identifier: a stored identifier with other tags:
+Constant identifier with other tags in several rows:
+Constant identifier with the same tags in several rows:
+15
+Identifiers stored in an earlier block with the same tags:
+10	5
+Identifiers stored in an earlier block with other tags:

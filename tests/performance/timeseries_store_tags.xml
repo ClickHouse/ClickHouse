@@ -1,0 +1,24 @@
+<test>
+    <!--
+        Benchmarks `timeSeriesStoreTags` with identifiers which are stored already (each identifier repeats 80 times)
+        and with new identifiers only, on one and on four threads.
+    -->
+
+    <query>
+        SELECT sum(timeSeriesStoreTags(number % 100000, [('instance', toString(number % 100000)), ('cpu', toString(number % 8)), ('mode', 'user')], '__name__', 'm'))
+        FROM numbers_mt(8000000)
+        SETTINGS max_threads = 4
+    </query>
+
+    <query>
+        SELECT sum(timeSeriesStoreTags(number, [('instance', toString(number)), ('cpu', toString(number % 8)), ('mode', 'user')], '__name__', 'm'))
+        FROM numbers(1000000)
+        SETTINGS max_threads = 1
+    </query>
+
+    <query>
+        SELECT sum(timeSeriesStoreTags(number, [('instance', toString(number)), ('cpu', toString(number % 8)), ('mode', 'user')], '__name__', 'm'))
+        FROM numbers_mt(1000000)
+        SETTINGS max_threads = 4
+    </query>
+</test>
