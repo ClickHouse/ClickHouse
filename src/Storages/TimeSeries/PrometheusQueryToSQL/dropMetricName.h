@@ -17,4 +17,9 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
 /// aggregation operator which removes it from every group anyway.
 SQLQueryPiece dropMetricNameUnlessParentRemovesIt(SQLQueryPiece && query_piece, ConverterContext & context);
 
+/// Returns true if the parent of `node` is an aggregation operator which removes the metric name from every group.
+/// The window-function converter stands its fused metric drop down in that case, just as dropMetricNameUnlessParentRemovesIt()
+/// stands the separate pass down, so that no redundant timeSeriesRemoveTag(group, '__name__') is emitted.
+bool parentAggregationRemovesMetricName(const Node * node);
+
 }
