@@ -73,7 +73,7 @@ In this table, **Write** shows whether ClickHouse can create columns of the type
 | Type promotion: `unknown` → any primitive type | v3 | ✅ | — | Since 26.11. |
 | Type promotion: `date` → `timestamp`, `timestamp_ns` | v3 | ❌ | ❌ | |
 | Default values: `initial-default` | v3 | ✅ | ❌ | Missing columns of older data files are filled with the field's `initial-default`, also in filters. |
-| Default values: `write-default` | v3 | — | ❌ | |
+| Default values: `write-default` | v3 | — | ✅ | A column that an `INSERT` omits is written with the field's `write-default` (since 27.1). |
 | Identifier fields (`identifier-field-ids`) | v2 | ✅ | ⚠️ | Validated on read. ClickHouse refuses to drop an identifier column or make it `Nullable`, but doesn't define identifier fields. |
 | Column comments (`doc`) | v1 | ❌ | ❌ | |
 | Validation of metadata against the specification | v1 | ✅ | — | Metadata that violates the specification is rejected with `ICEBERG_SPECIFICATION_VIOLATION`. |

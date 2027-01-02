@@ -54,9 +54,9 @@ Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & meta
 /// Whether one of the partition specs `specs` (nullptr: none) has the fields `fields`.
 bool hasPartitionSpecWithFields(const Poco::JSON::Array::Ptr & specs, const Poco::JSON::Array::Ptr & fields);
 
-/// The `initial-default` of the schema field `field` as a value of its ClickHouse type `type`, or nullopt if the field
-/// has none. Throws ICEBERG_SPECIFICATION_VIOLATION if the default is malformed.
-std::optional<Field> getIcebergInitialDefault(const Poco::JSON::Object::Ptr & field, const DataTypePtr & type);
+/// The default `key` (`f_initial_default` or `f_write_default`) of the schema field `field` as a value of its ClickHouse
+/// type `type`, or nullopt if the field has none. Throws ICEBERG_SPECIFICATION_VIOLATION if the default is malformed.
+std::optional<Field> getIcebergDefault(const Poco::JSON::Object::Ptr & field, const DataTypePtr & type, const char * key);
 
 /**
  * Iceberg supports the following data types (see https://iceberg.apache.org/spec/#schemas-and-data-types):
