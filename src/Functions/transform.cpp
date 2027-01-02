@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/ComparisonParams.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -37,6 +38,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -95,15 +97,18 @@ namespace
     using TransformCachePtr = std::shared_ptr<const TransformCache>;
 
     /// Forward declaration; defined after FunctionTransform.
-    TransformCachePtr initializeTransformCache(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type);
+    TransformCachePtr initializeTransformCache(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const FormatSettings & format_settings);
 
     class FunctionTransform final : public IFunction
     {
     public:
         static constexpr auto name = "transform";
 
-        explicit FunctionTransform(TransformCachePtr cache_) : cache(std::move(cache_)) {}
-        FunctionTransform() = default;
+        explicit FunctionTransform(std::shared_ptr<const ComparisonParams> params_, TransformCachePtr cache_ = {})
+            : params(std::move(params_)), cache(std::move(cache_)) {}
+
+        void updateHash(SipHash & hash) const override { params->updateHash(hash); }
 
         String getName() const override { return name; }
 
@@ -172,7 +177,7 @@ namespace
             std::call_once(cache_once_flag, [&]
             {
                 if (!cache)
-                    cache = initializeTransformCache(arguments, result_type);
+                    cache = initializeTransformCache(arguments, result_type, params->format_settings);
             });
 
             const auto * in = arguments[0].column.get();
@@ -275,7 +280,7 @@ namespace
             std::call_once(cache_once_flag, [&]
             {
                 if (!cache)
-                    cache = initializeTransformCache(args, dictionary_type);
+                    cache = initializeTransformCache(args, dictionary_type, params->format_settings);
             });
 
             if (cache->is_empty || !cache->default_column)
@@ -283,7 +288,7 @@ namespace
 
             std::call_once(low_cardinality_once_flag, [&] { low_cardinality = buildLowCardinalityResult(low_cardinality_type); });
 
-            auto indexes = FunctionTransform(low_cardinality->index_cache).executeImpl(args, low_cardinality->index_type, input_rows_count);
+            auto indexes = FunctionTransform(params, low_cardinality->index_cache).executeImpl(args, low_cardinality->index_type, input_rows_count);
             indexes = indexes->convertToFullColumnIfConst();
             auto result = ColumnLowCardinality::create(low_cardinality->dictionary, indexes, /*is_shared=*/true);
 
@@ -357,7 +362,7 @@ namespace
             ColumnsWithTypeAndName args = arguments;
             args[0].column = args[0].column->cloneResized(input_rows_count)->convertToFullColumnIfConst();
 
-            auto impl = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTransform>(cache))->build(args);
+            auto impl = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTransform>(params, cache))->build(args);
 
             return impl->execute(args, result_type, input_rows_count, /* dry_run = */ false);
         }
@@ -781,6 +786,7 @@ namespace
             }
         }
 
+        const std::shared_ptr<const ComparisonParams> params;
         mutable TransformCachePtr cache;
         mutable std::once_flag cache_once_flag;
 
@@ -819,7 +825,8 @@ namespace
 
 
     /// Initialize the transform cache from the constant arguments.
-    TransformCachePtr initializeTransformCache(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type)
+    TransformCachePtr initializeTransformCache(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const FormatSettings & format_settings)
     {
         auto cache = std::make_shared<TransformCache>();
 
@@ -842,13 +849,35 @@ namespace
         const DataTypePtr & from_array_nested_type
             = typeid_cast<const DataTypeArray &>(*arguments[1].type).getNestedType();
 
-        cache->from_column = castColumn(
+        const WhichDataType key_type(removeNullable(from_type));
+        const auto entry_type = removeNullable(from_array_nested_type);
+        const bool string_entries = isStringOrFixedString(entry_type);
+        const bool parse_string_keys = string_entries
+            && (key_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() || key_type.isDecimal()
+                || key_type.isUUID() || key_type.isIPv4() || key_type.isIPv6());
+
+        if (parse_string_keys)
+        {
+            /// Parse constant strings once, as in `executeWithConstString`. An internal `CAST` can discard
+            /// the time of day for a `Date` or saturate a timestamp despite `date_time_overflow_behavior`.
+            auto keys = from_type->createColumn();
+            keys->reserve(from_column_uncast->size());
+            for (size_t i = 0; i < from_column_uncast->size(); ++i)
             {
-                from_column_uncast,
-                from_array_nested_type,
-                arguments[1].name
-            },
-            from_type);
+                const auto value = (*from_column_uncast)[i];
+                /// Preserve `transform`'s handling of invalid text for nullable keys. The lookup below
+                /// skips a failed conversion but still accepts an explicit `NULL` entry.
+                if (from_type->isNullable())
+                    keys->insert(tryConvertFieldToType(value, *from_type, entry_type.get(), format_settings));
+                else if (value.isNull())
+                    throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type");
+                else
+                    keys->insert(convertFieldToTypeOrThrow(value, *from_type, entry_type.get(), format_settings));
+            }
+            cache->from_column = std::move(keys);
+        }
+        else
+            cache->from_column = castColumn({from_column_uncast, from_array_nested_type, arguments[1].name}, from_type);
 
         cache->to_column = castColumn(
             {
@@ -900,22 +929,18 @@ namespace
 
         WhichDataType which(from_type);
 
-        /// A `String`/`FixedString` entry that is not an `Enum` member is already rejected by the cast
-        /// above, and comparing it below would put the member's numeric value against its name.
-        /// A numeric entry is cast without a membership check, so it still needs the comparison.
-        const bool cast_checked_enum_membership = isEnum(removeNullable(from_type))
-            && isStringOrFixedString(removeNullable(from_array_nested_type));
+        /// Comparing a parsed key to its spelling with `accurateEquals` would compare the day number of
+        /// a `Date` to the year. The cast also handles `Enum` names and `FixedString` padding.
+        const bool use_converted_key = parse_string_keys || (string_entries && (key_type.isStringOrFixedString() || key_type.isEnum()));
+        auto can_insert_key = [&](size_t i)
+        {
+            /// A failed conversion to a nullable type must not match a genuine `NULL` key.
+            if (use_converted_key)
+                return cache->from_column->isNullAt(i) == from_column_uncast->isNullAt(i);
 
-        /// Conversions within the `String`/`FixedString` family only add (String -> FixedString) or trim
-        /// (FixedString -> String) trailing NULs, and the cast above already produces the value the lookup
-        /// needs. Such values compare equal under `String`/`FixedString` semantics but are not Field-accurate
-        /// equal, so the comparison below would wrongly drop the entry and the lookup would never match.
-        /// Overlong values throw during the cast for non-nullable targets; for a nullable target the cast
-        /// produces NULL instead of throwing, so only successful (non-NULL) conversions are exempted below.
-        /// A conversion that acquired NULL falls through to `accurateEquals`, which rejects it exactly as
-        /// before; a genuine NULL entry is still admitted by that same comparison.
-        const bool cast_is_string_family_conversion = isStringOrFixedString(removeNullable(from_type))
-            && isStringOrFixedString(removeNullable(from_array_nested_type));
+            /// Keep checking for lossy numeric conversions, including strings such as `'257'` cast to `UInt8`.
+            return accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]);
+        };
 
         /// Field may be of Float type, but for the purpose of bitwise equality we can treat them as UInt64
         if (isNativeNumber(which) || which.isDecimal32() || which.isDecimal64() || which.isEnum())
@@ -924,7 +949,7 @@ namespace
             auto & table = *cache->table_num_to_idx;
             for (size_t i = 0; i < size; ++i)
             {
-                if (cast_checked_enum_membership || (cast_is_string_family_conversion && !(*cache->from_column)[i].isNull()) || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
+                if (can_insert_key(i))
                 {
                     UInt64 key = 0;
                     auto * dst = reinterpret_cast<char *>(&key);
@@ -947,7 +972,7 @@ namespace
             auto & table = *cache->table_string_to_idx;
             for (size_t i = 0; i < size; ++i)
             {
-                if (cast_checked_enum_membership || (cast_is_string_family_conversion && !(*cache->from_column)[i].isNull()) || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
+                if (can_insert_key(i))
                 {
                     std::string_view ref = cache->from_column->getDataAt(i);
                     table.insertIfNotPresent(ref, i);
@@ -960,7 +985,7 @@ namespace
             auto & table = *cache->table_anything_to_idx;
             for (size_t i = 0; i < size; ++i)
             {
-                if (cast_checked_enum_membership || (cast_is_string_family_conversion && !(*cache->from_column)[i].isNull()) || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]))
+                if (can_insert_key(i))
                 {
                     SipHash hash;
                     cache->from_column->updateHashWithValue(i, hash);
@@ -983,11 +1008,11 @@ namespace
             const bool use_low_cardinality_optimisation
                 = settings[Setting::optimize_if_transform_const_strings_to_lowcardinality]
                 && !settings[Setting::optimize_if_transform_strings_to_enum];
-            return std::make_unique<FunctionTransformOverloadResolver>(use_low_cardinality_optimisation);
+            return std::make_unique<FunctionTransformOverloadResolver>(use_low_cardinality_optimisation, context);
         }
 
-        explicit FunctionTransformOverloadResolver(bool use_low_cardinality_optimisation_ = false)
-            : use_low_cardinality_optimisation(use_low_cardinality_optimisation_)
+        FunctionTransformOverloadResolver(bool use_low_cardinality_optimisation_, const ContextPtr & context)
+            : use_low_cardinality_optimisation(use_low_cardinality_optimisation_), params(std::make_shared<ComparisonParams>(context))
         {
         }
 
@@ -1141,10 +1166,10 @@ namespace
             if (array_from && array_to)
             {
                 auto stripped_return_type = recursiveRemoveLowCardinality(return_type);
-                function = std::make_shared<FunctionTransform>(initializeTransformCache(args, stripped_return_type));
+                function = std::make_shared<FunctionTransform>(params, initializeTransformCache(args, stripped_return_type, params->format_settings));
             }
             else
-                function = std::make_shared<FunctionTransform>();
+                function = std::make_shared<FunctionTransform>(params);
 
             DataTypes data_types(arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i)
@@ -1155,6 +1180,7 @@ namespace
 
     private:
         bool use_low_cardinality_optimisation = false;
+        const std::shared_ptr<const ComparisonParams> params;
     };
 
 }

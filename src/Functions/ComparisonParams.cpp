@@ -2,7 +2,8 @@
 #include <Common/SipHash.h>
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
-#include <Functions/FunctionsComparison.h>
+#include <Functions/ComparisonParams.h>
+#include <DataTypes/DataTypeDecimalBase.h>
 
 namespace DB
 {
