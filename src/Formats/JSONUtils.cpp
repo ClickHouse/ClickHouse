@@ -3,6 +3,7 @@
 #include <Formats/JSONUtils.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <IO/LimitReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
@@ -202,7 +203,7 @@ namespace JSONUtils
     }
 
     template <const char opening_bracket, const char closing_bracket>
-    void skipRowForJSONEachRowImpl(ReadBuffer & in)
+    bool trySkipRowForJSONEachRowImpl(ReadBuffer & in)
     {
         static constexpr size_t min_row_bytes_for_blocks = 16;
 
@@ -279,22 +280,28 @@ namespace JSONUtils
                 }
 
                 if (balance == 0)
-                    return;
+                    return true;
             }
         }
 
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof");
+        return false;
+    }
 
+    bool trySkipRowForJSONEachRow(ReadBuffer & in)
+    {
+        return trySkipRowForJSONEachRowImpl<'{', '}'>(in);
     }
 
     void skipRowForJSONEachRow(ReadBuffer & in)
     {
-        skipRowForJSONEachRowImpl<'{', '}'>(in);
+        if (!trySkipRowForJSONEachRow(in))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof");
     }
 
     void skipRowForJSONCompactEachRow(ReadBuffer & in)
     {
-        skipRowForJSONEachRowImpl<'[', ']'>(in);
+        if (!trySkipRowForJSONEachRowImpl<'[', ']'>(in))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof");
     }
 
     NamesAndTypesList readRowAndGetNamesAndDataTypesForJSONEachRow(
@@ -389,11 +396,12 @@ namespace JSONUtils
         return types;
     }
 
-    bool nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl(ReadBuffer & buf)
+    bool canParallelParseJSONEachRow(PeekableReadBuffer & buf, const FormatSettings &, size_t min_chunk_bytes)
     {
-        /// For JSONEachRow we can safely skip whitespace characters
-        skipWhitespaceIfAny(buf);
-        return buf.eof() || *buf.position() == '[';
+        /// The checkpoint retains all skipped whitespace until the factory rewinds the input.
+        LimitReadBuffer prefix(buf, {.read_no_more = min_chunk_bytes});
+        skipWhitespaceIfAny(prefix);
+        return !prefix.eof() && *prefix.position() != '[';
     }
 
     template <typename ReturnType, bool default_column_return_value, typename NestedDeserializeFunc>

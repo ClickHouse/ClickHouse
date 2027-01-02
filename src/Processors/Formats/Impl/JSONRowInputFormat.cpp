@@ -2,8 +2,10 @@
 #include <Formats/JSONUtils.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <IO/LimitReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadHelpers.h>
+#include <algorithm>
 
 namespace DB
 {
@@ -18,6 +20,39 @@ JSONRowInputFormat::JSONRowInputFormat(std::unique_ptr<PeekableReadBuffer> buf, 
 {
 }
 
+static bool tryReadWrappedJSONPrefix(ReadBuffer & in, NamesAndTypesList & metadata, const FormatSettings::JSON & settings)
+{
+    return JSONUtils::checkAndSkipObjectStart(in)
+        && JSONUtils::tryReadMetadata(in, metadata, settings)
+        && JSONUtils::checkAndSkipComma(in)
+        && JSONUtils::skipUntilFieldInObject(in, "data", settings)
+        && JSONUtils::checkAndSkipArrayStart(in);
+}
+
+static bool canParallelParseJSON(PeekableReadBuffer & buf, const FormatSettings & settings, size_t min_chunk_bytes)
+{
+    /// A single large object cannot be split. Look for a complete first row and more input
+    /// within one chunk, respecting a smaller `input_format_json_max_object_size` as well.
+    const size_t max_object_size = settings.json.max_row_size_for_json_each_row;
+    const size_t limit = max_object_size ? std::min(min_chunk_bytes, max_object_size) : min_chunk_bytes;
+    skipBOMIfExists(buf);
+    {
+        LimitReadBuffer prefix(buf, {.read_no_more = limit});
+        skipWhitespaceIfAny(prefix);
+        if (prefix.eof() || *prefix.position() != '{' || !JSONUtils::trySkipRowForJSONEachRow(prefix))
+            return false;
+
+        skipWhitespaceIfAny(prefix);
+        if (prefix.eof())
+            return false;
+    }
+
+    buf.rollbackToCheckpoint();
+    skipBOMIfExists(buf);
+    NamesAndTypesList metadata;
+    return !tryReadWrappedJSONPrefix(buf, metadata, settings.json);
+}
+
 void JSONRowInputFormat::readPrefix()
 {
     skipBOMIfExists(*peekable_buf);
@@ -26,12 +61,7 @@ void JSONRowInputFormat::readPrefix()
     PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
     NamesAndTypesList names_and_types_from_metadata;
 
-    /// Try to parse metadata, if failed, try to parse data as JSONEachRow format.
-    if (JSONUtils::checkAndSkipObjectStart(*peekable_buf)
-        && JSONUtils::tryReadMetadata(*peekable_buf, names_and_types_from_metadata, format_settings.json)
-        && JSONUtils::checkAndSkipComma(*peekable_buf)
-        && JSONUtils::skipUntilFieldInObject(*peekable_buf, "data", format_settings.json)
-        && JSONUtils::checkAndSkipArrayStart(*peekable_buf))
+    if (tryReadWrappedJSONPrefix(*peekable_buf, names_and_types_from_metadata, format_settings.json))
     {
         data_in_square_brackets = true;
         if (validate_types_from_metadata)
@@ -115,6 +145,7 @@ void registerInputFormatJSON(FormatFactory & factory)
     });
     factory.markInputFormatIsText("JSON");
 
+    factory.registerParallelParsingChecker("JSON", canParallelParseJSON);
     factory.markFormatSupportsSubsetOfColumns("JSON");
 
     factory.setDocumentation("JSON", Documentation{

@@ -12,8 +12,6 @@ void registerFileSegmentationEngineTabSeparated(FormatFactory & factory);
 void registerFileSegmentationEngineCSV(FormatFactory & factory);
 void registerFileSegmentationEngineJSONEachRow(FormatFactory & factory);
 void registerFileSegmentationEngineRegexp(FormatFactory & factory);
-void registerFileSegmentationEngineJSONAsString(FormatFactory & factory);
-void registerFileSegmentationEngineJSONAsObject(FormatFactory & factory);
 void registerFileSegmentationEngineJSONCompactEachRow(FormatFactory & factory);
 #if USE_HIVE
 void registerFileSegmentationEngineHiveText(FormatFactory & factory);
@@ -132,11 +130,6 @@ void registerInputFormatHiveText(FormatFactory & factory);
 #endif
 void registerOutputFormatHiveText(FormatFactory & factory);
 
-/// Non trivial prefix and suffix checkers for disabling parallel parsing.
-void registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsString(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(FormatFactory & factory);
-
 #if USE_ARROW
 void registerArrowSchemaReader(FormatFactory & factory);
 #endif
@@ -199,8 +192,6 @@ void registerFormats()
     registerFileSegmentationEngineCSV(factory);
     registerFileSegmentationEngineRegexp(factory);
     registerFileSegmentationEngineJSONEachRow(factory);
-    registerFileSegmentationEngineJSONAsString(factory);
-    registerFileSegmentationEngineJSONAsObject(factory);
     registerFileSegmentationEngineJSONCompactEachRow(factory);
 #if USE_HIVE
     registerFileSegmentationEngineHiveText(factory);
@@ -317,10 +308,6 @@ void registerFormats()
     registerInputFormatPCAP(factory);
     registerInputFormatMCAPMetadata(factory);
     registerInputFormatOne(factory);
-
-    registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(factory);
-    registerNonTrivialPrefixAndSuffixCheckerJSONAsString(factory);
-    registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(factory);
 
 #if USE_ARROW
     registerArrowSchemaReader(factory);

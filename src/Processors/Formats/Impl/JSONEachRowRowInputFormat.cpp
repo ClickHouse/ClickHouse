@@ -718,21 +718,12 @@ void registerFileSegmentationEngineJSONEachRow(FormatFactory & factory)
             return JSONUtils::fileSegmentationEngineJSONEachRow(in, memory, min_bytes, max_rows, max_row_size);
         };
     };
-    factory.registerFileSegmentationEngineCreator("JSONEachRow", creator);
-    factory.registerFileSegmentationEngineCreator("JSONStringsEachRow", creator);
-    factory.registerFileSegmentationEngineCreator("JSONLines", creator);
-    factory.registerFileSegmentationEngineCreator("NDJSON", creator);
-    factory.registerFileSegmentationEngineCreator("JSONL", creator);
-}
-
-void registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(FormatFactory & factory)
-{
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONEachRow", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONStringsEachRow", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONLines", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("NDJSON", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONL", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
+    factory.registerFileSegmentationEngineCreator("JSON", creator);
+    for (const auto * name : {"JSONEachRow", "JSONStringsEachRow", "JSONLines", "NDJSON", "JSONL", "JSONAsString", "JSONAsObject"})
+    {
+        factory.registerFileSegmentationEngineCreator(name, creator);
+        factory.registerParallelParsingChecker(name, JSONUtils::canParallelParseJSONEachRow);
+    }
 }
 
 void registerJSONEachRowSchemaReader(FormatFactory & factory);

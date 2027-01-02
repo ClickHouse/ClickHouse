@@ -27,6 +27,7 @@ class SettingsChanges;
 struct FormatFactorySettings;
 struct ReadSettings;
 
+class PeekableReadBuffer;
 class ReadBuffer;
 class WriteBuffer;
 
@@ -168,10 +169,8 @@ private:
         FormatFilterInfoPtr format_filter_info,
         FormatEncodingRunnerPtr encoding_runner)>;
 
-    /// Some input formats can have non trivial readPrefix() and readSuffix(),
-    /// so in some cases there is no possibility to use parallel parsing.
-    /// The checker should return true if parallel parsing should be disabled.
-    using NonTrivialPrefixAndSuffixChecker = std::function<bool(ReadBuffer & buf)>;
+    /// Inspect the input before splitting it into segments. The factory rewinds the buffer after the check.
+    using ParallelParsingChecker = std::function<bool(PeekableReadBuffer & buf, const FormatSettings & settings, size_t min_chunk_bytes)>;
 
     /// Some formats can support append depending on settings.
     /// The checker should return true if format support append.
@@ -242,7 +241,7 @@ private:
         /// The same, but settings-dependent (for example `CustomSeparated` with a `Raw` escaping rule).
         MayProduceRawBytesChecker may_produce_raw_bytes_checker;
         ContentTypeGetter content_type = [](const std::optional<FormatSettings> &){ return "text/plain; charset=UTF-8"; };
-        NonTrivialPrefixAndSuffixChecker non_trivial_prefix_and_suffix_checker;
+        ParallelParsingChecker parallel_parsing_checker;
         AppendSupportChecker append_support_checker;
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
@@ -365,7 +364,7 @@ public:
 
     void registerFileSegmentationEngineCreator(const String & name, FileSegmentationEngineCreator file_segmentation_engine_creator);
 
-    void registerNonTrivialPrefixAndSuffixChecker(const String & name, NonTrivialPrefixAndSuffixChecker non_trivial_prefix_and_suffix_checker);
+    void registerParallelParsingChecker(const String & name, ParallelParsingChecker parallel_parsing_checker);
 
     void registerAppendSupportChecker(const String & name, AppendSupportChecker append_support_checker);
 

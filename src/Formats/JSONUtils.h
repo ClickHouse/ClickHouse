@@ -19,6 +19,7 @@ namespace DB
 {
 
 class Block;
+class PeekableReadBuffer;
 struct JSONInferenceInfo;
 
 namespace JSONUtils
@@ -26,6 +27,7 @@ namespace JSONUtils
     std::pair<bool, size_t> fileSegmentationEngineJSONEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size = 0);
     std::pair<bool, size_t> fileSegmentationEngineJSONCompactEachRow(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size = 0);
 
+    bool trySkipRowForJSONEachRow(ReadBuffer & in);
     void skipRowForJSONEachRow(ReadBuffer & in);
     void skipRowForJSONCompactEachRow(ReadBuffer & in);
 
@@ -40,7 +42,7 @@ namespace JSONUtils
     /// If cannot determine the type of some field, return nullptr for it.
     DataTypes readRowAndGetDataTypesForJSONCompactEachRow(ReadBuffer & in, const FormatSettings & settings, JSONInferenceInfo * inference_info);
 
-    bool nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl(ReadBuffer & buf);
+    bool canParallelParseJSONEachRow(PeekableReadBuffer & buf, const FormatSettings &, size_t);
 
     bool readField(
         ReadBuffer & in,

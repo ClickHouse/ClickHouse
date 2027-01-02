@@ -9,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <IO/ParallelReadBuffer.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WithFileSize.h>
 #include <IO/WriteHelpers.h>
@@ -720,7 +721,6 @@ InputFormatPtr FormatFactory::getInputImpl(
         else
             owned_buf = std::make_unique<UTFConvertingReadBuffer>(_buf, format_settings.utf_replace_invalid_sequences);
     }
-    auto & buf = owned_buf ? *owned_buf : _buf;
 
     /// With `aggregate_function_input_format` = 'value' or 'array', the format parses the values the aggregate functions take
     /// instead of their states, and a wrapper on top of it builds the states. See AggregateFunctionStatesFromValuesInputFormat.
@@ -750,13 +750,16 @@ InputFormatPtr FormatFactory::getInputImpl(
     if (format_settings.connection_handling)
         parallel_parsing = false;
 
-    if (parallel_parsing)
+    if (parallel_parsing && creators.parallel_parsing_checker)
     {
-        const auto & non_trivial_prefix_and_suffix_checker = creators.non_trivial_prefix_and_suffix_checker;
-        /// Disable parallel parsing for input formats with non-trivial readPrefix() and readSuffix().
-        if (non_trivial_prefix_and_suffix_checker && non_trivial_prefix_and_suffix_checker(buf))
-            parallel_parsing = false;
+        /// Keep the probe and its source together. A checkpoint may span multiple buffers, even on a non-seekable input.
+        auto peekable = std::make_unique<PeekableReadBuffer>(owned_buf ? std::move(owned_buf) : wrapReadBufferReference(_buf));
+        PeekableReadBufferCheckpoint checkpoint(*peekable, true);
+        parallel_parsing = creators.parallel_parsing_checker(*peekable, format_settings, settings[Setting::min_chunk_bytes_for_parallel_parsing]);
+        owned_buf = std::move(peekable);
     }
+
+    auto & buf = owned_buf ? *owned_buf : _buf;
 
     // Create the InputFormat in one of a few ways.
 
@@ -1236,12 +1239,12 @@ void FormatFactory::registerRandomAccessInputFormatWithMetadata(const String & n
     KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
 }
 
-void FormatFactory::registerNonTrivialPrefixAndSuffixChecker(const String & name, NonTrivialPrefixAndSuffixChecker non_trivial_prefix_and_suffix_checker)
+void FormatFactory::registerParallelParsingChecker(const String & name, ParallelParsingChecker parallel_parsing_checker)
 {
-    auto & target = getOrCreateCreators(name).non_trivial_prefix_and_suffix_checker;
+    auto & target = getOrCreateCreators(name).parallel_parsing_checker;
     if (target)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Non trivial prefix and suffix checker {} is already registered", name);
-    target = std::move(non_trivial_prefix_and_suffix_checker);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Parallel parsing checker {} is already registered", name);
+    target = std::move(parallel_parsing_checker);
 }
 
 void FormatFactory::registerAppendSupportChecker(const String & name, AppendSupportChecker append_support_checker)
