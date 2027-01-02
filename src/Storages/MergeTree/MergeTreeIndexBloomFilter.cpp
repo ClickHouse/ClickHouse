@@ -7,6 +7,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/PODArray.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -691,7 +692,7 @@ bool MergeTreeIndexConditionBloomFilter::alwaysUnknownOrTrue() const
 
 bool MergeTreeIndexConditionBloomFilter::mayBeTrueOnGranule(const MergeTreeIndexGranuleBloomFilter * granule, const UpdatePartialDisjunctionResultFn & update_partial_result_disjuntion_fn) const
 {
-    std::vector<BoolMask> rpn_stack;
+    PODArrayWithStackMemory<BoolMask, 64> rpn_stack;
     const auto & filters = granule->getFilters();
 
     size_t element_idx = 0;
