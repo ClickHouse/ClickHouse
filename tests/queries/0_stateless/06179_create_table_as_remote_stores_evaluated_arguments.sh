@@ -49,7 +49,8 @@ $CLICKHOUSE_CLIENT -q "GRANT SHOW NAMED COLLECTIONS SECRETS ON ${collection} TO 
 function as_user()
 {
     local output
-    output=$($CLICKHOUSE_CLIENT --user "${user}" --distributed_ddl_output_mode=none -q "$1" 2>&1)
+    # The test computes the arguments of `remote` from `currentUser`, which is rejected by default.
+    output=$($CLICKHOUSE_CLIENT --user "${user}" --allow_nondeterministic_engine_arguments 1 --distributed_ddl_output_mode=none -q "$1" 2>&1)
     if [[ "${output}" == *"Exception"* ]]
     then
         echo "${output}" | grep -o -m1 -E "ACCESS_DENIED" | head -n1

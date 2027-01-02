@@ -5179,8 +5179,12 @@ BlockIO InterpreterCreateQuery::execute()
     {
         auto & function = create.as_table_function->as<ASTFunction &>();
         if (!isTableFunctionReplacedWithNull(function, settings[Setting::restore_replace_external_table_functions_to_null]))
+        {
+            /// The expressions are checked before they are replaced with their values, see `createTable`.
+            checkTableFunctionArgumentsAreDeterministic(function, getContext());
             if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
                 table_function->evaluateArgumentsOfTableDefinition(function, getContext());
+        }
     }
 
     /// And so are the arguments of the `Remote` table engine, which takes the arguments of the `remote` table function.
@@ -5190,6 +5194,8 @@ BlockIO InterpreterCreateQuery::execute()
         && !isExternalEngineReplacedWithNull(*create.storage, settings[Setting::restore_replace_external_engines_to_null])
         && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
     {
+        /// The expressions are checked before they are replaced with their values, see `createTable`.
+        StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, getContext());
         TableFunctionRemote::evaluateArgumentsOfRemoteEngine(
             *create.storage->engine, /* secure = */ create.storage->engine->name == "RemoteSecure", getContext());
     }
