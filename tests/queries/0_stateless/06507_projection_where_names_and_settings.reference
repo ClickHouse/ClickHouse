@@ -1,0 +1,36 @@
+a column named as the identifier of another column
+2
+2
+3
+2
+3
+the column of the projection
+1
+1
+1
+formatRowNoNewline with another argument name
+3
+1
+2
+3
+1
+2
+3
+formatDateTime with another setting
+3
+1
+2
+3
+1
+2
+3
+fromUnixTimestamp with another setting
+3
+1
+2
+3
+1
+2
+3
+fromUnixTimestamp with one argument does not depend on the setting
+1

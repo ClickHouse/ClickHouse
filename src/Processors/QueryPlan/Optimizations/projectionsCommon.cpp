@@ -35,7 +35,6 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <functional>
 
@@ -226,23 +225,6 @@ static void extractConjunctsFromAST(const ASTPtr & expr, VectorWithMemoryTrackin
     }
 }
 
-/// The analyzer qualifies query inputs with `__tableN.`, while the projection's `WHERE` uses unqualified names.
-static std::string_view stripTableQualifier(std::string_view name)
-{
-    static constexpr std::string_view prefix = "__table";
-    if (!name.starts_with(prefix))
-        return name;
-
-    size_t pos = prefix.size();
-    while (pos < name.size() && std::isdigit(static_cast<unsigned char>(name[pos])))
-        ++pos;
-
-    if (pos > prefix.size() && pos < name.size() && name[pos] == '.')
-        return name.substr(pos + 1);
-
-    return name;
-}
-
 /// Compare the structure because the analyzer adds table qualifiers and literal type suffixes to query column names.
 static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
 {
@@ -261,6 +243,12 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
         if (node->children.size() != ast_args.size())
             return false;
 
+        /// The result also depends on settings or on the names of the arguments, which can be different in the projection.
+        const bool depends_on_settings = func->name == "formatDateTime" || func->name == "tuple"
+            || (func->name == "fromUnixTimestamp" && ast_args.size() > 1);
+        if (depends_on_settings || node->function_base->dependsOnArgumentNames())
+            return false;
+
         for (size_t i = 0; i < ast_args.size(); ++i)
             if (!matchDAGNodeToAST(node->children[i], ast_args[i]))
                 return false;
@@ -272,7 +260,8 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
     {
         if (node->type != ActionsDAG::ActionType::INPUT)
             return false;
-        return stripTableQualifier(node->result_name) == ident->name();
+        /// Inputs are named as the columns of the table: the planner's qualified names are aliases, skipped above.
+        return node->result_name == ident->name();
     }
 
     if (const auto * literal = ast->as<ASTLiteral>())
