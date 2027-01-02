@@ -572,6 +572,22 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
 }
 
 
+namespace
+{
+
+/// The columns that identify a row of the PostgreSQL table with `REPLICA IDENTITY FULL`: its primary key.
+/// The replica identity index is not used: switching a table to `REPLICA IDENTITY FULL` clears
+/// `pg_index.indisreplident`, so after a restart the index could not be found in the catalog anymore,
+/// and the identity would differ from the one used before the restart.
+Names getIdentityColumns(const PostgreSQLTableStructure & table_structure)
+{
+    if (!table_structure.primary_key_columns)
+        return {};
+    return table_structure.primary_key_columns->columns.getNames();
+}
+
+}
+
 void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 {
     postgres::Connection replication_connection(connection_info, /* replication */true);
@@ -664,7 +680,8 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
                 auto table_structure = fetchTableStructure(tx, table_name);
                 if (!table_structure->physical_columns)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "No columns");
-                auto storage_info = StorageInfo(materialized_storage->getNested(), table_structure->physical_columns->attributes);
+                auto storage_info = StorageInfo(
+                    materialized_storage->getNested(), table_structure->physical_columns->attributes, getIdentityColumns(*table_structure));
                 nested_storages.emplace(table_name, std::move(storage_info));
             }
             catch (Exception & e)
@@ -749,6 +766,7 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table attributes");
 
     auto table_attributes = table_structure->physical_columns->attributes;
+    auto identity_columns = getIdentityColumns(*table_structure);
     auto columns = getTableAllowedColumns(table_name);
 
     /// Load from snapshot, which will show table state before creation of replication slot.
@@ -803,7 +821,7 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
     LOG_DEBUG(log, "Loaded table {}.{} (uuid: {})",
               nested_table_id.database_name, nested_table_id.table_name, toString(nested_table_id.uuid));
 
-    return StorageInfo(nested_storage, std::move(table_attributes));
+    return StorageInfo(nested_storage, std::move(table_attributes), std::move(identity_columns));
 }
 
 

@@ -1054,8 +1054,16 @@ postgres# CREATE unique INDEX postgres_table_index on postgres_table(a, c, e);
 postgres# ALTER TABLE postgres_table REPLICA IDENTITY USING INDEX postgres_table_index;
 ```
 
+- full, if the table has a primary key
+
+```bash
+postgres# CREATE TABLE postgres_table (a Integer PRIMARY KEY, b Integer);
+postgres# ALTER TABLE postgres_table REPLICA IDENTITY FULL;
+```
+
 The primary key is always checked first. If it is absent, then the index, defined as replica identity index, is checked.
 If the index is used as a replica identity, there has to be only one such index in a table.
+With `REPLICA IDENTITY FULL`, rows are identified by the primary key, so a table with `REPLICA IDENTITY FULL` and without a primary key is not replicated.
 You can check what type is used for a specific table with the following command:
 
 ```bash
