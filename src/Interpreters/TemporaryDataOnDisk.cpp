@@ -797,7 +797,7 @@ std::optional<size_t> TemporaryDataOnDiskScope::getRemainingSize() const
     std::optional<size_t> remaining;
     for (const auto * scope = this; scope; scope = scope->parent.get())
     {
-        const size_t limit = scope->settings.max_size_on_disk;
+        const size_t limit = scope->getMaxSizeOnDisk();
         if (!limit)
             continue;
         /// A charge never crosses the limit, so it is within it.
@@ -1147,7 +1147,7 @@ const TemporaryDataOnDiskScope * TemporaryDataOnDiskScope::tryAddCompressedSize(
     /// Each scope is charged with a compare-and-add, so that concurrent writers cannot both pass a check and both add.
     for (auto * scope = this; scope; scope = scope->parent.get())
     {
-        const size_t limit = scope->settings.max_size_on_disk;
+        const size_t limit = scope->getMaxSizeOnDisk();
         size_t current = scope->stat.compressed_size.load(std::memory_order_relaxed);
         do
         {
@@ -1179,7 +1179,7 @@ void TemporaryDataOnDiskScope::deltaAllocAndCheck(ssize_t compressed_delta, ssiz
         if (const auto * refused = tryAddCompressedSize(bytes))
             throw Exception(ErrorCodes::TOO_MANY_ROWS_OR_BYTES,
                 "Limit for temporary files size exceeded (would consume {} / {} bytes)",
-                refused->currentCompressedSize() + bytes, refused->settings.max_size_on_disk);
+                refused->currentCompressedSize() + bytes, refused->getMaxSizeOnDisk());
     }
     else if (compressed_delta < 0)
     {
