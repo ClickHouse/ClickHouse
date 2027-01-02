@@ -99,6 +99,13 @@ private:
       */
     Queue queue;
 
+    /// The largest alter_version of the ALTER_METADATA entries that `clear` removed from memory but `load` has not
+    /// read from ZooKeeper again yet, -1 if there are none.
+    int max_unloaded_metadata_alter_version = -1;
+
+    /// Requires `state_mutex`.
+    int getMaxMetadataAlterVersionUnlocked() const;
+
     InsertsByTime inserts_by_time;
     std::atomic<time_t> min_unprocessed_insert_time = 0;
     std::atomic<time_t> max_processed_insert_time = 0;
@@ -590,6 +597,10 @@ public:
 
     /// Get information about the queue.
     Status getStatus() const;
+
+    /// The largest alter_version of the ALTER_METADATA entries in the queue, -1 if there are none.
+    /// Counts the entries that are not in memory while the queue is being reloaded.
+    int getMaxMetadataAlterVersion() const;
 
     /// Get the data of the queue elements.
     using LogEntriesData = std::vector<ReplicatedMergeTreeLogEntryData>;
