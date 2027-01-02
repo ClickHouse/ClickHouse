@@ -1,0 +1,9 @@
+a vector shorter than the magic number: INCORRECT_DATA
+a wrong magic number: INCORRECT_DATA
+a vector without the number of buckets: INCORRECT_DATA
+a bucket without the high bits of its values: INCORRECT_DATA
+a bucket that is not a Roaring bitmap: INCORRECT_DATA
+a run container whose runs are not sorted: INCORRECT_DATA
+the rows that a valid vector keeps:
+0
+2

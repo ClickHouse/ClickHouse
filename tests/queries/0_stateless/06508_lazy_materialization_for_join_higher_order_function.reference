@@ -1,0 +1,40 @@
+-- a lambda that captures nothing and answers the same twice: recomputed above the LIMIT
+0	[0,2]
+1	[2,4]
+2	[4,6]
+3	[6,8]
+4	[8,10]
+0	[0,2]
+1	[2,4]
+2	[4,6]
+3	[6,8]
+4	[8,10]
+-- its input is read a second time above the LIMIT, for the five rows the LIMIT keeps: 1
+1
+-- the same query with a lambda whose body draws a random value: computed where the plan computes it
+0	[0,1]
+1	[1,2]
+2	[2,3]
+3	[3,4]
+4	[4,5]
+0	[0,1]
+1	[1,2]
+2	[2,3]
+3	[3,4]
+4	[4,5]
+-- its input is not read a second time: 0, where the deterministic lambda above gives 1
+0
+-- a stateful function below the join: computed where the plan computes it
+0	{'env':'m0'}
+1	{'env':'m1'}
+2	{'env':'m2'}
+3	{'env':'m3'}
+4	{'env':'m4'}
+0	{'env':'m0'}
+1	{'env':'m1'}
+2	{'env':'m2'}
+3	{'env':'m3'}
+4	{'env':'m4'}
+-- nothing is read a second time: 0, where the same subquery with map() instead gives 1
+0
+1

@@ -1,0 +1,9 @@
+0-0	4	1	10	1	10
+A partition key that uses no columns
+0
+Two expressions of columns with several values are proven together
+0-0	4	1	10	1	10
+4
+1
+A partition key that is NULL for the minimum of the columns
+0

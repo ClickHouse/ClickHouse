@@ -1,0 +1,7 @@
+-- the changes of the versions 1 and 2 for id >= 200
+1	insert	9	200	304
+2	delete	4	200	203
+the same rows without the engine predicate
+-- the files which are left to read after the skipping
+delta_lake_enable_engine_predicate = 0	4
+delta_lake_enable_engine_predicate = 1	3

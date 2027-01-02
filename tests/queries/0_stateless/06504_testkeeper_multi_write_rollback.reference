@@ -1,0 +1,4 @@
+kept_first	k1	1
+kept_second	k2	2
+kept_third	k3	3
+failed inserts	KEEPER_EXCEPTION	3

@@ -1,0 +1,9 @@
+--- rows of the rolled back INSERT that are visible ---
+t_gone	0
+t_denied	0
+t_nolog	0
+--- deletes of the disk: failed ones, the status code of the failed one, a later delete, failed ones without a message ---
+gone	1	5	1	0
+denied	1	7	0	0
+--- delete rows and upload rows of the disk whose delete had the log turned off ---
+nolog	0	1

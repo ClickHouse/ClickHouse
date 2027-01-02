@@ -1,0 +1,23 @@
+unsigned and signed integers of every width
+UInt8	5	UInt8
+UInt16	5	UInt16
+UInt32	5	UInt32
+UInt64	5	UInt64
+Int8	5	Int8
+Int16	5	Int16
+Int32	5	Int32
+Int64	5	Int64
+floats
+Float32	1.25	Float32
+Float64	1.25	Float64
+decimals of every width
+Decimal32	1.25	Decimal(9, 2)
+Decimal64	1.25	Decimal(18, 2)
+Decimal128	1.25	Decimal(38, 2)
+Decimal256	1.25	Decimal(76, 2)
+Decimal512	1.25	Decimal(153, 2)
+Date, DateTime and DateTime64 keep their type and their time zone
+Date	2020-01-06	Date
+DateTime	2020-01-01 00:00:05	DateTime(\'UTC\')
+DateTime64	2020-01-01 00:00:05.500	DateTime64(3, \'UTC\')
+an argument of any other type is rejected
