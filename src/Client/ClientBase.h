@@ -93,6 +93,7 @@ void validate(boost::any & value, const std::vector<std::string> & values, Progr
 
 class Autocomplete;
 class InternalTextLogs;
+class ScopedDefaultSIGTSTP;
 class TestHint;
 class TerminalKeystrokeInterceptor;
 class WriteBufferFromFileDescriptor;
@@ -733,6 +734,7 @@ protected:
     std::atomic<bool> stdout_is_broken = false;
     /// Console output.
     std::unique_ptr<WriteBuffer> std_out;
+    std::unique_ptr<ScopedDefaultSIGTSTP> pager_sigtstp;
     std::unique_ptr<ShellCommand> pager_cmd;
 
     /// Set when a buffer the query output ends in (`std_out_wrapper`, the `INTO OUTFILE` file) is canceled.

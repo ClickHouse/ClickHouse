@@ -8,6 +8,7 @@
 #include <Client/ClientSlashCommands.h>
 #include <Client/InternalTextLogs.h>
 #include <Client/LineReader.h>
+#include <Client/ScopedDefaultSIGTSTP.h>
 #include <Client/TerminalKeystrokeInterceptor.h>
 #include <Client/TerminalMarkdownRenderer.h>
 #include <Client/TestHint.h>
@@ -1467,6 +1468,10 @@ try
             if (SIG_ERR == signal(SIGQUIT, SIG_IGN))
                 throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set signal handler for SIGQUIT");
 #endif
+
+            /// The previous one, if any, first restores the handler that the new one has to save.
+            pager_sigtstp.reset();
+            pager_sigtstp = std::make_unique<ScopedDefaultSIGTSTP>();
 
             ShellCommand::Config config(pager);
             config.pipe_stdin_only = true;
@@ -3001,6 +3006,8 @@ void ClientBase::resetOutput()
 
     out_logs_buf.reset();
 
+    /// If the code above throws, the pager still runs, and the next call waits for it.
+    SCOPE_EXIT({ pager_sigtstp.reset(); });
     if (pager_cmd)
     {
         pager_cmd->in.close();

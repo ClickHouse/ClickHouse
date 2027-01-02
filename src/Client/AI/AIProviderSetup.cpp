@@ -4,6 +4,7 @@
 #include <Client/AI/AIAgentDisplay.h>
 #include <Client/AI/AIAgentTransport.h>
 #include <Client/AI/AIClientFactory.h>
+#include <Client/ScopedDefaultSIGTSTP.h>
 #include <Client/TerminalPrompts.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
@@ -229,6 +230,8 @@ bool cannotOpenBrowser()
 /// Run `command` with `/bin/sh`, on the terminal of the client: it talks to the user itself.
 int runInteractiveCommand(const String & command)
 {
+    ScopedDefaultSIGTSTP default_sigtstp;
+
     pid_t pid = 0;
     const char * argv[] = {"sh", "-c", command.c_str(), nullptr};
     if (const int error = posix_spawn(&pid, "/bin/sh", nullptr, nullptr, const_cast<char * const *>(argv), environ))

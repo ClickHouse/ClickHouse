@@ -3,6 +3,7 @@
 #if USE_JWT_CPP
 #include <Client/JWTProvider.h>
 #include <Client/OAuthDeviceFlow.h>
+#include <Client/ScopedDefaultSIGTSTP.h>
 #include <Common/Exception.h>
 
 #include <Client/CloudJWTProvider.h>
@@ -280,9 +281,12 @@ void JWTProvider::deviceCodeLogin()
         verification_uri, user_code, verification_uri_complete, preferCompleteVerificationURI()) << flush;
 
     const std::string open_url = browserVerificationURL(verification_uri_complete, verification_uri);
-    if (!verification_uri_complete.empty())
-        tryPrintQRCode(verification_uri_complete, output_stream);
-    tryOpenURLInBrowser(open_url);
+    {
+        ScopedDefaultSIGTSTP default_sigtstp;
+        if (!verification_uri_complete.empty())
+            tryPrintQRCode(verification_uri_complete, output_stream);
+        tryOpenURLInBrowser(open_url);
+    }
 
     int consecutive_transport_failures = 0;
 
