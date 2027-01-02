@@ -99,7 +99,7 @@ namespace
         /// The aggregate function selecting which series to keep at each time step (see Step 1 below).
         const char * aggregate_function_name;
 
-        /// Whether `timeSeriesGroupToSamplingKey(group)` should be passed to the aggregate function to provide deterministic "pseudo-random" sampling for `limitk`.
+        /// Whether `timeSeriesTagsToSamplingKey(tags)` should be passed to the aggregate function to provide deterministic "pseudo-random" sampling for `limitk`.
         bool use_sampling_keys = false;
     };
 
@@ -159,11 +159,11 @@ SQLQueryPiece applyLimitAggregationOperator(
 
     /// Step 1: choose up to k series to keep at each time step within each aggregation group.
     ///
-    ///   SELECT timeSeries<TopK|BottomK|LimitK>Masks(<k>, group[, timeSeriesGroupToSamplingKey(group)], values) AS selected_groups
+    ///   SELECT timeSeries<TopK|BottomK|LimitK>Masks(<k>, tags[, timeSeriesTagsToSamplingKey(tags)], values) AS selected_groups
     ///   FROM <vector_grid>
     ///   [GROUP BY <by_tags_expr>]
     ///
-    /// `selected_groups` is Array(Tuple(key UInt64, steps_mask Array(UInt8))); the sampling key (added for limitk) ranks series by a hash of their tags regardless of row read order.
+    /// `selected_groups` is Array(Tuple(key Map(String, String), steps_mask Array(UInt8))); the sampling key (added for limitk) ranks series by a hash of their tags regardless of row read order.
     ASTPtr step1_query;
     {
         SelectQueryBuilder builder;
@@ -173,13 +173,13 @@ SQLQueryPiece applyLimitAggregationOperator(
         if (impl_info->use_sampling_keys)
             aggregate_function = makeASTFunction(impl_info->aggregate_function_name,
                 std::move(k),
-                make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                makeASTFunction("timeSeriesGroupToSamplingKey", make_intrusive<ASTIdentifier>(ColumnNames::Group)),
+                make_intrusive<ASTIdentifier>(ColumnNames::Tags),
+                makeASTFunction("timeSeriesTagsToSamplingKey", make_intrusive<ASTIdentifier>(ColumnNames::Tags)),
                 make_intrusive<ASTIdentifier>(ColumnNames::Values));
         else
             aggregate_function = makeASTFunction(impl_info->aggregate_function_name,
                 std::move(k),
-                make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                make_intrusive<ASTIdentifier>(ColumnNames::Tags),
                 make_intrusive<ASTIdentifier>(ColumnNames::Values));
 
         builder.select_list.push_back(std::move(aggregate_function));
@@ -189,7 +189,7 @@ SQLQueryPiece applyLimitAggregationOperator(
         {
             MetricNameCount metric_name_count_in_group = vector_arg.metric_name_count;
             ASTPtr by_tags_expr = transformGroupASTForAggregationOperator(
-                operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), metric_name_count_in_group, /*drop_metric_name=*/ true);
+                operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Tags), metric_name_count_in_group, /*drop_metric_name=*/ true);
             builder.group_by.push_back(std::move(by_tags_expr));
         }
 
@@ -224,16 +224,16 @@ SQLQueryPiece applyLimitAggregationOperator(
 
     /// Step 3: keep only the chosen series and mask their values at non-chosen time steps with NULLs.
     ///
-    ///   SELECT group,
+    ///   SELECT tags,
     ///          arrayMap((x, m) -> if(m, x, NULL), values, steps_mask) AS values
     ///   FROM <vector_grid>
-    ///   ANY INNER JOIN step2 ON group = join_group
+    ///   ANY INNER JOIN step2 ON tags = join_group
     ///
     /// `steps_mask` is passed to `arrayMap` as a second array rather than captured by the lambda, because captured columns are replicated per array element.
     {
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
         builder.select_list.push_back(makeASTFunction("arrayMap",
             makeASTLambda({"x", "m"},
@@ -246,8 +246,7 @@ SQLQueryPiece applyLimitAggregationOperator(
         builder.select_list.back()->setAlias(ColumnNames::Values);
 
         /// If the grid is not materialized (the setting `enable_materialized_cte` is disabled), it's evaluated
-        /// here a second time, which is still correct because group ids are the same within one query,
-        /// and so are the sampling keys used by `limitk`.
+        /// here a second time, which is still correct because the tags are the same.
         builder.from_table = vector_grid;
 
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(step2_query), SQLSubqueryType::TABLE});
@@ -256,7 +255,7 @@ SQLQueryPiece applyLimitAggregationOperator(
         /// `join_group` values are unique (each series is selected by exactly one aggregation group), so ANY INNER JOIN cannot duplicate series rows.
         builder.join_strictness = JoinStrictness::Any;
         builder.join_on = makeASTFunction("equals",
-            make_intrusive<ASTIdentifier>(ColumnNames::Group),
+            make_intrusive<ASTIdentifier>(ColumnNames::Tags),
             make_intrusive<ASTIdentifier>(ColumnNames::JoinGroup));
 
         res.select_query = builder.getSelectQuery();

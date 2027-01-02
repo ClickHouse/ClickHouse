@@ -6,6 +6,7 @@
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Core/Block.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <IO/WriteBufferFromString.h>
@@ -25,6 +26,7 @@
 #include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/joinSeriesTags.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
@@ -266,7 +268,8 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
         },
         [&](const Block & block)
         {
-            writeQueryResponseBlock(response, *result_type, block, first);
+            /// The result columns can be constant, e.g. the tags of `sum(x)`.
+            writeQueryResponseBlock(response, *result_type, materializeBlock(block), first);
             first = false;
         },
         [&] { writeQueryResponseFooter(response); },
@@ -605,8 +608,7 @@ ASTPtr PrometheusHTTPProtocolAPI::makeTimeSeriesSelector(
     const Strings & match_params,
     const TimeRange & time_range,
     ReturnColumns return_columns,
-    const String & tag_name,
-    bool store_tags_in_context)
+    const String & tag_name)
 {
     auto time_type = make_intrusive<DataTypeDateTime64>(time_range.time_scale);
 
@@ -647,8 +649,6 @@ ASTPtr PrometheusHTTPProtocolAPI::makeTimeSeriesSelector(
     arguments.push_back(makeNamedArgument("return_columns", make_intrusive<ASTLiteral>(String{toString(return_columns)})));
     if (!tag_name.empty())
         arguments.push_back(makeNamedArgument("tag_name", make_intrusive<ASTLiteral>(tag_name)));
-    if (store_tags_in_context)
-        arguments.push_back(makeNamedArgument("store_tags_in_context", make_intrusive<ASTLiteral>(Field{true})));
 
     return makeASTFunction("timeSeriesSelector", std::move(arguments));
 }
@@ -879,39 +879,45 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
     const Decimal64 lookback_delta{5 * 60 * 1000};
     auto time_type = make_intrusive<DataTypeDateTime64>(time_scale);
 
-    constexpr const char * group_column = "group";
     constexpr const char * last_sample_column = "last_sample";
     constexpr const char * last_value_column = "last_value";
     constexpr const char * last_timestamp_column = "last_timestamp";
 
-    /// SELECT timeSeriesIdToGroup(id) AS group, samples
+    const TimeRange time_range{.start_time = DateTime64{now.value - lookback_delta.value + 1}, .end_time = now, .time_scale = time_scale};
+
+    /// SELECT id, <column>
     /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], min_time = <now - 5m>, max_time = <now>,
-    ///                         return_columns = 'id_samples', store_tags_in_context = true)
+    ///                         return_columns = <return_columns>)
     ///
-    /// The samples are read as arrays, the way a table storing buckets of samples keeps them. The table function converts
-    /// the bounds to the scale of the table itself, rounding them towards the inside of the range. The query reads the tags
-    /// of the time series with `timeSeriesIdToGroup`, so the table function registers them (`store_tags_in_context = true`).
-    PrometheusQueryToSQL::SelectQueryBuilder samples_builder;
-    samples_builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID)));
-    samples_builder.select_list.back()->setAlias(group_column);
-    samples_builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples));
-    samples_builder.from_table_function = makeTimeSeriesSelector(
-        match_params,
-        TimeRange{.start_time = DateTime64{now.value - lookback_delta.value + 1}, .end_time = now, .time_scale = time_scale},
-        ReturnColumns::IDSamples,
-        /* tag_name = */ {},
-        /* store_tags_in_context = */ true);
+    /// The table function converts the bounds to the scale of the table itself, rounding them towards the inside of the range.
+    auto select_from_selector = [&](const char * column, ReturnColumns return_columns)
+    {
+        PrometheusQueryToSQL::SelectQueryBuilder selector_builder;
+        selector_builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        selector_builder.select_list.push_back(make_intrusive<ASTIdentifier>(column));
+        selector_builder.from_table_function = makeTimeSeriesSelector(match_params, time_range, return_columns);
+        return selector_builder.getSelectQuery();
+    };
+
+    PrometheusQueryToSQL::SQLSubqueries subqueries;
+    subqueries.emplace_back(
+        subqueries.size(), select_from_selector(TimeSeriesColumnNames::Tags, ReturnColumns::IDTags), PrometheusQueryToSQL::SQLSubqueryType::TABLE);
+    const String series = subqueries.back().name;
+
+    /// The samples are read as arrays, the way a table storing buckets of samples keeps them. The lookback is short, so there are
+    /// only a few rows per time series, and the tags are joined before the aggregation.
+    auto samples_with_tags = PrometheusQueryToSQL::joinSeriesTags(
+        select_from_selector(TimeSeriesColumnNames::Samples, ReturnColumns::IDSamples), series, {TimeSeriesColumnNames::Samples}, subqueries);
+    subqueries.emplace_back(subqueries.size(), std::move(samples_with_tags), PrometheusQueryToSQL::SQLSubqueryType::TABLE);
 
     /// The newest sample of each series, skipping the series whose newest sample is a stale marker, sorted by metric name.
     /// The series are grouped by their tags, so a series matched by several selectors, or stored under several identifiers
     /// with the same tags, is returned once.
     PrometheusQueryToSQL::SelectQueryBuilder builder;
-    builder.with.emplace_back(0, samples_builder.getSelectQuery(), PrometheusQueryToSQL::SQLSubqueryType::TABLE);
-    builder.from_table = builder.with.back().name;
+    builder.from_table = subqueries.back().name;
+    builder.with = std::move(subqueries);
 
-    /// timeSeriesGroupToTags(group) AS tags
-    builder.select_list.push_back(makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(group_column)));
-    builder.select_list.back()->setAlias(TimeSeriesColumnNames::Tags);
+    builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
 
     /// The latest sample of a series is found on a grid of the single point `now`. If several samples have the same
     /// timestamp, a real value beats a NaN, then the greatest wins (the rule of the instant query).
@@ -938,7 +944,7 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
         make_intrusive<ASTLiteral>(UInt64{time_scale})));
     builder.select_list.back()->setAlias(last_timestamp_column);
 
-    builder.group_by.push_back(make_intrusive<ASTIdentifier>(group_column));
+    builder.group_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
 
     /// Skips the series whose latest sample is a stale marker (and the ones without samples, whose value is NULL).
     builder.having = makeASTFunction(

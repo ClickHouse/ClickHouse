@@ -464,9 +464,17 @@ bool optimizePrewhere(
 
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
-    /// Statistics are only used to reorder conditions, so skip if there is just one.
     const auto & filter_root_node = filter_step->getFilterNode();
-    const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
+
+    /// One condition added to an existing PREWHERE moves whatever the sizes and the statistics are. `indexHint` never moves.
+    const bool adds_one_condition = existing_prewhere_info
+        && std::ranges::count_if(ActionsDAG::extractConjunctionAtoms(filter_root_node.getWithoutAlias()), [](const auto * condition)
+        {
+            return condition->type != ActionsDAG::ActionType::FUNCTION || condition->function_base->getName() != "indexHint";
+        }) <= 1;
+
+    /// Statistics are only used to reorder conditions, so skip if there is just one.
+    const bool has_multiple_conditions = !adds_one_condition && filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
     /// The statistics of a NULL map are those of its parent column.
@@ -502,7 +510,9 @@ bool optimizePrewhere(
     /// the single-node read it stands for, and the plans would not match, so it takes what that read ordered its own by.
     /// Any other read keeps the column sizes of the whole table.
     const bool use_pruned_parts = read_from_merge_tree_step
-        && (read_from_merge_tree_step->getIndexes() || read_from_merge_tree_step->getAnalyzedResult());
+        && (read_from_merge_tree_step->getIndexes() || read_from_merge_tree_step->getAnalyzedResult())
+        && (!adds_one_condition
+            || hasStatefulDefaultOfMissingColumns(*read_from_merge_tree_step, read_from_merge_tree_step->getParts(), queried_columns));
     std::shared_ptr<const ReadFromMergeTree::PrewhereSizing> single_node_sizing;
     if (read_from_merge_tree_step && !use_pruned_parts && find_single_node_read && *find_single_node_read)
         if (const auto * single_node_read = (*find_single_node_read)(*read_from_merge_tree_step))
@@ -530,7 +540,8 @@ bool optimizePrewhere(
     {
         auto column_sizes = use_pruned_parts
             ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
-            : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
+            : storage.getColumnSizes(
+                queried_columns, !adds_one_condition && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
         if (column_sizes.empty())
             return false;
         for (const auto & [name, sizes] : column_sizes)

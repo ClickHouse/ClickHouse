@@ -121,25 +121,6 @@ bool isWithinRecentSamplesTTL(UInt64 recent_samples_ttl_seconds, Int64 now_secon
     return timestamp_seconds >= now_seconds - static_cast<Int64>(recent_samples_ttl_seconds) + safety_margin_seconds;
 }
 
-/// Whether the samples table is needed; otherwise only the tags table is read.
-bool needsSamplesTable(StorageTimeSeriesSelector::ReturnColumns return_columns)
-{
-    using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
-    switch (return_columns)
-    {
-        case ReturnColumns::IDSamples:
-        case ReturnColumns::IDHistograms:
-        case ReturnColumns::IDSamplesHistograms:
-        case ReturnColumns::IDTimestampValue:
-            return true;
-        case ReturnColumns::IDTags:
-        case ReturnColumns::TagName:
-        case ReturnColumns::TagValue:
-            return false;
-    }
-    UNREACHABLE();
-}
-
 /// Formats a bound of a time range for the log: an absent bound is unlimited.
 String toStringForLog(const std::optional<DateTime64> & bound)
 {
@@ -265,6 +246,24 @@ std::string_view toString(StorageTimeSeriesSelector::ReturnColumns return_column
         case ReturnColumns::IDTags: return "id_tags";
         case ReturnColumns::TagName: return "tag_name";
         case ReturnColumns::TagValue: return "tag_value";
+    }
+    UNREACHABLE();
+}
+
+bool needsSamplesTable(StorageTimeSeriesSelector::ReturnColumns return_columns)
+{
+    using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
+    switch (return_columns)
+    {
+        case ReturnColumns::IDSamples:
+        case ReturnColumns::IDHistograms:
+        case ReturnColumns::IDSamplesHistograms:
+        case ReturnColumns::IDTimestampValue:
+            return true;
+        case ReturnColumns::IDTags:
+        case ReturnColumns::TagName:
+        case ReturnColumns::TagValue:
+            return false;
     }
     UNREACHABLE();
 }
@@ -950,8 +949,11 @@ namespace
 
         /// id IN (SELECT id FROM (select_id_query))
         /// Wrap the SELECT in ASTSubquery so it formats with surrounding parentheses.
-        auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
-        conditions.push_back(makeASTFunction("in", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        if (select_query_from_tags_table)
+        {
+            auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
+            conditions.push_back(makeASTFunction("in", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        }
 
         /// For a whole-metric selector over a table storing one sample per row with a metric-clustered id layout one more condition is
         /// added: indexHint(<raw id column> >= tuple(hash(metric_name), min) AND <raw id column>
@@ -966,6 +968,7 @@ namespace
 
     /// Makes `NOT (id NOT IN <select_query_from_tags_table> OR max_time < <min_time> OR min_time > <max_time>)`.
     /// PREWHERE is split into read steps by AND only, so this condition is one step.
+    /// Without `select_query_from_tags_table` there is no condition on `id`.
     ASTPtr makePrewhereFilterForSamplesTable(
         ASTPtr select_query_from_tags_table,
         const TableTimeRange & time_range_to_filter_samples,
@@ -973,8 +976,11 @@ namespace
     {
         ASTs rejects;
 
-        auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
-        rejects.push_back(makeASTFunction("notIn", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        if (select_query_from_tags_table)
+        {
+            auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
+            rejects.push_back(makeASTFunction("notIn", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        }
 
         if (time_range_to_filter_samples.min_time)
         {
@@ -1005,6 +1011,7 @@ namespace
     ///       AND (id IN <select_query_from_tags_table>)
     ///
     /// with the arrays of the `select_columns` (`samples`, `histograms` or both), each cut to [min_time, max_time].
+    /// Without `select_query_from_tags_table` there is no condition on `id`.
     ///
     /// With `filter_in_prewhere` it has PREWHERE (see makePrewhereFilterForSamplesTable), and WHERE is only an indexHint() on `bucket`.
     ///
@@ -1106,7 +1113,7 @@ namespace
     /// Wraps the query reading the tags table (for 'id_tags', 'tag_name' and 'tag_value') or the samples table into the final SELECT,
     /// which returns the columns named by `config.return_columns` with the data types declared by this storage:
     ///
-    /// SELECT [_CAST(id, '<id type>') AS id,] <columns>
+    /// SELECT [_CAST(id, '<id type>') AS id,] <columns>   -- just `id` if `cast_id` is false
     /// FROM (select_query)
     /// [WHERE <conditions skipping empty values>]
     ///
@@ -1120,6 +1127,7 @@ namespace
     /// The bounds of `time_range_to_filter_samples` have the scale of `config.table_timestamp_type`, `samples_bucket_step_seconds`
     /// is the step of the buckets of the table being read, zero for a table storing one sample per row.
     ASTPtr convertToReturnColumns(ASTPtr select_query,
+                                  bool cast_id,
                                   const StorageTimeSeriesSelector::Configuration & config,
                                   const std::unordered_map<String, String> & column_name_by_tag_name,
                                   const std::vector<SamplesColumnToRead> & columns_read,
@@ -1156,8 +1164,12 @@ namespace
             /// _CAST(<id>, '<id type>') AS id
             /// The same type of `id` for every value of `return_columns` lets join the results of the table function by `id`.
             /// The cast is the last: timeSeriesStoreTags returns its argument without LowCardinality.
-            select_list.push_back(make_cast(std::move(id), config.table_id_type));
-            select_list.back()->setAlias(TimeSeriesColumnNames::ID);
+            if (cast_id)
+            {
+                id = make_cast(std::move(id), config.table_id_type);
+                id->setAlias(TimeSeriesColumnNames::ID);
+            }
+            select_list.push_back(std::move(id));
         }
 
         if (config.return_columns == ReturnColumns::IDTags)
@@ -1231,7 +1243,9 @@ namespace
             /// so only a range shorter than a bucket needs the filter. They cover the samples of every kind, so with one kind read a
             /// longer range can still return a row with an empty array: its samples in the range are all of another kind.
             const auto & range = time_range_to_filter_samples;
-            const bool filter_empty_slices = samples_bucket_step_seconds && range.min_time && range.max_time
+            /// Without the filter by selector the rows are kept: this condition would run before the caller's filter by `id` and read
+            /// the arrays of all time series.
+            const bool filter_empty_slices = config.filter_by_selector && samples_bucket_step_seconds && range.min_time && range.max_time
                 && static_cast<Int128>(range.max_time->value) - range.min_time->value < scaleBucketStep(samples_bucket_step_seconds, config.table_timestamp_type);
             if (filter_empty_slices)
             {
@@ -1438,7 +1452,7 @@ void StorageTimeSeriesSelector::readImpl(
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
     auto time_series_settings = time_series_storage->getStorageSettings();
 
-    if (config.selectors.empty())
+    if (config.selectors.empty() && config.filter_by_selector)
     {
         /// No selectors match no time series. Nothing is read - an uninitialized query plan reads from an empty source.
         LOG_DEBUG(log, "No selectors are specified: returning nothing");
@@ -1446,7 +1460,7 @@ void StorageTimeSeriesSelector::readImpl(
     }
 
     /// 'id_tags', 'tag_name' and 'tag_value' return the tags of the time series, so only the tags table is read;
-    /// otherwise the tags table gives the identifiers of the time series to read their samples.
+    /// otherwise the tags table gives the identifiers of the time series to read their samples, unless `filter_by_selector` is false.
     const bool needs_samples_table = needsSamplesTable(config.return_columns);
 
     /// Prefer the recent samples table when the whole range fits in its TTL window: it's a much smaller copy of the recent samples.
@@ -1561,12 +1575,18 @@ void StorageTimeSeriesSelector::readImpl(
 
     /// For 'id_tags' the tags are made and registered by the final SELECT, after the rows of a time series are reduced to one
     /// (see convertToReturnColumns).
-    ASTPtr select_query = makeSelectQueryFromTagsTable(
-        tags_table_id, select_id, /* store_tags_in_context = */ needs_samples_table && config.store_tags_in_context,
-        select_all_tags, select_tag_names, select_tag_values, config.tag_name, distinct_from_tags_table,
-        config.selectors, time_range_to_filter_ids, column_name_by_tag_name, tags_table_supports_subcolumns,
-        tags_bucket_step_seconds, end_inclusive_buckets, time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
-        tags_table_settings);
+    ASTPtr select_query;
+    if (config.filter_by_selector)
+    {
+        select_query = makeSelectQueryFromTagsTable(
+            tags_table_id, select_id, /* store_tags_in_context = */ needs_samples_table && config.store_tags_in_context,
+            select_all_tags, select_tag_names, select_tag_values, config.tag_name, distinct_from_tags_table,
+            config.selectors, time_range_to_filter_ids, column_name_by_tag_name, tags_table_supports_subcolumns,
+            tags_bucket_step_seconds, end_inclusive_buckets, time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
+            tags_table_settings);
+    }
+
+    bool cast_id = true;
 
     if (needs_samples_table)
     {
@@ -1577,7 +1597,7 @@ void StorageTimeSeriesSelector::readImpl(
         /// the granules of the selected series only, while the probe would cost a query per selector.
         /// The probe is made for one selector, so several selectors read the samples table with the id set too.
         ASTPtr whole_metric_id_range_condition;
-        if (!time_series_settings->hasBucketedSamples() && (config.selectors.size() == 1))
+        if (!time_series_settings->hasBucketedSamples() && (config.selectors.size() == 1) && config.filter_by_selector)
         {
             whole_metric_id_range_condition = tryMakeWholeMetricIDRangeConditions(
                 metric_id_ranges,
@@ -1611,6 +1631,17 @@ void StorageTimeSeriesSelector::readImpl(
             && (time_range_to_filter_samples.min_time || time_range_to_filter_samples.max_time)
             && !context->getSettingsRef().isChanged("optimize_move_to_prewhere") && samples_table->supportsPrewhere();
 
+        /// Without `filter_by_selector` the outer query filters by `id`. That condition is moved to this PREWHERE too,
+        /// otherwise the arrays of samples would be read for all the time series. A cast of `id` would prevent it,
+        /// because a function which can throw stays after the conditions written before it.
+        if (filter_in_prewhere && !config.filter_by_selector
+            && samples_table_metadata->getColumns().get(TimeSeriesColumnNames::ID).type->equals(*config.table_id_type))
+        {
+            cast_id = false;
+            modified_context->setSetting("optimize_prewhere_after_pushdown", true);
+            modified_context->setSetting("enable_multiple_prewhere_read_steps", false);
+        }
+
         select_query = makeSelectQueryFromSamplesTable(
             samples_table_id,
             columns_to_read,
@@ -1624,7 +1655,7 @@ void StorageTimeSeriesSelector::readImpl(
     }
 
     select_query = convertToReturnColumns(
-        std::move(select_query), config, column_name_by_tag_name, columns_to_read, time_range_to_filter_samples, samples_bucket_step_seconds);
+        std::move(select_query), cast_id, config, column_name_by_tag_name, columns_to_read, time_range_to_filter_samples, samples_bucket_step_seconds);
 
     LOG_DEBUG(log, "Building SQL for selector: {}", toStringForLog(config.selectors));
     LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());

@@ -23,3 +23,10 @@ FixedString values in the tags array are normalized:
 1	1	1
 Trailing zero bytes of String values are kept:
 7800	7800
+LowCardinality names and values, NULL and an empty value mean the tag is absent:
+{'__name__':'m','zone':'z'}
+{'__name__':'m','t8':'2'}
+{'__name__':'m','t6':'2','t8':'0','t9':'2','zone':'z'}
+{'__name__':'m','t4':'2','t6':'0','t7':'2','t9':'0','zone':'z'}
+{'__name__':'m','b':'2'}
+1

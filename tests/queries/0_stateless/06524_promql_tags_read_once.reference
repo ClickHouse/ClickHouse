@@ -1,0 +1,62 @@
+-- reads of the tags table, materialized CTEs
+one selector	1	1
+range selector	1	1
+two selectors	2	2
+-- the tags are read twice if a materialized CTE cannot be used
+one sample per row	2	0
+enable_materialized_cte = 0	2	0
+make_distributed_plan = 1	-	0
+enable_parallel_replicas = 1	2	0
+-- the primary key of the samples is still used
+1	1
+-- the same result
+{'__name__':'m','host':'h3'}	6
+{'__name__':'m','host':'h10'}	20
+{'__name__':'m','host':'h11'}	22
+{'__name__':'m','host':'h12'}	24
+{'__name__':'m','host':'h13'}	26
+{'__name__':'m','host':'h14'}	28
+{'__name__':'m','host':'h15'}	30
+{'__name__':'m','host':'h3'}	6
+{'__name__':'m','host':'h10'}	20
+{'__name__':'m','host':'h11'}	22
+{'__name__':'m','host':'h12'}	24
+{'__name__':'m','host':'h13'}	26
+{'__name__':'m','host':'h14'}	28
+{'__name__':'m','host':'h15'}	30
+0
+0
+{}	14
+-- no samples in the time range
+0
+0
+0
+0
+0
+16
+{}	1
+{}	[('1970-01-01 00:01:40.000',16),('1970-01-01 00:01:50.000',16)]
+-- the argument `filter_by_selector` of the table function `timeSeriesSelector`
+1
+1
+16
+0
+16
+16	1970-01-01 00:01:50.000
+16	1970-01-01 00:01:50.000
+0
+16	16
+0
+-- the recent samples table
+1
+{'__name__':'m','host':'h3'}	6
+16	16
+1
+-- the samples of a range query are built once and before sorting, so by many threads
+1	0
+-- the condition on `le` is checked after `sum by (le)`
+0
+{'host':'h1'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:01:50.000',1)]
+{'host':'h1'}	[('1970-01-01 00:01:40.000',inf),('1970-01-01 00:01:50.000',inf)]
+0
+0

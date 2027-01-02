@@ -39,8 +39,8 @@ namespace
     }
 
     /// Builds the tags of the synthetic series from the input selector's matchers, following Prometheus's
-    /// createLabelsForAbsentFunction(). An empty `map` has type Map(Nothing, Nothing), so the map is cast to a stable
-    /// type Map(String, String).
+    /// createLabelsForAbsentFunction(). The tags are sorted by name and have no empty values. An empty `map` has type
+    /// Map(Nothing, Nothing), so the map is cast to a stable type Map(String, String).
     ASTPtr makeTagsForAbsentFunction(const PrometheusQueryTree::Function * function_node)
     {
         std::map<String, String> tags;
@@ -157,16 +157,15 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
     res.step = node_range.step;
     res.metric_name_count = MetricNameCount::ZERO;
 
-    /// timeSeriesTagsToGroup(<tags>) AS group
-    ASTPtr group = makeASTFunction("timeSeriesTagsToGroup", makeTagsForAbsentFunction(function_node));
-    group->setAlias(ColumnNames::Group);
+    ASTPtr tags = makeTagsForAbsentFunction(function_node);
+    tags->setAlias(ColumnNames::Tags);
 
     if (presence_grid.store_method == StoreMethod::EMPTY)
     {
         /// No series is present at any step, so the synthetic series has the value 1 at every step:
-        /// SELECT <group>, arrayResize([], <num_steps>, 1) AS values
+        /// SELECT <tags>, arrayResize([], <num_steps>, 1) AS values
         SelectQueryBuilder builder;
-        builder.select_list.push_back(std::move(group));
+        builder.select_list.push_back(std::move(tags));
         builder.select_list.push_back(makeASTFunction(
             "arrayResize",
             make_intrusive<ASTLiteral>(Array{}),
@@ -213,12 +212,12 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
 
     /// countForEach(values) is the number of series present at each step. The synthetic series has the value 1 where
     /// that number is zero and no value (NULL) where at least one series is present:
-    /// SELECT <group>,
+    /// SELECT <tags>,
     ///        arrayMap(x -> if(x = 0, 1, NULL), countForEach(values)) AS values
     /// FROM <presence_values>
     SelectQueryBuilder builder;
     builder.from_table = presence_values_subquery;
-    builder.select_list.push_back(std::move(group));
+    builder.select_list.push_back(std::move(tags));
     builder.select_list.push_back(makeASTFunction(
         "arrayMap",
         makeASTLambda(

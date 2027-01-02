@@ -20,9 +20,8 @@ ASTPtr timeSeriesDurationToAST(Decimal64 duration, const DataTypePtr & timestamp
 /// Converts a scalar value to SQL (a Float64 literal).
 ASTPtr timeSeriesScalarToAST(Float64 value);
 
-/// Converts the group of a time series without tags to SQL: `CAST(0, 'UInt64')`.
-/// Group 0 is reserved for an empty set of tags (see ContextTimeSeriesTagsCollector).
-ASTPtr timeSeriesNoTagsGroupToAST();
+/// Converts an empty set of tags to SQL: `CAST(map(), 'Map(String, String)')`.
+ASTPtr timeSeriesNoTagsToAST();
 
 /// Makes an AST casting an expression representing a timestamp to a specified `timestamp_data_type`.
 ASTPtr timeSeriesTimestampASTCast(ASTPtr && ast, const DataTypePtr & timestamp_data_type);

@@ -1,2 +1,15 @@
 [3]
+1
+{'job':'api'}	1
+{'job':'web'}	6
+{'job':'x'}	3
+1
+{'__name__':'a_total','j':'web','job':'web'}	6
+{'__name__':'a_total','j':'x','job':'x'}	3
+1
+{'__name__':'a_total','job':'api'}	1
+{'__name__':'a_total','job':'web'}	6
+{'job':'x'}	6
+1
+{'__name__':'a_total','job':'x'}
 0

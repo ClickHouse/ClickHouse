@@ -17,11 +17,11 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/joinSeriesTags.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
@@ -87,10 +87,22 @@ namespace
     }
 
     /// The function builds a SELECT query for reading time series:
-    /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
-    /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time = ..., max_time = ...,
-    ///                         return_columns = 'id_samples', store_tags_in_context = true)
-    /// GROUP BY timeSeriesIdToGroup(id) AS group
+    /// WITH series AS
+    /// (
+    ///     SELECT id, tags
+    ///     FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time = ..., max_time = ..., return_columns = 'id_tags')
+    /// ),
+    /// samples_by_id AS
+    /// (
+    ///     SELECT id, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
+    ///     FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time = ..., max_time = ..., return_columns = 'id_samples')
+    ///     GROUP BY id
+    /// ),
+    /// samples_with_tags AS (SELECT series.tags AS tags, ... FROM samples_by_id INNER JOIN series ON samples_by_id.id = series.id)
+    /// SELECT tags, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
+    /// FROM samples_with_tags
+    /// GROUP BY tags
+    /// The last aggregation merges different identifiers with the same tags, a response must not repeat a set of labels.
     /// The table function returns the columns `timestamp` and `value` instead of `samples` for a table storing one sample per row
     /// (see `TimeSeriesSettings::hasBucketedSamples`), then the samples are merged with timeSeriesGroupArray(timestamp, value).
     /// For a table storing histogram samples (`table_has_histograms`, see `TimeSeriesSettings::hasHistogramsInSamples`) the table
@@ -104,81 +116,75 @@ namespace
         Int64 min_time_ms,
         Int64 max_time_ms)
     {
-        auto select_query = make_intrusive<ASTSelectQuery>();
+        using PrometheusQueryToSQL::SelectQueryBuilder;
+        using PrometheusQueryToSQL::SQLSubqueryType;
 
+        const String selector = labelMatchersToPromQL(label_matchers).toString();
+
+        auto make_selector = [&](const char * return_columns)
         {
-            /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples
-            auto select_list_exp = make_intrusive<ASTExpressionList>();
-
-            select_list_exp->children.push_back(
-                makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Group)));
-
-            select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Tags);
-
-            if (table_has_bucketed_samples)
-            {
-                select_list_exp->children.push_back(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples)));
-            }
-            else
-            {
-                select_list_exp->children.push_back(makeASTFunction(
-                    "timeSeriesGroupArray",
-                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp),
-                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value)));
-            }
-
-            select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Samples);
-
-            if (table_has_histograms)
-            {
-                select_list_exp->children.push_back(
-                    makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Histograms)));
-                select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Histograms);
-            }
-
-            select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list_exp));
-        }
-
-        {
-            /// The query reads the tags of the time series with `timeSeriesGroupToTags`, so the selector registers them
-            /// (`store_tags_in_context = true`).
-            auto table_exp = make_intrusive<ASTTableExpression>();
-            table_exp->table_function = makeASTFunction(
+            return makeASTFunction(
                 "timeSeriesSelector",
                 make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
                 make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
-                make_intrusive<ASTLiteral>(labelMatchersToPromQL(label_matchers).toString()),
+                make_intrusive<ASTLiteral>(selector),
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3})),
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3})),
-                makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_histograms
-                    ? "id_samples_histograms" : (table_has_bucketed_samples ? "id_samples" : "id_timestamp_value")})),
-                makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{return_columns})));
+        };
 
-            table_exp->children.emplace_back(table_exp->table_function);
+        PrometheusQueryToSQL::SQLSubqueries subqueries;
 
-            auto table = make_intrusive<ASTTablesInSelectQueryElement>();
-            table->table_expression = table_exp;
-            table->children.push_back(std::move(table_exp));
+        SelectQueryBuilder series_builder;
+        series_builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        series_builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
+        series_builder.from_table_function = make_selector("id_tags");
+        subqueries.emplace_back(subqueries.size(), series_builder.getSelectQuery(), SQLSubqueryType::TABLE);
+        const String series = subqueries.back().name;
 
-            auto tables = make_intrusive<ASTTablesInSelectQuery>();
-            tables->children.push_back(std::move(table));
-
-            select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
-        }
-
+        SelectQueryBuilder samples_builder;
+        Strings columns;
+        auto add_merged_column = [&](const char * column, ASTPtr aggregate_function)
         {
-            /// GROUP BY timeSeriesIdToGroup(id) AS group
-            auto group_by_list = make_intrusive<ASTExpressionList>();
+            aggregate_function->setAlias(column);
+            samples_builder.select_list.push_back(std::move(aggregate_function));
+            columns.push_back(column);
+        };
 
-            group_by_list->children.push_back(
-                makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID)));
+        samples_builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        if (table_has_bucketed_samples)
+            add_merged_column(
+                TimeSeriesColumnNames::Samples,
+                makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples)));
+        else
+            add_merged_column(
+                TimeSeriesColumnNames::Samples,
+                makeASTFunction(
+                    "timeSeriesGroupArray",
+                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp),
+                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value)));
+        if (table_has_histograms)
+            add_merged_column(
+                TimeSeriesColumnNames::Histograms,
+                makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Histograms)));
+        samples_builder.from_table_function = make_selector(
+            table_has_histograms ? "id_samples_histograms" : (table_has_bucketed_samples ? "id_samples" : "id_timestamp_value"));
+        samples_builder.group_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
 
-            group_by_list->children.back()->setAlias(TimeSeriesColumnNames::Group);
+        auto samples_with_tags = PrometheusQueryToSQL::joinSeriesTags(samples_builder.getSelectQuery(), series, columns, subqueries);
+        subqueries.emplace_back(subqueries.size(), std::move(samples_with_tags), SQLSubqueryType::TABLE);
 
-            select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by_list));
+        SelectQueryBuilder builder;
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
+        for (const auto & column : columns)
+        {
+            builder.select_list.push_back(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(column)));
+            builder.select_list.back()->setAlias(column);
         }
-
-        return select_query;
+        builder.from_table = subqueries.back().name;
+        builder.group_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
+        builder.with = std::move(subqueries);
+        return builder.getSelectQuery();
     }
 
     /// Converts a block generated by the SELECT query for converting time series to the protobuf format.

@@ -123,14 +123,12 @@ private:
 
     /// Parses the `match[]` instant selectors and makes a call of the table function `timeSeriesSelector` reading
     /// the series matched by any of the selectors in `time_range`. `return_columns` chooses what the table function
-    /// returns, `tag_name` is its argument for `ReturnColumns::TagValue`, and `store_tags_in_context` makes it register
-    /// the tags of the series for `timeSeriesIdToGroup`.
+    /// returns, `tag_name` is its argument for `ReturnColumns::TagValue`.
     ASTPtr makeTimeSeriesSelector(
         const Strings & match_params,
         const TimeRange & time_range,
         ReturnColumns return_columns,
-        const String & tag_name = {},
-        bool store_tags_in_context = false);
+        const String & tag_name = {});
 
     /// Executes a generated SQL query and writes its result to the response; every endpoint uses it.
     /// `write_header` is called once with the header of the result (its columns without rows), after the first non-empty block

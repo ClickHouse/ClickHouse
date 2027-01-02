@@ -1,0 +1,12 @@
+-- no access to the inner tables
+ACCESS_DENIED
+ACCESS_DENIED
+-- access to the tags
+ACCESS_DENIED
+ACCESS_DENIED
+-- access to the tags and the samples
+1
+2
+-- access to the samples
+ACCESS_DENIED
+2

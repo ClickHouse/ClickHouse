@@ -1847,6 +1847,8 @@ Tables of earlier [versions](#schema-versioning) can also change the settings of
 Changing `id_generator` while data is already in the tags table can produce different IDs for the same metric+tag combination — old rows keep their old IDs, new rows use the new generator.
 After such a change the Prometheus HTTP API endpoints `/api/v1/series`, `/api/v1/labels` and `/api/v1/label/<name>/values`
 may return the time series written with the previous generator even if they have no samples in the requested time range.
+Since version 27.1, a PromQL query treats the samples stored with the old and the new ID as two time series with the same tags.
+Earlier versions merged them.
 </Note>
 
 The other settings can't be changed with `ALTER ... MODIFY SETTING`: most of them are baked into the schema of the inner tables at `CREATE` time,

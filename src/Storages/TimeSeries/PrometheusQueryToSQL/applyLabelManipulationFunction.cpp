@@ -207,7 +207,7 @@ namespace
         return false;
     }
 
-    /// Applies the functions to `group` one by one: returns fN(...f2(f1(group, 'arg2', 'arg3', ...), ...)...)
+    /// Applies the functions to `tags` one by one: returns fN(...f2(f1(tags, 'arg2', 'arg3', ...), ...)...)
     ASTPtr transformGroupASTForLabelManipulationFunction(
         ASTPtr group, const std::vector<const PrometheusQueryTree::Function *> & function_nodes, const Strings & string_arguments)
     {
@@ -304,8 +304,8 @@ SQLQueryPiece applyLabelManipulationFunction(
     auto res = first_argument;
     res.node = function_nodes.back();
 
-    /// In the comments below `f(group)` means all the functions applied to `group` one by one:
-    /// fN(...f2(f1(group, 'arg2', 'arg3', ...), ...)...)
+    /// In the comments below `f(tags)` means all the functions applied to `tags` one by one:
+    /// fN(...f2(f1(tags, 'arg2', 'arg3', ...), ...)...)
     switch (first_argument.store_method)
     {
         case StoreMethod::EMPTY:
@@ -318,19 +318,19 @@ SQLQueryPiece applyLabelManipulationFunction(
         case StoreMethod::SCALAR_GRID:
         {
             /// For const scalar:
-            /// SELECT f(0) AS group, arrayResize([], <count_of_time_steps>, <scalar_value>) AS values
+            /// SELECT f(map()) AS tags, arrayResize([], <count_of_time_steps>, <scalar_value>) AS values
             ///
             /// For single scalar:
-            /// SELECT f(0) AS group, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
+            /// SELECT f(map()) AS tags, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
             ///
             /// For scalar grid:
-            /// SELECT f(0) AS group, values
+            /// SELECT f(map()) AS tags, values
             /// FROM <scalar_grid>
             SelectQueryBuilder builder;
 
             builder.select_list.push_back(
-                transformGroupASTForLabelManipulationFunction(timeSeriesNoTagsGroupToAST(), function_nodes, string_arguments));
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+                transformGroupASTForLabelManipulationFunction(timeSeriesNoTagsToAST(), function_nodes, string_arguments));
+            builder.select_list.back()->setAlias(ColumnNames::Tags);
 
             ASTPtr values;
             if (first_argument.store_method == StoreMethod::SCALAR_GRID)
@@ -373,7 +373,7 @@ SQLQueryPiece applyLabelManipulationFunction(
         case StoreMethod::VECTOR_GRID:
         {
             /// Step 1:
-            /// SELECT f(group) AS new_group, anyForEach(values) AS values
+            /// SELECT f(tags) AS new_group, anyForEach(values) AS values
             /// FROM <vector_grid>
             /// GROUP BY new_group
             /// HAVING timeSeriesThrowDuplicateSeriesIf(arrayExists(c -> c > 1, countForEach(<vector_grid>.values)), new_group) = 0
@@ -387,7 +387,7 @@ SQLQueryPiece applyLabelManipulationFunction(
                 SelectQueryBuilder builder;
 
                 builder.select_list.push_back(transformGroupASTForLabelManipulationFunction(
-                    make_intrusive<ASTIdentifier>(ColumnNames::Group), function_nodes, string_arguments));
+                    make_intrusive<ASTIdentifier>(ColumnNames::Tags), function_nodes, string_arguments));
                 builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
                 builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
@@ -407,14 +407,14 @@ SQLQueryPiece applyLabelManipulationFunction(
             }
 
             /// Step 2:
-            /// SELECT new_group AS group, values
+            /// SELECT new_group AS tags, values
             /// FROM step1
             ASTPtr column_renaming_query;
             {
                 SelectQueryBuilder builder;
 
                 builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-                builder.select_list.back()->setAlias(ColumnNames::Group);
+                builder.select_list.back()->setAlias(ColumnNames::Tags);
 
                 builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

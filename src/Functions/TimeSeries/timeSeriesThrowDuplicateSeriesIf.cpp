@@ -48,8 +48,9 @@ public:
     [[nodiscard]] bool isDeterministic() const override { return !has_group_argument; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return true; }
 
-    /// With a group the result depends on the per-query tags collector populated by timeSeriesStoreTags().
-    [[nodiscard]] bool isStateful() const override { return has_group_argument; }
+    /// A filter pushed below this check can remove a duplicate series before it's checked, and optimizations don't push filters
+    /// through stateful functions.
+    [[nodiscard]] bool isStateful() const override { return true; }
 
     /// As for `throwIf`, it's unsafe to evaluate this function during analysis because of short circuit evaluation.
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }

@@ -93,7 +93,7 @@ namespace
 
         /// Step 1: Build the per-step presence mask per `join_group` on the left side.
         ///
-        /// SELECT timeSeriesRemoveAllTagsExcept(group, on_tags) AS join_group,
+        /// SELECT timeSeriesRemoveAllTagsExcept(tags, on_tags) AS join_group,
         ///        groupBitOrForEach(arrayMap(x -> isNotNull(x), values)) AS join_presence
         /// GROUP BY join_group
         /// FROM left
@@ -105,7 +105,7 @@ namespace
             MetricNameCount left_metric_name_count = left_argument.metric_name_count;
             builder.select_list.push_back(transformGroupASTForBinaryOperator(
                 operator_node,
-                make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                make_intrusive<ASTIdentifier>(ColumnNames::Tags),
                 left_metric_name_count,
                 /* drop_metric_name = */ true));
             builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
@@ -126,10 +126,10 @@ namespace
         /// where the left side has any value with the matching `join_group`.
         /// Rows whose `join_group` is absent from the left side pass through unchanged.
         ///
-        /// SELECT group,
+        /// SELECT tags,
         ///        if(notEmpty(join_presence), arrayMap(x, y -> if(x = 0, y, NULL), join_presence, values), values) AS values
         /// FROM step1 RIGHT ANY JOIN right
-        /// ON join_group == timeSeriesRemoveAllTagsExcept(group, on_tags)
+        /// ON join_group == timeSeriesRemoveAllTagsExcept(tags, on_tags)
         ///
         String step2;
         {
@@ -138,14 +138,14 @@ namespace
                 right,
                 transformGroupASTForBinaryOperator(
                     operator_node,
-                    make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                    make_intrusive<ASTIdentifier>(ColumnNames::Tags),
                     right_metric_name_count,
                     /* drop_metric_name = */ true),
                 context);
 
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
             builder.select_list.push_back(makeASTFunction(
                 "if",
@@ -185,7 +185,7 @@ namespace
         /// picking element-wise non-NULL where both sides have a row.
         ///
         /// SELECT
-        ///   if(notEmpty(left.values), left.group, step2.group) AS group,
+        ///   if(notEmpty(left.values), left.tags, step2.tags) AS tags,
         ///   multiIf(
         ///     notEmpty(left.values) AND notEmpty(step2.values),
         ///        arrayMap((a, b) -> if(isNotNull(a), a, b), left.values, step2.values),
@@ -193,7 +193,7 @@ namespace
         ///        left.values,
         ///     step2.values) AS values
         /// FROM left FULL ALL JOIN step2
-        /// ON left.group == step2.group
+        /// ON left.tags == step2.tags
         ///
         ASTPtr step3;
         {
@@ -202,9 +202,9 @@ namespace
             builder.select_list.push_back(makeASTFunction(
                 "if",
                 makeASTFunction("empty", make_intrusive<ASTIdentifier>(Strings{left, ColumnNames::Values})),
-                make_intrusive<ASTIdentifier>(Strings{step2, ColumnNames::Group}),
-                make_intrusive<ASTIdentifier>(Strings{left, ColumnNames::Group})));
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+                make_intrusive<ASTIdentifier>(Strings{step2, ColumnNames::Tags}),
+                make_intrusive<ASTIdentifier>(Strings{left, ColumnNames::Tags})));
+            builder.select_list.back()->setAlias(ColumnNames::Tags);
 
             builder.select_list.push_back(makeASTFunction(
                 "multiIf",
@@ -230,7 +230,7 @@ namespace
             builder.select_list.back()->setAlias(ColumnNames::Values);
 
             /// If the left grid is not materialized (the setting `enable_materialized_cte` is disabled), it's evaluated
-            /// here a second time, which is still correct because group ids are the same within one query.
+            /// here a second time, which is still correct because the tags are the same.
             builder.from_table = left;
             builder.join_kind = JoinKind::Full;
             builder.join_strictness = JoinStrictness::All;
@@ -238,8 +238,8 @@ namespace
 
             builder.join_on = makeASTFunction(
                 "equals",
-                make_intrusive<ASTIdentifier>(Strings{left, ColumnNames::Group}),
-                make_intrusive<ASTIdentifier>(Strings{step2, ColumnNames::Group}));
+                make_intrusive<ASTIdentifier>(Strings{left, ColumnNames::Tags}),
+                make_intrusive<ASTIdentifier>(Strings{step2, ColumnNames::Tags}));
 
             step3 = builder.getSelectQuery();
         }
@@ -331,9 +331,9 @@ SQLQueryPiece applyBinaryOperatorOr(
 
     /// Step 1: Put the rows of all the arguments together. Each argument is read only once.
     ///
-    /// SELECT 0 AS operand_index, group, timeSeriesRemoveAllTagsExcept(group, on_tags) AS join_group, values FROM argument_0
+    /// SELECT 0 AS operand_index, tags, timeSeriesRemoveAllTagsExcept(tags, on_tags) AS join_group, values FROM argument_0
     /// UNION ALL
-    /// SELECT 1 AS operand_index, group, timeSeriesRemoveAllTagsExcept(group, on_tags) AS join_group, values FROM argument_1
+    /// SELECT 1 AS operand_index, tags, timeSeriesRemoveAllTagsExcept(tags, on_tags) AS join_group, values FROM argument_1
     /// UNION ALL
     /// ...
     String step1;
@@ -359,12 +359,12 @@ SQLQueryPiece applyBinaryOperatorOr(
             builder.select_list.push_back(make_intrusive<ASTLiteral>(i));
             builder.select_list.back()->setAlias(ColumnNames::OperandIndex);
 
-            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
             MetricNameCount join_group_metric_name_count = argument.metric_name_count;
             builder.select_list.push_back(transformGroupASTForBinaryOperator(
                 operator_node,
-                make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                make_intrusive<ASTIdentifier>(ColumnNames::Tags),
                 join_group_metric_name_count,
                 /* drop_metric_name = */ true));
             builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
@@ -386,7 +386,7 @@ SQLQueryPiece applyBinaryOperatorOr(
     /// with the same `join_group`. A step where no operand has a value gets the number of the operands,
     /// which isn't the index of any operand.
     ///
-    /// SELECT operand_index, group, values,
+    /// SELECT operand_index, tags, values,
     ///        minForEach(arrayMap(x -> if(isNotNull(x), operand_index, <number_of_operands>), values))
     ///            OVER (PARTITION BY join_group) AS first_operand_indexes
     /// FROM step1
@@ -395,7 +395,7 @@ SQLQueryPiece applyBinaryOperatorOr(
         SelectQueryBuilder builder;
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::OperandIndex));
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 
         auto first_operand_indexes = makeASTFunction(
@@ -434,17 +434,17 @@ SQLQueryPiece applyBinaryOperatorOr(
     }
 
     /// Step 3: Keep the values of each series only at the steps where its operand is the first one.
-    /// Series with the same `group` come from different operands and they have the same `join_group`,
+    /// Series with the same `tags` come from different operands and they have the same `join_group`,
     /// so they can't keep values at the same step and they're merged into one series.
     ///
-    /// SELECT group,
+    /// SELECT tags,
     ///        anyForEach(arrayMap((x, y) -> if(y = operand_index, x, NULL), values, first_operand_indexes)) AS values
     /// FROM step2
-    /// GROUP BY group
+    /// GROUP BY tags
     {
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
         builder.select_list.push_back(makeASTFunction(
             "anyForEach",
@@ -462,7 +462,7 @@ SQLQueryPiece applyBinaryOperatorOr(
                 make_intrusive<ASTIdentifier>(ColumnNames::FirstOperandIndexes))));
         builder.select_list.back()->setAlias(ColumnNames::Values);
 
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
         builder.from_table = step2;
 

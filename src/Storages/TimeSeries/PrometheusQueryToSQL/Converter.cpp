@@ -106,11 +106,11 @@ public:
 
             case StoreMethod::VECTOR_GRID:
             {
-                /// SELECT group, values FROM <subquery>
+                /// SELECT tags, values FROM <subquery>
                 subquery_index = context.subqueries.size();
                 context.subqueries.emplace_back(SQLSubquery{*subquery_index, std::move(piece.select_query), SQLSubqueryType::TABLE});
                 SelectQueryBuilder builder;
-                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
                 builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
                 builder.from_table = context.subqueries.back().name;
                 piece.select_query = builder.getSelectQuery();

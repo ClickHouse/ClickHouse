@@ -8,8 +8,8 @@ namespace DB
 {
 
 /// Table function timeSeriesSelector([database, ]table, selector[, min_time = ...][, max_time = ...][, return_columns = ...]
-/// [, store_tags_in_context = ...][, tag_name = ...]) reads the time series of a TimeSeries table matching an instant selector
-/// in PromQL syntax, e.g. 'http_requests{job="prometheus"}', or at least one of an array of such selectors:
+/// [, store_tags_in_context = ...][, tag_name = ...][, filter_by_selector = ...]) reads the time series of a TimeSeries table
+/// matching an instant selector in PromQL syntax, e.g. 'http_requests{job="prometheus"}', or at least one of an array of such selectors:
 /// their samples with timestamps in [min_time, max_time], their tags (return_columns = 'id_tags', the default),
 /// the names of their tags (return_columns = 'tag_name') or the values of their tag `tag_name` (return_columns = 'tag_value').
 /// The arguments are described in the documentation of the function.

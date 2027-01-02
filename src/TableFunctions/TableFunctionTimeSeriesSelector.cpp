@@ -135,8 +135,8 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
 
     /// The optional arguments are given by name (`name = value`).
-    static constexpr std::array<std::string_view, 5> named_argument_names
-        = {"min_time", "max_time", "return_columns", "store_tags_in_context", "tag_name"};
+    static constexpr std::array<std::string_view, 6> named_argument_names
+        = {"min_time", "max_time", "return_columns", "store_tags_in_context", "tag_name", "filter_by_selector"};
 
     /// The positional arguments go first, the named arguments follow them.
     ASTs positional_args;
@@ -255,23 +255,34 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
         return_columns = parseReturnColumns(return_columns_str, name);
     }
 
-    /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for `timeSeriesIdToTags`,
-    /// false by default.
-    bool store_tags_in_context = false;
-    if (auto store_tags_arg = find_named_arg("store_tags_in_context"))
+    auto get_bool_arg = [&](const String & arg_name, bool default_value)
     {
-        const auto store_tags_value = evaluateConstantExpressionAsColumn(store_tags_arg, context);
-        if (!isBool(removeLowCardinalityAndNullable(store_tags_value.getType())) || store_tags_value.isNull())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'store_tags_in_context' must be a literal with type Bool, got {}",
-                            store_tags_value.isNull() ? "NULL" : store_tags_value.getType()->getName());
-        store_tags_in_context = store_tags_value.getBool();
-    }
+        auto arg = find_named_arg(arg_name);
+        if (!arg)
+            return default_value;
+        const auto value = evaluateConstantExpressionAsColumn(arg, context);
+        if (!isBool(removeLowCardinalityAndNullable(value.getType())) || value.isNull())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument '{}' must be a literal with type Bool, got {}",
+                            arg_name, value.isNull() ? "NULL" : value.getType()->getName());
+        return value.getBool();
+    };
+
+    /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for `timeSeriesIdToTags`.
+    const bool store_tags_in_context = get_bool_arg("store_tags_in_context", /* default_value = */ false);
 
     if (store_tags_in_context && ((return_columns == ReturnColumns::TagName) || (return_columns == ReturnColumns::TagValue)))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' with the argument 'return_columns' = {} returns no identifiers of time series, "
             "so it can't be used with the argument 'store_tags_in_context' = true",
             name, quoteString(return_columns_str));
+
+    /// The argument `filter_by_selector` = false turns off the filter of the samples by the selector, which needs the tags table.
+    const bool filter_by_selector = get_bool_arg("filter_by_selector", /* default_value = */ true);
+    if (!filter_by_selector && (store_tags_in_context || !needsSamplesTable(return_columns)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Table function '{}' with the argument 'filter_by_selector' = false reads no tags, so it requires the argument 'return_columns' "
+            "to return samples and can't be used with the argument 'store_tags_in_context' = true",
+            name);
 
     /// The argument `tag_name` names the tag whose values 'tag_value' returns.
     String tag_name;
@@ -316,6 +327,7 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     config.min_time = min_time;
     config.max_time = max_time;
     config.store_tags_in_context = store_tags_in_context;
+    config.filter_by_selector = filter_by_selector;
 }
 
 VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
@@ -412,8 +424,8 @@ This function is similar to [range selectors](https://prometheus.io/docs/prometh
 ## Syntax {#syntax}
 
 ```sql
-timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
-timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
+timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...][, filter_by_selector = ...])
+timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...][, filter_by_selector = ...])
 ```
 
 ## Arguments {#arguments}
@@ -431,6 +443,10 @@ timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...]
 - `store_tags_in_context` - Whether the tags of the time series are registered for the function `timeSeriesIdToTags`. Optional, `false` by default.
   It can't be `true` with `return_columns = 'tag_name'` or `'tag_value'`.
 - `tag_name` - The name of the tag whose values are returned with `return_columns = 'tag_value'`. Required with it, and not allowed with other `return_columns`.
+- `filter_by_selector` - If `false`, the function returns the samples of all time series in the time range, without reading their tags:
+  the query filters them by `id` itself. Some of the returned arrays of samples can be empty then.
+  Optional, `true` by default. It can be `false` only with the `return_columns` returning samples.
+  Available since version 27.1.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.

@@ -1,7 +1,8 @@
 -- Tags: no-fasttest
--- The functions over time series tags share the tags collector of the query context, which other replicas do not have,
--- so query-based parallel replicas and parallel replicas with a custom key keep a query that uses them local too:
--- https://github.com/ClickHouse/ClickHouse/issues/136090
+-- The functions converting identifiers or groups of time series to tags share the tags collector of the query context, which
+-- other replicas do not have, so query-based parallel replicas and parallel replicas with a custom key keep a query that uses
+-- them local too: https://github.com/ClickHouse/ClickHouse/issues/136090
+-- A PromQL query reads the tags as a column, so it uses the replicas.
 
 SET allow_experimental_time_series_table = 1;
 
@@ -20,13 +21,29 @@ SET parallel_replicas_local_plan = 0;
 
 SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value);
 
-SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%')
+SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%') > 0
 FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000));
 
--- Parallel replicas with a custom key.
+SELECT timeSeriesIdToTags(id) AS tags FROM timeSeriesSelector(t_06168, 'a_total{job!~"api|web"}', store_tags_in_context = true);
+
+SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%')
+FROM (EXPLAIN SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(t_06168, 'a_total{job!~"api|web"}', store_tags_in_context = true));
+
+-- Parallel replicas with a custom key. They aren't supported with `serialize_query_plan`.
+SET serialize_query_plan = 0;
 SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
+SELECT countIf(explain ILIKE '%ReadFromRemote%') > 0
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000))
+SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
 SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
+SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
+SELECT countIf(explain ILIKE '%ReadFromRemote%') > 0
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000))
+SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
+SELECT timeSeriesIdToTags(id) AS tags FROM timeSeriesSelector(t_06168, 'a_total{job!~"api|web"}', store_tags_in_context = true)
+SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
+SELECT timeSeriesIdToTags(id) AS tags FROM timeSeriesSelector(t_06168, 'a_total{job!~"api|web"}', store_tags_in_context = true)
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
 
 -- With a `cluster` table function the replicas execute the whole query, so a custom key still splits it between them.

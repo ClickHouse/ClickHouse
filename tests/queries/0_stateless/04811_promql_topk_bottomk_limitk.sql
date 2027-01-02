@@ -89,4 +89,15 @@ SELECT * FROM prometheusQuery('prometheus', 'topk(+Inf, m)', time = 130); -- { s
 SELECT * FROM prometheusQuery('prometheus', 'topk(1 / 0, m)', time = 130); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 SELECT * FROM prometheusQuery('prometheus', 'topk(scalar(count(m)) / 0, m)', time = 130); -- { serverError CANNOT_CONVERT_TYPE }
 
+SELECT '-- a tie is decided by the tags, not by the order of insertion';
+INSERT INTO prometheus (metric_name, tags, samples) VALUES ('t', map('host', 'h2'), [(toDateTime64(130, 3), 7)]);
+INSERT INTO prometheus (metric_name, tags, samples) VALUES ('t', map('host', 'h1'), [(toDateTime64(130, 3), 7)]);
+SELECT * FROM prometheusQuery('prometheus', 'topk(1, t)', time = 130);
+SELECT * FROM prometheusQuery('prometheus', 'bottomk(1, t)', time = 130);
+TRUNCATE TABLE prometheus;
+INSERT INTO prometheus (metric_name, tags, samples) VALUES ('t', map('host', 'h1'), [(toDateTime64(130, 3), 7)]);
+INSERT INTO prometheus (metric_name, tags, samples) VALUES ('t', map('host', 'h2'), [(toDateTime64(130, 3), 7)]);
+SELECT * FROM prometheusQuery('prometheus', 'topk(1, t)', time = 130);
+SELECT * FROM prometheusQuery('prometheus', 'bottomk(1, t)', time = 130);
+
 DROP TABLE prometheus;

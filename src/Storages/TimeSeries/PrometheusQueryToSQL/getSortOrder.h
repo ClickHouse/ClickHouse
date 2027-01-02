@@ -11,7 +11,7 @@ namespace DB::PrometheusQueryToSQL
 /// The struct holds the ORDER BY of the final SELECT of an instant query.
 struct SortOrder
 {
-    /// Expressions over the columns `group`, `tags` and `value` of the final SELECT.
+    /// Expressions over the columns `tags` and `value` of the final SELECT.
     ASTs keys;
 
     /// 1 for ascending, -1 for descending, as in `SelectQueryBuilder`.

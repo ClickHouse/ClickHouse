@@ -87,9 +87,9 @@ ASTPtr timeSeriesScalarToAST(Float64 value)
 }
 
 
-ASTPtr timeSeriesNoTagsGroupToAST()
+ASTPtr timeSeriesNoTagsToAST()
 {
-    return makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64"));
+    return makeASTFunction("CAST", makeASTFunction("map"), make_intrusive<ASTLiteral>("Map(String, String)"));
 }
 
 

@@ -67,7 +67,6 @@ struct TimeSeriesColumnNames
 
     /// Internal columns used by steps of prometheus query evaluation.
     /// The function prometheusQuery() doesn't output them.
-    static constexpr const char * Group = "group";
     static constexpr const char * NewGroup = "new_group";
     static constexpr const char * OriginalGroup = "original_group";
     static constexpr const char * ExtraLabelsGroup = "extra_labels_group";

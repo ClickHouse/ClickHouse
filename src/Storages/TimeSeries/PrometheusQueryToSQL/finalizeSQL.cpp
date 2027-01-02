@@ -9,7 +9,9 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkSharedSubqueriesAreMaterialized.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getSortOrder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/joinSeriesTags.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
@@ -241,15 +243,13 @@ namespace
 
             case StoreMethod::VECTOR_GRID:
             {
-                /// SELECT timeSeriesGroupToTags(group) AS tags,
+                /// SELECT tags,
                 ///        <start_time> AS timestamp,
                 ///        assumeNotNull(values[1])::Float64 AS value
                 /// FROM <vector_grid>
                 /// WHERE isNotNull(values[1])
 
-                /// timeSeriesGroupToTags(group) AS tags
-                tags = makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                tags->setAlias(ColumnNames::Tags);
+                tags = make_intrusive<ASTIdentifier>(ColumnNames::Tags);
 
                 /// assumeNotNull(values[1])::Float64
                 value = timeSeriesScalarASTCast(
@@ -284,9 +284,7 @@ namespace
         if (!tags)
         {
             /// materialize(map()::Map(String, String)) AS tags
-            tags = makeASTFunction(
-                "materialize",
-                makeASTFunction("CAST", makeASTFunction("map"), make_intrusive<ASTLiteral>("Map(String, String)")));
+            tags = makeASTFunction("materialize", timeSeriesNoTagsToAST());
             tags->setAlias(ColumnNames::Tags);
         }
 
@@ -336,8 +334,6 @@ namespace
         ASTPtr time_series;
         ASTPtr values;
         ASTPtr where;
-        ASTs group_by;
-        ASTPtr having;
 
         switch (result.store_method)
         {
@@ -406,14 +402,12 @@ namespace
 
             case StoreMethod::VECTOR_GRID:
             {
-                /// SELECT timeSeriesGroupToTags(group) AS tags,
+                /// SELECT tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>, values::Array(Nullable(Float64))) AS samples
                 /// FROM <vector_grid>
-                /// WHERE notEmpty(samples)
+                /// WHERE arrayExists(x -> isNotNull(x), values)
 
-                /// timeSeriesGroupToTags(group) AS tags
-                tags = makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                tags->setAlias(ColumnNames::Tags);
+                tags = make_intrusive<ASTIdentifier>(ColumnNames::Tags);
 
                 /// values::Array(Nullable(Float64))
                 values = makeASTFunction(
@@ -421,45 +415,59 @@ namespace
                     make_intrusive<ASTIdentifier>(ColumnNames::Values),
                     make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
 
-                where = makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(samples_outer_column_name));
+                /// Not `notEmpty(samples)`: the planner can evaluate this condition apart from the SELECT list,
+                /// and then it would build `samples` twice.
+                where = makeASTFunction(
+                    "arrayExists",
+                    makeASTFunction(
+                        "lambda",
+                        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")),
+                        makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>("x"))),
+                    make_intrusive<ASTIdentifier>(ColumnNames::Values));
                 break;
             }
 
             case StoreMethod::SAMPLES:
+            case StoreMethod::TIMESTAMP_AND_VALUE:
             {
-                /// Two steps are here to avoid a name conflict: the input column and the merged array have the same name `samples`,
-                /// so in a single step `notEmpty(samples)` in HAVING would bind to the alias by default but to the input column
-                /// under prefer_column_name_to_alias, which is not allowed in HAVING.
-
-                /// Step 1: Merge the rows of each series into one array of samples.
+                /// Step 1: Merge the rows of each time series into one array of samples.
                 ///
-                /// SELECT group, timeSeriesGroupArray(samples) AS samples
+                /// SELECT id, timeSeriesGroupArray(samples) AS samples
                 /// FROM <samples_data>
-                /// GROUP BY group
+                /// GROUP BY id
+                ///
+                /// The arguments are `timestamp, value` instead of `samples` for StoreMethod::TIMESTAMP_AND_VALUE.
                 {
+                    auto samples = makeASTFunction("timeSeriesGroupArray");
+                    samples->arguments->children = getGridAggregateFunctionSampleArguments(result, context);
+                    samples->setAlias(ColumnNames::Samples);
+
                     context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(result.select_query), SQLSubqueryType::TABLE});
 
                     SelectQueryBuilder builder;
                     builder.from_table = context.subqueries.back().name;
-                    builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                    builder.select_list.push_back(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(ColumnNames::Samples)));
-                    builder.select_list.back()->setAlias(ColumnNames::Samples);
-                    builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+                    builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
+                    builder.select_list.push_back(std::move(samples));
+                    builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
 
                     result.select_query = builder.getSelectQuery();
                 }
 
-                /// Step 2: Convert the groups to tags, cast the samples and skip the series whose arrays became empty after
-                /// the stale markers were filtered out.
+                /// Step 2: Add the tags.
                 ///
-                /// SELECT timeSeriesGroupToTags(group) AS tags,
-                ///        CAST(samples, 'Array(Tuple(result_timestamp_type, Float64))') AS samples
-                /// FROM <step1>
-                /// WHERE notEmpty(samples)
+                /// SELECT tags, samples
+                /// FROM <step1> JOIN <series> USING (id)
+                result.select_query = joinSeriesTags(
+                    std::move(result.select_query), result.series, {ColumnNames::Samples}, context.subqueries,
+                    /* filtered_by_series = */ context.materialize_tags);
 
-                /// timeSeriesGroupToTags(group) AS tags
-                tags = makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                tags->setAlias(ColumnNames::Tags);
+                /// Step 3: Cast the samples and skip the series whose arrays became empty after the stale markers were filtered out.
+                ///
+                /// SELECT tags,
+                ///        CAST(samples, 'Array(Tuple(result_timestamp_type, Float64))') AS samples
+                /// FROM <step2>
+                /// WHERE notEmpty(samples)
+                tags = make_intrusive<ASTIdentifier>(ColumnNames::Tags);
 
                 /// CAST(samples, 'Array(Tuple(result_timestamp_type, Float64))') AS samples
                 /// The values can be Float32 (see the comment for StoreMethod::SAMPLES),
@@ -471,33 +479,6 @@ namespace
                 time_series->setAlias(samples_outer_column_name);
 
                 where = makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(ColumnNames::Samples));
-
-                break;
-            }
-
-            case StoreMethod::TIMESTAMP_AND_VALUE:
-            {
-                /// SELECT timeSeriesGroupToTags(group) AS tags,
-                ///        CAST(timeSeriesGroupArray(timestamp, value), 'Array(Tuple(result_timestamp_type, Float64))') AS samples
-                /// FROM <samples_data>
-                /// GROUP BY group
-                /// HAVING notEmpty(samples)
-
-                /// timeSeriesGroupToTags(group) AS tags
-                tags = makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                tags->setAlias(ColumnNames::Tags);
-
-                /// CAST(timeSeriesGroupArray(timestamp, value), 'Array(Tuple(result_timestamp_type, Float64))') AS samples
-                /// The column `value` can be Float32 (see the comment for StoreMethod::TIMESTAMP_AND_VALUE),
-                /// so we cast the aggregated arrays, which is cheaper than casting the samples before aggregation.
-                time_series = makeASTFunction(
-                    "CAST",
-                    makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(ColumnNames::Timestamp), make_intrusive<ASTIdentifier>(ColumnNames::Value)),
-                    make_intrusive<ASTLiteral>(fmt::format("Array(Tuple({}, Float64))", context.result_timestamp_type->getName())));
-                time_series->setAlias(samples_outer_column_name);
-
-                group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                having = makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(samples_outer_column_name));
 
                 break;
             }
@@ -514,9 +495,7 @@ namespace
         if (!tags)
         {
             /// materialize(map()::Map(String, String)) AS tags
-            tags = makeASTFunction(
-                "materialize",
-                makeASTFunction("CAST", makeASTFunction("map"), make_intrusive<ASTLiteral>("Map(String, String)")));
+            tags = makeASTFunction("materialize", timeSeriesNoTagsToAST());
             tags->setAlias(ColumnNames::Tags);
         }
 
@@ -541,11 +520,13 @@ namespace
             builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histograms, context.result_histograms_type));
 
         builder.where = std::move(where);
-        builder.group_by = std::move(group_by);
-        builder.having = std::move(having);
 
         /// Data from range queries comes sorted alphabetically by tags.
         builder.order_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+
+        /// A sorting key is computed before sorting, by many threads, any other column can be computed after it, by one thread.
+        if (result.store_method == StoreMethod::VECTOR_GRID)
+            builder.order_by.push_back(make_intrusive<ASTIdentifier>(samples_outer_column_name));
         builder.order_direction = 1;
 
         builder.with = std::move(context.subqueries);

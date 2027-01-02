@@ -33,7 +33,7 @@ namespace
 
                 /// A series without the label is ordered as if the label were empty.
                 auto label_value = makeASTFunction("ifNull",
-                    makeASTFunction("timeSeriesExtractTag", make_intrusive<ASTIdentifier>(ColumnNames::Group), make_intrusive<ASTLiteral>(label_name)),
+                    makeASTFunction("timeSeriesExtractTag", make_intrusive<ASTIdentifier>(ColumnNames::Tags), make_intrusive<ASTLiteral>(label_name)),
                     make_intrusive<ASTLiteral>(String{}));
 
                 /// The label values are compared in natural order, as `sort_by_label` does in Prometheus.
@@ -59,13 +59,11 @@ namespace
         if (result.store_method == StoreMethod::VECTOR_GRID && (aggregation->by || aggregation->without))
         {
             MetricNameCount metric_name_count = result.metric_name_count;
-            /// Group ids follow read order, so order by the bucket tags.
-            ASTPtr bucket_group = transformGroupASTForAggregationOperator(
+            keys.emplace_back(transformGroupASTForAggregationOperator(
                 aggregation,
-                make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                make_intrusive<ASTIdentifier>(ColumnNames::Tags),
                 metric_name_count,
-                /*drop_metric_name=*/ true);
-            keys.emplace_back(makeASTFunction("timeSeriesGroupToTags", std::move(bucket_group)));
+                /*drop_metric_name=*/ true));
         }
         keys.emplace_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
 

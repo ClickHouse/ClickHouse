@@ -1,5 +1,8 @@
--- PromQL over a TimeSeries table
+-- PromQL over a TimeSeries table reads the tags as a column, so it is distributed
 [3]
+[3]
+-- the tags of a selector kept in the query context
+{'__name__':'a_total','job':'x'}
 -- groups made in scalar subqueries, no table read
 {'__name__':'src_metric','code':'404','region':'eu'}
 {'__name__':'src_metric','code':'404','region':'eu'}

@@ -89,6 +89,13 @@ ColumnPtr makeColumnForGroup(const VectorWithMemoryTracking<Group> & groups);
 /// Converts a vector of tags to a column of type Map(String, String).
 ColumnPtr makeColumnForTagNamesAndValues(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
 
+/// Extracts names and values of tags from specified function arguments (see extractTagNamesAndValuesFromArguments)
+/// and converts them to a column of type Map(String, String).
+ColumnPtr makeColumnForTagNamesAndValuesFromArguments(
+    std::string_view function_name,
+    const ColumnsWithTypeAndName & arguments,
+    size_t start_argument_index);
+
 /// Applies a transformation to each set of tags extracted from a function argument containing a tags array,
 /// returns the transformed sets of tags as a column of type Map(String, String).
 template <typename Transform>

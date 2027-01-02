@@ -46,3 +46,17 @@ SELECT 'Trailing zero bytes of String values are kept:';
 
 SELECT hex(timeSeriesTagsToMap([('a', concat('x', char(0)))])['a']),
        hex(timeSeriesTagsToMap([], 'a', concat('x', char(0)))['a']);
+
+SELECT 'LowCardinality names and values, NULL and an empty value mean the tag is absent:';
+
+SELECT timeSeriesTagsToMap(tags, '__name__', materialize(toLowCardinality('m')), 'zone', if(number = 1, NULL, 'z')::LowCardinality(Nullable(String)))
+FROM
+(
+    SELECT number, arrayMap(i -> ('t' || toString(9 - i), nullIf(toString((number + i) % 3), '1')), range(number * 2))
+        ::Array(Tuple(LowCardinality(String), LowCardinality(Nullable(String)))) AS tags
+    FROM numbers(4)
+)
+ORDER BY number;
+
+SELECT timeSeriesTagsToMap(materialize(map('b', '2', 'a', ''))::Map(LowCardinality(String), LowCardinality(String)), '__name__', 'm');
+SELECT timeSeriesTagsToMap(materialize(map('b', '2', 'a', '1'))::Map(LowCardinality(FixedString(3)), LowCardinality(FixedString(3)))) = map('a', '1', 'b', '2');

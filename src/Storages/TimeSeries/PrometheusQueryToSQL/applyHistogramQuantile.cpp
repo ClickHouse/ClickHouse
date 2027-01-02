@@ -56,14 +56,15 @@ SQLQueryPiece applyHistogramQuantile(
 
     /// Step 1: Extract le tags, group by non-le labels (keeping __name__ so that
     /// distinct histograms remain separate), and compute quantile.
-    /// SELECT timeSeriesRemoveTag(group, 'le') AS new_group,
-    ///        quantilePrometheusHistogramForEach(phi)(
+    /// SELECT timeSeriesRemoveTag(tags, 'le') AS new_group,
+    ///        quantilePrometheusHistogramForEachIf(phi)(
     ///            arrayResize(CAST([] AS Array(Float64)), length(values),
-    ///                ifNull(toFloat64OrNull(timeSeriesExtractTag(group, 'le')), nan)),
-    ///            values) AS values
+    ///                ifNull(toFloat64OrNull(timeSeriesExtractTag(tags, 'le')), nan)),
+    ///            values,
+    ///            isNotNull(toFloat64OrNull(timeSeriesExtractTag(tags, 'le')))) AS values
     /// FROM <subquery>
-    /// WHERE isNotNull(toFloat64OrNull(timeSeriesExtractTag(group, 'le')))
     /// GROUP BY new_group
+    /// HAVING countIf(isNotNull(toFloat64OrNull(timeSeriesExtractTag(tags, 'le')))) > 0
     ASTPtr aggregation_query;
     {
         SelectQueryBuilder builder;
@@ -77,10 +78,22 @@ SQLQueryPiece applyHistogramQuantile(
         /// enforcing the no-duplicate-labelset rule via timeSeriesThrowDuplicateSeriesIf.
         auto new_group_expr = makeASTFunction(
             "timeSeriesRemoveTag",
-            make_intrusive<ASTIdentifier>(ColumnNames::Group),
+            make_intrusive<ASTIdentifier>(ColumnNames::Tags),
             make_intrusive<ASTLiteral>("le"));
         new_group_expr->setAlias(ColumnNames::NewGroup);
         builder.select_list.push_back(std::move(new_group_expr));
+
+        /// Prometheus silently drops input series whose `le` label is missing or cannot be
+        /// parsed as a float, so for example a pure non-histogram input produces an empty
+        /// result. It applies to an out-of-range phi too: only series with a parsable `le` produce output.
+        ///
+        /// The condition is not in WHERE, because there it would be pushed down to the tags of all the selected series,
+        /// while <subquery> often leaves only a few.
+        auto has_valid_le = makeASTFunction("isNotNull",
+            makeASTFunction("toFloat64OrNull",
+                makeASTFunction("timeSeriesExtractTag",
+                    make_intrusive<ASTIdentifier>(ColumnNames::Tags),
+                    make_intrusive<ASTLiteral>("le"))));
 
         /// PromQL `histogram_quantile` has constant out-of-range semantics:
         ///   phi < 0  -> -Inf for every time step
@@ -100,8 +113,8 @@ SQLQueryPiece applyHistogramQuantile(
             else
                 out_of_range_value = std::numeric_limits<Float64>::infinity();
 
-            /// arrayMap(x -> if(isNotNull(x), <constant>, NULL), anyForEach(values))
-            /// anyForEach produces one array per group aligned to the time grid, with NULL at
+            /// arrayMap(x -> if(isNotNull(x), <constant>, NULL), anyForEachIf(values, <has_valid_le>))
+            /// anyForEachIf produces one array per group aligned to the time grid, with NULL at
             /// positions where no input series had data. arrayMap then replaces every non-NULL
             /// position with the constant and keeps NULLs as-is.
             quantile_expr = makeASTFunction(
@@ -113,17 +126,15 @@ SQLQueryPiece applyHistogramQuantile(
                         makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>("x")),
                         make_intrusive<ASTLiteral>(out_of_range_value),
                         make_intrusive<ASTLiteral>(Field{} /* NULL */))),
-                makeASTFunction("anyForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values)));
+                makeASTFunction("anyForEachIf", make_intrusive<ASTIdentifier>(ColumnNames::Values), has_valid_le->clone()));
         }
         else
         {
-            /// quantilePrometheusHistogramForEach(phi)(le_array, values)
+            /// quantilePrometheusHistogramForEachIf(phi)(le_array, values, <has_valid_le>)
             ///
             /// le_array is constructed for each row as an array of the same length as values,
             /// filled with the extracted `le` tag value. Series without a parsable `le` are
-            /// excluded by the WHERE clause added below, so the NaN fallback here is just a
-            /// safety net — `quantilePrometheusHistogramForEach` treats NaN `le` as
-            /// "ignore this bucket".
+            /// excluded by the condition, so the NaN fallback here is just a safety net.
             auto le_array_expr = makeASTFunction(
                 "arrayResize",
                 makeASTFunction("CAST",
@@ -133,14 +144,15 @@ SQLQueryPiece applyHistogramQuantile(
                 makeASTFunction("ifNull",
                     makeASTFunction("toFloat64OrNull",
                         makeASTFunction("timeSeriesExtractTag",
-                            make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                            make_intrusive<ASTIdentifier>(ColumnNames::Tags),
                             make_intrusive<ASTLiteral>("le"))),
                     make_intrusive<ASTLiteral>(std::numeric_limits<Float64>::quiet_NaN())));
 
             quantile_expr = addParametersToAggregateFunction(
-                makeASTFunction("quantilePrometheusHistogramForEach",
+                makeASTFunction("quantilePrometheusHistogramForEachIf",
                     std::move(le_array_expr),
-                    make_intrusive<ASTIdentifier>(ColumnNames::Values)),
+                    make_intrusive<ASTIdentifier>(ColumnNames::Values),
+                    has_valid_le->clone()),
                 make_intrusive<ASTLiteral>(phi));
         }
 
@@ -150,17 +162,9 @@ SQLQueryPiece applyHistogramQuantile(
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(expression.select_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        /// Prometheus silently drops input series whose `le` label is missing or cannot be
-        /// parsed as a float, so for example a pure non-histogram input produces an empty
-        /// result. This filter applies before the out-of-range phi short-circuit above:
-        /// even for an out-of-range phi only series with a parsable `le` produce output.
-        builder.where = makeASTFunction("isNotNull",
-            makeASTFunction("toFloat64OrNull",
-                makeASTFunction("timeSeriesExtractTag",
-                    make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                    make_intrusive<ASTLiteral>("le"))));
-
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+        builder.having = makeASTFunction("greater",
+            makeASTFunction("countIf", std::move(has_valid_le)), make_intrusive<ASTLiteral>(0u));
 
         aggregation_query = builder.getSelectQuery();
     }
@@ -171,7 +175,7 @@ SQLQueryPiece applyHistogramQuantile(
         SelectQueryBuilder builder;
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.back()->setAlias(ColumnNames::Tags);
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

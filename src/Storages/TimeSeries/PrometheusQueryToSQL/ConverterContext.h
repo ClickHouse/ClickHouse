@@ -25,6 +25,10 @@ struct ConverterContext
     const StorageID time_series_storage_id;
     UInt64 time_series_version = TimeSeriesVersion::LATEST;
 
+    /// See PrometheusQueryEvaluationSettings::materialize_tags. Always false for a table storing one sample per row: its selector can
+    /// replace the filter by `id` with a range of the primary key.
+    const bool materialize_tags;
+
     /// Data type of the column `timestamp` returned by the query built by the converter.
     /// All timestamps and durations in the converter (see TimestampType and DurationType) use `result_timestamp_scale`.
     DataTypePtr result_timestamp_type;
