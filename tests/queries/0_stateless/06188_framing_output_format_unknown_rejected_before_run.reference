@@ -4,9 +4,8 @@ UNKNOWN_FORMAT
 UNKNOWN_FORMAT
 UNKNOWN_FORMAT
 UNKNOWN_FORMAT
-UNKNOWN_FORMAT
-A known framing format still runs:
-[3]
+Known framing formats still run regardless of case:
+[3,4]
 0
 0
 x

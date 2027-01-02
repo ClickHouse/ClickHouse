@@ -734,5 +734,13 @@ IMPLEMENT_SETTING_ENUM(
     {{"wildcard", FileLikeEngineDefaultPartitionStrategy::WILDCARD},
      {"hive", FileLikeEngineDefaultPartitionStrategy::HIVE}})
 
-IMPLEMENT_SETTING_AUTO_ENUM(FramingOutputFormat, ErrorCodes::UNKNOWN_FORMAT)
+IMPLEMENT_SETTING_ENUM_WITH_CUSTOM_PARSER(FramingOutputFormat, ErrorCodes::UNKNOWN_FORMAT, , getEnumValues<EnumType>())
+
+FramingOutputFormat SettingFieldFramingOutputFormatTraits::fromString(std::string_view str)
+{
+    /// Stored profiles and users can contain any spelling accepted before this setting became an enum.
+    if (auto value = magic_enum::enum_cast<FramingOutputFormat>(str, magic_enum::case_insensitive))
+        return *value;
+    return static_cast<FramingOutputFormat>(names().getValue(str));
+}
 }

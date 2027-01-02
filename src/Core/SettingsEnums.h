@@ -84,6 +84,14 @@ private:
 
 /// NOLINTNEXTLINE
 #define IMPLEMENT_SETTING_ENUM_IMPL(NEW_NAME, ERROR_CODE_FOR_UNEXPECTED_NAME, PAIRS_TYPE, ...) \
+    IMPLEMENT_SETTING_ENUM_WITH_CUSTOM_PARSER(NEW_NAME, ERROR_CODE_FOR_UNEXPECTED_NAME, PAIRS_TYPE, __VA_ARGS__) \
+    typename SettingField##NEW_NAME::EnumType SettingField##NEW_NAME##Traits::fromString(std::string_view str) \
+    { \
+        return static_cast<EnumType>(names().getValue(str)); \
+    }
+
+/// NOLINTNEXTLINE
+#define IMPLEMENT_SETTING_ENUM_WITH_CUSTOM_PARSER(NEW_NAME, ERROR_CODE_FOR_UNEXPECTED_NAME, PAIRS_TYPE, ...) \
     const SettingFieldEnumNames & SettingField##NEW_NAME##Traits::names() \
     { \
         static const SettingFieldEnumNames enum_names = [] \
@@ -102,11 +110,6 @@ private:
             return *name; \
         throw Exception(ERROR_CODE_FOR_UNEXPECTED_NAME, \
             "Unexpected value of " #NEW_NAME ":{}", std::to_string(std::underlying_type_t<EnumType>(value))); \
-    } \
-    \
-    typename SettingField##NEW_NAME::EnumType SettingField##NEW_NAME##Traits::fromString(std::string_view str) \
-    { \
-        return static_cast<EnumType>(names().getValue(str)); \
     }
 
 /// NOLINTNEXTLINE
