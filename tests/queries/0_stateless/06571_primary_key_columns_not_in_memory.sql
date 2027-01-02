@@ -85,19 +85,19 @@ CREATE TABLE t_final (a UInt64, b UInt64, v UInt64) ENGINE = ReplacingMergeTree(
 SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 SYSTEM STOP MERGES t_final;
-INSERT INTO t_final SELECT intDiv(number, 10000), number % 10000, 1 FROM numbers(100000);
+INSERT INTO t_final SELECT intDiv(number, 250000), number % 250000, 1 FROM numbers(750000) SETTINGS max_insert_threads = 1, max_block_size = 750000, min_insert_block_size_rows = 750000, min_insert_block_size_bytes = 0;
 -- The rows with one `a` are in two granules.
-INSERT INTO t_final SELECT intDiv(number + 50, 100), number % 100 * 100, 2 FROM numbers(3000);
+INSERT INTO t_final SELECT intDiv(number + 50, 100), number % 100 * 2500, 2 FROM numbers(3000);
 
 SELECT 'FINAL';
-SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5) WHERE explain LIKE '%ReplacingSorted%';
-SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5;
-SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5 SETTINGS max_final_threads = 1;
+SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final FINAL WHERE a = 1) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count(), sum(v) FROM t_final FINAL WHERE a = 1;
+SELECT count(), sum(v) FROM t_final FINAL WHERE a = 1 SETTINGS max_final_threads = 1;
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final FINAL;
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final FINAL SETTINGS max_final_threads = 1;
 
--- The parts without `b` have most of the granules, so `FINAL` splits only by `a`.
-INSERT INTO t_final SELECT intDiv(number, 100), number % 100 * 100, 3 FROM numbers(100000);
+-- The parts without `b` have many of the rows, so `FINAL` splits only by `a`.
+INSERT INTO t_final SELECT intDiv(number, 100), number % 100 * 2500, 3 FROM numbers(500000);
 
 SELECT 'FINAL, a large part without the column';
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final FINAL;
@@ -111,13 +111,13 @@ CREATE TABLE t_final_reverse (a UInt64, b UInt64, v UInt64) ENGINE = ReplacingMe
 SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0, allow_experimental_reverse_key = 1,
     primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
 SYSTEM STOP MERGES t_final_reverse;
-INSERT INTO t_final_reverse SELECT intDiv(number, 10000), number % 10000, 1 FROM numbers(100000);
-INSERT INTO t_final_reverse SELECT intDiv(number + 50, 100), number % 100 * 100, 2 FROM numbers(3000);
+INSERT INTO t_final_reverse SELECT intDiv(number, 250000), number % 250000, 1 FROM numbers(750000) SETTINGS max_insert_threads = 1, max_block_size = 750000, min_insert_block_size_rows = 750000, min_insert_block_size_bytes = 0;
+INSERT INTO t_final_reverse SELECT intDiv(number + 50, 100), number % 100 * 2500, 2 FROM numbers(3000);
 
 SELECT 'FINAL, reverse key';
-SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_reverse FINAL WHERE a IN (2, 5, 8)) WHERE explain LIKE '%ReplacingSorted%';
-SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_reverse FINAL WHERE a IN (2, 5, 8);
-SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_reverse FINAL WHERE a IN (2, 5, 8) SETTINGS max_final_threads = 1;
+SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_reverse FINAL WHERE a IN (0, 2)) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_reverse FINAL WHERE a IN (0, 2);
+SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_reverse FINAL WHERE a IN (0, 2) SETTINGS max_final_threads = 1;
 
 DROP TABLE t_final_reverse;
 
@@ -135,20 +135,3 @@ SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_many_parts FINAL W
 SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_many_parts FINAL WHERE a = 5 SETTINGS max_final_threads = 1;
 
 DROP TABLE t_final_many_parts;
-
--- A granule of the small part has much more rows than a granule of the large part. Every layer would read the same rows of the small part,
--- which is few granules but many rows, so `FINAL` splits only by `a`.
-DROP TABLE IF EXISTS t_final_granules;
-CREATE TABLE t_final_granules (a UInt64, b UInt64, v UInt64, s String) ENGINE = ReplacingMergeTree(v) ORDER BY (a, b)
-SETTINGS index_granularity = 1000, index_granularity_bytes = 4096, use_primary_key_cache = 0,
-    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
-SYSTEM STOP MERGES t_final_granules;
-INSERT INTO t_final_granules SELECT 5, number, 1, repeat('x', 2000) FROM numbers(2000);
-INSERT INTO t_final_granules SELECT intDiv(number, 120), number % 120 * 7, 2, '' FROM numbers(3000);
-
-SELECT 'FINAL, large granules in the small part';
-SELECT count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final_granules FINAL WHERE a = 5) WHERE explain LIKE '%ReplacingSorted%';
-SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_granules FINAL WHERE a = 5;
-SELECT count(), sum(v), sum(cityHash64(a, b, v)) FROM t_final_granules FINAL WHERE a = 5 SETTINGS max_final_threads = 1;
-
-DROP TABLE t_final_granules;

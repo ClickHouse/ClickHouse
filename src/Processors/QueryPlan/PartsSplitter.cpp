@@ -988,10 +988,12 @@ static SplitPartsByRanges splitIntoLayers(
 
 /// Adds the parts that `splitIntoLayers` skipped: to each layer, the granules that can have its rows, judging by the key columns that
 /// the part has in memory. The filters of the layers drop the other rows.
-/// Returns false if the layers would read more than `max_repeated_rows` rows again.
+/// Returns false if the layers would read more than `max_repeated_rows` rows again. A granule counts as at least `min_rows_per_granule` rows:
+/// a small granule can have wide rows, and every read has to open the part.
 static bool addOtherPartsToLayers(
     SplitPartsByRanges & split, const RangesInDataParts & ranges_in_data_parts, const IndexAccess & index_access, size_t max_repeated_rows)
 {
+    static constexpr size_t min_rows_per_granule = 8192;
     size_t max_rows = max_repeated_rows;
     size_t rows = 0;
     for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
@@ -1001,7 +1003,13 @@ static bool addOtherPartsToLayers(
 
         const auto & part = ranges_in_data_parts[part_index];
         const auto & index_granularity = part.data_part->index_granularity;
-        max_rows += part.getRowsCount();
+        const auto get_rows = [&](const MarkRange & range)
+        {
+            return std::max(index_granularity->getRowsCountInRange(range), range.getNumberOfMarks() * min_rows_per_granule);
+        };
+
+        for (const auto & range : part.ranges)
+            max_rows += get_rows(range);
 
         for (size_t i = 0; i < split.layers.size(); ++i)
         {
@@ -1025,7 +1033,7 @@ static bool addOtherPartsToLayers(
                 if (begin < end)
                 {
                     builder.addRange(part_index, MarkRange(begin, end));
-                    rows += index_granularity->getRowsCountInRange(begin, end);
+                    rows += get_rows(MarkRange(begin, end));
                 }
             }
             std::ranges::move(builder.getCurrentRangesInDataParts(), std::back_inserter(split.layers[i]));
