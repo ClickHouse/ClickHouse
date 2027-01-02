@@ -144,3 +144,25 @@ select 'CountSubstringsImpl::vectorConstant';
 select countSubstringsCaseInsensitiveUTF8(concat(char(number), 'я'), 'Я') from numbers(100) where number = 0x41; -- A
 select countSubstringsCaseInsensitiveUTF8(concat(char(number), 'б'), 'Я') from numbers(100) where number = 0x41; -- A
 select 'intersect', countSubstringsCaseInsensitiveUTF8(concat(char(number), repeat('я', 8)), 'яЯ') from numbers(100) where number = 0x41 format CSV; -- A
+-- A constant `FixedString` haystack must be rejected before conversion to `String`.
+
+SELECT countSubstrings(toFixedString('aaa', 3), 'aa'); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstrings(toFixedString('aaa', 3), materialize('aa')); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstrings(materialize(toFixedString('aaa', 3)), 'aa'); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstrings(materialize(toFixedString('aaa', 3)), materialize('aa')); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstrings(toFixedString('aaa', 3), 'aa', number + 1) FROM numbers(3); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstrings('aaa', materialize('aa')), countSubstrings(materialize('aaa'), 'z');
+
+SELECT countSubstringsCaseInsensitive(toFixedString('aaa', 3), 'AA'); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitive(toFixedString('aaa', 3), materialize('AA')); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitive(materialize(toFixedString('aaa', 3)), 'AA'); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitive(materialize(toFixedString('aaa', 3)), materialize('AA')); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitive(toFixedString('aaa', 3), 'AA', number + 1) FROM numbers(3); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitive('aaa', materialize('AA')), countSubstringsCaseInsensitive(materialize('aaa'), 'z');
+
+SELECT countSubstringsCaseInsensitiveUTF8(toFixedString('aaa', 3), 'AA'); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitiveUTF8(toFixedString('aaa', 3), materialize('AA')); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitiveUTF8(materialize(toFixedString('aaa', 3)), 'AA'); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitiveUTF8(materialize(toFixedString('aaa', 3)), materialize('AA')); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitiveUTF8(toFixedString('aaa', 3), 'AA', number + 1) FROM numbers(3); -- { serverError ILLEGAL_COLUMN }
+SELECT countSubstringsCaseInsensitiveUTF8('aaa', materialize('AA')), countSubstringsCaseInsensitiveUTF8(materialize('aaa'), 'z');
