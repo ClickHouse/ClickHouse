@@ -10,6 +10,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/repeatExpressionResult.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
@@ -84,6 +86,13 @@ SQLQueryPiece applyFunctionIntegral(
         timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
         timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
         timeSeriesDurationToAST(node_range.window, context.result_timestamp_type));
+
+    /// A fixed @ gives one window, but the strategy can prevent step-invariant evaluation.
+    if (getFixedAtModifier(range_argument))
+    {
+        const size_t result_grid_size = stepsInTimeSeriesRange(node_range.start_time, node_range.end_time, node_range.step);
+        result_values = repeatFirstGridValue(std::move(result_values), result_grid_size);
+    }
 
     builder.select_list.push_back(std::move(result_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
