@@ -5,7 +5,7 @@ c03_float Float32
 c04_boolean Bool
 c05_date Date32
 c06_timestamp DateTime64(6)
-c07_timestamp_ntz DateTime64(6)
+c07_timestamp_ntz DateTime64(6, 'UTC')
 c08_decimal Decimal(10, 2)
 c09_varchar String
 c10_char String
@@ -16,7 +16,7 @@ c03_float Float32
 c04_boolean Bool
 c05_date Date32
 c06_timestamp DateTime64(6)
-c07_timestamp_ntz DateTime64(6)
+c07_timestamp_ntz DateTime64(6, 'UTC')
 c08_decimal Decimal(10, 2)
 c09_varchar String
 c10_char String

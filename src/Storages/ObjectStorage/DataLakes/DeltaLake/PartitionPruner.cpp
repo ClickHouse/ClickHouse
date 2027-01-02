@@ -47,6 +47,7 @@ namespace
     DB::ColumnsDescription getPartitionColumnsDescription(
         const DB::Names & partition_columns,
         const DB::NamesAndTypesList & table_schema,
+        const DB::ActionsDAG & filter_dag,
         bool keep_nullable)
     {
         DB::NamesAndTypesList names_and_types;
@@ -55,7 +56,8 @@ namespace
             auto column = table_schema.tryGetByName(column_name);
             if (!column.has_value())
                 throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Not found partition column in schema: {}", column_name);
-            names_and_types.emplace_back(column_name, keep_nullable ? column->type : removeNullable(column->type));
+            const auto type = useTimeZoneOfFilterColumn(column->type, column_name, filter_dag);
+            names_and_types.emplace_back(column_name, keep_nullable ? type : removeNullable(type));
         }
         return DB::ColumnsDescription(names_and_types);
     }
@@ -72,7 +74,7 @@ PartitionPruner::PartitionPruner(
     if (!partition_columns_.empty())
     {
         const auto partition_columns_description
-            = getPartitionColumnsDescription(partition_columns_, table_schema_, /* keep_nullable */ false);
+            = getPartitionColumnsDescription(partition_columns_, table_schema_, filter_dag, /* keep_nullable */ false);
         const auto partition_key_ast = createPartitionKeyAST(partition_columns_);
 
         partition_key = DB::KeyDescription::getKeyFromAST(
@@ -82,7 +84,7 @@ PartitionPruner::PartitionPruner(
             context);
         nullable_partition_key = DB::KeyDescription::getKeyFromAST(
             partition_key_ast,
-            getPartitionColumnsDescription(partition_columns_, table_schema_, /* keep_nullable */ true),
+            getPartitionColumnsDescription(partition_columns_, table_schema_, filter_dag, /* keep_nullable */ true),
             {},
             context);
 

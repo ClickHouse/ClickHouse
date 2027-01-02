@@ -1,0 +1,15 @@
+enable_delta_lake_native_metadata_reader = 0
+Nullable(DateTime64(6))	Nullable(DateTime64(6, \'UTC\'))	1970-01-01 00:00:00.000000
+1
+12
+1
+12
+enable_delta_lake_native_metadata_reader = 1
+Nullable(DateTime64(6))	Nullable(DateTime64(6, \'UTC\'))	1970-01-01 00:00:00.000000
+1
+12
+1
+12
+CREATE TABLE and INSERT
+1	2024-06-11 01:02:03.456789	DateTime64(6, \'UTC\')
+2	2024-06-11 12:34:56.123456	DateTime64(6, \'UTC\')

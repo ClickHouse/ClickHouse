@@ -24,7 +24,7 @@ byte_decimal	Nullable(Decimal(4, 1))
 short_decimal	Nullable(Decimal(6, 1))					
 int_decimal	Nullable(Decimal(11, 1))					
 long_decimal	Nullable(Decimal(21, 1))					
-date_timestamp_ntz	Nullable(DateTime64(6))					
+date_timestamp_ntz	Nullable(DateTime64(6, \'UTC\'))					
 byte_long	int_long	float_double	byte_double	short_double	int_double	decimal_decimal_same_scale	decimal_decimal_greater_scale	byte_decimal	short_decimal	int_decimal	long_decimal	date_timestamp_ntz
 1	2	3.4000000953674316	5	6	7	123.45	67.89	1	2	3	4	2024-09-09 00:00:00.000000
 9223372036854775807	9223372036854775807	1.234567890123	1.234567890123	1.234567890123	1.234567890123	12345678901234.56	12345678901.23456	123.4	12345.6	1234567890.1	123456789012345678.9	2024-09-09 12:34:56.123456

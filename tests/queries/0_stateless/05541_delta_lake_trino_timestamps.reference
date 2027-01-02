@@ -1,5 +1,5 @@
 databricks131/timestamp_ntz
-Nullable(DateTime64(6))
+Nullable(DateTime64(6, \'UTC\'))
 \N
 1582-10-05 00:00:00.000000
 1582-10-14 23:59:59.999999

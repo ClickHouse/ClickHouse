@@ -570,7 +570,7 @@ DB::NamesAndTypesList SchemaVisitorData::getNamesAndTypesFromList(
         }
         else if (field.type == DB::TypeIndex::DateTime64)
         {
-            type = DB::make_intrusive<DB::DataTypeDateTime64>(6);
+            type = DB::make_intrusive<DB::DataTypeDateTime64>(6, field.is_timestamp_ntz ? "UTC" : "");
             if (field.nullable)
                 type = DB::make_intrusive<DB::DataTypeNullable>(type);
         }
@@ -1117,6 +1117,8 @@ uintptr_t visitFieldFromClickHouseType(
             return unwrap(::visit_field_date(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_date");
         case DB::DeltaPrimitiveType::Timestamp:
             return unwrap(::visit_field_timestamp(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_timestamp");
+        case DB::DeltaPrimitiveType::TimestampNtz:
+            return unwrap(::visit_field_timestamp_ntz(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_timestamp_ntz");
         case DB::DeltaPrimitiveType::Decimal:
             return unwrap(
                 ::visit_field_decimal(

@@ -2821,6 +2821,17 @@ Writes work for S3 and GCS, and for Azure from version 26.9.
 
 Since version 26.12, an `INSERT` writes a checkpoint every `delta.checkpointInterval` commits (10 by default), so reading the table does not replay its whole log.
 
+### Timestamp types {#timestamp-types}
+
+Delta Lake has two timestamp types:
+
+- `timestamp` is an instant. It is read as `DateTime64(6)`, so its text depends on the `session_timezone` setting.
+- `timestamp_ntz` is a date and time without a time zone. Since version 27.1, it is read as `DateTime64(6, 'UTC')`, so its text does not depend on `session_timezone`.
+
+A table that an earlier version created keeps `DateTime64(6)` for its `timestamp_ntz` columns. To get the new type, create the table again, or set `delta_lake_reload_schema_for_consistency = 1`.
+
+In `CREATE TABLE`, `DateTime64(6)` creates a `timestamp` column. Since version 27.1, `DateTime64(6, 'UTC')` creates a `timestamp_ntz` column.
+
 ### Data cache {#data-cache}
 
 The `DeltaLake` table engine and table function support data caching, the same as `S3`, `AzureBlobStorage`, `HDFS` storages. See ["S3 table engine"](/reference/engines/table-engines/integrations/s3#data-cache) for more details.

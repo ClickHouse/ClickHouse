@@ -6,13 +6,17 @@
 
 #include <Common/Hex.h>
 #include <Common/logger_useful.h>
+#include <Common/typeid_cast.h>
 #include <Core/UUID.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Processors/Chunk.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/castColumn.h>
 #include <IO/WriteHelpers.h>
 
@@ -398,6 +402,29 @@ DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
         result_elements[i] = replaceTypeNamesToPhysicalRecursively(child_type, full_element_name, full_child_physical_path, physical_names_map);
     }
     return make_intrusive<DB::DataTypeTuple>(result_elements, result_element_names);
+}
+
+DB::DataTypePtr useTimeZoneOfFilterColumn(const DB::DataTypePtr & type, const std::string & name, const DB::ActionsDAG & filter)
+{
+    const auto type_without_nullable = DB::removeNullable(type);
+    const auto * datetime64 = typeid_cast<const DB::DataTypeDateTime64 *>(type_without_nullable.get());
+    if (!datetime64)
+        return type;
+
+    for (const auto * input : filter.getInputs())
+    {
+        if (input->result_name != name)
+            continue;
+
+        const auto filter_type = DB::removeLowCardinalityAndNullable(input->result_type);
+        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(filter_type.get());
+        if (!time_zone)
+            return type;
+
+        DB::DataTypePtr result = DB::make_intrusive<DB::DataTypeDateTime64>(datetime64->getScale(), *time_zone);
+        return type->isNullable() ? DB::makeNullable(result) : result;
+    }
+    return type;
 }
 
 }

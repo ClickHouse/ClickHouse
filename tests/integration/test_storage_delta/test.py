@@ -1190,7 +1190,7 @@ def test_partition_columns(started_cluster, cluster):
         "b\tNullable(String)\t\t\t\t\t\n"
         "c\tNullable(Date32)\t\t\t\t\t\n"
         "d\tNullable(Int32)\t\t\t\t\t\n"
-        "e\tNullable(DateTime64(6))\t\t\t\t\t\n"
+        "e\tNullable(DateTime64(6, \\'UTC\\'))\t\t\t\t\t\n"
         "f\tNullable(Bool)\t\t\t\t\t\n"
         "g\tNullable(Decimal(10, 2))\t\t\t\t\t\n"
         "h\tNullable(Bool)"
@@ -6478,7 +6478,7 @@ def test_writes_timestamp_ntz_annotation(started_cluster):
     # field annotation. Every Delta field is nullable because `write_deltalake` declares a non-nullable
     # one without listing the `invariants` writer feature its NOT NULL constraint needs, which makes
     # Spark reject the table for that unrelated reason. Both ntz columns reach the writer as the Delta
-    # schema's `Nullable(DateTime64(6))`, so the pair proves both ClickHouse declarations get annotated.
+    # schema's `Nullable(DateTime64(6, 'UTC'))`, so the pair proves both ClickHouse declarations get annotated.
     # The table is partitioned on `id` so the INSERT goes through DeltaLakePartitionedSink; the nested
     # test covers the unpartitioned DeltaLakeSink.
     schema = pa.schema(

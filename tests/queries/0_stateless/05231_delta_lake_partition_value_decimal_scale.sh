@@ -225,8 +225,7 @@ echo "committed paths: $(committed_paths "${ROOT}/ts")"
 # The same schema with timestamp_ntz, which the kernel only accepts when the table declares the
 # feature. This type has no time zone, so the ISO Z form above is not merely non-canonical for it
 # but unparseable (the kernel retries that pattern only for timestamp), and it keeps the
-# space-separated form of the kernel's own writer (format_timestamp_ntz: no Z, naive_utc). This is
-# the case that makes the write schema insufficient: it collapses both Delta types to DateTime64(6).
+# space-separated form of the kernel's own writer (format_timestamp_ntz: no Z, naive_utc).
 SCHEMA_TS_NTZ='{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"integer\",\"nullable\":false,\"metadata\":{}},{\"name\":\"p\",\"type\":\"timestamp_ntz\",\"nullable\":true,\"metadata\":{}},{\"name\":\"d\",\"type\":\"timestamp_ntz\",\"nullable\":true,\"metadata\":{}}]}'
 
 echo "-- timestamp_ntz has no time zone, so it keeps the space-separated form, and it was shifted"

@@ -13,6 +13,7 @@
 
 namespace DB
 {
+class ActionsDAG;
 class Block;
 class Chunk;
 }
@@ -94,6 +95,10 @@ DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
     const std::string & parent_logical_name,
     const std::string & parent_physical_name,
     const DB::NameToNameMap & physical_names_map);
+
+/// `type` with the time zone of the column `name` in `filter`: the filter parses its literals in that time zone, and the
+/// table can declare another one than the Delta schema gives.
+DB::DataTypePtr useTimeZoneOfFilterColumn(const DB::DataTypePtr & type, const std::string & name, const DB::ActionsDAG & filter);
 
 }
 
