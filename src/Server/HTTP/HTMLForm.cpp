@@ -214,14 +214,16 @@ void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
     /// Read each part until next boundary (or last boundary)
     while (!in.eof())
     {
-        if (body_limits.max_fields_number && fields > body_limits.max_fields_number)
+        if (body_limits.max_fields_number && fields >= body_limits.max_fields_number)
             throw Poco::Net::HTMLFormException("Too many form fields");
 
+        /// A single part can have several headers, e.g. `Content-Disposition` and `Content-Type`.
+        /// Count them against the server limit independently of the number of form fields.
         Poco::Net::MessageHeader header;
         readHeaders(
             header,
             in,
-            body_limits.max_fields_number,
+            url_limits.max_fields_number,
             body_limits.max_field_name_size,
             body_limits.max_field_value_size,
             body_limits.max_request_header_size);

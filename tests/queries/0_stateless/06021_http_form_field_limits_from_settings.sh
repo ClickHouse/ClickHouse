@@ -24,6 +24,11 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&http_max_fields=1&query=SELECT+1" -F '
 long_value=$(python3 -c "print('a' * 2000)")
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&http_max_field_value_size=1000&param_long=${long_value}&query=SELECT+length(%7Blong:String%7D)" -F 'param_p=x'
 
+# `http_max_fields` counts parts, not the headers within a part. Zero allows any number of parts.
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&http_max_fields=0" -F 'query=SELECT {p:String}' -F 'param_p=unlimited'
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&http_max_fields=1" -F 'query=SELECT 42;type=text/plain'
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&http_max_fields=1" -F 'query=SELECT 42' -F 'param_p=x' | grep -c 'Too many form fields'
+
 # The same for a predefined handler. Handlers are global, so its name and URL carry the test database.
 BASE="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}"
 HANDLER="h_form_limits_${CLICKHOUSE_DATABASE}"
@@ -39,3 +44,4 @@ python3 -c "print('a' * 200000, end='')" > "$CLICKHOUSE_TMP/big_value.txt"
 ${CLICKHOUSE_CURL} -sS "${BASE}${HANDLER_URL}" -F "s=<$CLICKHOUSE_TMP/big_value.txt" | too_long
 ${CLICKHOUSE_CURL} -sS "${BASE}${HANDLER_URL}?http_max_field_value_size=1000000" -F "s=<$CLICKHOUSE_TMP/big_value.txt"
 ${CLICKHOUSE_CURL} -sS "${BASE}${HANDLER_URL}?http_max_fields=1&http_max_field_value_size=1000" -F 's=abc'
+${CLICKHOUSE_CURL} -sS "${BASE}${HANDLER_URL}?http_max_fields=0" -F 's=abcd'
