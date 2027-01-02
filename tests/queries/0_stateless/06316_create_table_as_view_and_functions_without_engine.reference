@@ -8,4 +8,9 @@ v_replace	View		CREATE VIEW db.v_replace (`x` UInt32) DEFINER = default SQL SECU
 2	b
 UInt64
 1
+cte_hidden_in_subquery	1
+cte_hidden_in_subquery	2
+cte_hidden_in_session	1
+cte_hidden_in_session	2
+cte_visible	3
 0
