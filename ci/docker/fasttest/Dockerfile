@@ -194,11 +194,11 @@ RUN arch=${TARGETARCH:-amd64} \
 ENV PYTHONUNBUFFERED=1
 
 # Optional PGO+BOLT optimized toolchain override
-ARG TOOLCHAIN_COMMIT=d5f0d847a2a2b4f5752901c8ca5e9dca147f8036
+ARG TOOLCHAIN_COMMIT=84c753ab7b050877ff053ad327459d6dade90af0
 # S3 directory of that commit's artifacts. Praktika owns the prefix layout and
 # has changed it, so the location is pinned next to the commit instead of being
 # spelled from it; update_toolchain_dockerfile.py rewrites both lines together.
-ARG TOOLCHAIN_S3_DIR=REFs/master/d5f0d847a2a2b4f5752901c8ca5e9dca147f8036/optimizetoolchain
+ARG TOOLCHAIN_S3_DIR=REFs/master/84c753ab7b050877ff053ad327459d6dade90af0/optimizetoolchain
 RUN if [ "$TOOLCHAIN_COMMIT" != "none" ]; then \
     arch=${TARGETARCH:-amd64} && \
     case $arch in \
