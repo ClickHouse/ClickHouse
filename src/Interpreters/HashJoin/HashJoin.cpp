@@ -629,9 +629,7 @@ HashJoin::HashJoin(
             clauses.front().right_keys, right_sample_block,
             right_table_keys, right_table_keys_positions, columns_to_add_positions);
         initRequiredRightKeys(is_right_column_of_result);
-        /// The blocks of a `Join` engine table do not keep the keys of an INNER or LEFT join.
-        if (!parameters->storage_join)
-            moveKeysThatCannotBeRestoredFromLeft();
+        moveKeysThatCannotBeRestoredFromLeft();
     }
     else
     {
@@ -1168,6 +1166,18 @@ void HashJoin::initRightBlockStructure(Block & saved_block_sample, VectorWithMem
         saved_block_sample.insert(right_table_keys.safeGetByPosition(key));
         saved_columns_positions.push_back(*asof_key);
     }
+    else if (parameters->is_join_engine_table)
+    {
+        /// The maps keep a float key with negative zeros replaced, and the table's rows are read back.
+        for (size_t i = 0; i < right_table_keys.columns(); ++i)
+        {
+            const auto & key = right_table_keys.getByPosition(i);
+            if (!hasTypeThatCanContainFloat(key.type))
+                continue;
+            saved_block_sample.insert(key);
+            saved_columns_positions.push_back(right_table_keys_positions[i]);
+        }
+    }
 
     /// Save non key columns
     for (size_t i = 0; i < columns_to_add.size(); ++i)
@@ -1209,6 +1219,16 @@ void HashJoin::initRequiredRightKeys(const VectorWithMemoryTracking<bool> & is_r
 void HashJoin::moveKeysThatCannotBeRestoredFromLeft()
 {
     const auto is_asof_key = [&](size_t i) { return required_right_keys_positions[i] == rightAsofKey(); };
+    /// A `Join` engine table of an INNER or LEFT join stores only its float keys, and no table stores a key with the type
+    /// that `USING` promotes it to.
+    const auto is_restorable_key = [&](size_t i)
+    {
+        if (!parameters->storage_join)
+            return is_asof_key(i);
+        const auto & type = required_right_keys.getByPosition(i).type;
+        return !hasTypeThatCanContainFloat(type)
+            || !type->equals(*right_sample_block.getByPosition(required_right_keys_positions[i]).type);
+    };
 
     bool has_float_key = false;
     for (size_t i = 0; i < required_right_keys.columns(); ++i)
@@ -1222,7 +1242,7 @@ void HashJoin::moveKeysThatCannotBeRestoredFromLeft()
     for (size_t i = 0; i < required_right_keys.columns(); ++i)
     {
         const size_t right_key = required_right_keys_positions[i];
-        if (is_asof_key(i))
+        if (is_restorable_key(i))
         {
             restorable_keys.insert(required_right_keys.getByPosition(i));
             restorable_keys_positions.push_back(right_key);

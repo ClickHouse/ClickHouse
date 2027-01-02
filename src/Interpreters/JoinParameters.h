@@ -37,6 +37,9 @@ struct JoinParameters
     /// Positions in the right header. Empty disables the row store.
     VectorWithMemoryTracking<size_t> row_store_candidate_columns;
 
+    /// The join of a `Join` engine table itself, whose stored rows are read back.
+    bool is_join_engine_table = false;
+
     /// The prepared right side, at most one of the two.
     std::shared_ptr<StorageJoin> storage_join;
     std::shared_ptr<const IKeyValueEntity> storage_key_value;
