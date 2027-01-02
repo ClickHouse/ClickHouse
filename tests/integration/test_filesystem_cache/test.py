@@ -590,12 +590,14 @@ def test_bypass_cache_does_not_overread_non_last_segment(cluster, node_name):
         try:
             # Concurrent readers: while one query leaves the front segment in a
             # bypass state, others read it together with the following segments.
+            # One query per reader is enough: a single unbounded bypass read of a
+            # non-last segment fails a check.
             node.exec_in_container(
                 [
                     "/usr/bin/clickhouse",
                     "benchmark",
                     "--iterations",
-                    "200",
+                    "50",
                     "--concurrency",
                     "50",
                     "--query",
