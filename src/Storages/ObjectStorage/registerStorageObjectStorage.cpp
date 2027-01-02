@@ -2401,6 +2401,10 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |MAP     |Map    |
 |ROW     |Tuple      |
 
+`Map` keys are non-nullable even when the schema omits `NOT NULL`. `MAP<STRING, INT>` maps to `Map(String, Nullable(Int32))`.
+`ORC` files can contain actual `NULL` keys. `input_format_null_as_default = 1` (the default) replaces them with the key type's default value, so a `NULL` string key and an empty string key both become `''`.
+`input_format_null_as_default = 0` makes the read fail on a `NULL` key.
+
 ## Partition supported {#partition-supported}
 
 Data types supported in Paimon partition keys:
