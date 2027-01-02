@@ -133,7 +133,7 @@ void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & 
 
     if (!parent_window_name.empty())
     {
-        ostr << backQuoteIfNeed(parent_window_name);
+        settings.writeIdentifier(ostr, parent_window_name, /*ambiguous=*/false);
 
         need_space = true;
     }
@@ -241,7 +241,7 @@ void ASTWindowListElement::updateTreeHashImpl(SipHash & hash_state, bool ignore_
 void ASTWindowListElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settings,
                                       FormatState & state, FormatStateStacked frame) const
 {
-    ostr << backQuoteIfNeed(name);
+    settings.writeIdentifier(ostr, name, /*ambiguous=*/false);
     ostr << " AS (";
     definition->format(ostr, settings, state, frame);
     ostr << ")";
