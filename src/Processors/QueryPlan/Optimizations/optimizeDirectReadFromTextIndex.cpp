@@ -609,6 +609,7 @@ private:
         /// The virtual column replacing the function. An empty name means the inject-only rewrite (no direct read).
         IndexReadTask::Column virtual_column;
         bool haystack_is_index_expression = false;
+        bool haystack_is_map_element = false;
     };
 
     ActionsDAG & actions_dag;
@@ -668,6 +669,7 @@ private:
                 .info = &info,
                 .virtual_column = {},
                 .haystack_is_index_expression = !canonical_node.children.empty() && text_index_condition.isIndexExpression(*canonical_node.children.front()),
+                .haystack_is_map_element = !canonical_node.children.empty() && text_index_condition.isMapElementValue(*canonical_node.children.front()),
             };
 
             /// Use direct read only when enabled and the entry is direct-read-eligible (has `index`). Otherwise, or if
@@ -780,19 +782,32 @@ private:
 
         if (apply_preprocessor)
         {
-            if (condition.haystack_is_index_expression)
+            if (condition.haystack_is_index_expression || condition.haystack_is_map_element)
             {
                 /// Keep a `CAST` that drops `Nullable` under the preprocessor, so that the predicate still throws on NULL.
                 new_children[0] = unwrapLosslessConversion(arg_haystack, /*allow_drop_nullable=*/ false);
 
+                if (condition.haystack_is_map_element)
+                {
+                    const auto element_type = preprocessor->getElementType(new_children[0]->result_type);
+                    if (!element_type->equals(*new_children[0]->result_type))
+                        new_children[0] = &actions_dag.addCast(*new_children[0], element_type, {}, context);
+                }
+
                 if (apply_postprocessor)
                 {
-                    preprocessor_source_ast = preprocessor->getExpressionAST(new_children[0]->result_name);
+                    preprocessor_source_ast = condition.haystack_is_map_element
+                        ? preprocessor->getElementExpressionAST(new_children[0]->result_name)
+                        : preprocessor->getExpressionAST(new_children[0]->result_name);
                 }
                 else
                 {
+                    const auto & column_name = new_children[0]->result_name;
+                    const auto & column_type = new_children[0]->result_type;
                     new_children[0] = mergeTransform(
-                        preprocessor->getActionsDAGForColumn(new_children[0]->result_name, new_children[0]->result_type),
+                        condition.haystack_is_map_element
+                            ? preprocessor->getActionsDAGForElement(column_name, column_type)
+                            : preprocessor->getActionsDAGForColumn(column_name, column_type),
                         new_children[0]);
                 }
 
@@ -896,13 +911,18 @@ private:
                 /// If the postprocessed token contains separator characters it would be ill-formed as a
                 /// hasToken* needle (BAD_ARGUMENTS / NULL on non-indexed parts in Exact mode), so keep
                 /// the original needle in that case.
-                VectorWithMemoryTracking<String> tokens = postprocessor->processTokens(VectorWithMemoryTracking<String>{needles_field.safeGet<String>()});
-                if (tokens.empty())
-                    needles_field = String{};
-                else if (std::ranges::any_of(tokens.front(), isTokenSeparator))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index postprocessor produced an invalid token '{}'", tokens.front());
-                else
-                    needles_field = tokens.front();
+                /// An empty needle has no token to postprocess.
+                const String needle = needles_field.safeGet<String>();
+                if (!needle.empty())
+                {
+                    VectorWithMemoryTracking<String> tokens = postprocessor->processTokens(VectorWithMemoryTracking<String>{needle});
+                    if (tokens.empty())
+                        needles_field = String{};
+                    else if (std::ranges::any_of(tokens.front(), isTokenSeparator))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index postprocessor produced an invalid token '{}'", tokens.front());
+                    else
+                        needles_field = tokens.front();
+                }
             }
             else if (needles_field.getType() == Field::Types::Array)
             {

@@ -9,6 +9,7 @@
 #include <Common/FailPoint.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
@@ -161,12 +162,13 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
         preprocessor_column_name,
         index_column_type,
         convertASTForIndexColumn(index_description, expression_ast, nullptr)))
+    , expression_ast_for_element(convertASTForConstant(index_description, expression_ast))
     /// Take constant string and execute preprocessor expression.
     , actions_for_constant(createActionsDAGForPreprocessor(
         {{preprocessor_column_name, make_intrusive<DataTypeString>()}},
         preprocessor_column_name,
         make_intrusive<DataTypeString>(),
-        convertASTForConstant(index_description, expression_ast)))
+        expression_ast_for_element ? expression_ast_for_element->clone() : nullptr))
 {
     if (expression_ast)
     {
@@ -218,6 +220,33 @@ ASTPtr MergeTreeIndexTextPreprocessor::getExpressionAST(const String & col_name)
 ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForColumn(const String & col_name, const DataTypePtr & col_type) const
 {
     return buildActionsDAGFromAST(getExpressionAST(col_name), {{col_name, col_type}});
+}
+
+ASTPtr MergeTreeIndexTextPreprocessor::getElementExpressionAST(const String & col_name) const
+{
+    if (!expression_ast_for_element)
+        return nullptr;
+
+    ASTPtr result = expression_ast_for_element->clone();
+    replaceExpressionToIdentifier(result, preprocessor_column_name, col_name);
+    return result;
+}
+
+ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForElement(const String & col_name, const DataTypePtr & col_type) const
+{
+    return buildActionsDAGFromAST(getElementExpressionAST(col_name), {{col_name, col_type}});
+}
+
+DataTypePtr MergeTreeIndexTextPreprocessor::getElementType(const DataTypePtr & col_type) const
+{
+    const auto * array_type = typeid_cast<const DataTypeArray *>(index_column_type.get());
+    if (!array_type)
+        return col_type;
+
+    /// A NULL key reads NULL even when the map value type is not `Nullable`.
+    if (isNullableOrLowCardinalityNullable(col_type))
+        return makeNullableOrLowCardinalityNullableSafe(array_type->getNestedType());
+    return array_type->getNestedType();
 }
 
 String MergeTreeIndexTextPreprocessor::processConstant(const String & input) const
