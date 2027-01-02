@@ -1516,9 +1516,14 @@ void TCPHandler::readTemporaryTables(QueryState & state)
     /// no sense in partial_result_on_first_cancel setting when temporary data is read.
     auto off_setting_guard = TurnOffBoolSettingTemporary(state.allow_partial_result_on_first_cancel);
 
+    /// Clients can send all external tables before reading any replies. Flushing a report for
+    /// each block can fill both socket buffers and block the upload in both directions.
+    bool received_data = false;
     while (receivePacketsExpectData(state))
+        received_data = true;
+
+    if (received_data)
     {
-        /// Data upload can take a long time, so send logs and profile events without waiting for it to finish.
         sendLogs(state);
         sendInsertProfileEvents(state);
         out->sync();
