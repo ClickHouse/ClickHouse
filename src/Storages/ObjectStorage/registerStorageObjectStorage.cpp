@@ -10,6 +10,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Storages/KeyDescription.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
@@ -25,6 +26,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Poco/Logger.h>
 #include <Disks/DiskType.h>
 
@@ -177,6 +179,17 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
         /* distributed_processing */ false,
         partition_by,
         order_by);
+
+    /// Without a partition strategy nothing else analyzes `PARTITION BY`, and a later `ALTER` fails on an invalid one.
+    /// A refreshable view re-creates its target from the stored definition, which is not a new one.
+    if (partition_by && !configuration->partition_strategy && !configuration->isDataLakeConfiguration()
+        && args.mode == LoadingStrictnessLevel::CREATE && !configuration->is_replayed_definition && !context->getParentTable())
+    {
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
+        /// Without the Hive partition columns of the path: the storage knows them only after it has listed the path.
+        auto columns = metadata_snapshot->columns;
+        KeyDescription::getKeyFromAST(partition_by, columns, VirtualColumnUtils::getVirtualsForFileLikeStorage(columns, context), context);
+    }
 
     if (configuration->isDataLakeConfiguration() && args.storage_def->settings)
     {
