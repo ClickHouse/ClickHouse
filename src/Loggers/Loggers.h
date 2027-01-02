@@ -6,6 +6,7 @@
 #include <Poco/FileChannel.h>
 #include <Poco/Util/Application.h>
 
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -33,6 +34,10 @@ public:
         const DB::Strings & keep_loggers = {});
 
     void updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Logger & logger);
+
+    /// Compiles rules into an immutable snapshot (nullptr if none); throws on an invalid pattern.
+    /// Also used to validate the config before `config().replace` on reload.
+    static std::shared_ptr<const DB::RegexpFilterRules> buildFilterRules(const Poco::Util::AbstractConfiguration & config);
 
     /// Close log files. On next log write files will be reopened.
     void closeLogs(Poco::Logger & logger);

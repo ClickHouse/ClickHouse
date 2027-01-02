@@ -13,9 +13,16 @@
 
 #include <boost/noncopyable.hpp>
 
+#include <Poco/AutoPtr.h>
 #include <Poco/Channel.h>
 #include <Poco/Runnable.h>
 #include <Poco/Thread.h>
+
+#include <Common/SharedMutex.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+
+#include <Loggers/OwnPatternFormatter.h>
+#include <Poco/RegularExpression.h>
 
 namespace ProfileEvents
 {
@@ -37,6 +44,21 @@ using AsyncLogQueueSizes = VectorWithMemoryTracking<AsyncLogQueueSize>;
 
 class ExtendedLogMessage;
 enum class ThreadName : uint8_t;
+
+struct RegexpFilterRule
+{
+    std::shared_ptr<const Poco::RegularExpression> positive;
+    std::shared_ptr<const Poco::RegularExpression> negative;
+    /// Set on a pattern-dependent match error, so later messages skip this rule.
+    std::shared_ptr<std::atomic<bool>> match_failed = std::make_shared<std::atomic<bool>>(false);
+};
+
+/// Structurally immutable after publication; only the atomic `match_failed` flags are updated at runtime.
+struct RegexpFilterRules
+{
+    RegexpFilterRule global_rule;
+    UnorderedMapWithMemoryTracking<std::string, RegexpFilterRule> by_logger;
+};
 
 /// Messages (and the arguments of their format strings) longer than this are cut: the head and the tail are kept
 /// and the middle is replaced with a marker. 0 means no limit. Applies to every log channel, `system.text_log`
@@ -68,6 +90,26 @@ public:
     virtual void setTextLogLevel(int max_priority) = 0;
 
     virtual void setLevel(const std::string & name, int level) = 0;
+
+    void setFilterRules(std::shared_ptr<const RegexpFilterRules> new_rules);
+
+    /// Must be set once before the channel is installed; never replaced, so reads need no lock.
+    void setFilterFormatter(Poco::AutoPtr<OwnPatternFormatter> formatter);
+
+protected:
+    bool filteredOut(const Poco::Message & msg);
+
+private:
+    mutable DB::SharedMutex filter_rules_mutex;
+    std::shared_ptr<const RegexpFilterRules> filter_rules;
+
+    /// Fast path for the default (no regexp): one acquire load, no lock or refcount.
+    std::atomic<bool> filtering_configured{false};
+
+    Poco::AutoPtr<OwnPatternFormatter> filter_formatter;
+
+    /// Report the first runtime match error per channel instance, then stay silent.
+    std::atomic<bool> match_error_reported{false};
 };
 
 /// Works as Poco::SplitterChannel, but performs additional work:
