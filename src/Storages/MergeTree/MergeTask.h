@@ -455,7 +455,7 @@ private:
         [[nodiscard]] SavedCheckpointLoadResult readSavedCheckpoint() const;
 
         void createMergedStream() const;
-        void extractMergingAndGatheringColumns(const std::unordered_set<String> & exclude_index_names) const;
+        void extractMergingAndGatheringColumns(const std::unordered_set<String> & exclude_index_names, const NameSet & omitted_columns) const;
 
         void setRuntimeContext(StageRuntimeContextPtr local, StageRuntimeContextPtr global) override
         {

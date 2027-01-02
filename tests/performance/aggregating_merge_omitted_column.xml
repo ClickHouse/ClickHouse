@@ -1,0 +1,25 @@
+<test iceberg="0">
+    <!-- The column `histograms` is empty in every row, so no part stores it. -->
+    <create_query>
+        CREATE TABLE aggregating_merge_omitted_column
+        (
+            id UInt64,
+            samples SimpleAggregateFunction(groupArrayArray, Array(Tuple(DateTime64(3), Float64))),
+            histograms SimpleAggregateFunction(groupArrayArray, Array(Tuple(DateTime64(3), Int32, Float64, UInt64, Array(Tuple(Int32, Int64)), Array(Tuple(Int32, Int64)))))
+        )
+        ENGINE = AggregatingMergeTree
+        ORDER BY id
+        SETTINGS skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns'
+    </create_query>
+
+    <fill_query>
+        INSERT INTO aggregating_merge_omitted_column (id, samples)
+        SELECT number, [(toDateTime64('2026-01-01 00:00:01', 3, 'UTC') + number % 15, toFloat64(number % 1000))]
+        FROM numbers(2000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE aggregating_merge_omitted_column FINAL</fill_query>
+
+    <query>OPTIMIZE TABLE aggregating_merge_omitted_column FINAL</query>
+
+    <drop_query>DROP TABLE IF EXISTS aggregating_merge_omitted_column</drop_query>
+</test>

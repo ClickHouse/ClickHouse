@@ -1,0 +1,47 @@
+-- No source part stores `h` and `m`, so the merged part does not either
+t_omitted_compact	Compact	1	0	0
+t_omitted_wide	Wide	1	0	0
+compact	1	11	[]	0
+compact	2	2	[]	0
+compact	3	3	[]	0
+wide	1	11	[]	0
+wide	2	2	[]	0
+wide	3	3	[]	0
+-- A new `DEFAULT` does not change the old rows
+compact	1	0
+compact	2	0
+compact	3	0
+wide	1	0
+wide	2	0
+wide	3	0
+-- A source part stores `h`, and `m` has a `DEFAULT` now, so both are merged
+t_omitted_compact	Compact	1	1	1
+t_omitted_wide	Wide	1	1	1
+compact	1	11	[]	0
+compact	2	2	[7]	42
+compact	3	3	[]	0
+wide	1	11	[]	0
+wide	2	2	[7]	42
+wide	3	3	[]	0
+-- A column written by a mutation is merged, a column added by `ADD COLUMN` keeps its values under a new `DEFAULT`
+1	11	[]	0
+2	2	[5]	0
+3	3	[]	0
+-- Omitted columns in the sorting key
+column	1	0	11
+column	2	0	2
+column	3	0	3
+expression	1	0	11
+expression	2	0	2
+expression	3	0	3
+-- A skip index and a projection over an omitted column
+0
+index	1	11	0
+index	2	2	0
+index	3	3	0
+index	0
+projection	0	3	16
+-- The merged rows are the same as when the columns are stored
+t_omitted_functions	0
+t_stored_functions	7
+100
