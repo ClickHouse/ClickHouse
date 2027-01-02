@@ -13,7 +13,7 @@ namespace DB
 class CaseSensitiveStringSearcher;
 
 /** A filter on individual string values, extracted from substring search conditions
-  * (`like`, `position`, `startsWith`, `endsWith`, `equals`) of a PREWHERE expression.
+  * (`like`, `position`, `startsWith`, `endsWith`, `equals`, and regular expressions: `match`, `extract`, ...) of a PREWHERE expression.
   *
   * It is used to optimize reading: when a value does not pass the filter, the reader is allowed
   * to produce an empty string instead of the value, avoiding a copy of its data. This is correct because:
