@@ -52,15 +52,18 @@ INSERT INTO t_default_missing_vertical VALUES (1);
 INSERT INTO t_default_missing_vertical VALUES (2);
 ALTER TABLE t_default_missing_vertical
     ADD COLUMN e Enum8('a' = 1, 'b' = 2), ADD COLUMN s String DEFAULT toString(e),
-    ADD COLUMN t Tuple(a UInt64) DEFAULT tuple(k * 10), ADD COLUMN c UInt64 DEFAULT t.a + 1;
+    ADD COLUMN t Tuple(a UInt64) DEFAULT tuple(k * 10), ADD COLUMN c UInt64 DEFAULT t.a + 1,
+    ADD COLUMN b Bool, ADD COLUMN m_b String MATERIALIZED toString(b),
+    ADD COLUMN dt DateTime('UTC'), ADD COLUMN m_dt Int64 MATERIALIZED dateDiff('second', dt, toDateTime(60, 'UTC'));
 SELECT s FROM t_default_missing_vertical ORDER BY k;
 SELECT c FROM t_default_missing_vertical ORDER BY k;
 SELECT t, c FROM t_default_missing_vertical ORDER BY k;
+SELECT m_b, m_dt FROM t_default_missing_vertical ORDER BY k;
 
 -- The merge stores the values the parts read.
 SYSTEM START MERGES t_default_missing_vertical;
 OPTIMIZE TABLE t_default_missing_vertical FINAL;
-SELECT k, e, s, t, c FROM t_default_missing_vertical ORDER BY k;
+SELECT k, e, s, t, c, m_b, m_dt FROM t_default_missing_vertical ORDER BY k;
 SYSTEM FLUSH LOGS part_log;
 SELECT merge_algorithm FROM system.part_log
 WHERE database = currentDatabase() AND table = 't_default_missing_vertical' AND event_type = 'MergeParts'

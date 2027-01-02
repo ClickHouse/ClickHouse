@@ -18,8 +18,10 @@ a
 21
 (10)	11
 (20)	21
-1	a	a	(10)	11
-2	a	a	(20)	21
+false	60
+false	60
+1	a	a	(10)	11	false	60
+2	a	a	(20)	21	false	60
 Vertical
 [0,0]
 [0]
