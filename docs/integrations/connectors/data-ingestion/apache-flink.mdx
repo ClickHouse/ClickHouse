@@ -497,8 +497,8 @@ The connector exposes the following additional metrics on top of Flink's existin
 | `numBytesSend`                          | Total number of bytes sent to ClickHouse in the request payload. _Note: this metric measures the serialized data size sent over the network and might differ from ClickHouse's `written_bytes` in `system.query_log`, which reflects the actual bytes written to storage after processing_ | Counter   | ✅      |
 | `numRecordSend`                         | Total number of records sent to ClickHouse                                                                                                                                                                                                                                                 | Counter   | ✅      |
 | `numRequestSubmitted`                   | Total number of requests sent (actual number of flushes performed)                                                                                                                                                                                                                         | Counter   | ✅      |
-| `numOfDroppedBatches`                   | Total number of batches dropped due to non-retryable failures                                                                                                                                                                                                                              | Counter   | ✅      |
-| `numOfDroppedRecords`                   | Total number of records dropped due to non-retryable failures                                                                                                                                                                                                                              | Counter   | ✅      |
+| `numOfDroppedBatches`                   | Total number of batches dropped because ClickHouse rejected them as unparseable data and the batch failure strategy is `DROP_BATCH`                                                                                                                                                        | Counter   | ✅      |
+| `numOfDroppedRecords`                   | Total number of records in batches dropped because ClickHouse rejected them as unparseable data and the batch failure strategy is `DROP_BATCH`                                                                                                                                             | Counter   | ✅      |
 | `totalBatchRetries`                     | Total number of batch retries due to retryable failures                                                                                                                                                                                                                                    | Counter   | ✅      |
 | `writeLatencyHistogram`                 | Histogram of successful write latency distribution (ms)                                                                                                                                                                                                                                    | Histogram | ✅      |
 | `writeFailureLatencyHistogram`          | Histogram of failed write latency distribution (ms)                                                                                                                                                                                                                                        | Histogram | ✅      |
@@ -513,7 +513,7 @@ The connector exposes the following additional metrics on top of Flink's existin
 ## Limitations {#limitations}
 
 * The sink currently provides an at-least-once delivery guarantee. Work toward exactly-once semantics is being tracked [here](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106).
-* The sink does not yet support a dead-letter queue (DLQ) for buffering unprocessable records. In the meantime, the connector will attempt to re-insert records that fail and drop them if unsuccessful. This feature is being tracked [here](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105).
+* The sink does not yet support a dead-letter queue (DLQ) for buffering unprocessable records. This feature is being tracked [here](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105). In the meantime, retryable failures are retried, by default without limit; set a limit with `ClickHouseClientConfig.setRetryPolicy`, and the Flink job fails when a batch uses it up. When ClickHouse rejects a batch as unparseable data, the Flink job fails, or the batch is dropped if `ClickHouseClientConfig.setBatchFailureStrategy` is set to `DROP_BATCH`. Any other failure fails the Flink job.
 * The Table API / SQL sink is insert-only: queries that produce updates or deletes are rejected by the planner.
 
 ## ClickHouse version compatibility and security {#compatibility-and-security}
@@ -576,9 +576,9 @@ You may experience that the connector's throughput does not scale with the job's
 
 ### I am missing rows in my ClickHouse table {#missing_rows}
 
-**Cause**: The batch(es) were dropped either because of a non-retryable failure or they could not be inserted in the configured number of retries (settable via `ClickHouseClientConfig.setNumberOfRetries()`). _Note: by default, the connector will attempt to re-insert a batch up to 3 times before dropping it._
+**Cause**: The connector drops a batch only when `ClickHouseClientConfig.setBatchFailureStrategy` is set to `DROP_BATCH` (`sink.batch-failure-strategy` set to `drop-batch` in the Table API) and ClickHouse rejects the batch as unparseable data. With the default, `STOP_FLINK`, such a batch fails the Flink job instead. Rows can also be missing because their batch is still being retried: by default, retryable failures are retried without limit.
 
-**Solution**: Inspect the TaskManager logs and/or stack trace(s) for the root cause.
+**Solution**: Check the `numOfDroppedBatches` and `numOfDroppedRecords` [metrics](#metrics) for dropped batches, and `totalBatchRetries` for retries. Inspect the TaskManager logs for the root cause.
 
 ## Contributing and support {#contributing-and-support}
 
