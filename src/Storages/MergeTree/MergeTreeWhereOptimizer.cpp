@@ -73,6 +73,7 @@ NameToIndexMap fillNamesPositions(const Names & names)
     return names_positions;
 }
 
+constexpr size_t max_narrow_value_size = 32;
 constexpr double default_bytes_per_string_value = 64;
 constexpr double default_bytes_per_complex_value = 128;
 
@@ -1110,7 +1111,6 @@ UInt64 MergeTreeWhereOptimizer::getColumnsSize(const NameSet & columns) const
 
 bool MergeTreeWhereOptimizer::canHaveWideValues(const String & column) const
 {
-    constexpr size_t max_narrow_value_size = 32;
     const auto name_and_type = storage_metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
     /// The rows of a `LowCardinality` column are small indexes of the dictionary.
     if (!name_and_type || name_and_type->type->lowCardinality())
@@ -1147,10 +1147,24 @@ double MergeTreeWhereOptimizer::estimateBytesPerRejectedRow(const Condition & co
     if (rejected_rows <= 0)
         return std::numeric_limits<double>::infinity();
 
-    /// Nothing measured (compact parts): the type estimate is too coarse to outrank
-    /// selectivity, e.g. `Nullable(Int64)` would beat `Int64` on the null byte.
+    /// With no measured sizes (`Compact` parts), order narrow columns and columns with statistics
+    /// by selectivity alone. A one-byte difference between `Int64` and `Nullable(Int64)` is too
+    /// small to rely on. But a wide column without statistics, such as a `JSON` path, can look
+    /// very selective just because equality gets a low default estimate. Account for its width
+    /// here only, so the limit on how much to move to `PREWHERE` still counts columns.
     if (total_size_of_queried_columns == 0)
-        return static_cast<double>(condition.estimated_row_count);
+    {
+        double bytes_per_row = max_narrow_value_size;
+        for (const auto & column : condition.table_columns)
+        {
+            const auto * description = storage_metadata->getColumns().tryGet(column);
+            if (description && !description->statistics.empty())
+                continue;
+            if (canHaveWideValues(column))
+                bytes_per_row = std::max(bytes_per_row, approximateBytesPerRowAndColumn(column));
+        }
+        return bytes_per_row * static_cast<double>(total_rows) / rejected_rows;
+    }
 
     return (approximateBytesPerRow(condition.table_columns) * static_cast<double>(total_rows) + extra_bytes) / rejected_rows;
 }
