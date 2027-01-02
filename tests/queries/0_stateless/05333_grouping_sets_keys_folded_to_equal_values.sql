@@ -19,3 +19,17 @@ SELECT 'use nulls', grouping(1 + 1, 2 + 0) AS g, count() FROM (VALUES (1), (2)) 
 SELECT 'equal to one key', grouping(toUInt16(2)) AS g, count() FROM (VALUES (1), (2)) AS t(x) GROUP BY GROUPING SETS ((1 + 1), ()) ORDER BY g;
 SELECT grouping(toUInt16(2)) FROM (VALUES (1), (2)) AS t(x) GROUP BY GROUPING SETS ((1 + 1), (2 + 0), ()); -- { serverError BAD_ARGUMENTS }
 SELECT 'remote', grouping(1 + 1, 2 + 0) AS g, count() FROM remote('127.0.0.{1,2}', numbers(2)) GROUP BY GROUPING SETS ((1 + 1), (2 + 0), ()) ORDER BY g;
+SELECT 'in subquery', grouping(number IN (SELECT number FROM numbers(1 + 1))) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number FROM numbers(1 + 1))), ()) ORDER BY g, c;
+SELECT 'repeated in subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number FROM numbers(1 + 1))), (number IN (SELECT number FROM numbers(1 + 1)), number)) ORDER BY c;
+SELECT 'array subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT range(1 + 1))), ()) ORDER BY c;
+SELECT 'scalar subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS (((SELECT number FROM numbers(1 + 1) ORDER BY number DESC LIMIT 1)), ()) ORDER BY c;
+SELECT 'join subquery', count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT a.number FROM numbers(3) AS a INNER JOIN numbers(3) AS b ON a.number = b.number + (1 - 1))), ()) ORDER BY c;
+SELECT 'paired in subqueries', grouping(number IN (SELECT number FROM numbers(1 + 1)), number IN (SELECT number FROM numbers(2 + 0))) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number FROM numbers(1 + 1))), (number IN (SELECT number FROM numbers(2 + 0))), ()) ORDER BY g, c;
+SELECT 'column in folded constant', grouping(number IN (SELECT number + (toTypeName(number) = 'UInt64') - 1 FROM numbers(2)), number) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number + (toTypeName(number) = 'UInt64') - 1 FROM numbers(2))), (number IN (SELECT number + (toTypeName(number) = 'UInt64') - 1 FROM numbers(2)), number)) ORDER BY g, c;
+SELECT 'lambda argument in folded constant', grouping(arrayMap(x -> x + (toTypeName(x) = 'UInt64'), [number]), number) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((arrayMap(x -> x + (toTypeName(x) = 'UInt64'), [number])), (arrayMap(x -> x + (toTypeName(x) = 'UInt64'), [number]), number)) ORDER BY g, c;
+
+DROP TABLE IF EXISTS t_05333;
+CREATE TABLE t_05333 (number UInt64) ENGINE = MergeTree ORDER BY number;
+INSERT INTO t_05333 VALUES (0), (1);
+SELECT 'repeated remote subquery', grouping(number IN (SELECT number FROM remote('127.0.0.1', currentDatabase(), 't_05333')), number) AS g, count() AS c FROM numbers(3) GROUP BY GROUPING SETS ((number IN (SELECT number FROM remote('127.0.0.1', currentDatabase(), 't_05333'))), (number IN (SELECT number FROM remote('127.0.0.1', currentDatabase(), 't_05333')), number)) ORDER BY g, c;
+DROP TABLE t_05333;
