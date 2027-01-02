@@ -2928,6 +2928,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
+                        /// Do not fold a `multiIf`: `MaterializedColumnDependencies` needs every column that a `MATERIALIZED` expression names.
+                        execution_context->setSetting("optimize_multiif_to_if", false);
                         /// The analyzer expands an `ALIAS`: one set by this `ALTER` can read a column that a later command adds.
                         ColumnsDescription checked_columns = all_columns;
                         for (const auto & checked_column : all_columns)

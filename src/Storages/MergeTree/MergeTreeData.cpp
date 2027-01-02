@@ -7425,6 +7425,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
     if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
         analysis_context->setSetting("enable_case_insensitive_syntax", false);
+    /// Do not fold a `multiIf`: a branch that is never taken still takes part in the type of the result.
+    analysis_context->setSetting("optimize_multiif_to_if", false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.

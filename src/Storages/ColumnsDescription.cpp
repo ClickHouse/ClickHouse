@@ -1925,6 +1925,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
         execution_context->setSetting("enable_case_insensitive_syntax", false);
+    /// Do not fold a `multiIf`: the check for virtual columns needs every column that a stored default names.
+    execution_context->setSetting("optimize_multiif_to_if", false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());

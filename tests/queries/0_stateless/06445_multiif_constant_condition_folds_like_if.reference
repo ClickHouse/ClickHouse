@@ -1,0 +1,90 @@
+-- empty set
+5	1
+5	0
+5	1
+5	0
+-- multiIf and if, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
+multiIf	5	0
+multiIf	5	0
+multiIf	5	0
+if	5	0
+if	5	0
+if	5	0
+-- multiIf and if, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
+-- two shards, prefer_localhost_replica = 0
+5
+5
+5	6
+0	5	4
+1	5	2
+0	5	4
+0	5	4
+0	5	6
+1	5	2
+1	5	2
+5	6
+
+5	6
+0
+0
+0
+0
+1
+1
+5
+6
+0	6
+5	6
+5
+5	6
+-- two shards, prefer_localhost_replica = 1
+5
+5
+5	6
+0	5	4
+1	5	2
+0	5	4
+0	5	4
+0	5	6
+1	5	2
+1	5	2
+5	6
+
+5	6
+0
+0
+0
+0
+1
+1
+5
+6
+0	6
+5	6
+5
+5	6
+-- two keys that are the same constant
+multiIf	ROLLUP	5	5	2
+multiIf	ROLLUP	5	5	2
+multiIf	CUBE	5	5	2
+multiIf	CUBE	5	5	2
+multiIf	GROUPING SETS	5	5	2
+multiIf	GROUPING SETS	5	5	2
+multiIf	GROUPING SETS	5	5	2
+if	ROLLUP	5	5	2
+if	ROLLUP	5	5	2
+if	CUBE	5	5	2
+if	CUBE	5	5	2
+if	GROUPING SETS	5	5	2
+if	GROUPING SETS	5	5	2
+if	GROUPING SETS	5	5	2
+-- parallel replicas
+1
+5	300
+5	300
+5	300
+-- stored definitions are not folded
+1	5	(5)
+2	5	(5)
+['multiIf(1, 5, b)']
+2020-01-01 00:00:00.123	1

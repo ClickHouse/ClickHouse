@@ -316,6 +316,9 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// `ExpressionAnalyzer` did.
     execution_context->setSetting("rewrite_in_to_join", false);
 
+    /// Do not fold a `multiIf`: a stored key that is a constant is rejected.
+    execution_context->setSetting("optimize_multiif_to_if", false);
+
     /// The analyzer runs the scalar subqueries of the expression (also the ones in the bodies of SQL UDFs, which it inlines first),
     /// because standalone actions have no query plan that would compute them later. `EXISTS` would also run as a scalar
     /// subquery and become a constant, which a key does not allow, so keep it as `IN` with a set, as `ExpressionAnalyzer` did.
