@@ -12,7 +12,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Utils.h>
