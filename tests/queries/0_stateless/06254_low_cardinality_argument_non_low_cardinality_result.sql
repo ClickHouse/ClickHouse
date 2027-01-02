@@ -44,6 +44,15 @@ FROM (SELECT toLowCardinality(toString(number % 2)) AS k, initializeAggregation(
 GROUP BY k ORDER BY k SETTINGS max_block_size = 10000, max_threads = 1;
 SELECT uniqExact(finalizeAggregation(initializeAggregation('groupArraySampleArrayState(1)', ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']))) > 1 FROM numbers(200);
 
+-- The Tuple combinator must propagate determinism from every nested aggregate.
+SELECT k, uniqExact(finalizeAggregation(st)) > 1
+FROM (SELECT toLowCardinality(toString(number % 2)) AS k, initializeAggregation('groupArraySampleArrayTupleArgMinState(1)', tuple(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']), k) AS st FROM numbers(10000))
+GROUP BY k ORDER BY k SETTINGS max_block_size = 10000, max_threads = 1;
+SELECT uniqExact(finalizeAggregation(initializeAggregation('groupArraySampleArrayTupleState(1)', tuple(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])))) > 1 FROM numbers(200);
+SELECT uniqExact(finalizeAggregation(initializeAggregation('groupArraySampleArrayTupleState(1)', tuple([NULL], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])))) > 1 FROM numbers(200);
+SELECT uniqExact(arrayReduce('groupArraySampleArrayTuple(1)', [tuple(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])])) > 1 FROM numbers(200);
+SELECT uniqExact(finalizeAggregation(initializeAggregation('groupArraySampleArrayTupleState(1, 42)', tuple(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])))) = 1 FROM numbers(200);
+
 -- Controls that keep the per-row path: an Array result, a numeric dictionary, a dictionary larger than half the block.
 SELECT sum(cityHash64(splitByChar(',', s))) = sum(cityHash64(splitByChar(',', CAST(s AS String))))
 FROM (SELECT toLowCardinality(concat('a', toString(number % 37), ',b', toString(number % 5))) AS s FROM numbers(20000));
