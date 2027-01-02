@@ -1,0 +1,16 @@
+bloom_filter over mapKeys	1
+tokenbf_v1 over mapKeys	1
+text over mapKeys	1
+text over mapValues	1
+bloom_filter over mapKeys, typed JSON path	1
+sibling JSON path, bloom_filter over mapKeys	1
+sibling JSON path, bloom_filter over mapValues	1
+sibling JSON path, tokenbf_v1 over mapKeys	1
+sibling JSON path, text over mapKeys	1
+sibling JSON path, text over mapValues	1
+sibling JSON path, text over the map, keyValuePairs	1
+column named as lower() of a map key	1
+column named as mapKeys() of a nested map	1
+column named as lower() of a JSON path	1
+ephemeral column named as a map key	1	1
+ephemeral column named as a JSON path	1	1
