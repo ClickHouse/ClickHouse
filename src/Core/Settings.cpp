@@ -12471,6 +12471,10 @@ Enables the experimental aggregate function `sequenceNextNode`, which is used fo
 Enable functions for natural language processing.
 )", BETA | FEATURE_GATE, allow_experimental_nlp_functions, \
         {"27.1", false, false, "Added an alias for setting `allow_experimental_nlp_functions`. The natural language processing functions were moved to Beta."}) \
+    DECLARE(Bool, enable_property_graph, false, R"(
+Enables experimental SQL/PGQ property graph definitions with `CREATE PROPERTY GRAPH` and graph queries with `GRAPH_TABLE`.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New setting for SQL/PGQ property graphs."}) \
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \

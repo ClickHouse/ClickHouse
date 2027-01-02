@@ -53,6 +53,7 @@ bool parseDropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected, cons
     bool temporary = false;
     bool is_dictionary = false;
     bool is_view = false;
+    bool is_property_graph = false;
     bool sync = false;
     bool permanently = false;
 
@@ -125,9 +126,11 @@ bool parseDropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected, cons
             is_view = true;
         else if (s_dictionary.ignore(pos, expected))
             is_dictionary = true;
+        else if (!temporary && kind == ASTDropQuery::Kind::Drop && ParserKeyword(Keyword::PROPERTY_GRAPH).ignore(pos, expected))
+            is_property_graph = true;
 
         /// for TRUNCATE queries TABLE keyword is assumed as default and can be skipped
-        if (!is_view && !is_dictionary && (!s_table.ignore(pos, expected) && kind != ASTDropQuery::Kind::Truncate))
+        if (!is_view && !is_dictionary && !is_property_graph && (!s_table.ignore(pos, expected) && kind != ASTDropQuery::Kind::Truncate))
         {
             return false;
         }
@@ -170,6 +173,7 @@ bool parseDropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected, cons
     query->setIsTemporary(temporary);
     query->is_dictionary = is_dictionary;
     query->is_view = is_view;
+    query->is_property_graph = is_property_graph;
     query->sync = sync;
     query->permanently = permanently;
     query->database = database;

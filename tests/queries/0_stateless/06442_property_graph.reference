@@ -1,0 +1,39 @@
+Ann	Bob	3
+Ann	Bob	4
+Bob	Cy	1
+Cy	Ann	2
+Cy	Dee	4
+Dee	Dee	6
+Ann	Cy
+Ann	Cy
+2	1
+4	3
+4	4
+11
+7
+Dee	Dee
+Cy	Ann
+Cy	Dee
+1	0
+2	1
+3	2
+4	3
+1	3
+2	1
+3	2
+4	3
+1	3
+2	2
+3	1
+4	1
+Ann	Dee
+Bob	Dee
+Ann	Rome
+Bob	Paris
+4
+6
+Ann	0
+Bob	1
+Cy	2
+Dee	3
+4
