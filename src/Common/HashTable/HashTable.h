@@ -798,8 +798,8 @@ protected:
         moveCellsRight(buf, grower.bufSize() - 1, place_value, empty_place);
     }
 
-    /// Not inlined to keep the code of inserts small. It is static so that it cannot read the fields of the hash table: with such
-    /// reads here and in the calling loop, the speed of inserts on some x86-64 CPUs depends on where the linker places the two functions.
+    /// Not inlined to keep the code of inserts small.
+    /// Static to not read the fields of the hash table: with such reads here, the speed of inserts depends on the code placement.
     static void NO_INLINE moveCellsRight(Cell * cells, size_t last_place, size_t place_value, size_t empty_place)
     {
         if (empty_place < place_value)
