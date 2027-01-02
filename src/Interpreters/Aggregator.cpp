@@ -905,7 +905,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
 #undef M
         if (adaptive_row_selection)
-            adaptive_comparisons_per_row = adaptive_row_selection->comparisonsPerRow(key_is_fixed_width);
+            adaptive_comparisons_per_row = adaptive_row_selection->comparisonsPerRow();
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
             keys_positions,

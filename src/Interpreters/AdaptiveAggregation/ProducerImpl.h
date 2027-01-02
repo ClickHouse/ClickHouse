@@ -523,6 +523,7 @@ namespace adaptive_producer_detail
                     chunk = probe.probeRows(combiner, row, chunk_end);
                 probes.hits += chunk.hits;
                 probes.null_rows += chunk.null_rows;
+                probes.collapsed += chunk.collapsed;
                 row = chunk_end;
                 if constexpr (Probe::reports_lookups)
                     open = tails.addLookups(combiner.takeChunkLookups());
@@ -561,8 +562,14 @@ namespace adaptive_producer_detail
             probes.hits += rest.hits;
             probes.null_rows += rest.null_rows;
         }
-        std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).missed_rows
-            += row_end - row_begin - probes.hits - probes.null_rows;
+        auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
+        bool counts_compared_rows = true;
+        /// A bypassed block can leave out the repeated rows of a fixed-width key, but a probed one compares them all,
+        /// so its rows do not tell what combining will cost.
+        if constexpr (kind.compares && !kind.orders() && !adaptive_key_stages_bytes<RecordKey>)
+            counts_compared_rows = frozen.bypassLocalProbe() || selection->countsRows();
+        if (counts_compared_rows)
+            frozen.compared_rows += row_end - row_begin - probes.hits - probes.null_rows - probes.collapsed;
         return probes;
     }
 

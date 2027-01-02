@@ -99,11 +99,9 @@ struct AdaptiveRowSelection
     bool updates_by_comparison = true;
 
     /// The comparisons that combining a row takes, or 0 when they save more work than they cost.
-    [[nodiscard]] size_t comparisonsPerRow(bool key_is_fixed_width) const
+    [[nodiscard]] size_t comparisonsPerRow() const
     {
-        /// Repeated rows of a fixed-width key are found in a vectorized loop (see `AdaptiveMissCombiner::collapsesRepeats`).
-        const bool marks_repeated_rows = key_is_fixed_width && ordering_groups.empty() && !countsRows();
-        return updates_by_comparison && !marks_repeated_rows ? ordering_groups.size() + compared_aggregates.size() : 0;
+        return updates_by_comparison ? ordering_groups.size() + compared_aggregates.size() : 0;
     }
 
     /// Whether a record carries the number of rows it stands for, which a `count` needs.

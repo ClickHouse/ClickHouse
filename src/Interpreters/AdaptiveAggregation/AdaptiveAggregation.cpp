@@ -262,11 +262,11 @@ bool AdaptiveAggregationProducer::FrozenState::stagingIsExpensive() const
     return windowRecords() * window_reduction_factor >= rows - rows_before_window;
 }
 
-/// Rows without a record of their key are not compared, so only misses that combined well count.
+/// Rows without a record of their key are not compared, so only rows that combined well count.
 bool AdaptiveAggregationProducer::FrozenState::combiningIsExpensive(size_t comparisons_per_row) const
 {
-    return windowMisses() * comparisons_per_row > windowRecords() * comparisons_per_new_group
-        && windowMisses() > windowRecords() * immediate_relearn_reduction_factor;
+    return windowComparedRows() * comparisons_per_row > windowRecords() * comparisons_per_new_group
+        && windowComparedRows() > windowRecords() * immediate_relearn_reduction_factor;
 }
 
 /// Called at the end of each block while probing the frozen table, after all misses have been staged.
@@ -317,7 +317,7 @@ void AdaptiveAggregationProducer::finishFrozenBlock(
         return;
 
     const size_t window_records = frozen.windowRecords();
-    const bool long_runs = frozen.windowMisses() >= FrozenState::BypassWindow::full_window_records
+    const bool long_runs = frozen.windowComparedRows() >= FrozenState::BypassWindow::full_window_records
         && frozen.combiningIsExpensive(comparisons_per_row);
     if (!long_runs && window_records < frozen.bypass_window->minRecords())
         return;

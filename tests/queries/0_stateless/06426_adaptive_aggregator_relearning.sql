@@ -117,9 +117,21 @@ FROM
 (
     WITH intDiv(number, 128) AS id
     SELECT id AS k, max(toNullable(id)) AS a, max(toNullable(id % 7)) AS b
-    FROM numbers(606208) GROUP BY k
+    FROM numbers(393216) GROUP BY k
 )
-SETTINGS optimize_aggregators_of_group_by_keys = 0, optimize_injective_functions_in_group_by = 0, log_comment = '06426 fixed';
+SETTINGS adaptive_aggregator_freeze_threshold = 1024, optimize_aggregators_of_group_by_keys = 0,
+    optimize_injective_functions_in_group_by = 0, log_comment = '06426 fixed';
+
+-- In a block with a `NULL` key every row is compared on its own.
+SELECT count(), sum(a), sum(b)
+FROM
+(
+    WITH intDiv(number, 128) AS id
+    SELECT if(number % 8192 = 0, NULL, id) AS k, max(toNullable(id)) AS a, max(toNullable(id % 7)) AS b
+    FROM numbers(393216) GROUP BY k
+)
+SETTINGS adaptive_aggregator_freeze_threshold = 1024, optimize_aggregators_of_group_by_keys = 0,
+    optimize_injective_functions_in_group_by = 0, log_comment = '06426 nulls';
 
 -- With a `count` every row is compared on its own.
 SELECT count(), sum(c), sum(a), sum(b)

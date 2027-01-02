@@ -468,7 +468,7 @@ struct AdaptiveAggregationProducer
         }
 
         [[nodiscard]] Action finishProbeWindow(const AggregatedDataVariants & table, bool can_relearn, size_t comparisons_per_row);
-        [[nodiscard]] size_t windowMisses() const { return missed_rows - misses_before_window; }
+        [[nodiscard]] size_t windowComparedRows() const { return compared_rows - compared_rows_before_window; }
         [[nodiscard]] size_t windowRecords() const { return staged_records - records_before_window; }
         [[nodiscard]] bool stagingIsExpensive() const;
         [[nodiscard]] bool combiningIsExpensive(size_t comparisons_per_row) const;
@@ -477,7 +477,7 @@ struct AdaptiveAggregationProducer
             sampled_hits = 0;
             sampled_rows = 0;
             rows_before_window = rows;
-            misses_before_window = missed_rows;
+            compared_rows_before_window = compared_rows;
             records_before_window = staged_records;
         }
 
@@ -525,7 +525,7 @@ struct AdaptiveAggregationProducer
         /// Thawing also weighs the cost of these records and estimates how often their keys repeat
         /// from a sparse sample of distinct hashes (see `Aggregator::adaptiveStagingRepeats`).
         size_t rows = 0;
-        size_t missed_rows = 0;
+        size_t compared_rows = 0;
         size_t staged_records = 0;
         size_t staged_bytes = 0;
 
@@ -565,7 +565,7 @@ struct AdaptiveAggregationProducer
         size_t sampled_hits = 0;
         size_t sampled_rows = 0;
         size_t rows_before_window = 0;
-        size_t misses_before_window = 0;
+        size_t compared_rows_before_window = 0;
         size_t records_before_window = 0;
 
         [[nodiscard]] static size_t estimatedKeys(const KeySample & sample)
