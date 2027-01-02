@@ -167,7 +167,8 @@ public:
         /// have a common supertype. The `equals` function in the lambda is more permissive
         /// (e.g. it can compare Date with String via implicit conversions), so we must verify
         /// compatibility before rewriting.
-        const auto * array_type = typeid_cast<const DataTypeArray *>(array_exists_function_arguments_nodes[1]->getResultType().get());
+        const auto array_argument_type = array_exists_function_arguments_nodes[1]->getResultType();
+        const auto * array_type = typeid_cast<const DataTypeArray *>(array_argument_type.get());
         if (!array_type)
             return;
 

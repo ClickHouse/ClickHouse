@@ -12,6 +12,8 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionStreamColumnAccessor.h>
 
+#include <Interpreters/Streaming/Utils.h>
+
 #include <Storages/StorageSnapshot.h>
 
 #include <Common/Exception.h>
@@ -37,12 +39,11 @@ std::optional<NameAndTypePair> tryGetStreamColumnSourceOfTable(const TableExpres
     const auto * table_function_node = table_expression->as<TableFunctionNode>();
     const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
-    if (stream_column == StreamColumn::TimeAttribute && modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->watermark)
+    if (stream_column == StreamColumn::TimeAttribute && modifiers && modifiers->hasStream())
     {
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
-        const auto & watermark = *modifiers->getStreamSettings()->watermark;
-
-        return storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
+        if (const auto type = tryGetTimeAttributeType(*modifiers->getStreamSettings(), storage_snapshot))
+            return NameAndTypePair{getStreamColumnName(stream_column), type};
     }
 
     return std::nullopt;
@@ -75,25 +76,25 @@ std::optional<NameAndTypePair> tryGetStreamColumnSourceOfFirst(const QueryTreeNo
     return std::nullopt;
 }
 
-WindowSettingsPtr tryGetWindowSettingsOfTable(const TableExpressionNodePtr & table_expression)
+std::optional<StreamSettings> tryGetStreamSettingsOfTable(const TableExpressionNodePtr & table_expression)
 {
     const auto * table_node = table_expression->as<TableNode>();
     const auto * table_function_node = table_expression->as<TableFunctionNode>();
     const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
-    if (modifiers && modifiers->hasStream())
-        return modifiers->getStreamSettings()->window;
+    if (modifiers)
+        return modifiers->getStreamSettings();
 
-    return nullptr;
+    return std::nullopt;
 }
 
-WindowSettingsPtr tryGetWindowSettingsOfFirst(const QueryTreeNodes & table_expressions)
+std::optional<StreamSettings> tryGetStreamSettingsOfFirst(const QueryTreeNodes & table_expressions)
 {
     for (const auto & table_expression : table_expressions)
-        if (auto window = tryGetWindowSettings(std::static_pointer_cast<ITableExpressionNode>(table_expression)))
-            return window;
+        if (auto stream_settings = tryGetStreamSettings(std::static_pointer_cast<ITableExpressionNode>(table_expression)))
+            return stream_settings;
 
-    return nullptr;
+    return std::nullopt;
 }
 
 }
@@ -102,9 +103,12 @@ std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNode
 {
     const auto * function_node = node->as<FunctionNode>();
     if (function_node && function_node->isOrdinaryCall())
-        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(function_node->getFunction().get()))
+    {
+        const auto function = function_node->getFunction();
+        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(function.get()))
             if (const auto * accessor = typeid_cast<const FunctionStreamColumnAccessor *>(adaptor->getFunction().get()))
                 return accessor->getStreamColumn();
+    }
 
     return std::nullopt;
 }
@@ -115,7 +119,6 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
         return tryGetStreamColumnSourceOfTable(table_expression, stream_column);
     else if (table_expression->as<TableFunctionNode>())
         return tryGetStreamColumnSourceOfTableFunction(table_expression, stream_column);
-    /// A subquery that is not resolved yet comes later in FROM than the expression being resolved, so its rows are not visible there.
     else if (const auto * query_node = table_expression->as<QueryNode>())
         return query_node->isResolved() ? tryGetStreamColumnSourceOfQuery(*query_node, stream_column) : std::nullopt;
     else if (const auto * union_node = table_expression->as<UnionNode>())
@@ -136,18 +139,18 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
             table_expression->formatASTForErrorMessage());
 }
 
-WindowSettingsPtr tryGetWindowSettings(const TableExpressionNodePtr & table_expression)
+std::optional<StreamSettings> tryGetStreamSettings(const TableExpressionNodePtr & table_expression)
 {
     if (table_expression->as<TableNode>() || table_expression->as<TableFunctionNode>())
-        return tryGetWindowSettingsOfTable(table_expression);
+        return tryGetStreamSettingsOfTable(table_expression);
     else if (const auto * array_join_node = table_expression->as<ArrayJoinNode>())
-        return tryGetWindowSettings(array_join_node->getTableExpressionNodeTyped());
+        return tryGetStreamSettings(array_join_node->getTableExpressionNodeTyped());
     else if (const auto * join_node = table_expression->as<JoinNode>())
-        return tryGetWindowSettingsOfFirst({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
+        return tryGetStreamSettingsOfFirst({join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()});
     else if (const auto * cross_join_node = table_expression->as<CrossJoinNode>())
-        return tryGetWindowSettingsOfFirst(cross_join_node->getTableExpressions());
+        return tryGetStreamSettingsOfFirst(cross_join_node->getTableExpressions());
 
-    return nullptr;
+    return std::nullopt;
 }
 
 void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery_node, const NamesAndTypes & columns)
@@ -155,7 +158,7 @@ void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery
     const auto it = std::ranges::find_if(columns, [](const NameAndTypePair & column) { return isStreamColumnName(column.name); });
     if (it != columns.end() && tryGetStreamColumnSource(subquery_node, StreamColumn::TimeAttribute))
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Subquery {} reads a table as a stream with WATERMARK, so it cannot have a column named '{}': this is the name of a stream column",
+            "Subquery {} reads a table as a stream with WATERMARK or PROCTIME, so it cannot have a column named '{}': this is the name of a stream column",
             subquery_node->formatASTForErrorMessage(),
             it->name);
 }

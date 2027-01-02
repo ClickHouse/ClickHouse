@@ -152,11 +152,11 @@ bool CurrentThread::isQueryContext(const ContextWeakPtr & context)
     return current_thread->isQueryContext(context);
 }
 
-MemoryPressureMonitor & CurrentThread::getMemoryPressureMonitor()
+MemoryPressureLevel CurrentThread::getMemoryPressureLevel()
 {
     if (auto group = getGroup())
-        return group->memory_pressure_monitor;
-    return getGlobalMemoryPressureMonitor();
+        return group->memory_pressure_monitor.currentLevel();
+    return getGlobalMemoryPressureMonitor().currentLevel();
 }
 
 void CurrentThread::checkIfNotCancelled()

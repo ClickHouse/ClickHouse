@@ -27,7 +27,7 @@ namespace ErrorCodes
 /// The states of a group as its record holds them.
 struct SpilledGroupStates
 {
-    /// The count by which a count-first top-K ranks the group (see `Aggregator::ranksByCountState`).
+    /// The count by which a count-first top-K ranks the group (see `Aggregator::ranks_by_count_state`).
     UInt64 rank = 0;
 
     /// A hint to deserialize the states in parallel with others in the same merge unit.
@@ -209,8 +209,11 @@ struct SpilledGroupRecord
         return key_bytes + SpilledGroupStatesField::bytes(record + key_bytes);
     }
 
-    template <typename Table>
-    UInt64 hash(const Table & table, const char * record) const { return key_record.hash(table, record); }
+    UInt64 routingHash(const char * record, size_t bucket) const
+    requires adaptive_key_stages_bytes<RecordKey>
+    {
+        return key_record.routingHash(record, bucket);
+    }
 
     auto readKey(const char * record, UInt64 routing_hash) const { return key_record.readKey(record, routing_hash); }
 
@@ -228,7 +231,7 @@ auto Aggregator::spilledGroupRecordFormat() const
 {
     return SpilledGroupRecord{
         stagedKeyRecordFormat<Method, /*with_count=*/false>(adaptive_packed_key_bytes, has_nullable_keys),
-        SpilledGroupStatesField{ranksByCountState()}};
+        SpilledGroupStatesField{ranks_by_count_state}};
 }
 
 }

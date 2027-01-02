@@ -360,8 +360,8 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
                 "'partition' must be a `Partition` node for the PARTITION form of an ALTER command "
                 "during AST JSON deserialization");
         }
-        partition = partition_child.get();
         children.push_back(std::move(partition_child));
+        partition = children.back().get();
     }
     /// `partitions` is the multi-partition `IN PARTITION p1, p2, ...` form, which `ParserAlterQuery`
     /// produces only for `DELETE` and `UPDATE` and never together with the single-partition `partition`
@@ -376,8 +376,8 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
         if (partition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "'partition' and 'partitions' cannot be set at the same time during AST JSON deserialization");
-        partitions = partitions_child.get();
         children.push_back(std::move(partitions_child));
+        partitions = children.back().get();
     }
     readExprChild("predicate", predicate);
     /// `update_assignments` is an `ASTExpressionList` of `ASTAssignment` (`MutationCommand::parse`
@@ -392,8 +392,8 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     /// so require a string literal (not merely an `ASTLiteral`) here.
     if (auto comment_child = r.readStringLiteralChild("comment"))
     {
-        comment = comment_child.get();
         children.push_back(std::move(comment_child));
+        comment = children.back().get();
     }
     readExprChild("ttl", ttl);
     /// `TTLDescription::getTTLFromAST` reads a child that is not an `ASTTTLElement` as a column TTL,
@@ -422,8 +422,8 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     /// `select` (MODIFY QUERY) is an `ASTSelectWithUnionQuery`; `refresh` (MODIFY REFRESH) an `ASTRefreshStrategy`.
     if (auto select_child = r.readScreenedChildOfType<ASTSelectWithUnionQuery>("select"))
     {
-        select = select_child.get();
         children.push_back(std::move(select_child));
+        select = children.back().get();
     }
     readTypedChild.operator()<ASTSQLSecurity>("sql_security", sql_security);
     readTypedChild.operator()<ASTIdentifier>("rename_to", rename_to);
@@ -1142,6 +1142,7 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
         ostr << "MODIFY TTL ";
         auto nested_frame = frame;
         nested_frame.expression_list_prepend_whitespace = false;
+        nested_frame.modify_ttl_list = true;
         ttl->format(ostr, settings, state, nested_frame);
     }
     else if (type == ASTAlterCommand::REMOVE_TTL)

@@ -523,7 +523,8 @@ std::vector<std::string> expandSelectionGlob(const std::string & path)
         for (size_t pos = globs.size(); pos > 0; --pos)
         {
             const size_t i = pos - 1;
-            if (++alternative_indices[i] < globs[i].alternatives.size())
+            ++alternative_indices[i];
+            if (alternative_indices[i] < globs[i].alternatives.size())
                 break;
             alternative_indices[i] = 0;
         }

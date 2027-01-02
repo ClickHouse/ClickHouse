@@ -37,6 +37,23 @@ namespace
 /// The limit of `OptimizedRegularExpression` (`MAX_SUBPATTERNS`), plus the whole match.
 constexpr size_t MAX_GROUPS = 1024 + 1;
 
+/// RE2's default limit of 8 MiB allows a program of 700 thousand instructions, which takes many seconds to compile with
+/// the instrumentation of the fuzzers.
+constexpr int64_t MAX_PROGRAM_MEMORY = 256_KiB;
+
+bool isProgramTooLarge(const std::string & pattern, re2::RE2::Options options)
+{
+    options.set_max_mem(MAX_PROGRAM_MEMORY);
+    std::optional<re2::RE2> re2(std::in_place, pattern, options);
+    /// The same fallback as in `OptimizedRegularExpression`.
+    if (re2->error_code() == re2::RE2::ErrorBadUTF8)
+    {
+        options.set_encoding(re2::RE2::Options::EncodingLatin1);
+        re2.emplace(pattern, options);
+    }
+    return re2->error_code() == re2::RE2::ErrorPatternTooLarge;
+}
+
 bool isValidUTF8(std::string_view s)
 {
     return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(s.data()), s.size()) != 0;
@@ -111,6 +128,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 
     const RegexpAnalysisResult analysis = OptimizedRegularExpression::analyze(pattern);
 
+    /// The same options as the constructor of `OptimizedRegularExpression`.
+    re2::RE2::Options re2_options;
+    re2_options.set_log_errors(false);
+    re2_options.set_case_sensitive(!case_insensitive);
+    re2_options.set_dot_nl(options & OptimizedRegularExpression::RE_DOT_NL);
+    if (isProgramTooLarge(pattern, re2_options))
+        return 0;
+
     std::optional<OptimizedRegularExpression> regexp;
     try
     {
@@ -121,14 +146,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         return 0;
     }
 
-    /// The same options as the constructor of `OptimizedRegularExpression`. It falls back to Latin-1 for a pattern
-    /// that is not valid UTF-8; such patterns are not compared.
+    /// The constructor falls back to Latin-1 for a pattern that is not valid UTF-8; such patterns are not compared.
     if (!isValidUTF8(pattern))
         return 0;
-    re2::RE2::Options re2_options;
-    re2_options.set_log_errors(false);
-    re2_options.set_case_sensitive(!case_insensitive);
-    re2_options.set_dot_nl(options & OptimizedRegularExpression::RE_DOT_NL);
     const re2::RE2 reference(pattern, re2_options);
     /// A trivial pattern is never given to RE2, and can be one that RE2 does not accept.
     if (!reference.ok())

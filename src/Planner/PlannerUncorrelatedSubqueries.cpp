@@ -374,7 +374,8 @@ std::optional<UncorrelatedInSubquery> findInnermostUncorrelatedInSubquery(const 
                 continue;
 
             const auto * column_set = typeid_cast<const ColumnSet *>(&node->children[1]->column->getDataColumn());
-            const auto * set = column_set ? typeid_cast<const FutureSetFromSubquery *>(column_set->getData().get()) : nullptr;
+            const auto future_set = column_set ? column_set->getData() : nullptr;
+            const auto * set = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
             if (set && set->getQueryTree())
                 return UncorrelatedInSubquery{.in_node = node, .subquery = set->getQueryTree(), .actions = {}};
             continue;

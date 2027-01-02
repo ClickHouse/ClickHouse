@@ -1,5 +1,8 @@
 #include <Processors/QueryPlan/JoinStep.h>
+#include <Planner/Utils.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -31,6 +34,7 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
+#include <Processors/QueryPlan/MergeRuntimeFiltersStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -41,14 +45,19 @@
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/ScatterExchangeStep.h>
 #include <Processors/QueryPlan/ShuffleExchangeStep.h>
+#include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
+#include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
+#include <Processors/QueryPlan/CommonBufferExchangeStep.h>
+#include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -76,6 +85,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int INVALID_SETTING_VALUE;
 }
@@ -140,11 +150,15 @@ std::optional<PreformattedMessage> getReasonColumnDefaultsCannotBeShipped(
 /// connection: its callback holds the connection's protocol version and codec. A `ReadFromMergeTree`
 /// is serialized specially as a bucketed worker read, and a logical exchange becomes a stage
 /// boundary and is never serialized itself, so the generic `isSerializable` answer does not apply
-/// to those two.
+/// to those two, nor to the steps of a common subplan result, which a distributed plan replaces with an exchange.
 std::optional<PreformattedMessage> getReasonStepUnsupportedForRemoteExecution(const IQueryPlanStep & step)
 {
 
     if (typeid_cast<const ReadFromMergeTree *>(&step) || dynamic_cast<const LogicalExchangeStep *>(&step))
+        return std::nullopt;
+
+    /// The writer and the readers of a common subplan result become the two sides of an exchange.
+    if (typeid_cast<const SaveSubqueryResultToBufferStep *>(&step) || typeid_cast<const ReadFromCommonBufferStep *>(&step))
         return std::nullopt;
 
     /// `StreamInQueryResultCacheStep` is a pass-through that writes the rows flowing through it into
@@ -199,6 +213,30 @@ bool planContainsLogicalExchange(const QueryPlan::Node & root)
     return false;
 }
 
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root);
+
+/// True if any step in the plan is one that only a task of a distributed plan can execute: it needs the
+/// exchanges or the task parameters of that task.
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack = {&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+        if (isExchangeEndpointStep(*step) || typeid_cast<const MergeRuntimeFiltersStep *>(step))
+            return true;
+        if (const auto * build = typeid_cast<const BuildRuntimeFilterStep *>(step); build && build->hasFilterExchanges())
+            return true;
+        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(step); read && read->getDistributedReadBucketCount() > 0)
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+    return false;
+}
+
 /// A bucket count sizes the exchange fan-out: each bucket becomes a separate task and a scatter
 /// output port. The cap limits memory consumption.
 constexpr UInt64 MAX_DISTRIBUTED_PLAN_BUCKET_COUNT = ReadFromMergeTree::max_distributed_read_buckets;
@@ -224,6 +262,8 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+void tryMakeDistributedProjectionUnion(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+bool isPartialAggregationInProjectionUnion(const Stack & stack);
 void tryReplaceScatterGatherWithShuffle(QueryPlan::Node * node);
 void optimizeExchanges(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
 void materializeConstantsForSetOperationBranches(QueryPlan::Node & root, QueryPlan::Nodes & nodes);
@@ -345,7 +385,7 @@ std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(Query
         return {};
 
 
-    if (aggregating_step->getParams().max_rows_to_group_by != 0)
+    if (aggregating_step->getSettings().max_rows_to_group_by != 0)
         return PreformattedMessage::create(
             "make_distributed_plan does not support aggregation with a global GROUP BY limit (max_rows_to_group_by): "
             "the limit cannot be enforced once aggregation is split per bucket");
@@ -488,13 +528,12 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
         return PreformattedMessage::create(
             "make_distributed_plan requires stateless workers, and the stateless worker client is not enabled in the configuration");
 
-    /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
-    /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
-    /// `disableProjectionsForDistributedPlan` turns projection rewrites off for a distributed plan.
-    /// A query that forces a projection therefore cannot be distributed. Settings only, so it goes first.
+    /// `disableProjectionsForDistributedPlan` turns the implicit projections off for a distributed plan, and the
+    /// forced projection can be one of them. A query that forces a projection therefore cannot be
+    /// distributed. Settings only, so it goes first.
     if (optimization_settings.force_use_projection || !optimization_settings.force_projection_name.empty())
         return PreformattedMessage::create(
-            "make_distributed_plan cannot use a forced projection: a distributed read is bucketed and cannot be served from a projection");
+            "make_distributed_plan cannot use a forced projection: a distributed plan does not use implicit projections");
 
     /// The tasks of a distributed plan wait for CPU slots in the workload of this query. On a lease that cannot be
     /// parked, this thread would keep its slot while it waits for them.
@@ -841,19 +880,8 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     const AggregatingStep & aggregating_step, const SharedHeader & input_header, bool memory_efficient_merge,
     bool produce_results_in_bucket_order, bool memory_bound_merging)
 {
-    Aggregator::Params aggregator_params = aggregating_step.getParams();
-    aggregator_params.only_merge = true;
-    auto merge_step = std::make_unique<MergingAggregatedStep>(
-        input_header,
-        aggregator_params,
-        aggregating_step.getGroupingSetsParamsList(),
-        /* final */ aggregating_step.getFinal(),
-        memory_efficient_merge,
-        aggregating_step.getTemporaryDataMergeThreads(),
-        produce_results_in_bucket_order,
-        aggregating_step.getMaxBlockSize(),
-        aggregating_step.getMaxBlockSizeForAggregationInOrder(),
-        memory_bound_merging);
+    auto merge_step = MergingAggregatedStep::makeForPartialStates(
+        aggregating_step, input_header, memory_efficient_merge, produce_results_in_bucket_order, memory_bound_merging);
     merge_step->setStepDescription("merge");
     return merge_step;
 }
@@ -894,7 +922,7 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
         return;
 
-    Names aggregation_keys = aggregating_step->getParams().keys;
+    Names aggregation_keys = aggregating_step->getKeyNames();
 
     enum AggregationStrategy
     {
@@ -973,7 +1001,7 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     /// aggregation, the same as in the Cascades optimizer.
     if (strategy == Shuffle && optimization_settings.distributed_plan_partial_aggregation_before_shuffle
         && !optimization_settings.distributed_plan_force_shuffle_aggregation
-        && can_use_partial_aggregation && !aggregating_step->getParams().overflow_row && !partial_aggregation_reduces_little)
+        && can_use_partial_aggregation && !aggregating_step->getDescription().overflow_row && !partial_aggregation_reduces_little)
         strategy = ShufflePartialStates;
 
     const size_t bucket_count = optimization_settings.distributed_plan_default_shuffle_join_bucket_count;    /// TODO: estimate number of buckets based on statistics and available nodes and memory
@@ -1140,6 +1168,29 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     node = std::move(gather_node);
 }
 
+/// A read that is not bucketed is planned again where it runs, over the parts of that node. For a projection read, a part
+/// that has the projection here but not there would be skipped there, and its rows lost. So a projection read too small
+/// to distribute gets one bucket, which pins it to the parts selected here, without an exchange. A projection read that
+/// selects nothing is left to `tryMakeDistributedProjectionUnion`, which also needs to see it.
+static void pinProjectionReadToOneBucket(ReadFromMergeTree & read)
+{
+    if (!read.readsProjectionParts() || read.getDistributedReadBucketCount() > 0)
+        return;
+
+    auto analysis = read.getOrCreateAnalyzedResult();
+    if (!analysis || analysis->parts_with_ranges.empty())
+        return;
+
+    if (!read.supportsBucketedRead())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "make_distributed_plan cannot read a projection of table {}: the read cannot be bucketed",
+            read.getMergeTreeData().getStorageID().getNameForLogs());
+
+    const size_t actual_buckets = read.setupDistributedReadBuckets(1, MAX_DISTRIBUTED_PLAN_BUCKET_COUNT);
+    if (actual_buckets != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A projection read has {} buckets instead of 1", actual_buckets);
+}
+
 /// Replaces ReadFromMergeTree step with a subtree like this:
 ///
 ///   GatherExchange
@@ -1170,7 +1221,10 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
         auto analysis_result = read_from_merge_tree_step->getOrCreateAnalyzedResult();
         if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast
             && !read_from_merge_tree_step->isSelectedForTopKFilterOptimization())
+        {
+            pinProjectionReadToOneBucket(*read_from_merge_tree_step);
             return;
+        }
 
         if (configured_bucket_count == 0)
         {
@@ -1186,7 +1240,10 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
         const size_t actual_buckets = read_from_merge_tree_step->setupDistributedReadBuckets(
             bucket_count, MAX_DISTRIBUTED_PLAN_BUCKET_COUNT);
         if (actual_buckets == 0)
+        {
+            pinProjectionReadToOneBucket(*read_from_merge_tree_step);
             return;
+        }
         bucket_count = actual_buckets;
     }
     else if (read_from_object_storage_step)
@@ -1220,6 +1277,172 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     node = std::move(gather_node);
 }
 
+
+namespace
+{
+
+/// A branch of the `Union` that `optimizeUseNormalProjections` or `optimizeUseAggregateProjections` builds: a read under
+/// `Expression` and `Filter` steps and a partial aggregation, and the gather `tryMakeDistributedRead` put right above
+/// the read, if any.
+struct ProjectionUnionBranch
+{
+    /// The link to the read node, or to the gather above it.
+    QueryPlan::Node ** read_link = nullptr;
+    QueryPlan::Node * read_node = nullptr;
+    ReadFromMergeTree * read = nullptr;
+    bool gathered = false;
+    /// Whether a gather can be moved above all steps of the branch.
+    bool hoistable = true;
+};
+
+std::optional<ProjectionUnionBranch> findProjectionUnionBranch(QueryPlan::Node *& branch_root)
+{
+    ProjectionUnionBranch branch;
+    QueryPlan::Node ** link = &branch_root;
+    while ((*link)->children.size() == 1)
+    {
+        const auto * step = (*link)->step.get();
+        if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
+        {
+            /// The partial aggregation of the parts without an aggregate projection: its states are merged above the union.
+            if (aggregating->getFinal())
+                return {};
+        }
+        else if (typeid_cast<const ExpressionStep *>(step) || typeid_cast<const FilterStep *>(step))
+            branch.hoistable = branch.hoistable && canHoistGatherThroughStep(*step);
+        else
+            break;
+        link = &(*link)->children.front();
+    }
+
+    branch.read_link = link;
+    branch.read_node = *link;
+    if (const auto * gather = typeid_cast<const GatherExchangeStep *>((*link)->step.get()))
+    {
+        if (gather->getMaintainSortDescription() || (*link)->children.size() != 1)
+            return {};
+        branch.gathered = true;
+        branch.read_node = (*link)->children.front();
+    }
+
+    branch.read = typeid_cast<ReadFromMergeTree *>(branch.read_node->step.get());
+    if (!branch.read || !branch.read_node->children.empty())
+        return {};
+    return branch;
+}
+
+}
+
+bool isPartialAggregationInProjectionUnion(const Stack & stack)
+{
+    if (stack.size() < 2)
+        return false;
+
+    const auto * node = stack.back().node;
+    const auto * aggregating = typeid_cast<const AggregatingStep *>(node->step.get());
+    const auto & parent = *stack[stack.size() - 2].node;
+    if (!aggregating || aggregating->getFinal() || !typeid_cast<const UnionStep *>(parent.step.get()) || parent.children.size() != 2)
+        return false;
+
+    QueryPlan::Node * sibling = parent.children[0] == node ? parent.children[1] : parent.children[0];
+    auto branch = findProjectionUnionBranch(sibling);
+    return branch && branch->read->readsProjectionParts();
+}
+
+/// `optimizeUseNormalProjections` reads the parts that have the projection from it, and the other parts from the table:
+///
+///   Union
+///     Filter
+///       ReadFromMergeTree (the parts without the projection)
+///     Expression
+///       ReadFromMergeTree (the projection parts)
+///
+/// A read that is not bucketed is planned again where it runs, over all parts of that node, so it would also read the
+/// parts the other branch reads. Both reads are therefore bucketed, which pins them to the marks selected here. If they
+/// are big enough to distribute, they get the same number of buckets and one gather above the union, so that the
+/// steps above it run in the tasks that read:
+///
+///   GatherExchange
+///     Union
+///       Filter
+///         ReadFromMergeTree (bucket i)
+///       Expression
+///         ReadFromMergeTree (bucket i)
+///
+/// `optimizeUseAggregateProjections` builds the same union, with a partial aggregation of the parts without the projection
+/// in the branch of the table. It runs with the reads, and its states are merged above the union with those of the
+/// projection; see `isPartialAggregationInProjectionUnion`, which keeps it from being distributed by itself.
+///
+/// Otherwise, a read that is not bucketed yet gets a single bucket, and the plan keeps its shape.
+void tryMakeDistributedProjectionUnion(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    if (!typeid_cast<const UnionStep *>(node.step.get()) || node.children.size() != 2)
+        return;
+
+    auto first = findProjectionUnionBranch(node.children[0]);
+    auto second = findProjectionUnionBranch(node.children[1]);
+    if (!first || !second || first->read->readsProjectionParts() == second->read->readsProjectionParts()
+        || &first->read->getMergeTreeData() != &second->read->getMergeTreeData())
+        return;
+
+    auto & table_branch = first->read->readsProjectionParts() ? *second : *first;
+    table_branch.read->setReadAlongsideProjection();
+
+    size_t total_rows = 0;
+    for (auto * branch : {&*first, &*second})
+    {
+        auto analysis = branch->read->getOrCreateAnalyzedResult();
+        if (!analysis || analysis->parts_with_ranges.empty())
+        {
+            /// The projection may select no marks. A bucketed read needs some, and a read that is not bucketed reads the
+            /// parts the node has.
+            chassert(!branch->gathered);
+            branch->read_node->step = ReadNothingStep::create(branch->read->getOutputHeader());
+            branch->read = nullptr;
+            continue;
+        }
+
+        if (!branch->read->supportsBucketedRead())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "make_distributed_plan cannot read table {} both from the table and from a projection: the read cannot be bucketed",
+                branch->read->getMergeTreeData().getStorageID().getNameForLogs());
+
+        total_rows += analysis->selected_rows;
+    }
+
+    const bool distribute = first->hoistable && second->hoistable
+        && total_rows > optimization_settings.distributed_plan_max_rows_to_broadcast;
+    size_t bucket_count = 1;
+    if (distribute)
+    {
+        bucket_count = optimization_settings.distributed_plan_default_reader_bucket_count;
+        if (bucket_count == 0)
+            bucket_count = chooseReaderBucketCount(total_rows, optimization_settings);
+    }
+
+    for (auto * branch : {&*first, &*second})
+    {
+        if (!branch->read || (branch->gathered && !distribute))
+            continue;
+
+        if (branch->gathered)
+            *branch->read_link = branch->read_node;
+
+        const size_t actual_buckets = branch->read->setupDistributedReadBuckets(bucket_count, MAX_DISTRIBUTED_PLAN_BUCKET_COUNT);
+        if (actual_buckets != bucket_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "A read alongside a projection has {} buckets instead of {}", actual_buckets, bucket_count);
+    }
+
+    if (!distribute)
+        return;
+
+    auto & union_node = nodes.emplace_back();
+    union_node.step = std::move(node.step);
+    union_node.children = std::move(node.children);
+    node.step = std::make_unique<GatherExchangeStep>(union_node.step->getOutputHeader(), bucket_count);
+    node.children = {&union_node};
+}
 
 /// If there is a Scatter step on top of Gather step then they can be replaced with Shuffle step that just
 /// repartitions data from the source set of buckets to the destination set of buckets.
@@ -1369,7 +1592,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     const auto & window_input_header = root_child.step->getOutputHeader();
     auto bucket_window = std::make_unique<WindowStep>(
         window_input_header, window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
-        window_step->getSortSettings(), window_step->getFunctionSettings());
+        window_step->getSortSettings(), window_step->getFunctionSettings(), window_step->getContext());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
 
@@ -1614,6 +1837,117 @@ String dumpQueryPlanShort(const QueryPlan & query_plan)
 /// Builds distributed plan by splitting the query plan into multiple stages connected by exchanges.
 /// Exchange steps are split into ExchangeSink and ExchangeSource.
 /// This allows to build a separate plan fragment (a part of the original full plan) for each stage.
+namespace
+{
+
+/// The source shard of an input stream of a read of a common subplan result whose writer is not cut yet.
+constexpr std::string_view pending_shared_result_source = "pending";
+
+/// The `Persisted` exchange that carries the result of a common subplan from its writer to all its readers.
+struct SharedResultExchange
+{
+    String exchange_name;
+    String stage_name;
+    UInt32 id = 0;
+    size_t bucket_count = 0;
+    /// The writer sends all its columns, and a reader keeps the ones it uses.
+    SharedHeader header;
+    /// The tasks of the writer, known when the writer is cut.
+    std::optional<Strings> source_shards;
+    /// Receive steps of the readers that the cutter reached before the writer.
+    VectorWithMemoryTracking<ShuffleReceiveStep *> pending_receives;
+};
+
+/// Reserves an exchange for each writer of a common subplan result, so that a reader can refer to it before the
+/// writer is cut. An inner writer gets a smaller id than an outer one that contains it.
+MapWithMemoryTracking<UUID, SharedResultExchange> reserveSharedResultExchanges(QueryPlan::Node * root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> preorder;
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        preorder.push_back(node);
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+
+    MapWithMemoryTracking<UUID, SharedResultExchange> exchanges;
+    UInt32 next_id = 0;
+    for (const auto * node : preorder | std::views::reverse)
+    {
+        const auto * writer = typeid_cast<const CommonBufferExchangeStep *>(node->step.get());
+        if (!writer)
+            continue;
+        SharedResultExchange exchange;
+        exchange.id = next_id;
+        ++next_id;
+        exchange.exchange_name = "exchange_" + std::to_string(exchange.id);
+        exchange.stage_name = "stage_" + std::to_string(exchange.id);
+        exchange.bucket_count = writer->getResultBucketCount();
+        exchange.header = writer->getOutputHeader();
+        if (!exchanges.emplace(writer->getBufferId(), std::move(exchange)).second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {}", writer->getBufferId());
+    }
+    return exchanges;
+}
+
+/// Gives the reads that the cutter reached before their writer the tasks of the writer.
+void fillPendingSharedResultReads(DistributedQueryPlan & distributed_plan, MapWithMemoryTracking<UUID, SharedResultExchange> & shared_results)
+{
+    UnorderedMapWithMemoryTracking<String, const Strings *> source_shards_by_exchange;
+    for (auto & [_, exchange] : shared_results)
+    {
+        if (!exchange.source_shards)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The writer of exchange {} was not cut", exchange.exchange_name);
+        for (auto * receive : exchange.pending_receives)
+            receive->setSourceShards(*exchange.source_shards);
+        source_shards_by_exchange[exchange.exchange_name] = &*exchange.source_shards;
+    }
+
+    for (auto & [_, stage] : distributed_plan.stages)
+    {
+        for (auto & task : stage.tasks)
+        {
+            VectorWithMemoryTracking<ExchangeStreamId> streams;
+            for (auto & stream : task.input_exchange_streams)
+            {
+                if (stream.source_bucket != pending_shared_result_source)
+                {
+                    streams.push_back(std::move(stream));
+                    continue;
+                }
+                for (const auto & source_shard : *source_shards_by_exchange.at(stream.exchange_id))
+                    streams.emplace_back(stream.exchange_id, source_shard, stream.destination_bucket);
+            }
+            task.input_exchange_streams = std::move(streams);
+        }
+    }
+}
+
+/// A stage that reads one common subplan result twice depends on its writer once, and each of its tasks reads each
+/// file once. Otherwise both receive steps would read every file, and each reader would get the rows twice.
+void removeDuplicateSharedResultReads(DistributedQueryPlan & distributed_plan)
+{
+    for (auto & [_, dependencies] : distributed_plan.stage_depends_on)
+    {
+        SetWithMemoryTracking<std::pair<String, String>> seen;
+        std::erase_if(dependencies, [&](const StageDependency & dependency) { return !seen.emplace(dependency.stage, dependency.exchange).second; });
+    }
+
+    for (auto & [_, stage] : distributed_plan.stages)
+    {
+        for (auto & task : stage.tasks)
+        {
+            SetWithMemoryTracking<String> seen;
+            std::erase_if(task.input_exchange_streams, [&](const ExchangeStreamId & stream) { return !seen.emplace(stream.toString()).second; });
+        }
+    }
+}
+
+}
+
 DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::Node * root, const QueryPlanOptimizationSettings & optimization_settings)
 {
     auto logger = getLogger("makeDistributedPlan");
@@ -1640,7 +1974,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
         }
     }
 
-    size_t exchange_id = 0;
+    auto shared_results = reserveSharedResultExchanges(root);
+    size_t exchange_id = shared_results.size();
 
     DistributedQueryPlan distributed_plan;
     distributed_plan.formats_version = resolveDistributedExecutionFormatsVersion(optimization_settings.distributed_execution_formats_version);
@@ -1802,8 +2137,10 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                 current_plan = std::move(frame.child_plans.front());
 
                 const auto * exchange_step = dynamic_cast<const LogicalExchangeStep *>(frame.node->step.get());
+                /// The writer of a common subplan result is always cut: its readers read the result from files.
+                const auto * result_writer = typeid_cast<const CommonBufferExchangeStep *>(exchange_step);
 
-                if (exchange_step && !optimization_settings.distributed_plan_single_stage)
+                if (exchange_step && (result_writer || !optimization_settings.distributed_plan_single_stage))
                 {
                     if (frame.shards_are_copies)
                         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -1811,17 +2148,29 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                             "they are copies of the same data and re-distributing them would duplicate rows",
                             frame.node->step->getName());
 
+                    SharedResultExchange * shared_result = result_writer ? &shared_results.at(result_writer->getBufferId()) : nullptr;
+
                     /// Make unique name for the exchange
-                    const String stage_name = "stage_" + std::to_string(exchange_id);
                     ExchangeDescription exchange_description;
-                    exchange_description.name = "exchange_" + std::to_string(exchange_id);
-                    exchange_description.id = static_cast<UInt32>(exchange_id);
-                    ++exchange_id;
-                    exchange_description.kind = optimization_settings.distributed_plan_force_exchange_kind == "Persisted" ?
-                        ExchangeDescription::Kind::Persisted : ExchangeDescription::Kind::Streaming;
-                    exchange_description.source_bucket_count = frame.list_of_shards.size();
+                    if (shared_result)
+                    {
+                        exchange_description.name = shared_result->exchange_name;
+                        exchange_description.id = shared_result->id;
+                        /// The readers start after the writer finished, which only a `Persisted` exchange gives.
+                        exchange_description.kind = ExchangeDescription::Kind::Persisted;
+                    }
+                    else
+                    {
+                        exchange_description.name = "exchange_" + std::to_string(exchange_id);
+                        exchange_description.id = static_cast<UInt32>(exchange_id);
+                        ++exchange_id;
+                        exchange_description.kind = optimization_settings.distributed_plan_force_exchange_kind == "Persisted" ?
+                            ExchangeDescription::Kind::Persisted : ExchangeDescription::Kind::Streaming;
+                    }
                     exchange_description.destination_bucket_count = exchange_step->getResultBucketCount();
-                    exchange_description.exchange_step_name = exchange_step->getName();
+                    const String stage_name = "stage_" + std::to_string(exchange_description.id);
+                    exchange_description.source_bucket_count = frame.list_of_shards.size();
+                    exchange_description.exchange_step_name = frame.node->step->getName();
                     if (const auto * shuffle_step = typeid_cast<const ShuffleExchangeStep *>(exchange_step))
                         exchange_description.keys = shuffle_step->getKeys();
                     else if (const auto * scatter_step = typeid_cast<const ScatterExchangeStep *>(exchange_step))
@@ -1833,6 +2182,9 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     Strings source_shards;
                     for (auto & [source_shard, _] : frame.list_of_shards)
                         source_shards.push_back(source_shard);
+
+                    if (shared_result)
+                        shared_result->source_shards = source_shards;
 
                     auto send_and_receive_steps = exchange_step->createSinkAndSourcePair(exchange_description.name, source_shards);
                     send_and_receive_steps.first->setStepDescription(exchange_description.name, optimization_settings.max_step_description_length);
@@ -1923,45 +2275,81 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     }
                 };
 
-#if CLICKHOUSE_CLOUD
-                ReadFromMergeTree * read_merge_tree = typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
-                /// A read using a feature the worker step cannot reproduce from shipped parts (see
-                /// `canCreateFrom`) goes to a full replica below, which re-plans the read locally.
-                if (read_merge_tree && !optimization_settings.distributed_plan_prefer_replicas_over_workers
-                    && ReadFromMergeTreeAtWorker::canCreateFrom(*read_merge_tree))
+                if (const auto * result_reader = typeid_cast<const ReadFromCommonBufferStep *>(frame.node->step.get()))
                 {
-                    /// Ship each bucket's authoritative marks (and FINAL borders + index) the same way the
-                    /// replica path does, so the worker reads exactly its slice and does FINAL per-lane.
-                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets(formats);
-                    String read_bucket_param_name = read_merge_tree->getDistributedReadParamName();
-
-                    auto worker_step = ReadFromMergeTreeAtWorker::createFrom(*read_merge_tree);
-                    auto shards_for_read = worker_step->getShardsForDistributedRead();
-
+                    /// Every read of a common subplan result reads all its rows: each of its tasks reads one bucket from
+                    /// all tasks of the writer.
+                    auto & shared_result = shared_results.at(result_reader->getBufferId());
+                    auto receive = std::make_unique<ShuffleReceiveStep>(
+                        shared_result.header, shared_result.exchange_name, shared_result.source_shards.value_or(Strings{}));
+                    if (!shared_result.source_shards)
+                        shared_result.pending_receives.push_back(receive.get());
                     current_plan = std::make_unique<QueryPlan>();
-                    current_plan->addStep(std::move(worker_step));
+                    current_plan->addStep(std::move(receive));
+                    current_plan->addStep(projectOnlyUsedColumns(shared_result.header, result_reader->getOutputHeader()->getNames()));
 
-                    populate_shards(std::move(shards_for_read), std::move(read_buckets), read_bucket_param_name);
+                    for (size_t bucket = 0; bucket < shared_result.bucket_count; ++bucket)
+                    {
+                        const String destination_shard = toString(bucket);
+                        DistributedQueryTask destination_task;
+                        destination_task.parameters.parameters["bucket_id"] = Field(destination_shard);
+                        destination_task.parameters.parameters["total_buckets"] = Field(shared_result.bucket_count);
+                        if (shared_result.source_shards)
+                        {
+                            for (const auto & source_shard : *shared_result.source_shards)
+                                destination_task.input_exchange_streams.emplace_back(shared_result.exchange_name, source_shard, destination_shard);
+                        }
+                        else
+                        {
+                            destination_task.input_exchange_streams.emplace_back(
+                                shared_result.exchange_name, String(pending_shared_result_source), destination_shard);
+                        }
+                        frame.list_of_shards[destination_shard] = std::move(destination_task);
+                    }
+                    frame.depends_on_stages.push_back({shared_result.stage_name, shared_result.exchange_name});
                 }
                 else
-#endif
                 {
-                    auto shards_for_read = makeListOfShardsForReadStep(frame.node->step.get());
-
-                    /// Ship each MergeTree bucket its authoritative marks as a task parameter (object-storage
-                    /// reads carry no per-bucket marks and keep using only `bucket_id` / `total_buckets`).
-                    VectorWithMemoryTracking<String> read_buckets;
-                    String read_bucket_param_name;
-                    if (auto * read_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get()))
+#if CLICKHOUSE_CLOUD
+                    ReadFromMergeTree * read_merge_tree = typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
+                    /// A read using a feature the worker step cannot reproduce from shipped parts (see
+                    /// `canCreateFrom`) goes to a full replica below, which re-plans the read locally.
+                    if (read_merge_tree && !optimization_settings.distributed_plan_prefer_replicas_over_workers
+                        && ReadFromMergeTreeAtWorker::canCreateFrom(*read_merge_tree))
                     {
-                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets(formats);
-                        read_bucket_param_name = read_merge_tree_step->getDistributedReadParamName();
+                        /// Ship each bucket's authoritative marks (and FINAL borders + index) the same way the
+                        /// replica path does, so the worker reads exactly its slice and does FINAL per-lane.
+                        VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets(formats);
+                        String read_bucket_param_name = read_merge_tree->getDistributedReadParamName();
+
+                        auto worker_step = ReadFromMergeTreeAtWorker::createFrom(*read_merge_tree);
+                        auto shards_for_read = worker_step->getShardsForDistributedRead();
+
+                        current_plan = std::make_unique<QueryPlan>();
+                        current_plan->addStep(std::move(worker_step));
+
+                        populate_shards(std::move(shards_for_read), std::move(read_buckets), read_bucket_param_name);
                     }
+                    else
+#endif
+                    {
+                        auto shards_for_read = makeListOfShardsForReadStep(frame.node->step.get());
 
-                    current_plan = std::make_unique<QueryPlan>();
-                    current_plan->addStep(std::move(frame.node->step));
+                        /// Ship each MergeTree bucket its authoritative marks as a task parameter (object-storage
+                        /// reads carry no per-bucket marks and keep using only `bucket_id` / `total_buckets`).
+                        VectorWithMemoryTracking<String> read_buckets;
+                        String read_bucket_param_name;
+                        if (auto * read_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get()))
+                        {
+                            read_buckets = read_merge_tree_step->serializeDistributedReadBuckets(formats);
+                            read_bucket_param_name = read_merge_tree_step->getDistributedReadParamName();
+                        }
 
-                    populate_shards(std::move(shards_for_read), std::move(read_buckets), read_bucket_param_name);
+                        current_plan = std::make_unique<QueryPlan>();
+                        current_plan->addStep(std::move(frame.node->step));
+
+                        populate_shards(std::move(shards_for_read), std::move(read_buckets), read_bucket_param_name);
+                    }
                 }
             }
 
@@ -2003,6 +2391,12 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
 
         distributed_plan.stages["main"] = std::move(stage);
         distributed_plan.stage_depends_on["main"] = main_stage_depends_on;
+    }
+
+    if (!shared_results.empty())
+    {
+        fillPendingSharedResultReads(distributed_plan, shared_results);
+        removeDuplicateSharedResultReads(distributed_plan);
     }
 
     /// Add exchanges for runtime filters whose build and apply sites are in different stages.

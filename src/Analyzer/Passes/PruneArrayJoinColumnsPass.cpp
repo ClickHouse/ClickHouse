@@ -334,7 +334,7 @@ FunctionNode & splitTupleArrayColumn(ColumnNode & column_node, const Strings & e
 
     resolveOrdinaryFunctionNodeByName(*nested_function, "nested", context);
     column_expression = nested_function;
-    return *nested_function;
+    return column_expression->as<FunctionNode &>();
 }
 
 /// Prune unused subcolumn arguments from a nested() function and build an index remap

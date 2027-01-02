@@ -7,10 +7,13 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/TypeTree.h>
+#include <Common/ByteMatchMask.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/isValidUTF8.h>
 #include <Common/typeid_cast.h>
@@ -21,6 +24,8 @@
 #include <base/scope_guard.h>
 
 #include <Common/logger_useful.h>
+
+#include <bit>
 
 namespace DB
 {
@@ -138,15 +143,87 @@ namespace JSONUtils
         return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size);
     }
 
+    /// Requires `balance` > 0. Returns true if the row ends in these blocks, with `in` right after its end.
+    template <const char opening_bracket, const char closing_bracket>
+    static bool skipBlocksOfRow(ReadBuffer & in, bool & quotes, Int64 & balance)
+    {
+        char * pos = in.position();
+        const char * const end = in.buffer().end();
+        UInt64 starts_in_string = quotes ? ~UInt64{0} : 0;
+        UInt64 prev_escaped = 0;
+
+        for (; end - pos >= 64; pos += 64)
+        {
+            const UInt64 backslashes = byteMatchMask64(pos, '\\');
+            const UInt64 quote_bytes = byteMatchMask64(pos, '"');
+            const bool whole_block_in_string = starts_in_string && !(backslashes | quote_bytes);
+            UInt64 openings = whole_block_in_string ? 0 : byteMatchMask64(pos, opening_bracket);
+            UInt64 closings = whole_block_in_string ? 0 : byteMatchMask64(pos, closing_bracket);
+
+            if (!(backslashes | quote_bytes | openings | closings))
+            {
+                /// `find_first_symbols` in the caller passes a long run without special symbols faster.
+                pos += 64;
+                prev_escaped = 0;
+                break;
+            }
+
+            const UInt64 escaped = escapedBytesMask(backslashes, prev_escaped);
+            const UInt64 in_string = prefixXor(quote_bytes & ~escaped) ^ starts_in_string;
+            openings &= ~(in_string | escaped);
+            closings &= ~(in_string | escaped);
+
+            if (balance > std::popcount(closings))
+            {
+                balance += std::popcount(openings) - std::popcount(closings);
+            }
+            else
+            {
+                for (UInt64 brackets = openings | closings; brackets; brackets &= brackets - 1)
+                {
+                    const int i = std::countr_zero(brackets);
+                    balance += ((openings >> i) & 1) ? 1 : -1;
+                    if (balance == 0)
+                    {
+                        in.position() = pos + i + 1;
+                        quotes = false;
+                        return true;
+                    }
+                }
+            }
+
+            starts_in_string = static_cast<UInt64>(static_cast<Int64>(in_string) >> 63);
+        }
+
+        /// A trailing backslash is left to the caller: the byte it escapes can be in the next buffer.
+        in.position() = pos - prev_escaped;
+        quotes = starts_in_string != 0;
+        return false;
+    }
+
     template <const char opening_bracket, const char closing_bracket>
     void skipRowForJSONEachRowImpl(ReadBuffer & in)
     {
+        static constexpr size_t min_row_bytes_for_blocks = 16;
+
         /// Signed: a stray closing bracket in malformed input takes the depth below zero, and the
         /// `balance == 0` test below then behaves as it did when this wrapped.
         Int64 balance = 0;
         bool quotes = false;
+        const size_t row_start = in.count();
+
+        if (!in.eof() && *in.position() == opening_bracket)
+        {
+            ++in.position();
+            balance = 1;
+        }
+
         while (!in.eof())
         {
+            if (quotes && balance > 0 && in.count() - row_start >= min_row_bytes_for_blocks
+                && skipBlocksOfRow<opening_bracket, closing_bracket>(in, quotes, balance))
+                return;
+
             if (quotes)
             {
                 auto * pos = find_first_symbols<'\\', '"'>(in.position(), in.buffer().end());
@@ -391,6 +468,25 @@ namespace JSONUtils
         return do_deserialize(column, peekable_buf, check_for_empty_string, deserialize_nested_with_check);
     }
 
+    static bool tryInsertText(IColumn & column, const DataTypePtr & type, const String & text)
+    {
+        auto nested_type = removeNullable(type);
+
+        if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(nested_type.get()))
+        {
+            Int8 value = 0;
+            return enum8->tryGetValue(value, text) && column.tryInsert(value);
+        }
+
+        if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(nested_type.get()))
+        {
+            Int16 value = 0;
+            return enum16->tryGetValue(value, text) && column.tryInsert(value);
+        }
+
+        return column.tryInsert(text);
+    }
+
     bool readField(
         ReadBuffer & in,
         IColumn & column,
@@ -402,10 +498,10 @@ namespace JSONUtils
     {
         try
         {
-            bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type);
-
             if (yield_strings)
             {
+                /// Dynamic has no null marker in whole text.
+                const bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type) && !isVariant(type);
                 String str;
                 readJSONString(str, in, format_settings.json);
 
@@ -418,6 +514,10 @@ namespace JSONUtils
                     return false;
                 }
 
+                /// The output formats write NULL as 'ᴺᵁᴸᴸ', so 'null' is a value in a column that can hold this text.
+                if (equalsCaseInsensitive(str, "null") && tryInsertText(column, type, str))
+                    return true;
+
                 ReadBufferFromString buf(str);
 
                 if (as_nullable)
@@ -427,6 +527,7 @@ namespace JSONUtils
                 return true;
             }
 
+            const bool as_nullable = format_settings.null_as_default && !canContainNull(*type);
             auto deserialize = [as_nullable, &format_settings, &serialization, &type](IColumn & column_, ReadBuffer & buf) -> bool
             {
                 if (as_nullable)
@@ -554,6 +655,12 @@ namespace JSONUtils
 
         if (yield_strings)
         {
+            if (column.isNullAt(row_num))
+            {
+                writeJSONString("ᴺᵁᴸᴸ", out, settings);
+                return;
+            }
+
             WriteBufferFromOwnString buf;
 
             serialization.serializeText(column, row_num, buf, settings);

@@ -41,6 +41,7 @@
                 "reference/statements/alter/skipping-index",
                 "reference/statements/alter/statistics",
                 "reference/statements/alter/ttl",
+                "reference/statements/alter/unlock-snapshot",
                 "reference/statements/alter/update",
                 "reference/statements/alter/user",
                 "reference/statements/alter/masking-policy",
@@ -48,6 +49,7 @@
               ]
             },
             "reference/statements/attach",
+            "reference/statements/backup",
             "reference/statements/check-grant",
             "reference/statements/check-database",
             "reference/statements/check-table",
@@ -154,6 +156,7 @@
             "reference/statements/optimize",
             "reference/statements/parallel_with",
             "reference/statements/rename",
+            "reference/statements/restore",
             "reference/statements/revoke",
             {
               "expanded": false,
@@ -183,6 +186,7 @@
                 "reference/statements/select/replace_modifier",
                 "reference/statements/select/sample",
                 "reference/statements/select/shuffle",
+                "reference/statements/select/streaming",
                 "reference/statements/select/union",
                 "reference/statements/select/where",
                 "reference/statements/select/with"
@@ -700,6 +704,7 @@
                 "reference/functions/aggregate-functions/timeSeriesInstantDeltaToGrid",
                 "reference/functions/aggregate-functions/timeSeriesInstantRateToGrid",
                 "reference/functions/aggregate-functions/timeSeriesIntegralToGrid",
+                "reference/functions/aggregate-functions/timeSeriesLastSampleToGrid",
                 "reference/functions/aggregate-functions/timeSeriesLastToGrid",
                 "reference/functions/aggregate-functions/timeSeriesLastTwoSamples",
                 "reference/functions/aggregate-functions/timeSeriesLimitKMasks",
@@ -935,6 +940,7 @@
           ]
         },
         "reference/formats/Markdown",
+        "reference/formats/MCAPMetadata",
         "reference/formats/MsgPack",
         "reference/formats/MySQLDump",
         "reference/formats/MySQLWire",

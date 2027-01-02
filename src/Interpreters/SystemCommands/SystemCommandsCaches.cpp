@@ -14,6 +14,7 @@
 #include <Interpreters/JIT/CHJIT.h>
 #include <Interpreters/JIT/CompileRegexp.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/ColumnsDescription.h>
@@ -118,7 +119,7 @@ void TableCacheCommands::prewarmMarkCache()
     getContext()->checkAccess(AccessType::SYSTEM_PREWARM_MARK_CACHE, table_id);
 
     auto table_ptr = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
-    auto * merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load).get();
+    auto merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Command PREWARM MARK CACHE is supported only for MergeTree table, but got: {}", table_ptr->getName());
 
@@ -143,7 +144,7 @@ void TableCacheCommands::prewarmPrimaryIndexCache()
     getContext()->checkAccess(AccessType::SYSTEM_PREWARM_PRIMARY_INDEX_CACHE, table_id);
 
     auto table_ptr = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
-    auto * merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load).get();
+    auto merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Command PREWARM PRIMARY INDEX CACHE is supported only for MergeTree table, but got: {}", table_ptr->getName());
 
@@ -404,6 +405,11 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.getContext()->clearQueryConditionCache();
     });
 
+    factory.registerSimpleCommand(Type::CLEAR_AUTOMATIC_PARALLEL_REPLICAS_CACHES, AccessType::SYSTEM_DROP_AUTOMATIC_PARALLEL_REPLICAS_CACHES, [](ASTSystemQuery &, SystemCommandContext &)
+    {
+        getRuntimeDataflowStatisticsCache().clear();
+    });
+
     factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearAICallResultCache();
@@ -537,9 +543,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
                     size_t i = 0;
                     /// `file_segment.path` already reflects the real on-disk name (including the
                     /// size suffix for downloaded segments); do not recompute it from the offset.
-                    res_columns[i++]->insert(cache_name);
-                    res_columns[i++]->insert(file_segment.path);
-                    res_columns[i++]->insert(file_segment.downloaded_size);
+                    res_columns[i]->insert(cache_name);
+                    ++i;
+                    res_columns[i]->insert(file_segment.path);
+                    ++i;
+                    res_columns[i]->insert(file_segment.downloaded_size);
+                    ++i;
                 }
             };
 

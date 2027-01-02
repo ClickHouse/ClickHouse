@@ -213,6 +213,9 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     if (is_recursive_cte)
         buffer << ", is_recursive_cte: " << is_recursive_cte;
 
+    if (is_removal_of_unused_columns_deferred)
+        buffer << ", is_removal_of_unused_columns_deferred: " << is_removal_of_unused_columns_deferred;
+
     if (recursive_cte_table)
         buffer << ", recursive_cte_table: " << recursive_cte_table->storage->getStorageID().getNameForLogs();
 
@@ -333,6 +336,7 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     result_union_node->is_cte = is_cte;
     result_union_node->is_materialized = is_materialized;
     result_union_node->is_recursive_cte = is_recursive_cte;
+    result_union_node->is_removal_of_unused_columns_deferred = is_removal_of_unused_columns_deferred;
     result_union_node->recursive_cte_table = recursive_cte_table;
     result_union_node->recursive_cte_key_columns = recursive_cte_key_columns;
     result_union_node->cte_name = cte_name;
@@ -365,7 +369,8 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
         auto is_own_trailing_clause = [&](const ASTPtr & arm)
         {
             const auto * select = arm->as<ASTSelectQuery>();
-            const auto * select_settings = select && select->settings() ? select->settings()->as<ASTSetQuery>() : nullptr;
+            const auto settings = select ? select->settings() : nullptr;
+            const auto * select_settings = settings ? settings->as<ASTSetQuery>() : nullptr;
             return select_settings
                 && select_settings->changes == settings_changes
                 && select_settings->default_settings == default_settings
