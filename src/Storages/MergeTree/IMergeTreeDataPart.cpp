@@ -3708,6 +3708,8 @@ std::optional<String> IMergeTreeDataPart::getRelativePathForDetachedPart(const S
 {
     /// Do not allow underscores in the prefix because they are used as separators.
     chassert(prefix.find_first_of('_') == String::npos);
+    /// Only `ATTACH PARTITION` marks covered parts already in the detached directory as inactive.
+    chassert(prefix != "inactive");
     chassert(prefix.empty() || std::find(DetachedPartInfo::DETACH_REASONS.begin(),
                                        DetachedPartInfo::DETACH_REASONS.end(),
                                        prefix) != DetachedPartInfo::DETACH_REASONS.end());
