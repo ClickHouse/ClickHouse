@@ -3683,3 +3683,139 @@ def test_rabbitmq_address_is_not_percent_decoded(rabbitmq_cluster, db, unique):
             instance.query(f"DROP TABLE IF EXISTS {db}.{table} SYNC")
         requests.delete(f"{api}/users/{quoted_user}", auth=auth, timeout=30)
         requests.delete(f"{api}/vhosts/{quoted_vhost}", auth=auth, timeout=30)
+
+
+def test_rabbitmq_alter_modify_setting(rabbitmq_cluster, db, unique):
+    # No materialized view yet, so no block is consumed with the old settings: with them, a block of the
+    # message below would never end (one hour, a million rows), and `1|2` does not parse with `;`.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'CSV',
+                     format_csv_delimiter = ';',
+                     rabbitmq_flush_interval_ms = 3600000,
+                     rabbitmq_max_block_size = 1000000;
+        """
+    )
+    instance.query(
+        f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_flush_interval_ms = 100, format_csv_delimiter = '|'"
+    )
+    instance.query(
+        f"""
+        CREATE TABLE {db}.view (key UInt64, value UInt64)
+            ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS
+            SELECT * FROM {db}.rabbitmq;
+        """
+    )
+
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+
+    channel.basic_publish(exchange=unique, routing_key="", body="1|2")
+    check_expected_result_polling(1, f"SELECT count() FROM {db}.view WHERE key = 1 AND value = 2")
+
+    def show_create():
+        return instance.query(f"SHOW CREATE TABLE {db}.rabbitmq FORMAT TSVRaw")
+
+    definition = show_create()
+    assert re.search(r"rabbitmq_flush_interval_ms = 100\b", definition), definition
+    assert "format_csv_delimiter = '|'" in definition, definition
+    assert "rabbitmq_host_port = 'rabbitmq1:5672'" in definition, definition
+    assert "rabbitmq_format = 'CSV'" in definition, definition
+
+    # Refused settings and invalid ones change nothing.
+    for setting in [
+        "rabbitmq_num_consumers = 2",
+        "format_schema = 'schema'",
+        "format_schema_source = 'query'",
+        "input_format_values_interpret_expressions = 1",
+        "input_format_values_deduce_templates_of_expressions = 1",
+        "input_format_record_errors_file_path = 'errors.csv'",
+    ]:
+        assert "SUPPORT_IS_DISABLED" in instance.query_and_get_error(
+            f"ALTER TABLE {db}.rabbitmq MODIFY SETTING {setting}"
+        ), setting
+    # The default value of this setting is 1.
+    assert "SUPPORT_IS_DISABLED" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq RESET SETTING input_format_values_interpret_expressions"
+    )
+    assert "UNKNOWN_SETTING" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq MODIFY SETTING no_such_setting = 1"
+    )
+    assert "UNKNOWN_SETTING" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_no_such_setting = 1"
+    )
+    assert "UNKNOWN_SETTING" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq RESET SETTING no_such_setting"
+    )
+    assert "CANNOT_CONVERT_TYPE" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_flush_interval_ms = -1"
+    )
+    assert show_create() == definition
+
+    instance.query(f"ALTER TABLE {db}.rabbitmq RESET SETTING rabbitmq_max_block_size")
+    assert "rabbitmq_max_block_size" not in show_create()
+
+    # The table loads from the written definition.
+    instance.query(f"DETACH TABLE {db}.rabbitmq")
+    instance.query(f"ATTACH TABLE {db}.rabbitmq")
+    channel.basic_publish(exchange=unique, routing_key="", body="3|4")
+    check_expected_result_polling(1, f"SELECT count() FROM {db}.view WHERE key = 3 AND value = 4")
+
+    # Settings and `SQL SECURITY` are altered independently, and a table with a definer uses a reset setting
+    # without being attached again: `5,6` does not parse with `|`.
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SQL SECURITY DEFINER")
+    instance.query(f"ALTER TABLE {db}.rabbitmq RESET SETTING format_csv_delimiter")
+    definition = show_create()
+    assert "SQL SECURITY DEFINER" in definition, definition
+    assert "format_csv_delimiter" not in definition, definition
+    assert re.search(r"rabbitmq_flush_interval_ms = 100\b", definition), definition
+    channel.basic_publish(exchange=unique, routing_key="", body="5,6")
+    check_expected_result_polling(1, f"SELECT count() FROM {db}.view WHERE key = 5 AND value = 6")
+
+    # The next `INSERT` writes both rows into one message, by default it is one row per message.
+    queue_name = channel.queue_declare(queue="", exclusive=True).method.queue
+    channel.queue_bind(exchange=unique, queue=queue_name, routing_key="")
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_max_rows_per_message = 2")
+    instance.query(f"INSERT INTO {db}.rabbitmq SELECT number + 7, number FROM numbers(2)")
+    check_expected_result_polling(2, f"SELECT count() FROM {db}.view WHERE key IN (7, 8)")
+    _, _, body = channel.basic_get(queue=queue_name, auto_ack=True)
+    assert body == b"7,0\n8,1\n"
+    connection.close()
+
+    instance.query(f"CREATE TABLE {db}.rabbitmq_named (key UInt64, value UInt64) ENGINE = RabbitMQ(rabbit1)")
+    assert "SUPPORT_IS_DISABLED" in instance.query_and_get_error(
+        f"ALTER TABLE {db}.rabbitmq_named MODIFY SETTING rabbitmq_flush_interval_ms = 500"
+    )
+    assert "rabbitmq_flush_interval_ms" not in instance.query(f"SHOW CREATE TABLE {db}.rabbitmq_named FORMAT TSVRaw")
+
+
+def test_rabbitmq_alter_backoff(rabbitmq_cluster, db, unique):
+    # Without a view no cycle consumes anything, so nothing resets the delay to its start value.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_empty_queue_backoff_start_ms = 10,
+                     rabbitmq_empty_queue_backoff_end_ms = 2000,
+                     rabbitmq_empty_queue_backoff_step_ms = 1990;
+        """
+    )
+    rescheduled = rf"StorageRabbitMQ \({db}\.rabbitmq\).*Rescheduling background streaming process in"
+    instance.wait_for_log_line(f"{rescheduled} 2000$")
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SETTING rabbitmq_empty_queue_backoff_end_ms = 10")
+    instance.wait_for_log_line(f"{rescheduled} 10$")
