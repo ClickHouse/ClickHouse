@@ -37,3 +37,8 @@ With p_b (normal projection, hypothetical):
 status: applicable
 empirical_status: unsupported
 empirical_reason: The scan read more than max_bytes_to_read = 160200, so its partial result is discarded
+-- only the scope of the read uses the set for the index analysis
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 160200, so its partial result is discarded

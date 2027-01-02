@@ -53,4 +53,11 @@ FROM (EXPLAIN WHATIF SELECT a FROM t_past_limit WHERE a < 6000 AND b IN (SELECT 
       SETTINGS max_bytes_to_read = 160200, read_overflow_mode = 'break', optimize_move_to_prewhere = 0, rewrite_in_to_join = 0)
 WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason):');
 
+SELECT '-- only the scope of the read uses the set for the index analysis';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a FROM
+      (SELECT a, b FROM t_past_limit WHERE a < 6000 AND b IN (SELECT number FROM numbers(60)) SETTINGS use_index_for_in_with_subqueries = 1)
+      SETTINGS use_index_for_in_with_subqueries = 0, max_bytes_to_read = 160200, optimize_move_to_prewhere = 0, rewrite_in_to_join = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason):');
+
 DROP TABLE t_past_limit;

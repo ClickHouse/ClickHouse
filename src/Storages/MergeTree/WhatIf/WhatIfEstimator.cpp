@@ -133,7 +133,8 @@ void buildSubquerySets(QueryPlan & plan, const ContextPtr & context, const Built
     reuseBuiltSets(plan, built_sets);
     forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
     {
-        set.buildOrderedSetInplace(context);
+        /// the scope of each read decides later if its index analysis uses the set
+        set.buildSetInplace(context, SizeLimits{});
         if (const auto set_and_key = set.getSetAndKey(); set_and_key && set_and_key->set && set_and_key->set->isCreated())
             built_sets->sets.emplace(set.getHash(), set_and_key);
         return false;
