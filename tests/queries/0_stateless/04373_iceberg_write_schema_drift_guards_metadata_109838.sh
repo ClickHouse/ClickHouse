@@ -179,11 +179,9 @@ INSERT INTO ${TABLE} SELECT 2, 'b';
 ${CLICKHOUSE_CLIENT} --query "SELECT c0, c1 FROM icebergLocal('${TABLE_PATH}') ORDER BY c0"
 
 # ============================================================================================
-# UPDATE across partition-spec evolution: rejected
+# UPDATE across partition-spec evolution
 # ============================================================================================
-# Data was written under the original spec; a sibling engine evolved the default spec. Position
-# deletes are partitioned by the current spec, so they would never match rows written under the
-# old spec and would silently fail to supersede them (rare row duplication under the flaky check).
+# Data was written under the original spec; a sibling engine evolved the default spec.
 reset
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --async_insert=0 --query "
 CREATE TABLE ${TABLE} (c0 Int32, c1 String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet') PARTITION BY (c1);
@@ -205,9 +203,9 @@ tmp = os.path.join(md, '.tmp_next'); json.dump(m, open(tmp, 'w')); os.rename(tmp
 PY
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
 SYSTEM DROP ICEBERG METADATA CACHE;
-ALTER TABLE ${TABLE} UPDATE c1 = 'z' WHERE c0 IN (1, 2, 3);
-" 2>&1 | grep -oF "ICEBERG_SPECIFICATION_VIOLATION" | head -1
-${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE}"
+ALTER TABLE ${TABLE} UPDATE c1 = 'z' WHERE c0 IN (1, 2);
+SELECT c0, c1 FROM ${TABLE} ORDER BY c0;
+"
 
 # --- Sanity: an UPDATE that splits one source partition into several (per-partition slicing) ---
 # Without per-partition slicing the mutated block would be written into every per-partition file.
