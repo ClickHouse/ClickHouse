@@ -11,7 +11,6 @@
 #include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
 
 #include <Access/ContextAccess.h>

@@ -2515,15 +2515,13 @@ static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, cons
         if (!column_set)
             continue;
 
-        auto future_set = column_set->getData();
-        if (!future_set)
-            return false;
-
         /// The decision is made once, at analysis time, so a set that keeps changing under the query
         /// cannot be trusted: a concurrent `INSERT` of the default value would make the predicate true
         /// for a missing key after those rows' granules were pruned.
-        if (future_set->isMutableDuringQuery())
+        if (isSetMutableDuringQuery(*column_set))
             return false;
+
+        auto future_set = column_set->getData();
 
         /// `use_index_for_in_with_subqueries = 0` forbids using an index for a subquery set at all.
         /// The ordered build enforces that by refusing to build, but refusing to build is not the same

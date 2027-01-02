@@ -369,15 +369,10 @@ static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node, AlwaysFal
         set_column = &const_column->getDataColumn();
 
     const auto * column_set = typeid_cast<const ColumnSet *>(set_column);
-    if (!column_set)
+    if (!column_set || isSetMutableDuringQuery(*column_set))
         return false;
 
-    auto future_set = column_set->getData();
-    /// The set of an `ENGINE = Set` table can still grow while the query runs.
-    if (!future_set || future_set->isMutableDuringQuery())
-        return false;
-
-    auto set = future_set->get();
+    auto set = column_set->getData()->get();
     return set && set->getTotalRowCount() == 0;
 }
 

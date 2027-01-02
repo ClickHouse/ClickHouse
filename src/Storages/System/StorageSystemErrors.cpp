@@ -80,11 +80,7 @@ static bool hasLambdaOrSetMutableDuringQuery(const ActionsDAG & dag)
             || (node.type == ActionsDAG::ActionType::FUNCTION && typeid_cast<const FunctionCapture *>(node.function_base.get())))
             return true;
 
-        if (node.type != ActionsDAG::ActionType::COLUMN)
-            continue;
-
-        const auto * column_set = checkAndGetColumn<const ColumnSet>(&node.column->getDataColumn());
-        if (column_set && column_set->getData()->isMutableDuringQuery())
+        if (node.type == ActionsDAG::ActionType::COLUMN && isSetMutableDuringQuery(*node.column))
             return true;
     }
     return false;

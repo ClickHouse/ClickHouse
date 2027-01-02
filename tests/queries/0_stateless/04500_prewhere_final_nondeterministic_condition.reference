@@ -22,4 +22,5 @@ Prewhere filter column: greater(k, 100) (removed)
 0
 0
 0
+Prewhere filter column: less(k, 75) (removed)
 1
