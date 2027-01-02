@@ -156,6 +156,11 @@ void UniqueKeyTxnManager::commitTransaction(
         /// TODO(unique-key): wait for the part's writer again once commit waits can be interrupted.
         throwIfUnresolvedPart(partition_id, kind);
 
+        /// The rollback of a merge may have removed the merged part and not returned its sources yet.
+        if (const auto unfinished = partition_lock.unfinished.lock(); unfinished && !unfinished->isFinalized())
+            throw Exception(ErrorCodes::ABORTED,
+                "UNIQUE KEY {} (partition {}): transaction {} is not finished yet; retry the query", kind, partition_id, unfinished->tid);
+
         staged = commit.stage(*write_guard);
         if (!staged)
         {
@@ -206,6 +211,10 @@ void UniqueKeyTxnManager::commitTransaction(
         LOG_DEBUG(log, "UNIQUE KEY {} (partition {}): threw, rolling back tid {}",
             kind, partition_id, txn->tid);
         rollbackTransaction(txn);
+
+        /// The wait for a lost commit reply ended before the outcome was known.
+        if (!txn->isFinalized())
+            partitionLock(partition_id).unfinished = txn;
 
         if (registered_holder && txn && txn->getState() == MergeTreeTransaction::ROLLED_BACK)
             deleteBitmapStore().removeStagedBitmaps(*registered_holder, staged->allTargets());

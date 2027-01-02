@@ -109,6 +109,7 @@ public:
 
     /// Waits until the commit or the rollback has finished. Not interruptible.
     void waitFinalized() const { finalized.wait(false); }
+    bool isFinalized() const { return finalized; }
 
     CSN getCSN() const { return csn; }
 
