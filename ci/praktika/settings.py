@@ -283,6 +283,9 @@ class _Settings:
     # S3 path for Slack feed events storage (format: bucket/prefix)
     # Used by EventFeed and FeedSubscription for PR notification subscriptions
     EVENT_FEED_S3_PATH: str = ""
+    # SSM parameter name with the Slack bot token for `Slack`; the SLACK_BOT_TOKEN
+    # env var overrides it.
+    SECRET_SLACK_BOT_TOKEN: str = ""
     # Optional prebaked base venv name shared by both workflow and job sides.
     # The selected env is expected to already contain praktika.
     PRAKTIKA_BASE_VENV: str = ""
@@ -301,6 +304,7 @@ _USER_DEFINED_SETTINGS = [
     "S3_UPSTREAM_REPORT_BUCKET",
     "CLOUD_INFRASTRUCTURE_CONFIG_PATH",
     "EVENT_FEED_S3_PATH",
+    "SECRET_SLACK_BOT_TOKEN",
     "AWS_REGION",
     "AWS_ACCOUNT_ID",
     "AWS_PROFILE",

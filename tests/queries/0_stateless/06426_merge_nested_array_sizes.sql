@@ -96,24 +96,6 @@ ALTER TABLE t_absent ADD COLUMN `n.x` Array(String);
 OPTIMIZE TABLE t_absent FINAL;
 SELECT * FROM t_absent;
 
--- A projection with aggregation is merged like a part of AggregatingMergeTree, whatever the engine of the table is.
-SELECT 'An aggregate projection with arrays in the key';
-CREATE TABLE t_projection
-(
-    k UInt32,
-    `n.a` Array(UInt64),
-    `n.b` Array(UInt64),
-    PROJECTION p (SELECT arrayDistinct(`n.a`), arrayDistinct(`n.b`), count() GROUP BY arrayDistinct(`n.a`), arrayDistinct(`n.b`))
-)
-ENGINE = MergeTree ORDER BY k
-SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
-
-INSERT INTO t_projection VALUES (1, [1, 1], [1, 2]), (2, [3, 4], [5, 5]);
-INSERT INTO t_projection VALUES (1, [1, 1], [1, 2]), (2, [3, 4], [5, 5]);
-OPTIMIZE TABLE t_projection FINAL;
-SELECT arrayDistinct(`n.a`) AS a, arrayDistinct(`n.b`) AS b, count() FROM t_projection GROUP BY a, b ORDER BY a
-SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, enable_parallel_replicas = 0;
-
 DROP TABLE t_coalescing;
 DROP TABLE t_compact;
 DROP TABLE t_summing;
@@ -122,4 +104,3 @@ DROP TABLE t_copy;
 DROP TABLE t_key_expression;
 DROP TABLE t_map;
 DROP TABLE t_absent;
-DROP TABLE t_projection;

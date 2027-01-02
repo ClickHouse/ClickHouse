@@ -20,26 +20,26 @@ INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('job', 'a'), [(toDa
 
 SELECT 'range query: one series without labels, every step carries its own timestamp as the value';
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Milli(x.1), x.2), samples)
-FROM prometheusQueryRange(ts, 'timestamp(vector(1))', 100, 200, 50);
+FROM prometheusQuery(ts, 'timestamp(vector(1))', start_time = 100, end_time = 200, step = 50);
 
 SELECT 'a sub-second step keeps the fractional seconds';
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Milli(x.1), x.2), samples)
-FROM prometheusQueryRange(ts, 'timestamp(vector(1))', 100, 200.5, 50.25);
+FROM prometheusQuery(ts, 'timestamp(vector(1))', start_time = 100, end_time = 200.5, step = 50.25);
 
 SELECT 'instant query: a single evaluation time';
-SELECT tags, toUnixTimestamp64Milli(timestamp), value FROM prometheusQuery(ts, 'timestamp(vector(1))', 200);
+SELECT tags, toUnixTimestamp64Milli(timestamp), value FROM prometheusQuery(ts, 'timestamp(vector(1))', time = 200);
 
 SELECT 'an argument that is empty by construction gives an empty result';
-SELECT count() FROM prometheusQuery(ts, 'timestamp(clamp(m, 1, -1))', 200);
-SELECT count() FROM prometheusQueryRange(ts, 'timestamp(clamp(m, 1, -1))', 100, 200, 50);
+SELECT count() FROM prometheusQuery(ts, 'timestamp(clamp(m, 1, -1))', time = 200);
+SELECT count() FROM prometheusQuery(ts, 'timestamp(clamp(m, 1, -1))', start_time = 100, end_time = 200, step = 50);
 
 -- A subquery aligns its inner evaluation times to multiples of its step. At 200 the window of
 -- [1s:1m] is (199, 200], which holds no multiple of 1m, so the inner `timestamp` is never
 -- evaluated and the result is empty; [1m:30s] holds 150 and 180, so the last one wins.
 SELECT 'an empty inner evaluation range gives an empty result';
-SELECT count() FROM prometheusQuery(ts, 'last_over_time(timestamp(vector(1))[1s:1m])', 200);
+SELECT count() FROM prometheusQuery(ts, 'last_over_time(timestamp(vector(1))[1s:1m])', time = 200);
 SELECT 'a non-empty one returns the last inner evaluation time';
 SELECT tags, toUnixTimestamp64Milli(timestamp), value
-FROM prometheusQuery(ts, 'last_over_time(timestamp(vector(1))[1m:30s])', 200);
+FROM prometheusQuery(ts, 'last_over_time(timestamp(vector(1))[1m:30s])', time = 200);
 
 DROP TABLE ts;
