@@ -25,5 +25,6 @@
     <drop_query>DROP TABLE hits_sparse</drop_query>
 
     <query>SELECT countIf(AdvEngineID != 0) FROM hits_sparse;</query>
+    <query>SELECT rowNumberInAllBlocks() % 500 AS k, countIf(AdvEngineID != 0) FROM hits_sparse GROUP BY k FORMAT Null</query>
 
 </test>
