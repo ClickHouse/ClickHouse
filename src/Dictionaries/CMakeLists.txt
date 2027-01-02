@@ -46,10 +46,6 @@ if (TARGET ch_contrib::snappy)
     target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::snappy)
 endif()
 
-if (TARGET ch_contrib::yaml_cpp)
-    target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::yaml_cpp)
-endif()
-
 if (TARGET ch_contrib::vectorscan)
     target_link_libraries(clickhouse_dictionaries PRIVATE ch_contrib::vectorscan)
 endif()

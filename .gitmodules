@@ -101,9 +101,6 @@
 [submodule "contrib/datasketches-cpp"]
 	path = contrib/datasketches-cpp
 	url = https://github.com/ClickHouse/datasketches-cpp
-[submodule "contrib/yaml-cpp"]
-	path = contrib/yaml-cpp
-	url = https://github.com/ClickHouse/yaml-cpp
 [submodule "contrib/cld2"]
 	path = contrib/cld2
 	url = https://github.com/ClickHouse/cld2

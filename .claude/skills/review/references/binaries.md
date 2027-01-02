@@ -33,7 +33,7 @@ PR HEAD: THE FAST TEST BINARY
 **What this binary is**
 - aarch64 only, built by `ci/jobs/fast_test.py`.
 - `RelWithDebInfo`: no sanitizers and no debug assertions, so a `chassert` that would fail does not fire, and undefined behavior shows only when it crashes or gives a wrong result.
-- `-DENABLE_LIBRARIES=0`: most optional libraries are absent (S3, Kafka, ORC, Avro, HDFS, gRPC and others). Only NuRaft, simdjson, Parquet, Rust, liburing and yaml-cpp are enabled. Features that need a missing library fail with `SUPPORT_IS_DISABLED` or an unknown name.
+- `-DENABLE_LIBRARIES=0`: most optional libraries are absent (S3, Kafka, ORC, Avro, HDFS, gRPC and others). Only NuRaft, simdjson, Parquet, Rust and liburing are enabled. Features that need a missing library fail with `SUPPORT_IS_DISABLED` or an unknown name.
 - Most reproducers are `clickhouse local` queries. A `clickhouse server` with the default configuration also works. Tests that need ZooKeeper, MinIO or other servers cannot run.
 - "Could not reproduce with the Fast test binary" is not evidence that a finding is wrong when the code path needs a sanitizer, an assertion, or a library this build lacks. Say which one it needs.
 

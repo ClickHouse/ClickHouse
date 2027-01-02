@@ -1,0 +1,16 @@
+1	0	top	['b','z','m','a']	['B','Z','M','A']
+2	1	f1	['a']	['F1']
+3	1	f2	['b']	['F2']
+4	3	f2i	['z']	['F2I']
+5	1	t1	['z']	['T1']
+6	1	s1	['m']	['S1']
+7	0	other	['b','a']	['OB','OA']
+('A','F2','M','F2I')
+1	0	a	['x','y']	['new','new']
+2	0	b	['x','y','z']	['new','second','second']
+3	0	c	['z']	['one']
+4	3	c1	['y']	['two']
+5	4	c2	['y']	['three']
+['after','before','root']
+expand into more than
+expand into more than

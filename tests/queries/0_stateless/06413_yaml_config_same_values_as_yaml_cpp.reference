@@ -1,0 +1,68 @@
+--- A tag glued to a quoted value
+users.u.password:
+demoPass123$
+users.u.nonspecific:
+demo$
+users.u.flow:
+demo$
+verbatim:
+demo$
+--- Merge keys
+users.verbatim_question_mark.networks.ip:
+192.0.2.1$
+users.merge_tag.networks.ip:
+192.0.2.1$
+users.handle.networks.ip:
+192.0.2.1$
+users.plain_alias.networks.ip:
+192.0.2.1$
+users.flow.networks.ip:
+192.0.2.1$
+users.quoted.networks.ip:
+$
+users.quoted_alias.networks.ip:
+$
+users.string_tag.networks.ip:
+$
+users.glued.networks.ip:
+192.0.2.1$
+--- Escapes and the ends of scalars
+next_line:
+a\205b$
+keep:
+text$
+$
+literal_keep:
+text$
+$
+$
+$
+quoted_empty_lines:
+text$
+$
+only_empty_lines:
+$
+tagged_block:
+secret$
+tab_before_tag:
+      $
+--- The length of implicit keys
+value
+error at line 2, column 1: an implicit mapping key is longer than 1024 characters. (CANNOT_PARSE_YAML)
+error at line 1, column 5: an implicit mapping key is longer than 1024 characters. (CANNOT_PARSE_YAML)
+error at line 1, column 5: an implicit mapping key must be on one line. (CANNOT_PARSE_YAML)
+--- Refused
+error at line 1, column 4: a tag cannot have the characters `'` and `*`, separate the tag from the node with a space. (CANNOT_PARSE_YAML)
+error at line 2, column 4: a tag cannot have the characters `'` and `*`, separate the tag from the node with a space. (CANNOT_PARSE_YAML)
+error at line 1, column 6: `?` in a plain scalar in a flow collection is not supported, as in the earlier versions: quote the scalar. (CANNOT_PARSE_YAML)
+error at line 2, column 5: tabs are not allowed before a block collection on the same line. (CANNOT_PARSE_YAML)
+error at line 1, column 7: a value in a flow mapping must be separated from `:` by a space. (CANNOT_PARSE_YAML)
+error at line 2, column 1: tabs are not allowed in indentation. (CANNOT_PARSE_YAML)
+error at line 2, column 6: a node has more than one tag. (CANNOT_PARSE_YAML)
+error at line 4, column 5: bad indentation of a mapping entry. (CANNOT_PARSE_YAML)
+error at line 4, column 5: bad indentation of a mapping entry. (CANNOT_PARSE_YAML)
+: the text mixes line breaks `\r` with `\n`, use only one kind of line breaks. (CANNOT_PARSE_YAML)
+--- The size of the XML
+converts into more than 67108864 bytes of XML names and values. (CANNOT_PARSE_YAML)
+a:
+1$

@@ -7,6 +7,7 @@ set (SRCS
     getLocalConfigPath.cpp
     ConfigReloader.cpp
     YAMLParser.cpp
+    YAMLReader.cpp
     ConfigHelper.cpp
     parseConnectionCredentials.cpp
 )
@@ -22,6 +23,6 @@ target_link_libraries(clickhouse_common_config
         clickhouse_xml
 )
 
-if (TARGET ch_contrib::yaml_cpp)
-    target_link_libraries(clickhouse_common_config PRIVATE ch_contrib::yaml_cpp)
+if (ENABLE_FUZZING)
+    add_subdirectory(fuzzers)
 endif()
