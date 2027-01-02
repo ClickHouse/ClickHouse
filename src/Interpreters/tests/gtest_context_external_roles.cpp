@@ -2,7 +2,9 @@
 
 #include <Access/AccessControl.h>
 #include <Access/Role.h>
+#include <Access/SettingsProfileElement.h>
 #include <Access/User.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
@@ -127,4 +129,64 @@ TEST(ContextExternalRoles, SetUserClearsStaleExternalRolesOnUserSwitch)
     /// The stale external role must be gone; otherwise the target user would silently keep it enabled.
     EXPECT_TRUE(session_context->getExternalRoles().empty());
     EXPECT_FALSE(contains(session_context->getCurrentRoles(), role_id));
+}
+
+/// Regression for the deferred executors (e.g. the `Buffer` flush) which re-create a context for the originating
+/// authentication. An authentication which did not contact LDAP excludes the mapped roles remembered from the last
+/// password login (`AuthResult::excluded_roles`): they are not enabled, and their settings profiles are not applied.
+/// A re-created context must carry the exclusions over via `setUser`, otherwise the excluded roles are enabled
+/// by default again and their settings (e.g. `readonly = 1`) are applied to the deferred execution.
+TEST(ContextExternalRoles, DeferredReplayPreservesExcludedRoles)
+{
+    auto context = getMutableContext().context;
+    auto & access_control = context->getAccessControl();
+    access_control.addMemoryStorage("gtest_excluded_roles_memory", /*allow_backup_=*/ false);
+
+    /// A role with a setting, granted to the user and enabled by default.
+    auto role = std::make_shared<Role>();
+    role->setName("gtest_excluded_role");
+    SettingsProfileElement setting;
+    setting.setting_name = "max_result_rows";
+    setting.value = Field(UInt64(1));
+    role->settings.push_back(setting);
+    UUID role_id = access_control.insert(role);
+
+    auto user = std::make_shared<User>();
+    user->setName("gtest_excluded_roles_user");
+    user->granted_roles.grant(role_id);
+    UUID user_id = access_control.insert(user);
+
+    /// A session which excludes the role.
+    auto session_context = Context::createCopy(context);
+    session_context->makeQueryContext();
+    session_context->setUser(user_id, /*external_roles_=*/ {}, /*authentication_grants_=*/ nullptr, /*authentication_valid_until_=*/ 0, {role_id});
+    EXPECT_EQ(session_context->getExcludedRoles(), std::vector<UUID>{role_id});
+    EXPECT_FALSE(contains(session_context->getCurrentRoles(), role_id));
+    EXPECT_EQ(session_context->getSettingsRef().get("max_result_rows"), Field(UInt64(0)));
+
+    /// Without the exclusions, the replay would enable the role and apply its setting.
+    {
+        auto job_context = Context::createCopy(context);
+        job_context->makeQueryContext();
+        job_context->setUser(user_id, session_context->getExternalRoles());
+        EXPECT_TRUE(contains(job_context->getCurrentRoles(), role_id));
+        EXPECT_EQ(job_context->getSettingsRef().get("max_result_rows"), Field(UInt64(1)));
+    }
+
+    /// The replay which carries the exclusions over keeps the role disabled and its setting not applied,
+    /// also when the current roles of the session are re-applied without the grant check.
+    {
+        auto job_context = Context::createCopy(context);
+        job_context->makeQueryContext();
+        job_context->setUser(
+            user_id,
+            session_context->getExternalRoles(),
+            session_context->getAuthenticationGrants(),
+            session_context->getAuthenticationValidUntil(),
+            session_context->getExcludedRoles());
+        job_context->setCurrentRoles(session_context->getCurrentRoles(), /*check_grants=*/ false);
+        EXPECT_EQ(job_context->getExcludedRoles(), std::vector<UUID>{role_id});
+        EXPECT_FALSE(contains(job_context->getCurrentRoles(), role_id));
+        EXPECT_EQ(job_context->getSettingsRef().get("max_result_rows"), Field(UInt64(0)));
+    }
 }

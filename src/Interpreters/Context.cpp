@@ -2880,6 +2880,14 @@ std::vector<UUID> Context::getExternalRoles() const
     return {};
 }
 
+std::vector<UUID> Context::getExcludedRoles() const
+{
+    SharedLockGuard lock(mutex);
+    if (excluded_roles)
+        return *excluded_roles;
+    return {};
+}
+
 std::vector<UUID> Context::getEnabledRoles() const
 {
     return getRolesInfo()->getEnabledRoles();

@@ -157,12 +157,14 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & quota_client_address_,
     const String & quota_forwarded_address_,
     std::optional<UInt64> quota_normalized_query_hash_,
-    const String & auth_initial_address_)
+    const String & auth_initial_address_,
+    const std::vector<UUID> & excluded_roles_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
     , current_roles(current_roles_)
     , external_roles(external_roles_)
+    , excluded_roles(excluded_roles_)
     , authentication_grants(authentication_grants_)
     , authentication_valid_until(authentication_valid_until_)
     , current_user(current_user_)
@@ -188,6 +190,15 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
         {
             siphash.update(current_role);
         }
+    }
+
+    /// Inserts made under different role exclusions are not coalesced: the exclusions decide which settings profiles
+    /// apply on flush. An empty list (the common case) contributes nothing, so it does not change the hash of existing keys.
+    if (!excluded_roles.empty())
+    {
+        siphash.update(excluded_roles.size());
+        for (const auto & role_id : excluded_roles)
+            siphash.update(role_id);
     }
 
     /// Fold the credential grant limit into the key so inserts made under different limits are never
@@ -255,6 +266,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     user_id = other.user_id;
     current_roles = other.current_roles;
     external_roles = other.external_roles;
+    excluded_roles = other.excluded_roles;
     authentication_grants = other.authentication_grants;
     authentication_valid_until = other.authentication_valid_until;
     current_user = other.current_user;
@@ -281,6 +293,7 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         user_id = other.user_id;
         current_roles = other.current_roles;
         external_roles = other.external_roles;
+        excluded_roles = other.excluded_roles;
         authentication_grants = other.authentication_grants;
         authentication_valid_until = other.authentication_valid_until;
         current_user = other.current_user;
@@ -857,7 +870,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         quota_client_address,
         quota_forwarded_address,
         quota_normalized_query_hash,
-        auth_initial_address};
+        auth_initial_address,
+        query_context->getExcludedRoles()};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
     size_t entry_data_size = entry->chunk.byteSize();
@@ -1431,7 +1445,8 @@ try
             /// credential grant limit and its expiry are restored together with the user, so a limited
             /// credential does not regain the full user's rights and a pushed-role session does not fail
             /// role revalidation.
-            insert_context->setUser(*key.user_id, key.external_roles, key.authentication_grants, key.authentication_valid_until);
+            insert_context->setUser(
+                *key.user_id, key.external_roles, key.authentication_grants, key.authentication_valid_until, key.excluded_roles);
             FailPointInjection::pauseFailPoint(FailPoints::async_insert_flush_pause_after_set_user);
             /// `current_roles` are the session's *effective* current roles, which already include the
             /// external roles restored above. Re-apply them without the grant check: external roles are not

@@ -449,7 +449,8 @@ ContextPtr getContextToAnalyzeShardingKeyOfUser(const ContextPtr & global_contex
         *user_id,
         query_context->getExternalRoles(),
         query_context->getAuthenticationGrants(),
-        query_context->getAuthenticationValidUntil());
+        query_context->getAuthenticationValidUntil(),
+        query_context->getExcludedRoles());
     /// The current roles include the external roles, which are not granted locally, so they are set without the grant check.
     context->setCurrentRoles(query_context->getCurrentRoles(), /* check_grants = */ false);
     /// The limits of the query apply to the subqueries of the key.

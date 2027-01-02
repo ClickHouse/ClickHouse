@@ -1146,6 +1146,10 @@ public:
     /// the `QueryRunner` invoker) must carry these over and re-apply them via `setUser`, otherwise a
     /// role that exists only as an external role fails revalidation with `SET_NON_GRANTED_ROLE`.
     std::vector<UUID> getExternalRoles() const;
+    /// The roles treated as not granted in this context (see `setUser`). Deferred executors that re-create a context
+    /// for the same authentication must pass them to `setUser` too, otherwise the excluded roles are enabled by default
+    /// again and their settings profiles are applied.
+    std::vector<UUID> getExcludedRoles() const;
     std::vector<UUID> getEnabledRoles() const;
     std::shared_ptr<const EnabledRolesInfo> getRolesInfo() const;
 

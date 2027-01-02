@@ -113,6 +113,9 @@ public:
         /// session's *effective* roles (which already include these), so inserts whose effective role
         /// set differs are already never coalesced, and equal effective sets carry identical privileges.
         std::vector<UUID> external_roles;
+        /// Roles of the user excluded by the originating authentication (see `Context::setUser`). Re-applied via `setUser`
+        /// on the flush context, so the settings profiles of the excluded roles are not applied. Part of the batching key.
+        std::vector<UUID> excluded_roles;
         /// Credential grant limit of the originating session (null if the session is not limited).
         /// Replayed on the flush context so the deferred insert keeps the token intersection instead of
         /// regaining the full user's rights. Part of the batching key (folded into `hash`) so inserts
@@ -168,7 +171,8 @@ public:
             const String & quota_client_address_ = {},
             const String & quota_forwarded_address_ = {},
             std::optional<UInt64> quota_normalized_query_hash_ = {},
-            const String & auth_initial_address_ = {});
+            const String & auth_initial_address_ = {},
+            const std::vector<UUID> & excluded_roles_ = {});
 
         InsertQuery(const InsertQuery & other);
         InsertQuery & operator=(const InsertQuery & other);
@@ -178,7 +182,7 @@ public:
     private:
         /// `authentication_grants` is compared by content in `operator==` (a shared_ptr would compare
         /// identity, which is inconsistent with the content-based hash), so it is not part of this tuple.
-        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, authentication_valid_until, current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address, quota_normalized_query_hash, auth_initial_address, setting_changes); }
+        [[nodiscard]] auto toTupleCmp() const { return std::tie(data_kind, query_str_with_secrets, user_id, current_roles, excluded_roles, authentication_valid_until, current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address, quota_normalized_query_hash, auth_initial_address, setting_changes); }
 
         std::vector<SettingChange> setting_changes;
     };

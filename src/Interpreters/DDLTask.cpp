@@ -461,7 +461,8 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
             *submitting_user_context->getUserID(),
             submitting_user_context->getExternalRoles(),
             submitting_user_context->getAuthenticationGrants(),
-            submitting_user_context->getAuthenticationValidUntil());
+            submitting_user_context->getAuthenticationValidUntil(),
+            submitting_user_context->getExcludedRoles());
         query_context->setCurrentRoles(submitting_user_context->getCurrentRoles(), /* check_grants = */ false);
         if (!entry.initiator_user.empty())
             setUserNamesOfReplay(query_context, entry.initiator_user);

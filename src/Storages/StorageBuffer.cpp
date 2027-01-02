@@ -136,6 +136,7 @@ struct BufferWriteIdentity
     std::optional<UUID> user_id;
     std::vector<UUID> current_roles;
     std::vector<UUID> external_roles;
+    std::vector<UUID> excluded_roles;
     std::shared_ptr<const AccessRightsElements> authentication_grants;
     time_t authentication_valid_until = 0;
     String current_user;
@@ -155,9 +156,9 @@ struct BufferWriteIdentity
         {
             return identity.authentication_grants ? std::optional(identity.authentication_grants->toStringPrecise()) : std::nullopt;
         };
-        return std::tie(user_id, current_roles, external_roles, authentication_valid_until,
+        return std::tie(user_id, current_roles, external_roles, excluded_roles, authentication_valid_until,
                         current_user, initial_user, authenticated_user, quota_key)
-                == std::tie(other.user_id, other.current_roles, other.external_roles, other.authentication_valid_until,
+                == std::tie(other.user_id, other.current_roles, other.external_roles, other.excluded_roles, other.authentication_valid_until,
                             other.current_user, other.initial_user, other.authenticated_user, other.quota_key)
             && grants(*this) == grants(other);
     }
@@ -174,6 +175,7 @@ std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr
     {
         identity->current_roles = context->getCurrentRoles();
         identity->external_roles = context->getExternalRoles();
+        identity->excluded_roles = context->getExcludedRoles();
         identity->authentication_grants = context->getAuthenticationGrants();
         identity->authentication_valid_until = context->getAuthenticationValidUntil();
     }
@@ -197,7 +199,13 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
 
     const String database = insert_context->getCurrentDatabase();
     Settings settings = insert_context->getSettingsCopy();
-    insert_context->setUser(*identity.user_id, identity.external_roles, identity.authentication_grants, identity.authentication_valid_until);
+    /// The excluded roles are passed too: otherwise their settings profiles would be applied (e.g. `readonly`).
+    insert_context->setUser(
+        *identity.user_id,
+        identity.external_roles,
+        identity.authentication_grants,
+        identity.authentication_valid_until,
+        identity.excluded_roles);
     /// External roles are not granted locally.
     insert_context->setCurrentRoles(identity.current_roles, /*check_grants=*/ false);
     /// `setUser` switches to the default database of the user; keep the one of the buffer context, which may be none.
