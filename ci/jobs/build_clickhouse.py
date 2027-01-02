@@ -6,7 +6,6 @@ import shlex
 import shutil
 import subprocess
 import tarfile
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ci.defs.defs import ArtifactConfigs, ArtifactNames, BuildTypes, ToolSet
@@ -467,9 +466,8 @@ def download_thinlto_cache(info, release_type, official):
     cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
-    if publishes:
-        # Older than everything the links of this build read or write; see publish_thinlto_cache.
-        Shell.check(f"touch {THINLTO_CACHE_MARKER}")
+    # Older than everything the links of this build read or write; see publish_thinlto_cache.
+    Shell.check(f"touch {THINLTO_CACHE_MARKER}")
     # Read-only builds in the main repo read anonymously; publishers keep credentials.
     anonymous = not publishes and info.repo_name == "ClickHouse/ClickHouse"
     atime = records_access_time(THINLTO_CACHE_DIR)
@@ -501,7 +499,7 @@ def download_thinlto_cache(info, release_type, official):
 
 def unpack_thinlto_cache(archive):
     """Runs while the build compiles: an entry appears in the cache when it is complete, so a link finds it whole or not at all."""
-    restored = time.time() - 60
+    restored = os.path.getmtime(THINLTO_CACHE_MARKER) - 60
     partial = f"{THINLTO_CACHE_DIR}.partial"
     entries = 0
     with subprocess.Popen(["zstd", "-d", archive, "--stdout"], stdout=subprocess.PIPE) as zstd:
@@ -531,8 +529,8 @@ def publish_thinlto_cache(info, release_type, official):
     )
     print(f"ThinLTO cache: {len(os.listdir(THINLTO_CACHE_DIR))} entries to publish")
     archive = f"{temp_dir}/{release_type}.tar.zst"
-    # In the order of their first use (the write for an entry of this build, else the first read), so that the next build
-    # first restores the entries of the tools it links and runs early.
+    # In the order of their first use (the write for an entry of this build, else the first read, later ones are not
+    # recorded with `relatime`), so that the next build first restores the entries of the tools it links and runs early.
     first_use = f"'(' -newer {THINLTO_CACHE_MARKER} -printf '%T@ %P\\n' -o -printf '%A@ %P\\n' ')'"
     if Shell.check(
         f"set -o pipefail; find {THINLTO_CACHE_DIR} -type f {first_use} | sort -n | cut -d' ' -f2"
