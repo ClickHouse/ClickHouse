@@ -1,0 +1,17 @@
+<test>
+    <create_query>
+        CREATE TABLE map_concat_low_cardinality (resource Map(LowCardinality(String), String), attributes Map(LowCardinality(String), String))
+        ENGINE = MergeTree ORDER BY tuple()
+    </create_query>
+    <fill_query>
+        INSERT INTO map_concat_low_cardinality
+        SELECT map('service.name', 'service-' || toString(number % 50), 'k8s.pod.name', 'pod-' || toString(number % 5000), 'k8s.namespace.name', 'default', 'cloud.region', 'eu'),
+            map('http.request.method', 'GET', 'http.response.status_code', toString(200 + number % 7))
+        FROM numbers_mt(5000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE map_concat_low_cardinality FINAL</fill_query>
+
+    <query>SELECT count() FROM map_concat_low_cardinality WHERE NOT ignore(mapConcat(resource, attributes))</query>
+
+    <drop_query>DROP TABLE IF EXISTS map_concat_low_cardinality</drop_query>
+</test>
