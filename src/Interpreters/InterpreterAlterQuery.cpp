@@ -38,12 +38,14 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
+#include <Interpreters/pullUpTupleElementDefaults.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
@@ -72,6 +74,8 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
+#include <unordered_set>
+
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
@@ -97,6 +101,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsBool use_legacy_to_time;
     extern const SettingsBool data_type_default_nullable;
+    extern const SettingsBool flatten_nested;
 }
 
 namespace ServerSetting
@@ -350,7 +355,10 @@ void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
 }
 
 /// The resolved type is spelled out in the query, so the hosts that replay it do not depend on the setting.
-void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter)
+/// `deferred_declarations` are the column declarations that keep the DEFAULT expressions inside their type,
+/// because they are going to be normalized on the hosts (see `pullUpTupleElementDefaultsInAlterQuery`).
+void applyDataTypeDefaultNullableToColumnDeclarations(
+    ASTAlterQuery & alter, const std::unordered_set<const IAST *> & deferred_declarations)
 {
     for (const auto & child : alter.command_list->children)
     {
@@ -363,6 +371,26 @@ void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter)
         if (!col_decl.getType() || col_decl.null_modifier)
             continue;
 
+        if (deferred_declarations.contains(&col_decl))
+        {
+            /// The data type cannot be built while it carries DEFAULT expressions, so it is built from a copy
+            /// with the defaults pulled up (the references in the defaults do not matter for the type). The
+            /// type is wrapped in `Nullable` as written, which the pull-up on the hosts treats as transparent.
+            auto normalized = col_decl.clone();
+            pullUpTupleElementDefaults(
+                normalized->as<ASTColumnDeclaration &>(),
+                is_add ? TupleElementDefaultStateVersion::PinCurrent : TupleElementDefaultStateVersion::AsWritten,
+                [](const String &) { return true; });
+            DataTypePtr type = DataTypeFactory::instance().get(normalized->as<ASTColumnDeclaration &>().getType());
+            if (!type->isNullable())
+            {
+                /// Throws for a type that cannot be inside `Nullable`, as for any other declaration.
+                makeNullable(type);
+                col_decl.setType(makeASTDataType("Nullable", col_decl.getType()));
+            }
+            continue;
+        }
+
         /// Like `AlterCommand::parse`, only `ADD COLUMN` pins the current aggregate function state version.
         DataTypePtr type = is_add
             ? InterpreterCreateQuery::getColumnType(col_decl, /*make_columns_nullable=*/ true, /*pin_current_state_version=*/ true)
@@ -373,6 +401,267 @@ void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter)
 
 using CommandSegment = std::variant<AlterCommands, MutationCommands, PartitionCommands, ExecuteCommands>;
 using CommandSegments = std::vector<CommandSegment>;
+
+/// Normalize the query itself before it can be sent to an ON CLUSTER or replicated-DDL worker.
+/// AlterCommand::parse normalizes only its private clone, which is too late for a dispatched AST.
+/// `table` is the altered table if it exists on this host: the names of the columns the table is going
+/// to have once the segment of the command is committed tell a reference to an independent column with a
+/// dotted name (`c.a`) from a reference to a subcolumn of the column the default is written in. The table schema is consulted only
+/// after `check_access` succeeds, so that an unauthorized query cannot learn which columns exist.
+/// An `ON CLUSTER` query may be submitted from a host that does not have the table. Then a declaration
+/// whose defaults need the schema is left as written: each host normalizes it against its own table when it
+/// executes the query, as this function runs there as well. Returns such declarations.
+std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
+    ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context, const std::function<void()> & check_access)
+{
+    const auto & commands = alter.command_list->children;
+    const bool defer_to_hosts = !table && !alter.cluster.empty();
+    std::unordered_set<const IAST *> deferred_declarations;
+
+    /// The columns of the table after each segment of `AlterCommands` of the query, the segment of each
+    /// command, and the renames the query makes: the position of the command, the old name and the new name.
+    ///
+    /// The segments are committed one by one (see `runCommandSegments`), and a later segment may fail, e.g.
+    /// in the validation of a mutation, after the preceding ones are committed. So a default may refer only
+    /// to the columns the table has once the segment of its command is committed: a column added by a later
+    /// segment does not make a reference to `c.a` an independent column rather than a subcolumn of `c`.
+    struct ResultingSchema
+    {
+        /// The columns so far, while the schema is being built.
+        NameSet column_names;
+        std::vector<NameSet> column_names_after_segment;
+        std::vector<size_t> segment_of_command;
+        std::vector<std::tuple<size_t, String, String>> renames;
+    };
+
+    bool access_checked = false;
+    std::optional<ResultingSchema> resulting_schema;
+    auto build_resulting_schema = [&]
+    {
+        /// The columns of the table, then the commands of the query applied in order, as `AlterCommand::apply` does.
+        ResultingSchema result;
+        result.segment_of_command.resize(commands.size());
+        auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+        for (const auto & column : metadata_snapshot->getColumns())
+            result.column_names.insert(column.name);
+
+        const bool flatten_nested = context->getSettingsRef()[Setting::flatten_nested];
+        bool share_nested_offsets = true;
+        if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+            share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
+        auto has_nested_in = [](const NameSet & column_names, const String & name)
+        {
+            const String prefix = name + ".";
+            return std::ranges::any_of(column_names, [&](const String & column_name) { return column_name.starts_with(prefix); });
+        };
+        auto has_nested = [&](const String & name) { return has_nested_in(result.column_names, name); };
+
+        /// `AlterCommands::prepare` ignores a conditional command (`IF EXISTS`, `IF NOT EXISTS`) by checking
+        /// whether its column exists in the table before its segment, not after the preceding commands.
+        /// `AlterCommand::apply` then checks once more against the columns so far, as done below.
+        /// The query is executed as segments of consecutive commands of the same kind (see
+        /// `parseAlterCommandSegments` and `runCommandSegments`), and each segment of `AlterCommands`
+        /// is prepared with the metadata committed by the preceding segments.
+        NameSet initial_column_names;
+        bool starts_alter_segment = true;
+        bool has_alter_segment = false;
+        bool previous_on_local_group = false;
+        auto existed_initially = [&](const String & name)
+        {
+            return initial_column_names.contains(name) || (share_nested_offsets && has_nested_in(initial_column_names, name));
+        };
+
+        for (size_t i = 0; i < commands.size(); ++i)
+        {
+            const auto & command = commands[i]->as<const ASTAlterCommand &>();
+            if (!AlterCommand::isAlterCommand(command))
+            {
+                /// A mutation, partition or execute command does not change the columns, but it ends the segment.
+                starts_alter_segment = true;
+                continue;
+            }
+
+            /// `ON LOCAL GROUP` commands form segments of their own, as in `takeAlterCommands`.
+            if (has_alter_segment && command.on_local_group != previous_on_local_group)
+                starts_alter_segment = true;
+            previous_on_local_group = command.on_local_group;
+
+            if (starts_alter_segment)
+            {
+                /// The columns do not change between the segments of `AlterCommands`, so the columns at
+                /// the start of this segment are the columns after the preceding one.
+                if (has_alter_segment)
+                    result.column_names_after_segment.push_back(result.column_names);
+                has_alter_segment = true;
+                initial_column_names = result.column_names;
+                starts_alter_segment = false;
+            }
+            result.segment_of_command[i] = result.column_names_after_segment.size();
+
+            if (command.type == ASTAlterCommand::ADD_COLUMN)
+            {
+                /// The same columns as `columnsAddedByAlter`: a `Nested` column is added as its flattened
+                /// columns, and `IF NOT EXISTS` skips the whole command if the column (or, with
+                /// `share_nested_offsets`, the `Nested` group) exists, otherwise each existing flattened column.
+                const auto & col_decl = command.col_decl->as<const ASTColumnDeclaration &>();
+                if (command.if_not_exists
+                    && (existed_initially(col_decl.name) || result.column_names.contains(col_decl.name)
+                        || (share_nested_offsets && has_nested(col_decl.name))))
+                    continue;
+
+                /// With `IF NOT EXISTS`, the names which exist already are not added, which keeps the set unchanged.
+                addColumnNamesOfDeclaration(col_decl, flatten_nested, result.column_names);
+            }
+            else if (command.type == ASTAlterCommand::DROP_COLUMN && !command.clear_column && !command.partition)
+            {
+                /// `DROP COLUMN IF EXISTS` is skipped if the column did not exist before the query, and
+                /// `AlterCommand::apply` skips it if there is no column with exactly this name so far
+                /// (a flattened `Nested` group is not such a column).
+                const String name = getIdentifierName(command.column);
+                if (command.if_exists && (!existed_initially(name) || !result.column_names.contains(name)))
+                    continue;
+
+                /// As `ColumnsDescription::remove`: the column with exactly this name, otherwise the whole
+                /// flattened `Nested` group with this name.
+                if (!result.column_names.erase(name))
+                {
+                    const String prefix = name + ".";
+                    std::erase_if(result.column_names, [&](const String & column_name) { return column_name.starts_with(prefix); });
+                }
+            }
+            else if (command.type == ASTAlterCommand::RENAME_COLUMN)
+            {
+                /// `RENAME COLUMN IF EXISTS` of a column which did not exist before the query, or does not
+                /// exist so far, is a no-op and must not invent the target. Without `IF EXISTS`, a rename
+                /// of an absent column fails the query anyway.
+                const String from = getIdentifierName(command.column);
+                const String to = getIdentifierName(command.rename_to);
+                if (command.if_exists && !existed_initially(from))
+                    continue;
+                if (result.column_names.erase(from))
+                {
+                    result.column_names.insert(to);
+                    result.renames.emplace_back(i, from, to);
+                }
+            }
+        }
+        if (has_alter_segment)
+            result.column_names_after_segment.push_back(std::move(result.column_names));
+        return result;
+    };
+
+    /// The defaults set by the commands, for `checkGeneratedFunctionsAreNotCaptured`.
+    std::vector<ColumnDefaultForCaptureCheck> command_defaults;
+    bool needs_capture_check = false;
+
+    for (size_t i = 0; i < commands.size(); ++i)
+    {
+        auto & command = commands[i]->as<ASTAlterCommand &>();
+        if (command.type != ASTAlterCommand::ADD_COLUMN && command.type != ASTAlterCommand::MODIFY_COLUMN)
+            continue;
+
+        bool needs_schema = false;
+        auto is_table_column = [&, i](const String & name)
+        {
+            /// Checked even if the table does not exist, so that the outcome does not reveal whether it exists.
+            if (!access_checked)
+            {
+                check_access();
+                access_checked = true;
+            }
+
+            if (!table)
+            {
+                /// The missing table on this host does not mean that the name is not a column on the hosts.
+                /// The answer only lets the probe below complete; its result is discarded.
+                needs_schema = true;
+                return defer_to_hosts;
+            }
+
+            if (!resulting_schema)
+                resulting_schema = build_resulting_schema();
+
+            /// A rename applied after this command rewrites the references in the defaults of all columns
+            /// (see `AlterCommand::apply`), including the default this command sets. A rename in a later
+            /// segment does so when that segment runs, so the reference is valid until then as written.
+            const size_t segment = resulting_schema->segment_of_command[i];
+            String resulting_name = name;
+            for (const auto & [position, from, to] : resulting_schema->renames)
+                if (position > i && resulting_schema->segment_of_command[position] == segment && resulting_name == from)
+                    resulting_name = to;
+            return resulting_schema->column_names_after_segment[segment].contains(resulting_name);
+        };
+
+        /// `AlterCommand::parse` pins the current state version for `ADD COLUMN` (on the workers as
+        /// well), while `MODIFY COLUMN` keeps the version as written.
+        const auto state_version = command.type == ASTAlterCommand::ADD_COLUMN
+            ? TupleElementDefaultStateVersion::PinCurrent
+            : TupleElementDefaultStateVersion::AsWritten;
+        auto & col_decl = command.col_decl->as<ASTColumnDeclaration &>();
+
+        if (defer_to_hosts)
+        {
+            /// Probe a copy to find out whether the declaration needs the schema. Other errors are reported here.
+            auto probe = col_decl.clone();
+            pullUpTupleElementDefaults(probe->as<ASTColumnDeclaration &>(), state_version, is_table_column);
+            if (needs_schema)
+            {
+                deferred_declarations.insert(&col_decl);
+                continue;
+            }
+        }
+
+        const bool pulled_up = pullUpTupleElementDefaults(col_decl, state_version, is_table_column);
+        if (const auto & expression = col_decl.getDefaultExpression())
+        {
+            needs_capture_check |= pulled_up || definesAliasOfGeneratedFunction(*expression);
+            command_defaults.push_back({col_decl.name, expression.get(), pulled_up, /*is_new=*/ true});
+        }
+    }
+
+    /// The defaults of the commands share the aliases with each other and with the defaults of the other columns
+    /// of the table. A rename or a drop by the query is not taken into account, which may only reject more.
+    /// A `Replicated` database replays a query that its initiator has already committed (`isSecondaryDDLReplay`): the
+    /// initiator has made the check, or it is a previous version without the check, and a replica that rejects a
+    /// committed entry stops applying the following ones.
+    if (needs_capture_check && !isSecondaryDDLReplay(context))
+    {
+        if (!table)
+        {
+            checkGeneratedFunctionsAreNotCaptured(command_defaults);
+        }
+        else
+        {
+            if (!access_checked)
+            {
+                check_access();
+                access_checked = true;
+            }
+
+            NameSet command_columns;
+            for (const auto & command_default : command_defaults)
+                command_columns.insert(command_default.column_name);
+
+            /// The query may be granted only for the columns it adds or modifies: the defaults of the other columns must
+            /// not be revealed by the check, see `ColumnDefaultForCaptureCheck::visible`.
+            auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+            const auto access = context->getAccess();
+            const auto table_id = table->getStorageID();
+            std::vector<ColumnDefaultForCaptureCheck> defaults = command_defaults;
+            for (const auto & column : metadata_snapshot->getColumns())
+            {
+                if (column.default_desc.expression && !command_columns.contains(column.name))
+                {
+                    const bool visible = access->isGranted(AccessType::SHOW_COLUMNS, table_id.database_name, table_id.table_name, column.name);
+                    defaults.push_back({column.name, column.default_desc.expression.get(), /*pulled_up=*/ false, /*is_new=*/ false, visible});
+                }
+            }
+            checkGeneratedFunctionsAreNotCaptured(defaults);
+        }
+    }
+    return deferred_declarations;
+}
 
 struct SegmentsHolder
 {
@@ -418,6 +707,8 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
         }
         else if (auto alter_command = AlterCommand::parse(command_ast, is_replayed))
         {
+            /// `pullUpTupleElementDefaultsInAlterQuery` relies on this to find the segments.
+            chassert(AlterCommand::isAlterCommand(*command_ast));
             auto reset_command = alter_command->extractSettingsResets();
             auto & alter_commands = segments_holder.takeAlterCommands(alter_command->on_local_group);
             /// The reset goes first, as it does inside one command, where the resets are applied
@@ -907,10 +1198,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
         normalizeLegacyToTimeInAlterMetadataDefinitions(query_ptr->as<ASTAlterQuery &>());
 
-    if (settings[Setting::data_type_default_nullable] && !getContext()->isDDLOrOnClusterInternal()
-        && !getContext()->getClientInfo().is_shared_catalog_internal)
-        applyDataTypeDefaultNullableToColumnDeclarations(query_ptr->as<ASTAlterQuery &>());
-
     auto table_id = getContext()->tryResolveStorageID(alter);
     StoragePtr table;
 
@@ -921,6 +1208,48 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
     }
+
+    /// `ON CLUSTER` and replicated DDL serialize `query_ptr` before `AlterCommand::parse` runs.
+    /// Normalize this AST on the initiator so all workers receive ordinary column defaults.
+    /// It must run before the `data_type_default_nullable` rewrite below, which builds the data type
+    /// from the declaration and would reject a type that still carries element defaults.
+    /// The schema of the table is consulted only for the privileges this query requires anyway (as checked
+    /// below, or by `executeDDLQueryOnCluster`), so that the outcome does not reveal it to an unauthorized user.
+    /// The normalization strips the defaults from the types before it consults the schema, so the access they require
+    /// is computed from the query as written: otherwise `MODIFY COLUMN(c)` alone would let a default inside the type of
+    /// `c` that reads a column tell from the error whether the table has a column `c.a`.
+    std::optional<AccessRightsElements> access_before_normalization;
+    if (!skip_access_check)
+    {
+        for (const auto & child : alter.command_list->children)
+        {
+            const auto & command = child->as<const ASTAlterCommand &>();
+            if ((command.type != ASTAlterCommand::ADD_COLUMN && command.type != ASTAlterCommand::MODIFY_COLUMN) || !command.col_decl)
+                continue;
+            ASTs element_defaults;
+            if (const auto & type = command.col_decl->as<const ASTColumnDeclaration &>().getType())
+                collectTupleElementDefaults(*type, element_defaults);
+            if (!element_defaults.empty())
+            {
+                access_before_normalization = getRequiredAccess(table);
+                break;
+            }
+        }
+    }
+
+    const auto deferred_declarations = pullUpTupleElementDefaultsInAlterQuery(
+        query_ptr->as<ASTAlterQuery &>(),
+        table,
+        getContext(),
+        [&]
+        {
+            if (!skip_access_check)
+                getContext()->checkAccess(access_before_normalization ? *access_before_normalization : getRequiredAccess(table));
+        });
+
+    if (settings[Setting::data_type_default_nullable] && !getContext()->isDDLOrOnClusterInternal()
+        && !getContext()->getClientInfo().is_shared_catalog_internal)
+        applyDataTypeDefaultNullableToColumnDeclarations(query_ptr->as<ASTAlterQuery &>(), deferred_declarations);
 
     /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores
     /// an ephemeral definer. Without the table on this host, the hosts of `ON CLUSTER` refuse it. Not for a user who
@@ -1315,7 +1644,12 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
             if (!command.col_decl)
                 return {};
             const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
-            return {declaration.getDefaultExpression(), declaration.getTTL()};
+            ASTs expressions{declaration.getDefaultExpression(), declaration.getTTL()};
+            /// The defaults inside the type are checked as well: they are moved to the column level only after
+            /// the first access check, by a normalization that consults the schema of the table.
+            if (const auto & type = declaration.getType())
+                collectTupleElementDefaults(*type, expressions);
+            return expressions;
         }
         case ASTAlterCommand::UPDATE:
         {

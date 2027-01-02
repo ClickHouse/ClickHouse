@@ -1,0 +1,6 @@
+auth_default: 0
+auth_plain: 0
+probe	(1) AS defaultValueOfTypeName
+probe	(1) AS defaultValueOfTypeName
+BAD_ARGUMENTS
+1
