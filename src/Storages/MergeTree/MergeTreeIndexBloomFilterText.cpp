@@ -628,7 +628,8 @@ Field stripFixedStringPaddingForTerms(const Field & field, const DataTypePtr & t
 {
     auto inner_type = removeNullable(removeLowCardinality(type));
 
-    if (isFixedString(inner_type) && field.getType() == Field::Types::String)
+    /// The field of a `Dynamic` value does not tell a `FixedString` from a `String`.
+    if ((isFixedString(inner_type) || isDynamic(inner_type)) && field.getType() == Field::Types::String)
     {
         String value = field.safeGet<String>();
         trimRight(value, '\0');
@@ -650,8 +651,14 @@ Field stripFixedStringPaddingForTerms(const Field & field, const DataTypePtr & t
 }
 
 /// These functions compare a `FixedString` constant through the `String` supertype, which drops the trailing zero padding.
-bool functionIgnoresFixedStringPadding(const String & function_name)
+/// `has` compares a constant array by bytes, but `Dynamic` elements with `equals`, by the type they hold.
+bool functionIgnoresFixedStringPadding(const String & function_name, const DataTypePtr & value_type)
 {
+    if (function_name == "has")
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(value_type.get());
+        return array_type && isDynamic(array_type->getNestedType());
+    }
     return function_name == "equals" || function_name == "notEquals" || function_name == "hasAny" || function_name == "hasAll";
 }
 
@@ -695,7 +702,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         return false;
 
     /// Every allowed tokenizer `ngrams`, `splitByNonAlpha` and `sparseGrams` emit the terms of the unpadded value as terms of the padded one.
-    Field const_value = functionIgnoresFixedStringPadding(function_name)
+    Field const_value = functionIgnoresFixedStringPadding(function_name, value_type)
         ? stripFixedStringPaddingForTerms(value_field, value_type)
         : value_field;
     /// Travels with `const_value`: the map branches below replace the value with the map key, whose

@@ -66,12 +66,23 @@ public:
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionMapToArrayAdapter>(context); }
 
+    /// Only some Impl types accept a context; the rest stay default-constructed.
     explicit FunctionMapToArrayAdapter(const ContextPtr & context)
-        : enable_lazy_columns_replication(context->getSettingsRef()[Setting::enable_lazy_columns_replication])
+        : impl([&]
+        {
+            if constexpr (std::is_constructible_v<Impl, ContextPtr>)
+                return Impl(context);
+            else
+                return Impl();
+        }())
+        , enable_lazy_columns_replication(context->getSettingsRef()[Setting::enable_lazy_columns_replication])
     {
     }
 
     [[nodiscard]] String getName() const override { return name; }
+
+    /// The settings that `impl` captures decide the result, see `IFunctionBase::updateHash`.
+    void updateHash(SipHash & hash) const override { impl.updateHash(hash); }
 
     static constexpr bool has_low_cardinality_specialization
         = requires(const ColumnsWithTypeAndName & args, const DataTypePtr & type, size_t rows)

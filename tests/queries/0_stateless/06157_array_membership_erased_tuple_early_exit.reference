@@ -1,0 +1,7 @@
+Tuple(Dynamic), needle per row	0	0
+Tuple(Dynamic), constant needle	0	0	4900
+Tuple(Dynamic, UInt64)	0	0	0
+Nullable(Tuple(Dynamic))	0	0	0
+Tuple(Dynamic) of several alternatives	0
+Tuple(Dynamic), one alternative per row	0	0
+Nullable(Tuple(Dynamic)), one alternative per row	0	0

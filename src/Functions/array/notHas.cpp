@@ -1,3 +1,5 @@
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/array/has.h>
@@ -20,15 +22,26 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
-        return std::make_shared<FunctionNotHas>(FunctionFactory::instance().get("not", context));
+        return std::make_shared<FunctionNotHas>(
+            FunctionFactory::instance().get("not", context), createInternalFunctionHasOverloadResolver(context));
     }
 
-    explicit FunctionNotHas(FunctionOverloadResolverPtr not_function_resolver_)
+    FunctionNotHas(FunctionOverloadResolverPtr not_function_resolver_, FunctionOverloadResolverPtr has_function_resolver_)
         : not_function_resolver(std::move(not_function_resolver_))
+        , has_function_resolver(std::move(has_function_resolver_))
     {
     }
 
     [[nodiscard]] String getName() const override { return name; }
+
+    /// The settings that `has` captures do not depend on the argument types.
+    void updateHash(SipHash & hash) const override
+    {
+        const auto element_type = make_intrusive<DataTypeUInt8>();
+        const auto has_function
+            = has_function_resolver->build({{nullptr, make_intrusive<DataTypeArray>(element_type), ""}, {nullptr, element_type, ""}});
+        has_function->updateHash(hash);
+    }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
@@ -42,14 +55,14 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        auto has_function = createInternalFunctionHasOverloadResolver()->build(arguments);
+        auto has_function = has_function_resolver->build(arguments);
         ColumnsWithTypeAndName not_arguments{{nullptr, has_function->getResultType(), ""}};
         return not_function_resolver->build(not_arguments)->getResultType();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        auto has_function = createInternalFunctionHasOverloadResolver()->build(arguments);
+        auto has_function = has_function_resolver->build(arguments);
         auto has_result = has_function->execute(arguments, has_function->getResultType(), input_rows_count, /*dry_run*/ false);
 
         ColumnsWithTypeAndName not_arguments{{has_result, has_function->getResultType(), ""}};
@@ -59,6 +72,7 @@ public:
 
 private:
     FunctionOverloadResolverPtr not_function_resolver;
+    FunctionOverloadResolverPtr has_function_resolver;
 };
 
 }

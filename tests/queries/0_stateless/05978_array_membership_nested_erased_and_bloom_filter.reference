@@ -1,0 +1,18 @@
+erased elements holding a Tuple with an erased field
+0	1	1	1
+1	0	0	0
+0	1	1	1
+erased needle holding a Tuple with an erased field
+0	1	1
+1	0	0
+0	1	1
+bloom_filter with an erased needle
+1
+1
+1
+0
+ngrambf_v1, sparse_grams and tokenbf_v1 with an erased constant array
+1
+1
+1
+1
