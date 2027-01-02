@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Processors/LimitProgress.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -111,6 +112,8 @@ public:
     /// on the join itself. Does not downgrade an already required order.
     void keepLeftPipelineLayout();
 
+    void setLimitProgress(LimitProgressPtr limit_progress_) { limit_progress = std::move(limit_progress_); }
+
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
 
@@ -139,6 +142,8 @@ private:
     size_t min_block_size_rows;
     size_t min_block_size_bytes;
     size_t max_streams;
+    /// Of a `LIMIT` above that can stop reading early: the squashing then does not hold back the rows it needs.
+    LimitProgressPtr limit_progress;
 
     SetWithMemoryTracking<size_t> columns_to_remove;
     JoinLocality locality = JoinLocality::Unspecified;

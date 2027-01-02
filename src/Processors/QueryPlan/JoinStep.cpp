@@ -199,6 +199,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 max_block_size,
                 min_block_size_rows,
                 min_block_size_bytes,
+                limit_progress,
                 max_streams,
                 this,
                 left_pipeline_order != LeftPipelineOrder::None,
@@ -224,6 +225,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 max_block_size,
                 min_block_size_rows,
                 min_block_size_bytes,
+                limit_progress,
                 primary_key_sharding.shard_streams,
                 /*wait_for_all_shards=*/ has_runtime_filters,
                 this,
@@ -256,7 +258,8 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
             [&](const SharedHeader & header)
             {
                 return tag_tail(std::make_shared<SimpleSquashingChunksTransform>(
-                    header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes));
+                    header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes,
+                    /*pass_first_rows_=*/ false, /*pass_replicated_and_sparse_=*/ false, limit_progress));
             });
     }
     else if (use_sharding && join->pipelineType() == JoinPipelineType::YShaped && (min_block_size_rows > 0 || min_block_size_bytes > 0))

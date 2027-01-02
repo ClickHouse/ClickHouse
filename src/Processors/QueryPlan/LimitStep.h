@@ -1,6 +1,7 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Core/SortDescription.h>
+#include <Processors/LimitProgress.h>
 
 #include <optional>
 #include <Common/VectorWithMemoryTracking.h>
@@ -51,6 +52,14 @@ public:
 
     void markAsShardLimit() { is_shard_limit = true; }
 
+    /// For the steps below: the `LimitTransform` counts its rows in it.
+    LimitProgressPtr getProgress()
+    {
+        if (!progress)
+            progress = std::make_shared<LimitProgress>(getLimitForSorting());
+        return progress;
+    }
+
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override { return true; }
 
@@ -83,6 +92,7 @@ private:
     /// The columns `WITH TIES` compares rows by, as positions in the input header.
     PositionalSortDescription description;
     bool is_shard_limit = false;
+    LimitProgressPtr progress;
 };
 
 }

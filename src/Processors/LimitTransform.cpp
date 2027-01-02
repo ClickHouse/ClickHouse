@@ -232,6 +232,8 @@ LimitTransform::Status LimitTransform::preparePair(PortsData & data)
     /// Process block.
 
     rows_read += rows;
+    if (progress)
+        progress->received_rows.store(rows_read, std::memory_order_relaxed);
 
     if (rows_read <= offset)
     {

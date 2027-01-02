@@ -7,6 +7,7 @@
 #include <Core/SortDescription.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
+#include <Processors/LimitProgress.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <base/sanitizer_defs.h>
 
@@ -64,6 +65,7 @@ private:
     size_t num_finished_port_pairs = 0;
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
+    LimitProgressPtr progress;
 
     Chunk makeChunkWithPreviousRow(const Chunk & current_chunk, UInt64 row_num) const;
     ColumnRawPtrs extractSortColumns(const Columns & columns) const;
@@ -93,6 +95,8 @@ public:
 
     void markAsShardLimit() { is_shard_limit = true; }
     bool isShardLimit() const { return is_shard_limit; }
+
+    void setProgress(LimitProgressPtr progress_) { progress = std::move(progress_); }
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { rows_before_limit_at_least.swap(counter); }
     void setInputPortHasCounter(size_t pos) { ports_data[pos].input_port_has_counter = true; }

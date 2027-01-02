@@ -227,7 +227,9 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
                 {
                     if (stream_type != QueryPipelineBuilder::StreamType::Main)
                         return nullptr;
-                    return std::make_shared<SimpleSquashingChunksTransform>(header, min_input_block_size, min_input_block_bytes);
+                    return std::make_shared<SimpleSquashingChunksTransform>(
+                        header, min_input_block_size, min_input_block_bytes, /*max_block_size_rows_=*/ 0, /*max_block_size_bytes_=*/ 0,
+                        /*pass_first_rows_=*/ false, /*pass_replicated_and_sparse_=*/ false, limit_progress);
                 });
         }
 

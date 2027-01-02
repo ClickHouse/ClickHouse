@@ -17,6 +17,7 @@ namespace DB
 
 class AggregatingStep;
 class JoinStepLogical;
+class LimitStep;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
 struct MergeTreeSettings;
@@ -463,6 +464,11 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
+/// Whether a `LIMIT` above the step at the top of `stack` can stop reading early, i.e. no step in between reads its input till the end.
+/// `limit_step` is set to that `LIMIT`, unless it is of another kind or is not in the plan.
+bool canStopReadingEarly(const Stack & stack, LimitStep ** limit_step = nullptr);
+/// Connects the join at the top of `stack` with a `LIMIT` above it that can stop reading early.
+void pushLimitIntoJoin(const Stack & stack);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeDistinctPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);

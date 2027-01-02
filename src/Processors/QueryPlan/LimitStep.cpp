@@ -126,6 +126,7 @@ void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQu
         dataflow_cache_updater);
     if (is_shard_limit)
         transform->markAsShardLimit();
+    transform->setProgress(progress);
     pipeline.addTransform(std::move(transform));
 }
 

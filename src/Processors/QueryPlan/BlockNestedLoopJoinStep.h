@@ -2,6 +2,7 @@
 
 #include <Core/Joins.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Processors/LimitProgress.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -53,6 +54,8 @@ public:
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;
 
+    void setLimitProgress(LimitProgressPtr limit_progress_) { limit_progress = std::move(limit_progress_); }
+
     void describePipeline(FormatSettings & settings) const override;
 
     void describeActions(JSONBuilder::JSONMap & map) const override;
@@ -91,6 +94,8 @@ private:
     /// and `min_joined_block_size_bytes`.
     size_t min_input_block_size;
     size_t min_input_block_bytes;
+    /// Of a `LIMIT` above that can stop reading early: the squashing then does not hold back the rows it needs.
+    LimitProgressPtr limit_progress;
     /// Whether the operator counts what `EXPLAIN ANALYZE` reports, and how much of it: `Exact` also
     /// buys the numbers the join has no use for itself.
     JoinAnalyzeMode analyze_mode;

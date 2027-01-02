@@ -92,13 +92,15 @@ size_t squashedBytes(const Chunk & chunk)
 
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, bool pass_replicated_and_sparse_)
+    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, bool pass_replicated_and_sparse_,
+    LimitProgressPtr limit_progress_)
     : IInflatingTransform(header, header)
     , squashing(header, min_block_size_rows, min_block_size_bytes)
     , max_block_size_rows(max_block_size_rows_)
     , max_block_size_bytes(max_block_size_bytes_)
     , pass_replicated_and_sparse(pass_replicated_and_sparse_)
     , pass_first_rows(pass_first_rows_)
+    , limit_progress(std::move(limit_progress_))
 {
 }
 
@@ -138,39 +140,48 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
 
 Chunk SimpleSquashingChunksTransform::generate()
 {
+    Chunk result;
     if (flushed_chunk)
     {
-        Chunk result;
         result.swap(flushed_chunk);
-        return result;
     }
-
-    if (passed_chunk)
+    else if (passed_chunk)
     {
-        Chunk result;
         result.swap(passed_chunk);
-        return result;
+    }
+    else
+    {
+        /// Without a full block, the rows are for the `LIMIT`. Its progress has changed since `canGenerate`, so it is not tested again.
+        result = Squashing::squash(
+            squashing.canGenerate() ? squashing.generate() : squashing.flush(), getOutputPort().getSharedHeader());
+
+        if (result.empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't generate chunk in SimpleSquashingChunksTransform");
     }
 
-    squashed_chunk = Squashing::squash(squashing.generate(), getOutputPort().getSharedHeader());
-
-    if (squashed_chunk.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't generate chunk in SimpleSquashingChunksTransform");
-
-    Chunk result;
-    result.swap(squashed_chunk);
+    released_rows += result.getNumRows();
     return result;
 }
 
 bool SimpleSquashingChunksTransform::canGenerate()
 {
-    return static_cast<bool>(flushed_chunk) || static_cast<bool>(passed_chunk) || squashing.canGenerate();
+    return static_cast<bool>(flushed_chunk) || static_cast<bool>(passed_chunk) || squashing.canGenerate()
+        || (limit_progress && squashing.getRows() >= getMinRowsForLimit());
 }
 
 Chunk SimpleSquashingChunksTransform::getRemaining()
 {
     chassert(!flushed_chunk && !passed_chunk);
     return Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
+}
+
+size_t SimpleSquashingChunksTransform::getMinRowsForLimit() const
+{
+    double rows = static_cast<double>(released_rows);
+    const size_t received = limit_progress->received_rows.load(std::memory_order_relaxed);
+    if (received && received < limit_progress->limit)
+        rows *= std::min(1.0, static_cast<double>(limit_progress->limit - received) / static_cast<double>(received));
+    return std::max<size_t>(1, static_cast<size_t>(rows));
 }
 
 ProgressiveSquashingChunksTransform::ProgressiveSquashingChunksTransform(
