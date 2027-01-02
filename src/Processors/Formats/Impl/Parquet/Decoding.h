@@ -373,6 +373,7 @@ struct Float16Converter : public FixedSizeConverter
 {
     Float16Converter() { input_size = 2; }
 
+    [[nodiscard]] bool canThrow() const override { return false; }
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
 };
 
@@ -388,6 +389,7 @@ struct UUIDConverter : public FixedSizeConverter
 {
     UUIDConverter() { input_size = 16; }
 
+    [[nodiscard]] bool canThrow() const override { return false; }
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
 };
 
@@ -444,6 +446,7 @@ struct BigEndianDecimalFixedSizeConverter : public FixedSizeConverter
         input_size = input_size_;
     }
 
+    [[nodiscard]] bool canThrow() const override { return false; }
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
 };
