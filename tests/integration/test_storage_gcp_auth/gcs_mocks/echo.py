@@ -6,16 +6,17 @@ expected_path = "/test/test.txt"
 
 
 class RequestHandler(http.server.BaseHTTPRequestHandler):
+    def is_authorized(self):
+        auth = self.headers.get("Authorization") or ""
+        return auth == f"Bearer my-secret-token-{counter}" or "Credential=unused-key/" in auth
+
     def process_head(self):
         global counter
         global expected_path
 
-        current_auth = f"Bearer my-secret-token-{counter}"
-        auth = self.headers.get("Authorization")
-
         if self.path.endswith("/ping"):
             self.send_response(200)
-        elif not auth or auth != current_auth:
+        elif not self.is_authorized():
             self.send_response(403)
         elif self.path.endswith(expected_path):
             self.send_response(200)
@@ -52,10 +53,7 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"OK")
             return
 
-        current_auth = f"Bearer my-secret-token-{counter}"
-        auth = self.headers.get("Authorization")
-
-        if not auth or auth != current_auth:
+        if not self.is_authorized():
             self.wfile.write(b"Not authorized")
             return
 

@@ -242,7 +242,17 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
             && !client_configuration.google_adc_refresh_token.empty())
             || !client_configuration.google_service_account_key.empty();
         if (boost::iequals(client_configuration.http_client, "gcp_oauth") && !has_explicit_gcp_adc)
+        {
+            /// Without `gcp_oauth` the S3 key pair or the `role_arn` of the same definition would become active.
             client_configuration.http_client.clear();
+            credentials_configuration.no_sign_request = true;
+            LOG_WARNING(
+                getLogger("getClient"),
+                "Loading this table with an anonymous S3 client: its `http_client = gcp_oauth` would use the server's "
+                "Google identity, which is restricted for user queries (s3_allow_server_credentials_in_user_queries = 0). "
+                "The table will be inaccessible until its credentials resolve to a permitted source. Set the server "
+                "setting s3_load_table_anonymously_if_credentials_restricted = 0 to fail loading instead.");
+        }
     }
 
     String access_key_id = auth_settings[S3AuthSetting::access_key_id];
