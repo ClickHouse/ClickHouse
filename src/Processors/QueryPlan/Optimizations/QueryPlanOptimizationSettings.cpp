@@ -73,6 +73,7 @@ namespace Setting
     extern const SettingsBool query_plan_short_circuit_constant_false_join;
     extern const SettingsBool query_plan_direct_read_from_text_index;
     extern const SettingsBool query_plan_optimize_count_from_text_index;
+    extern const SettingsBool query_plan_optimize_primary_key_filter_elimination;
     extern const SettingsBool optimize_trivial_count_query;
     extern const SettingsBool query_plan_enable_optimizations;
     extern const SettingsBool query_plan_execute_functions_after_sorting;
@@ -377,6 +378,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     query_plan_optimize_count_from_text_index = direct_read_from_text_index
         && from[Setting::query_plan_optimize_count_from_text_index]
         && from[Setting::optimize_trivial_count_query];
+    query_plan_optimize_primary_key_filter_elimination = from[Setting::query_plan_enable_optimizations]
+        && from[Setting::query_plan_optimize_primary_key_filter_elimination];
     const auto & through_join = from[Setting::query_plan_read_in_order_through_join];
     read_in_order_through_join = through_join.is_keyword ? 2 : through_join.base.value;
     correlated_subqueries_use_in_memory_buffer = from[Setting::correlated_subqueries_use_in_memory_buffer]

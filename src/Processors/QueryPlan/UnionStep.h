@@ -33,6 +33,17 @@ public:
     [[nodiscard]] bool isNarrowingAllowed() const { return allow_narrowing; }
     void disableNarrowing() { allow_narrowing = false; }
 
+    /// Mark the united pipeline as built by reads that deliberately created fewer streams than requested,
+    /// as `ReadFromMergeTree` does for a small read. It is used when a single read is split into several
+    /// branches of this union: the marker of each branch is lost in the union, and without it the
+    /// downstream `AggregatingStep` would expand the pipeline to `max_threads`, unlike for the original read.
+    void markReadStreamCountReduced() { read_stream_count_was_reduced = true; }
+
+    /// Resize the united pipeline to at most `num_streams` streams. It is used when a single read is split into
+    /// several branches of this union which together create more streams than the original read, so that the
+    /// steps above, such as an aggregation with one partial state per stream, keep the width of the original read.
+    void limitNumOutputStreams(size_t num_streams) { output_streams_limit = num_streams; }
+
     /// Makes the union concatenate the streams of every input with a set flag. They are consecutive ranges of one data part
     /// read in order, and the sorting above then merges one stream of that input. See `useConcatForReadInOrderOfSinglePart`.
     void concatStreamsOfInputs(VectorWithMemoryTracking<bool> inputs, size_t max_bytes_to_prefetch, size_t max_bytes_per_stream)
@@ -56,6 +67,9 @@ private:
 
     size_t max_threads;
     bool allow_narrowing;
+    bool read_stream_count_was_reduced = false;
+    /// See `limitNumOutputStreams`. Zero means no limit.
+    size_t output_streams_limit = 0;
 
     /// See `concatStreamsOfInputs`. Not copied by `clone` and not serialized: without it the sorting above merges all the streams.
     VectorWithMemoryTracking<bool> inputs_to_concat;

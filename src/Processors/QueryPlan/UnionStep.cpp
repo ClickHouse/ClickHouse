@@ -140,6 +140,18 @@ QueryPipelineBuilderPtr UnionStep::updatePipeline(QueryPipelineBuilders pipeline
     }
 
     *pipeline = QueryPipelineBuilder::unitePipelines(std::move(pipelines), new_max_threads, &processors);
+    if (read_stream_count_was_reduced)
+        pipeline->setReadStreamCountWasReduced(true);
+
+    /// A resize, unlike the narrowing below, does not tie an input stream to an output stream,
+    /// so the streams of a branch that finishes early do not leave an output stream idle.
+    if (output_streams_limit && pipeline->getNumStreams() > output_streams_limit)
+    {
+        QueryPipelineProcessorsCollector collector(*pipeline, this);
+        pipeline->resize(output_streams_limit);
+        auto added_processors = collector.detachProcessors();
+        processors.insert(processors.end(), added_processors.begin(), added_processors.end());
+    }
 
     /// The `max_streams_for_union_step*` cap only applies to steps built for SQL
     /// `UNION ALL` / `UNION DISTINCT`, and only while no downstream step relies on
@@ -201,7 +213,13 @@ void UnionStep::serialize(Serialization & ctx) const
     UInt8 flags = 0;
     if (allow_narrowing)
         flags |= 1;
+    if (read_stream_count_was_reduced)
+        flags |= 2;
+    if (output_streams_limit)
+        flags |= 4;
     writeIntBinary(flags, ctx.out);
+    if (output_streams_limit)
+        writeVarUInt(output_streams_limit, ctx.out);
 }
 
 QueryPlanStepPtr UnionStep::deserialize(Deserialization & ctx)
@@ -215,12 +233,24 @@ QueryPlanStepPtr UnionStep::deserialize(Deserialization & ctx)
     /// The constructor checks the same, but with `LOGICAL_ERROR`.
     checkHeaders(ctx.input_headers, ctx.header_mismatch_error_code);
 
-    return std::make_unique<UnionStep>(ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1);
+    auto step = std::make_unique<UnionStep>(ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1);
+    if (flags & 2)
+        step->markReadStreamCountReduced();
+    if (flags & 4)
+    {
+        size_t output_streams_limit = 0;
+        readVarUInt(output_streams_limit, ctx.in);
+        step->limitNumOutputStreams(output_streams_limit);
+    }
+    return step;
 }
 
 QueryPlanStepPtr UnionStep::clone() const
 {
-    return std::make_unique<UnionStep>(input_headers, max_threads, allow_narrowing);
+    auto step = std::make_unique<UnionStep>(input_headers, max_threads, allow_narrowing);
+    step->read_stream_count_was_reduced = read_stream_count_was_reduced;
+    step->output_streams_limit = output_streams_limit;
+    return step;
 }
 
 void registerUnionStep(QueryPlanStepRegistry & registry);
