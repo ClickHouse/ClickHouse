@@ -1,8 +1,10 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionaryStructure.h>
@@ -32,8 +34,16 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int EXCESSIVE_ELEMENT_IN_CONFIG;
+}
+
+/// In a configuration file the UUID of a dictionary can be written in any form.
+static bool isDictionaryUUID(const String & name)
+{
+    UUID uuid;
+    return tryParse(uuid, name);
 }
 
 /// Must not acquire Context lock in constructor to avoid possibility of deadlocks.
@@ -268,8 +278,25 @@ ExternalDictionariesLoader::ResolvedDictionary ExternalDictionariesLoader::resol
     /// missing one, after the access check.
     auto load_result = getLoadResult(resolved.key);
 
+    /// Some callers only check the access, for a query that is executed later without the user.
+    const auto check_visible = [&](const auto &... object)
+    {
+        const auto access = query_context->getAccess();
+        /// `SELECT` does not imply `SHOW TABLES` when it is given implicitly, as on the `system` tables.
+        /// `checkAccess` would write the name of the dictionary to `missing_privileges` of the query log.
+        if (!access->isGranted(AccessType::SHOW_DICTIONARIES, object...)
+            && !access->isGranted(AccessType::SHOW_TABLES, object...)
+            && !access->isGranted(AccessType::SELECT, object...))
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges. There is no dictionary with UUID {}, or it's necessary to have the grant dictGet on it",
+                dictionary_name);
+    };
+
     if (!load_result.object && !load_result.config)
     {
+        if (isDictionaryUUID(dictionary_name))
+            check_visible();
+
         /// An empty name names no dictionary at all, so there is nothing to check access to.
         if (resolved.qualified_name.table.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Dictionary ({}) not found", backQuote(dictionary_name));
@@ -278,15 +305,15 @@ ExternalDictionariesLoader::ResolvedDictionary ExternalDictionariesLoader::resol
         return {dictionary_name, {}, StorageID(resolved.qualified_name.database, resolved.qualified_name.table)};
     }
 
+    auto dictionary_id = load_result.object
+        ? std::static_pointer_cast<const IDictionary>(load_result.object)->getDictionaryID()
+        : StorageID::fromDictionaryConfig(*load_result.config->config, load_result.config->key_in_config);
+
+    /// The UUID of a dictionary is its key in the loader, so it is accepted as a name.
+    if (resolved.key == dictionary_name && isDictionaryUUID(dictionary_name))
+        check_visible(IDictionary::getDatabaseOrNoDatabaseTag(dictionary_id), dictionary_id.table_name);
+
     query_context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::Dictionary, resolved.qualified_name.getFullName());
-
-    if (load_result.object)
-    {
-        const auto dictionary = std::static_pointer_cast<const IDictionary>(load_result.object);
-        return {dictionary_name, std::move(resolved.key), dictionary->getDictionaryID()};
-    }
-
-    auto dictionary_id = StorageID::fromDictionaryConfig(*load_result.config->config, load_result.config->key_in_config);
     return {dictionary_name, std::move(resolved.key), std::move(dictionary_id)};
 }
 

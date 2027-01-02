@@ -1,3 +1,4 @@
+#include <Access/ContextAccess.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Types.h>
@@ -49,6 +50,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int LOGICAL_ERROR;
@@ -412,12 +414,34 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
     {
         /// Note, there is no getByUUID() at the time of writing, hence using try*() methods.
         source_table = DatabaseCatalog::instance().tryGetByUUID(source_table_id.uuid).second;
+
+        /// A temporary table belongs to one session, but every right on it is given to everyone.
+        if (source_table && source_table->getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+            source_table = nullptr;
+
+        /// `checkSourceObjectAccess` does not check a UUID, which names no table before the lookup.
+        const auto access = context->getAccess();
+        bool is_visible = false;
+        if (source_table)
+        {
+            const auto found_id = source_table->getStorageID();
+            /// `SELECT` does not imply `SHOW TABLES` when it is given implicitly, as on the `system` tables.
+            is_visible = access->isGranted(AccessType::SHOW_TABLES, found_id.database_name, found_id.table_name)
+                || access->isGranted(AccessType::SELECT, found_id.database_name, found_id.table_name)
+                || (source_table->isDictionary()
+                    && access->isGranted(AccessType::SHOW_DICTIONARIES, found_id.database_name, found_id.table_name));
+        }
+        else
+            is_visible = access->isGranted(AccessType::SHOW_TABLES);
+
+        /// `checkAccess` would write the name of the table to `missing_privileges` of the query log.
+        if (!is_visible)
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges. There is no table with UUID {}, or it's necessary to have the grant SELECT on it",
+                source_table_id.uuid);
+
         if (!source_table)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table with UUID {} does not exist", source_table_id.uuid);
-        /// The UUID is from the query, and the UUID of a temporary table is not a secret (it is in the internal name
-        /// of the table), while every privilege on a temporary table is granted to everyone.
-        /// So a temporary table, which belongs to some session, is not given out this way.
-        DatabaseCatalog::assertNotTemporaryDatabase(source_table->getStorageID().database_name);
     }
     else
         source_table = DatabaseCatalog::instance().getTable(source_table_id, context);

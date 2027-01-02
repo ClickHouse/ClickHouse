@@ -77,6 +77,7 @@ public:
     };
 
     /// Resolves the name without loading the dictionary, so that access can be checked before loading.
+    /// Throws the same `ACCESS_DENIED` for the UUID of a dictionary that the user cannot see and for an unknown UUID.
     [[nodiscard]] ResolvedDictionary resolveDictionary(const std::string & dictionary_name, ContextPtr query_context) const;
 
     /// The same, resolving an unqualified name against the given database rather than the current database of the query.

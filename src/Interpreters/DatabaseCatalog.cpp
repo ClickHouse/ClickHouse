@@ -662,11 +662,7 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
             {
                 /// UUID is used by a database, not a table: the user specified a table UUID that collides with a database UUID.
                 if (exception)
-                    exception->emplace(Exception(
-                        ErrorCodes::TABLE_ALREADY_EXISTS,
-                        "Table UUID {} is already used by database {}",
-                        table_id.uuid,
-                        db_and_table.first->getDatabaseName()));
+                    exception->emplace(Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Table UUID {} is already used by a database", table_id.uuid));
                 return {};
             }
             chassert(!db_and_table.first && !db_and_table.second);
@@ -687,8 +683,9 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
             if (db_and_table.first->getDatabaseName() != table_id.database_name ||
                 std::tie(table_storage_id.database_name, table_storage_id.table_name) != std::tie(table_id.database_name, table_id.table_name))
             {
+                /// The other table can be in any database, and the user may not be allowed to see its name.
                 if (exception)
-                    exception->emplace(Exception(ErrorCodes::TABLE_UUID_MISMATCH, "Table {} does not match {}", table_id.getNameForLogs(), table_storage_id.getNameForLogs()));
+                    exception->emplace(Exception(ErrorCodes::TABLE_UUID_MISMATCH, "Table {} does not match the table that has this UUID", table_id.getNameForLogs()));
                 return {};
             }
         }
