@@ -8,7 +8,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnArray.h>
 #include <Common/FloatUtils.h>
 #include <Common/UTF8Helpers.h>
@@ -478,7 +477,7 @@ void NpyRowInputFormat::readAndInsertString(MutableColumnPtr column, const DataT
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert Numpy value with type {} into column with type {}",
                         magic_enum::enum_name(npy_type.getTypeIndex()), data_type->getName());
 
-    if (is_fixed)
+    if (is_fixed && npy_type.getTypeIndex() == NumpyDataTypeIndex::String)
     {
         auto & fixed_string_column = assert_cast<ColumnFixedString &>(*column);
         size_t n = fixed_string_column.getN();
@@ -491,7 +490,6 @@ void NpyRowInputFormat::readAndInsertString(MutableColumnPtr column, const DataT
     }
     else
     {
-        auto & column_string = assert_cast<ColumnString &>(*column);
         String tmp;
 
         tmp.resize(size);
@@ -501,7 +499,7 @@ void NpyRowInputFormat::readAndInsertString(MutableColumnPtr column, const DataT
         else
             /// NumPy pads `|S<n>` byte strings with zero bytes; zero bytes inside the value are part of it.
             trimRight(tmp, '\0');
-        column_string.insertData(tmp.data(), tmp.size());
+        column->insertData(tmp.data(), tmp.size());
     }
 }
 
