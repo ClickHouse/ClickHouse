@@ -1525,18 +1525,21 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 candidate.stat = &stat;
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
+                const bool wins_tie
+                    = aggregateProjectionWinsTie(candidate, parent_reading_marks, parent_reading_select_result->selected_rows);
                 if (candidate.projection == hypothetical_projection)
                 {
                     hypothetical->outcome.forced
-                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true);
+                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_cost, parent_reading_marks, wins_tie);
                     hypothetical->outcome.parent_marks = parent_reading_marks;
+                    hypothetical->outcome.aggregation_wins_tie = wins_tie;
                 }
-                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true))
+                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_cost, parent_reading_marks, wins_tie))
                 {
                     auto message = PreformattedMessage::create(
-                        "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                        "Projection {} is usable but requires reading {}, which is not better than the original table with {} marks",
                         candidate.projection->name,
-                        candidate.sum_marks,
+                        describeMarksToRead(candidate),
                         parent_reading_marks);
                     stat.description = message.text;
 
@@ -1545,7 +1548,8 @@ UseProjectionsResult optimizeUseAggregateProjections(
                     continue;
                 }
 
-                if (best_candidate == nullptr || best_candidate->sum_marks > candidate.sum_marks)
+                if (best_candidate == nullptr
+                    || (best_candidate->sum_cost > candidate.sum_cost && !projectionCostsEqual(best_candidate->sum_cost, candidate.sum_cost)))
                     best_candidate = &candidate;
             }
         }
@@ -1575,9 +1579,9 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 chassert(candidate.stat);
                 chassert(candidate.stat->description.empty());
                 auto message = PreformattedMessage::create(
-                    "Projection {} is selected as the best with {} marks to read, while the original table requires scanning {} marks",
+                    "Projection {} is selected as the best with {} to read, while the original table requires scanning {} marks",
                     candidate.projection->name,
-                    candidate.sum_marks,
+                    describeMarksToRead(candidate),
                     parent_reading_select_result->selected_marks);
                 candidate.stat->description = message.text;
                 LOG_DEBUG(logger, message);
@@ -1585,11 +1589,11 @@ UseProjectionsResult optimizeUseAggregateProjections(
             else if (candidate.stat && candidate.stat->description.empty())
             {
                 auto message = PreformattedMessage::create(
-                    "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
+                    "Projection {} is usable but requires reading {}, which is less efficient than projection {} with {}",
                     candidate.projection->name,
-                    candidate.sum_marks,
+                    describeMarksToRead(candidate),
                     best_candidate->projection->name,
-                    best_candidate->sum_marks);
+                    describeMarksToRead(*best_candidate));
                 candidate.stat->description = message.text;
                 result.projection_reject_reasons.try_emplace(candidate.projection->name, candidate.stat->description);
                 LOG_DEBUG(logger, message);

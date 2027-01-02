@@ -33,6 +33,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/IAST.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <algorithm>
 #include <cctype>
@@ -54,6 +55,11 @@ namespace Setting
     extern const SettingsBool parallel_replicas_support_projection;
     extern const SettingsUInt64 max_projection_rows_to_use_projection_index;
     extern const SettingsUInt64 min_table_rows_to_use_projection_index;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 index_granularity;
 }
 
 namespace ErrorCodes
@@ -119,6 +125,33 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
 bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
 {
     return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
+}
+
+bool projectionCostsEqual(double lhs, double rhs)
+{
+    /// The costs are sums of products and quotients of mark and row counts, so a cost that is mathematically equal to
+    /// another can differ from it in the last bits.
+    return std::abs(lhs - rhs) <= 1e-9 * std::max({1.0, std::abs(lhs), std::abs(rhs)});
+}
+
+bool projectionBeatsParent(double projection_marks, size_t parent_marks, bool wins_tie)
+{
+    const auto parent = static_cast<double>(parent_marks);
+    if (projectionCostsEqual(projection_marks, parent))
+        return parent_marks == 0 || wins_tie;
+    return projection_marks < parent;
+}
+
+bool aggregateProjectionWinsTie(const ProjectionCandidate & candidate, size_t parent_marks, size_t parent_rows)
+{
+    return candidate.sum_marks <= parent_marks || candidate.selected_rows + candidate.parent_rows < parent_rows;
+}
+
+String describeMarksToRead(const ProjectionCandidate & candidate)
+{
+    if (candidate.sum_cost == static_cast<double>(candidate.sum_marks))
+        return fmt::format("{} marks", candidate.sum_marks);
+    return fmt::format("{} marks (as {:.2f} marks of the granularity of the table)", candidate.sum_marks, candidate.sum_cost);
 }
 
 void rejectProjections(
@@ -819,8 +852,50 @@ bool analyzeProjectionCandidate(
     candidate.selected_rows = projection_result_ptr->selected_rows;
     candidate.filtered_parts = filtered_parts;
 
+    /// The marks of a projection with a smaller `index_granularity` than the table hold fewer rows than the marks of its
+    /// parent part, so they are scaled to the marks of the parent part, see `ProjectionCandidate::sum_cost`. The weight of
+    /// a mark is the larger of two ratios: of the configured `index_granularity` of the projection and the table, and of
+    /// the rows per mark that the granules of the projection part and its parent part actually hold. The configured ratio
+    /// is taken from the description of the projection because a merged projection part does not record its own
+    /// granularity. The actual ratio prevents a discount when the granules are limited by `index_granularity_bytes`.
+    /// Each cost is computed with a single rounding, so that the cost of a part that reads all the rows of its parent part
+    /// is exactly the number of marks of the parent part: otherwise it can round below it and win a tie with the parent.
+    candidate.selected_cost = 0;
+    candidate.part_costs.clear();
+    candidate.part_costs.reserve(projection_result_ptr->parts_with_ranges.size());
+    size_t projection_granularity = 0;
+    size_t table_granularity = 0;
+    if (candidate.projection->has_index_granularity_overrides && !projection_result_ptr->parts_with_ranges.empty())
+    {
+        const auto & storage = projection_result_ptr->parts_with_ranges.front().data_part->storage;
+        projection_granularity = (*storage.getSettings(&candidate.projection->settings_changes))[MergeTreeSetting::index_granularity];
+        table_granularity = (*storage.getSettings())[MergeTreeSetting::index_granularity];
+    }
+    const bool finer_projection = projection_granularity != 0 && projection_granularity < table_granularity;
+    for (const auto & part : projection_result_ptr->parts_with_ranges)
+    {
+        const size_t marks = part.getMarksCount();
+        double cost = static_cast<double>(marks);
+        if (finer_projection && marks != 0 && part.parent_part)
+        {
+            const size_t parent_marks = part.parent_part->index_granularity->getMarksCountWithoutFinal();
+            const size_t parent_rows = part.parent_part->index_granularity->getTotalRows();
+            if (parent_marks != 0 && parent_rows != 0)
+            {
+                /// `marks` scaled by the configured ratio of the granularities, and by the actual ratio of the rows per mark
+                const auto configured_cost = static_cast<double>(static_cast<long double>(marks) * projection_granularity / table_granularity);
+                const auto actual_cost
+                    = static_cast<double>(static_cast<long double>(part.getRowsCount()) * parent_marks / parent_rows);
+                cost = std::min(cost, std::max(configured_cost, actual_cost));
+            }
+        }
+        candidate.part_costs.push_back(cost);
+        candidate.selected_cost += cost;
+    }
+
     candidate.merge_tree_projection_select_result_ptr = std::move(projection_result_ptr);
     candidate.sum_marks += candidate.merge_tree_projection_select_result_ptr->selected_marks + parent_parts_sum_marks;
+    candidate.sum_cost += candidate.selected_cost + static_cast<double>(parent_parts_sum_marks);
 
     return true;
 }
@@ -834,13 +909,23 @@ void recordHypotheticalOutcome(
     if (candidate && candidate->stat)
     {
         outcome.marks = candidate->sum_marks;
+        outcome.cost = candidate->sum_cost;
+        outcome.projection_mark_weight
+            = candidate->selected_marks != 0 ? candidate->selected_cost / static_cast<double>(candidate->selected_marks) : 1;
         outcome.rows = candidate->selected_rows + candidate->parent_rows;
         outcome.chosen = chosen;
         if (!candidate->stat->description.empty())
             outcome.reason = candidate->stat->description;
         if (candidate->merge_tree_projection_select_result_ptr)
-            for (const auto & part : candidate->merge_tree_projection_select_result_ptr->parts_with_ranges)
-                outcome.ranges[part.parent_part->name] = part.ranges;
+        {
+            const auto & parts = candidate->merge_tree_projection_select_result_ptr->parts_with_ranges;
+            chassert(candidate->part_costs.size() == parts.size());
+            for (size_t i = 0; i < parts.size(); ++i)
+            {
+                outcome.ranges[parts[i].parent_part->name] = parts[i].ranges;
+                outcome.part_costs[parts[i].parent_part->name] = candidate->part_costs[i];
+            }
+        }
     }
     outcome.forced = outcome.forced && outcome.chosen;
 }

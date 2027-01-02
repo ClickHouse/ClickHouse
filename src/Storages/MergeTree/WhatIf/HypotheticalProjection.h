@@ -28,6 +28,12 @@ struct HypotheticalProjection
         UInt64 rows = 0;
         /// the marks of the base table that the optimizer compared `marks` with
         UInt64 parent_marks = 0;
+        /// the optimizer weighs a mark of the projection as this many marks of the base table,
+        /// less than one for a projection with a smaller `index_granularity`, see `ProjectionCandidate::sum_cost`
+        double projection_mark_weight = 1;
+        /// the cost of the read in marks of the base table that the optimizer compared with `parent_marks`,
+        /// see `ProjectionCandidate::sum_cost`
+        double cost = 0;
         bool chosen = false;
         /// the optimizer weighed the projection for this query
         bool weighed = false;
@@ -35,6 +41,8 @@ struct HypotheticalProjection
         bool forced = false;
         /// the projection order serves the ORDER BY of the query
         bool serves_order = false;
+        /// an aggregate projection wins a tie of the costs with the base table, see `aggregateProjectionWinsTie`
+        bool aggregation_wins_tie = false;
         /// the query has no filter and no ORDER BY that a projection can serve
         bool nothing_to_serve = false;
         /// the optimizer rejects every projection for this query, whatever the parts
@@ -42,13 +50,16 @@ struct HypotheticalProjection
         String reason;
         /// parent part name -> granules read from its projection part
         std::unordered_map<String, MarkRanges> ranges;
+        /// parent part name -> the cost of `ranges` in marks of the base table, see `ProjectionCandidate::sum_cost`
+        std::unordered_map<String, double> part_costs;
         /// the read of the base table that the optimizer weighs the projection against
         RangesInDataParts parent_read;
         /// set when the read of the base table deferred skip indexes that the optimizer can apply before the comparison
         struct DeferredSkipIndexes
         {
-            /// the optimizer applies them for a projection with more marks than this
-            UInt64 above = 0;
+            /// the optimizer applies them for a projection with a larger cost in marks than this,
+            /// fractional as the cost of a projection with a smaller `index_granularity`, see `ProjectionCandidate::sum_cost`
+            double above = 0;
             /// the marks of the base table without them and with them
             UInt64 marks_before = 0;
             UInt64 marks_after = 0;

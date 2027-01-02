@@ -1124,26 +1124,29 @@ void setVerdict(
     size_t chosen_in,
     size_t weighed,
     std::string_view relaxing_setting,
-    const Scenarios & built)
+    const Scenarios & built,
+    double cost_low,
+    double cost_high)
 {
     const UInt64 projection_marks = *outcome.marks;
     const UInt64 parent_marks = outcome.parent_marks;
-    const UInt64 marks_low = result.estimated_marks_low;
-    const UInt64 marks_high = result.estimated_marks_high;
     auto marks_text = [](UInt64 marks) { return fmt::format("{} mark{}", marks, marks == 1 ? "" : "s"); };
     const bool aggregated = built.scenarios[0]->projection.type == ProjectionDescription::Type::Aggregate;
-    /// the marks of the base table that the optimizer compares a projection of `marks` with
-    auto base_marks = [&](UInt64 marks)
+    /// the marks of the base table that the optimizer compares a projection read of `cost` with
+    auto base_marks = [&](double cost)
     {
         const auto & deferred = outcome.deferred_skip_indexes;
         if (!deferred)
             return parent_marks;
-        return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
+        return cost > deferred->above ? deferred->marks_after : deferred->marks_before;
     };
+    /// aggregated rows win a tie unless the projection ties by cost with more marks and as many rows,
+    /// see `aggregateProjectionWinsTie`
+    const bool aggregation_wins_tie = aggregated && outcome.aggregation_wins_tie;
     /// the rule of the optimizer against the base table, where a served ORDER BY or aggregated rows win a tie
-    auto beats_base = [&](UInt64 marks)
+    auto beats_base = [&](double cost)
     {
-        return QueryPlanOptimizations::projectionBeatsParent(marks, base_marks(marks), outcome.serves_order || aggregated);
+        return QueryPlanOptimizations::projectionBeatsParent(cost, base_marks(cost), outcome.serves_order || aggregation_wins_tie);
     };
     if (chosen_in == weighed && outcome.forced)
     {
@@ -1152,7 +1155,7 @@ void setVerdict(
             cost = "the query has no filter or ORDER BY for the projection to help with";
         else if (projection_marks > parent_marks)
             cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), parent_marks);
-        else if (projection_marks == parent_marks && !outcome.serves_order && !aggregated)
+        else if (projection_marks == parent_marks && !outcome.serves_order && !aggregation_wins_tie)
             cost = fmt::format("the projection reads the same {} as the base table and serves no ORDER BY", marks_text(projection_marks));
         else
             cost = fmt::format("the projection reads {} against {} from the base table", marks_text(projection_marks), parent_marks);
@@ -1182,18 +1185,18 @@ void setVerdict(
             built.merge_history_parts,
             built.scanned_parts);
     }
-    else if (base_marks(marks_low) != base_marks(marks_high) && beats_base(marks_low) != beats_base(marks_high))
+    else if (base_marks(cost_low) != base_marks(cost_high) && beats_base(cost_low) != beats_base(cost_high))
     {
         const auto & deferred = *outcome.deferred_skip_indexes;
         result.verdict = "too close to call";
         result.verdict_reason = fmt::format(
             "the optimizer compares a projection of up to {} with {} of the base table, and a larger projection with the {} that the "
             "skip indexes of the base table leave, so the comparison comes out both ways over `marks_span`",
-            marks_text(deferred.above),
+            fmt::format("{} mark{}", deferred.above, deferred.above == 1 ? "" : "s"),
             marks_text(deferred.marks_before),
             marks_text(deferred.marks_after));
     }
-    else if ((chosen_in != 0 && chosen_in != weighed) || beats_base(marks_low) != beats_base(marks_high))
+    else if ((chosen_in != 0 && chosen_in != weighed) || beats_base(cost_low) != beats_base(cost_high))
     {
         result.verdict = "too close to call";
         result.verdict_reason = fmt::format(
@@ -1276,13 +1279,43 @@ bool tryEstimateProjection(
     for (size_t i = 0; i < weighed; ++i)
         chosen_in += built.scenarios[i]->outcome.chosen;
 
+    /// The optimizer compares the cost of a read, where a mark of a projection with a smaller `index_granularity` weighs
+    /// less (see `ProjectionCandidate::sum_cost`). The weight of a mark depends on the rows per granule of the layout of a
+    /// part, so the costs take the extremes of the layouts of each part, like the marks. The marks of a granule boundary
+    /// between the layouts and of the samples are priced with the heaviest weight of a mark that a layout of the part has.
+    double heaviest_mark = 0;
+    for (size_t i = 0; i < weighed; ++i)
+        if (built.scenarios[i]->outcome.marks)
+            heaviest_mark = std::max(heaviest_mark, built.scenarios[i]->outcome.projection_mark_weight);
+
     /// parts have their own histories, so each part takes the extremes of its own layouts
     UInt64 marks_low = 0;
     UInt64 marks_high = 0;
+    double cost_low = 0;
+    double cost_high = 0;
     for (const auto & [part_name, part] : built.scenarios[0]->parts)
     {
         UInt64 part_low = std::numeric_limits<UInt64>::max();
         UInt64 part_high = 0;
+        double part_cost_low = std::numeric_limits<double>::max();
+        double part_cost_high = 0;
+        /// the heaviest weight of a mark of this part over its layouts
+        double part_heaviest_mark = 0;
+        for (size_t i = 0; i < weighed; ++i)
+        {
+            const auto & scenario_outcome = built.scenarios[i]->outcome;
+            if (!scenario_outcome.marks)
+                continue;
+            const auto it = scenario_outcome.ranges.find(part_name);
+            const auto cost_it = scenario_outcome.part_costs.find(part_name);
+            const UInt64 marks = it == scenario_outcome.ranges.end() ? 0 : it->second.getNumberOfMarks();
+            const double cost = cost_it == scenario_outcome.part_costs.end() ? 0 : cost_it->second;
+            if (marks != 0)
+                part_heaviest_mark = std::max(part_heaviest_mark, cost / static_cast<double>(marks));
+        }
+        if (part_heaviest_mark == 0)
+            part_heaviest_mark = heaviest_mark;
+
         const auto between = built.marks_between_layouts.find(part_name);
         for (size_t i = 0; i < weighed; ++i)
         {
@@ -1293,18 +1326,29 @@ bool tryEstimateProjection(
             static const MarkRanges no_ranges;
             const MarkRanges & ranges = it == scenario_outcome.ranges.end() ? no_ranges : it->second;
             const UInt64 marks = ranges.getNumberOfMarks();
+            const auto cost_it = scenario_outcome.part_costs.find(part_name);
+            const double cost = cost_it == scenario_outcome.part_costs.end() ? 0 : cost_it->second;
             part_low = std::min(part_low, marks);
             part_high = std::max(part_high, marks);
+            part_cost_low = std::min(part_cost_low, cost);
+            part_cost_high = std::max(part_cost_high, cost);
             /// a granule boundary of a size between the layouts can fall on the filtered keys
             if (between != built.marks_between_layouts.end())
             {
                 const auto [fewest, most] = marksBetweenLayouts(ranges);
+                const UInt64 most_between = std::min<UInt64>(most, between->second);
                 part_low = std::min(part_low, fewest);
-                part_high = std::max(part_high, std::min<UInt64>(most, between->second));
+                part_high = std::max(part_high, most_between);
+                if (fewest < marks)
+                    part_cost_low = std::min(part_cost_low, std::max(0.0, cost - static_cast<double>(marks - fewest) * part_heaviest_mark));
+                if (most_between > marks)
+                    part_cost_high = std::max(part_cost_high, cost + static_cast<double>(most_between - marks) * part_heaviest_mark);
             }
         }
         marks_low += part_low == std::numeric_limits<UInt64>::max() ? 0 : part_low;
         marks_high += part_high;
+        cost_low += part_cost_low == std::numeric_limits<double>::max() ? 0 : part_cost_low;
+        cost_high += part_cost_high;
     }
     /// the optimizer reads a part with no projection part from the base table, the same in every layout
     UInt64 projection_marks = 0;
@@ -1313,14 +1357,22 @@ bool tryEstimateProjection(
     const UInt64 base_table_marks = *outcome.marks > projection_marks ? *outcome.marks - projection_marks : 0;
     marks_low += base_table_marks;
     marks_high += base_table_marks;
+    cost_low += static_cast<double>(base_table_marks);
+    cost_high += static_cast<double>(base_table_marks);
+    const UInt64 marks_low_before_samples = marks_low;
+    const UInt64 marks_high_before_samples = marks_high;
     widenForSamples(built.samples, outcome, marks_low, marks_high);
+    if (marks_low < marks_low_before_samples)
+        cost_low = std::max(0.0, cost_low - static_cast<double>(marks_low_before_samples - marks_low) * heaviest_mark);
+    if (marks_high > marks_high_before_samples)
+        cost_high += static_cast<double>(marks_high - marks_high_before_samples) * heaviest_mark;
 
     result.estimated_marks = outcome.marks;
     result.estimated_rows = outcome.rows;
     result.estimated_marks_low = marks_low;
     result.estimated_marks_high = marks_high;
     result.parent_marks = outcome.parent_marks;
-    setVerdict(result, outcome, chosen_in, weighed, relaxing_setting, built);
+    setVerdict(result, outcome, chosen_in, weighed, relaxing_setting, built, cost_low, cost_high);
     result.estimate_source = WhatIfCandidateResult::Empirical;
     result.empirical_status = WhatIfCandidateResult::Ok;
     return true;
