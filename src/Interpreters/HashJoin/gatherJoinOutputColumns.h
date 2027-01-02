@@ -5,7 +5,9 @@
 #include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
+#include <Common/PODArray_fwd.h>
 
+#include <limits>
 #include <optional>
 #include <span>
 
@@ -24,6 +26,20 @@ namespace DB
         rows += word ? refWordRows(word) : 1;
     return rows;
 }
+
+/// A contiguous run of source rows in one block, or a run of unmatched rows  when `block_no` is `default_rows`.
+struct GatherRange
+{
+    static constexpr UInt32 default_rows = std::numeric_limits<UInt32>::max();
+
+    UInt32 block_no = 0;
+    UInt64 begin = 0;
+    UInt64 length = 0;
+
+    [[nodiscard]] constexpr bool isDefault() const { return block_no == default_rows; }
+};
+
+using GatherRanges = PaddedPODArray<GatherRange>;
 
 /// Resolve block `block_no`'s planes of `node` from `column`, recursively. The first live block's
 /// `IColumn::getPlanes` decides the node's shape and every later block has to be of the same concrete

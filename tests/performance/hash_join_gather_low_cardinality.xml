@@ -1,0 +1,55 @@
+<!-- Hash join emitting right-side `LowCardinality` columns through the gather, one row at a time. -->
+<test>
+    <settings>
+        <allow_suspicious_low_cardinality_types>1</allow_suspicious_low_cardinality_types>
+    </settings>
+
+    <create_query>CREATE TABLE lcg_probe (k UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcg_probe_half (k UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcg_probe_big (k UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcg_build (k UInt64, s100 LowCardinality(String), s100k LowCardinality(String), s1m LowCardinality(String), ns LowCardinality(Nullable(String)), n LowCardinality(UInt64), str String, v UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcg_build_x4 (k UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE lcg_small (k UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE x_lc (id1 Int32, id2 Int32, id3 Int32, id4 LowCardinality(String), id5 LowCardinality(String), id6 String, v1 Float64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE small_lc (id1 Int32, id4 LowCardinality(String), v2 Float64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE big_lc (id1 Int32, id2 Int32, id3 Int32, id4 LowCardinality(String), id5 LowCardinality(String), id6 String, v2 Float64) ENGINE = Memory</create_query>
+
+    <fill_query>INSERT INTO lcg_probe SELECT number * 1000003 % 20000000 FROM numbers(20000000)</fill_query>
+    <fill_query>INSERT INTO lcg_probe_half SELECT number * 1000003 % 40000000 FROM numbers(20000000)</fill_query>
+    <fill_query>INSERT INTO lcg_probe_big SELECT number * 1000003 % 40000000 FROM numbers(40000000)</fill_query>
+    <fill_query>INSERT INTO lcg_build SELECT number, concat('v', toString(cityHash64(number, 1) % 100)), concat('id', toString(cityHash64(number, 2) % 100000)), concat('id', toString(cityHash64(number, 3) % 1000000)), if(cityHash64(number, 4) % 10 = 0, NULL, concat('id', toString(cityHash64(number, 5) % 100000))), cityHash64(number, 6) % 100000, concat('s', toString(number)), number FROM numbers(20000000)</fill_query>
+    <fill_query>INSERT INTO lcg_build_x4 SELECT number % 5000000, concat('id', toString(cityHash64(number, 7) % 100000)) FROM numbers(20000000)</fill_query>
+    <fill_query>INSERT INTO lcg_small SELECT number, concat('v', toString(cityHash64(number, 8) % 1000)) FROM numbers(10000)</fill_query>
+    <fill_query>INSERT INTO x_lc SELECT id1, id2, id3, concat('id', toString(id1)), concat('id', toString(id2)), concat('id', toString(id3)), v1 FROM (SELECT toInt32(cityHash64(number, 1) % 110 + 1) AS id1, toInt32(cityHash64(number, 2) % 100000 + 1) AS id2, toInt32(number * 2654435761 % 110000000 + 1) AS id3, (cityHash64(number, 3) % 10000) / 100 AS v1 FROM numbers_mt(100000000))</fill_query>
+    <fill_query>INSERT INTO small_lc SELECT toInt32(number + 1) AS id1, concat('id', toString(id1)), number / 10 FROM numbers(100)</fill_query>
+    <fill_query>INSERT INTO big_lc SELECT id1, id2, id3, concat('id', toString(id1)), concat('id', toString(id2)), concat('id', toString(id3)), v2 FROM (SELECT toInt32(cityHash64(number, 4) % 100 + 1) AS id1, toInt32(cityHash64(number, 5) % 100000 + 1) AS id2, toInt32(number * 1000003 % 100000000 + 1) AS id3, (cityHash64(number, 6) % 10000) / 100 AS v2 FROM numbers_mt(100000000))</fill_query>
+
+    <!-- One row at a time in random order. With 100 values almost every insert finds its value in the dictionary
+         of the output block, with 100K and 1M values most inserts append a new value. -->
+    <query>SELECT b.s100 FROM lcg_probe p INNER JOIN lcg_build b ON p.k = b.k FORMAT Null</query>
+    <query>SELECT b.s100k FROM lcg_probe p INNER JOIN lcg_build b ON p.k = b.k FORMAT Null</query>
+    <query>SELECT b.s1m FROM lcg_probe p INNER JOIN lcg_build b ON p.k = b.k FORMAT Null</query>
+    <!-- Fixed-width dictionary values -->
+    <query>SELECT b.n FROM lcg_probe p INNER JOIN lcg_build b ON p.k = b.k FORMAT Null</query>
+    <!-- Unmatched rows and the NULL position: about half of the probe keys have no match. -->
+    <query>SELECT b.ns FROM lcg_probe_half p LEFT JOIN lcg_build b ON p.k = b.k FORMAT Null</query>
+    <!-- Row lists: four build rows per key -->
+    <query>SELECT b.s FROM lcg_probe p INNER JOIN lcg_build_x4 b ON p.k = b.k FORMAT Null</query>
+    <!-- A build side that fits in L2, where the prefetches cannot help. -->
+    <query>SELECT b.s FROM lcg_probe_big p INNER JOIN lcg_small b ON p.k % 10000 = b.k FORMAT Null</query>
+    <!-- Several right columns of different types. -->
+    <query>SELECT b.s100, b.s100k, b.str, b.v FROM lcg_probe p INNER JOIN lcg_build b ON p.k = b.k FORMAT Null</query>
+    <!-- Queries q1 and q5 of the db-benchmark (h2o) suite. -->
+    <query>SELECT sum(id1) + sum(x.id2) + sum(x.id3) + sum(x.v1) + sum(y.v2) + sum(length(x.id4)) + sum(length(x.id5)) + sum(length(x.id6)) + sum(length(y.id4)) FROM x_lc AS x INNER JOIN small_lc AS y USING (id1) SETTINGS max_threads = 16, max_bytes_ratio_before_external_join = 0</query>
+    <query>SELECT sum(x.id1) + sum(y.id1) + sum(x.id2) + sum(y.id2) + sum(id3) + sum(x.v1) + sum(y.v2) + sum(length(x.id4)) + sum(length(y.id4)) + sum(length(x.id5)) + sum(length(y.id5)) + sum(length(x.id6)) + sum(length(y.id6)) FROM x_lc AS x INNER JOIN big_lc AS y USING (id3) SETTINGS max_threads = 16, max_bytes_ratio_before_external_join = 0, collect_hash_table_stats_during_joins = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS lcg_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcg_probe_half</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcg_probe_big</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcg_build</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcg_build_x4</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lcg_small</drop_query>
+    <drop_query>DROP TABLE IF EXISTS x_lc</drop_query>
+    <drop_query>DROP TABLE IF EXISTS small_lc</drop_query>
+    <drop_query>DROP TABLE IF EXISTS big_lc</drop_query>
+</test>

@@ -2,10 +2,16 @@
 
 #include <DataTypes/IDataType.h>
 #include <Columns/IColumnUnique.h>
+#include <base/TypeLists.h>
 
 
 namespace DB
 {
+
+class ColumnString;
+class ColumnFixedString;
+template <typename T>
+class ColumnVector;
 
 class DataTypeLowCardinality final : public IDataType
 {
@@ -62,6 +68,49 @@ public:
     static MutableColumnUniquePtr createColumnUnique(const IDataType & keys_type);
     static MutableColumnUniquePtr createColumnUnique(const IDataType & keys_type, MutableColumnPtr && keys);
 
+    template <typename F>
+    static void callOnDictionaryColumnType(TypeIndex type, F && f)
+    {
+        WhichDataType which(type);
+        if (which.isString())
+            return f(static_cast<ColumnString *>(nullptr));
+        if (which.isFixedString())
+            return f(static_cast<ColumnFixedString *>(nullptr));
+        if (which.isDate())
+            return f(static_cast<ColumnVector<UInt16> *>(nullptr));
+        if (which.isDate32())
+            return f(static_cast<ColumnVector<Int32> *>(nullptr));
+        if (which.isDateTime())
+            return f(static_cast<ColumnVector<UInt32> *>(nullptr));
+        if (which.isTime())
+            return f(static_cast<ColumnVector<Int32> *>(nullptr));
+        if (which.isUUID())
+            return f(static_cast<ColumnVector<UUID> *>(nullptr));
+        if (which.isIPv4())
+            return f(static_cast<ColumnVector<IPv4> *>(nullptr));
+        if (which.isIPv6())
+            return f(static_cast<ColumnVector<IPv6> *>(nullptr));
+        if (which.isInterval())
+            return f(static_cast<ColumnVector<Int64> *>(nullptr));
+        if (which.isInt() || which.isUInt() || which.isFloat())
+        {
+            bool found = false;
+            TypeListUtils::forEach(
+                TypeListIntAndFloat{},
+                [&]<typename T>(TypeList<T>)
+                {
+                    if (type == TypeToTypeIndex<T>)
+                    {
+                        found = true;
+                        f(static_cast<ColumnVector<T> *>(nullptr));
+                    }
+                });
+            if (found)
+                return;
+        }
+        throwUnexpectedDictionaryType(type);
+    }
+
     size_t getNumberOfChildren() const override { return 1; }
     const DataTypePtr & getChild(size_t index) const override
     {
@@ -70,6 +119,8 @@ public:
     }
 
 private:
+    [[noreturn]] static void throwUnexpectedDictionaryType(TypeIndex type);
+
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
 

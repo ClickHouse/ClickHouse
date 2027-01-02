@@ -1,0 +1,13 @@
+rows	200000	0
+rows of fixed strings	200000	0
+source index table	10000	0
+only NULL and empty strings	10000	0
+shared scopes	20000	0
+deduplication switched off	240000	0
+map across scopes	90000	0
+floats	40000	0
+empty arrays	5000	0
+short arrays	5000	0
+arrays of two dictionaries	5000	0
+arrays longer than the dictionary	5000	0
+reranged right table	115100	0

@@ -516,6 +516,13 @@ void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan
 }
 
 
+std::span<char> ColumnIndex::insertIndexesUninitialized(size_t count, size_t max_index)
+{
+    while (max_index > getMaxIndexForCurrentType())
+        expandType();
+    return indexes->insertRawUninitialized(count);
+}
+
 void ColumnIndex::insertIndexesRange(size_t start, size_t length)
 {
     if (length == 0)

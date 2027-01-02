@@ -15,6 +15,7 @@
 #include <base/defines.h>
 #include <Common/Arena.h>
 #include <Common/PODArray.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -505,6 +506,17 @@ struct GatherNode
     std::vector<GatherNode> children;
     /// `Variant` only: block `b`'s local discriminator `d` is global `[b * children.size() + d]`.
     VectorWithMemoryTracking<UInt8> local_to_global_by_block;
+    /// `LowCardinality` only: block `b`'s index width in bytes, and `aux_by_block[b]` is its `IColumnUnique`.
+    VectorWithMemoryTracking<UInt8> index_width_by_block;
+    /// `LowCardinality` only: whether block `b`'s column marks its dictionary shared.
+    VectorWithMemoryTracking<UInt8> shared_dictionary_by_block;
+    /// `LowCardinality` only: the number of the first block that holds block `b`'s dictionary, so blocks
+    /// that share a dictionary have one number.
+    VectorWithMemoryTracking<UInt32> dictionary_id_by_block;
+    /// `LowCardinality` only: the dictionaries met while the blocks are resolved, with their numbers.
+    UnorderedMapWithMemoryTracking<const void *, UInt32> dictionary_ids;
+    /// `LowCardinality` only: the dictionaries hold NULL at index 0, which moves the default value to index 1.
+    bool nullable_dictionary = false;
     /// `Rows` only: the output type whose `insertDefaultInto` writes an unmatched row. Null below a
     /// `Nullable`, where `insertDefault` fills the nested column.
     DataTypePtr type;

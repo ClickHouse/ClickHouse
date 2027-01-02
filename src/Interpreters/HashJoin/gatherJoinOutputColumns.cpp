@@ -1,12 +1,15 @@
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
+#include <Interpreters/HashJoin/gatherJoinOutputLowCardinality.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -37,21 +40,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-/// A contiguous run of source rows in one block, or - when `block_no` is `default_rows` - a run of
-/// unmatched rows. A reranged build side and an `Array`'s nested column are both made of runs.
-struct GatherRange
-{
-    static constexpr UInt32 default_rows = std::numeric_limits<UInt32>::max();
-
-    UInt32 block_no = 0;
-    UInt64 begin = 0;
-    UInt64 length = 0;
-
-    [[nodiscard]] constexpr bool isDefault() const { return block_no == default_rows; }
-};
-
-using GatherRanges = PaddedPODArray<GatherRange>;
 
 /// Buffers shared by all output columns of one emit call, since expanding a selection gives the same
 /// answer for every column. A column stored as `ColumnReplicated` is the exception: its row remap is
@@ -1030,6 +1018,7 @@ void gatherNodeRows(IColumn & dst, const GatherNode & node, const UInt64 * words
         case Tuple: gatherTupleRows(assert_cast<ColumnTuple &>(dst), node, words, count, row_store_row_length); break;
         case Variant: gatherVariantRows(assert_cast<ColumnVariant &>(dst), node, words, count); break;
         case Map: gatherNodeRows(assert_cast<ColumnMap &>(dst).getNestedColumn(), node.children[0], words, count); break;
+        case LowCardinality: gatherLowCardinalityRows(assert_cast<ColumnLowCardinality &>(dst), node, words, count); break;
         case Rows: gatherRowsByRuns(dst, node, words, count); break;
     }
 }
@@ -1050,6 +1039,7 @@ void gatherNodeRanges(IColumn & dst, const GatherNode & node, const GatherRanges
         case Map:
             gatherNodeRanges(assert_cast<ColumnMap &>(dst).getNestedColumn(), node.children[0], ranges, total_rows);
             break;
+        case LowCardinality: gatherLowCardinalityRanges(assert_cast<ColumnLowCardinality &>(dst), node, ranges, total_rows); break;
         case Rows: gatherRowsByRanges(dst, node, ranges, total_rows); break;
     }
 }
@@ -1096,6 +1086,7 @@ DataTypes childTypes(ColumnPlanes::Shape shape, const IDataType & type)
         case Nullable: return {assert_cast<const DataTypeNullable &>(type).getNestedType()};
         case Array: return {assert_cast<const DataTypeArray &>(type).getNestedType()};
         case Map: return {assert_cast<const DataTypeMap &>(type).getNestedType()};
+        case LowCardinality: return {removeNullable(assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType())};
         case Tuple: return assert_cast<const DataTypeTuple &>(type).getElements();
         case Variant: return assert_cast<const DataTypeVariant &>(type).getVariants();
         case Fixed:
@@ -1187,18 +1178,33 @@ void resolveGatherNode(
                 node.local_to_global_by_block.resize(num_blocks * planes.children.size());
                 break;
             case Rows: node.type = default_from_type ? type : nullptr; break;
+            case LowCardinality:
+                node.aux_by_block.resize(num_blocks);
+                node.index_width_by_block.resize(num_blocks);
+                node.shared_dictionary_by_block.resize(num_blocks);
+                node.dictionary_id_by_block.resize(num_blocks);
+                node.nullable_dictionary = assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType()->isNullable();
+                break;
             case Nullable:
             case Array:
             case Tuple:
             case Map: break;
         }
     }
-    else if (planes.stride != node.stride || planes.children.size() != node.children.size())
+    else if ((planes.shape != LowCardinality && planes.stride != node.stride) || planes.children.size() != node.children.size())
         throwNoGatherKernel(*type, column, "the stored blocks hold it at different widths");
 
     node.data_by_block[block_no] = planes.data;
     if (!node.aux_by_block.empty())
         node.aux_by_block[block_no] = planes.aux;
+    if (planes.shape == LowCardinality)
+    {
+        if (static_cast<const IColumnUnique *>(planes.aux)->nestedColumnIsNullable() != node.nullable_dictionary)
+            throwTypeDisagrees(*type, column);
+        node.index_width_by_block[block_no] = static_cast<UInt8>(planes.stride);
+        node.shared_dictionary_by_block[block_no] = assert_cast<const ColumnLowCardinality &>(column).isSharedDictionary();
+        node.dictionary_id_by_block[block_no] = node.dictionary_ids.try_emplace(planes.aux, static_cast<UInt32>(block_no)).first->second;
+    }
     if (planes.shape == Variant)
     {
         /// A ref word's row field is 32 bits, and below an `Array` it names an element index, which
