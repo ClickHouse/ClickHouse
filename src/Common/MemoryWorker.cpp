@@ -703,6 +703,11 @@ void MemoryWorker::start()
 
 MemoryWorker::~MemoryWorker()
 {
+    stop();
+}
+
+void MemoryWorker::stop()
+{
     {
         std::scoped_lock lock(rss_update_mutex, purge_dirty_pages_mutex);
         shutdown = true;
@@ -1127,14 +1132,14 @@ void MemoryWorker::updateResidentMemoryThread()
             /// After a reopen `prev_resident` was read from another cgroup or source, so the difference is not growth.
             if (!first_run && !cgroups_reopened && rss_speculative_reserve_ratio > 0.0 && current_hard_limit > 0)
             {
-                /// `total_memory_tracker.get()` can legitimately go negative (the lazy
+                /// `total_memory_tracker.getInUse()` can legitimately go negative (the lazy
                 /// correction below handles this via `MemoryTracker::updateAllocated`).
                 /// That correction runs *after* this branch, so if we used the raw
                 /// value here a transiently-negative tracker would make `delta` larger
                 /// than `resident` and push the speculative `rss` arbitrarily far above
                 /// real resident, triggering false `MEMORY_LIMIT_EXCEEDED` decisions in
                 /// `MemoryTracker::allocImpl`. Clamp `tracked` to `0` first.
-                Int64 tracked = std::max<Int64>(0, total_memory_tracker.get());
+                Int64 tracked = std::max<Int64>(0, total_memory_tracker.getInUse());
                 Int64 delta = std::min(memory_usage.resident - prev_resident, memory_usage.resident - tracked);
                 /// Speculate only while real `resident` is still below the hard limit.
                 /// Once `resident >= current_hard_limit`, any positive allocation already

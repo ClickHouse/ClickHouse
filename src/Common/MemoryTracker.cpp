@@ -45,6 +45,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <utility>
 
 
 namespace
@@ -436,7 +437,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
     {
         if (memoryTrackerCanThrow(level, true) && enforce_memory_limit)
         {
-            decrementLocalUsage(size);
+            revertAllocation(size);
 
             /// Prevent recursion. Exception::ctor -> std::string -> new[] -> MemoryTracker::alloc
             MemoryTrackerBlockerInThread untrack_lock(VariableContext::Global);
@@ -518,7 +519,8 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
         if (memoryTrackerCanThrow(level, false) && enforce_memory_limit)
         {
             refusing_amount.fetch_add(size, std::memory_order_relaxed);
-            SCOPE_EXIT(refusing_amount.fetch_sub(size, std::memory_order_relaxed));
+            Int64 refusing_size = size;
+            SCOPE_EXIT(refusing_amount.fetch_sub(refusing_size, std::memory_order_relaxed));
 
             OvercommitResult overcommit_result = OvercommitResult::NONE;
 
@@ -547,13 +549,24 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
             /// If that wasn't enough, try to stop some query.
             if (overcommit_result == OvercommitResult::NONE)
             {
-                if (auto * overcommit_tracker_ptr = overcommit_tracker.load(std::memory_order_relaxed); overcommit_tracker_ptr && query_tracker != nullptr)
-                    overcommit_result = overcommit_tracker_ptr->needToStopQuery(query_tracker, size);
+                if (auto * overcommit_tracker_ptr = overcommit_tracker.load(std::memory_order_relaxed))
+                {
+                    if (query_tracker != nullptr)
+                        overcommit_result = overcommit_tracker_ptr->needToStopQuery(query_tracker, size, *this);
+
+                    /// Not waiting: outside of a query, or `memory_usage_overcommit_max_wait_microseconds` is 0.
+                    if ((overcommit_result == OvercommitResult::NONE || overcommit_result == OvercommitResult::DISABLED)
+                        && overcommit_tracker_ptr->fitsWithoutWaiters(query_tracker, *this))
+                        overcommit_result = OvercommitResult::MEMORY_FREED;
+                }
             }
+
+            /// The decision is made, and the exception takes a while to build.
+            refusing_amount.fetch_sub(std::exchange(refusing_size, 0), std::memory_order_relaxed);
 
             if (overcommit_result != OvercommitResult::MEMORY_FREED)
             {
-                decrementLocalUsage(size);
+                revertAllocation(size);
 
                 bool overcommit_result_ignore
                     = overcommit_result == OvercommitResult::NONE || overcommit_result == OvercommitResult::DISABLED;
@@ -599,10 +612,11 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
                 }
             }
 
-            // If OvercommitTracker::needToStopQuery returned false, it guarantees that enough memory is freed.
+            // Enough memory is freed.
             // This memory is already counted in variable `amount` in the moment of `will_be` initialization.
             // Now we just need to update value stored in `will_be`, because it should have changed.
-            will_be = amount.load(std::memory_order_relaxed);
+            // The allocations of other threads that are still being refused do not belong to it.
+            will_be = getInUse();
         }
         else
         {
@@ -620,13 +634,37 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
         }
         catch (...)
         {
-            decrementLocalUsage(size);
+            revertAllocation(size);
             throw;
         }
     }
 
     commitAllocation(size, will_be, memory_limit_exceeded_ignored, enforce_memory_limit);
     return allocation_trace;
+}
+
+void MemoryTracker::revertAllocation(Int64 size) noexcept
+{
+    if (decrementLocalUsage(size) > 0)
+        notifyOvercommitTracker();
+}
+
+void MemoryTracker::notifyOvercommitTracker() noexcept
+{
+    if (auto * overcommit_tracker_ptr = overcommit_tracker.load(std::memory_order_relaxed))
+        overcommit_tracker_ptr->tryContinueQueryExecutionAfterFree(*this);
+}
+
+Int64 MemoryTracker::getHardLimitExcess() const
+{
+    const Int64 limit = hard_limit.load(std::memory_order_relaxed);
+    if (!limit)
+        return std::numeric_limits<Int64>::min();
+
+    Int64 usage = amount.load(std::memory_order_relaxed);
+    if (level == VariableContext::Global)
+        usage = std::max(usage, rss.load(std::memory_order_relaxed));
+    return usage - limit;
 }
 
 Int64 MemoryTracker::decrementLocalUsage(Int64 size) noexcept
@@ -690,7 +728,7 @@ void MemoryTracker::commitAllocation(Int64 size, Int64 will_be, bool memory_limi
     /// allocations being refused at this moment. A refusal that ends between the two loads makes the peak slightly off,
     /// which is close enough for a peak, and much closer than ignoring these allocations.
     const Int64 peak_candidate = memory_limit_exceeded_ignored
-        ? amount.load(std::memory_order_relaxed) - refusing_amount.load(std::memory_order_relaxed)
+        ? getInUse()
         : will_be;
     const bool peak_updated = updatePeak(peak_candidate, enforce_memory_limit);
 
@@ -729,10 +767,7 @@ Int64 MemoryTracker::adjustLocally(Int64 size)
     if (removed < 0)
         updatePeak(amount.load(std::memory_order_relaxed), /*log_memory_usage*/ false);
     else if (removed > 0)
-    {
-        if (auto * overcommit_tracker_ptr = overcommit_tracker.load(std::memory_order_relaxed))
-            overcommit_tracker_ptr->tryContinueQueryExecutionAfterFree(removed);
-    }
+        notifyOvercommitTracker();
 
     auto metric_loaded = metric.load(std::memory_order_relaxed);
     if (metric_loaded != CurrentMetrics::end())
@@ -856,6 +891,10 @@ void MemoryTracker::reparent(MemoryTracker * new_parent)
         Int64 will_be = tracker->amount.load(std::memory_order_relaxed) + size;
         if (limit && will_be > limit)
         {
+            auto * overcommit_tracker_ptr = tracker->overcommit_tracker.load(std::memory_order_relaxed);
+            if (overcommit_tracker_ptr && overcommit_tracker_ptr->fitsWithoutWaiters(/*tracker=*/ nullptr, *tracker, size))
+                continue;
+
             const auto * description = tracker->description_ptr.load(std::memory_order_relaxed);
             throw DB::Exception(
                 DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED,
@@ -1041,12 +1080,14 @@ void MemoryTracker::reset()
 
 void MemoryTracker::updateRSS(Int64 rss_)
 {
-    total_memory_tracker.rss.store(rss_, std::memory_order_relaxed);
+    /// The measured value does not include the allocations being refused, which are subtracted when they are reverted.
+    total_memory_tracker.rss.store(rss_ + total_memory_tracker.refusing_amount.load(std::memory_order_relaxed), std::memory_order_relaxed);
 }
 
 void MemoryTracker::updateAllocated(Int64 allocated_, bool log_change)
 {
-    Int64 new_amount = allocated_;
+    /// See `updateRSS`.
+    const Int64 new_amount = allocated_ + total_memory_tracker.refusing_amount.load(std::memory_order_relaxed);
     if (log_change)
         LOG_INFO(
             getLogger("MemoryTracker"),
@@ -1063,10 +1104,11 @@ void MemoryTracker::updateAllocated(Int64 allocated_, bool log_change)
 
     auto metric_loaded = total_memory_tracker.metric.load(std::memory_order_relaxed);
     if (metric_loaded != CurrentMetrics::end())
-        CurrentMetrics::set(metric_loaded, new_amount);
+        CurrentMetrics::set(metric_loaded, allocated_);
 
     bool log_memory_usage = true;
-    total_memory_tracker.updatePeak(new_amount, log_memory_usage);
+    total_memory_tracker.updatePeak(allocated_, log_memory_usage);
+    total_memory_tracker.notifyOvercommitTracker();
 }
 
 void MemoryTracker::updateUncorrected()
@@ -1077,6 +1119,8 @@ void MemoryTracker::updateUncorrected()
     total_memory_tracker.uncorrected_amount += (current_amount - total_memory_tracker.last_corrected_amount);
     total_memory_tracker.last_corrected_amount = current_amount;
     CurrentMetrics::set(CurrentMetrics::MemoryTrackingUncorrected, total_memory_tracker.uncorrected_amount);
+    /// `updateRSS` may have lowered the usage.
+    total_memory_tracker.notifyOvercommitTracker();
 }
 
 void MemoryTracker::setSoftLimit(Int64 value)

@@ -18,7 +18,7 @@ namespace DB::ErrorCodes
 /// `MemoryTracker::allocImpl` evicts the releasable caches before it refuses an allocation.
 static Int64 getUsedMemoryWithoutReleasableCaches(const MemoryTracker & memory_tracker)
 {
-    Int64 used = memory_tracker.get();
+    Int64 used = memory_tracker.getInUse();
 
     /// Only the server tracker is charged for the caches.
     if (memory_tracker.level == VariableContext::Global)
@@ -39,7 +39,9 @@ static std::optional<UInt64> getMostStrictAvailableMemory(MemoryTracker * memory
     {
         if (Int64 tracker_limit = memory_tracker->getHardLimit(); tracker_limit > 0)
         {
-            Int64 used = exclude_releasable_caches ? getUsedMemoryWithoutReleasableCaches(*memory_tracker) : memory_tracker->get();
+            Int64 used = exclude_releasable_caches
+                ? getUsedMemoryWithoutReleasableCaches(*memory_tracker)
+                : std::max<Int64>(memory_tracker->getInUse(), 0);
             UInt64 tracker_available = static_cast<UInt64>(std::max<Int64>(tracker_limit - used, 0));
             available = available ? std::min(*available, tracker_available) : tracker_available;
         }

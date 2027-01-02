@@ -144,6 +144,8 @@ private:
     bool updatePeak(Int64 will_be, bool log_memory_usage) noexcept;
     void logMemoryUsage(Int64 current) const;
     Int64 decrementLocalUsage(Int64 size) noexcept;
+    void revertAllocation(Int64 size) noexcept;
+    void notifyOvercommitTracker() noexcept;
     void commitAllocation(Int64 size, Int64 will_be, bool memory_limit_exceeded_ignored, bool enforce_memory_limit) noexcept;
     void traceLargeAllocation(Int64 size) noexcept;
 
@@ -210,6 +212,12 @@ public:
         return amount.load(std::memory_order_relaxed);
     }
 
+    /// Without the allocations that are being refused, for example because they still wait in `OvercommitTracker`.
+    Int64 getInUse() const
+    {
+        return amount.load(std::memory_order_relaxed) - refusing_amount.load(std::memory_order_relaxed);
+    }
+
     Int64 getRSS() const
     {
         return rss.load(std::memory_order_relaxed);
@@ -258,6 +266,12 @@ public:
     {
         return soft_limit.load(std::memory_order_relaxed);
     }
+
+    /// Whether the memory usage without `excluded` bytes is above the hard limit.
+    bool isHardLimitExceeded(Int64 excluded) const { return getHardLimitExcess() > excluded; }
+
+    /// How far the memory usage is above the hard limit. The lowest value without a limit.
+    Int64 getHardLimitExcess() const;
 
     /// `amount / hard_limit` for this tracker, or 0 without a hard limit. Lock-free.
     double getPressure() const

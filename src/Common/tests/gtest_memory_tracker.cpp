@@ -403,7 +403,7 @@ TEST(MemoryTracker, ParentLimitFailureDoesNotReleaseOvercommitWaiters)
     auto query_selected = overcommit_tracker.getSelectionFuture();
     auto wait_result = std::async(std::launch::async, [&]
     {
-        return overcommit_tracker.needToStopQuery(&waiting, OVER_LIMIT);
+        return overcommit_tracker.needToStopQuery(&waiting, /*amount=*/ 0, hierarchy.user);
     });
 
     query_selected.wait();

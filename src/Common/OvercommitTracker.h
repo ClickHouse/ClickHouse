@@ -3,10 +3,12 @@
 #include <base/types.h>
 #include <Core/Types.h>
 #include <boost/core/noncopyable.hpp>
+#include <boost/intrusive/list.hpp>
 #include <Poco/Logger.h>
 #include <chrono>
-#include <condition_variable>
 #include <mutex>
+#include <optional>
+#include <semaphore>
 #include <unordered_map>
 #include <Common/SharedMutex.h>
 
@@ -70,13 +72,20 @@ enum class QueryCancellationState : uint8_t
 // is killed to free memory.
 struct OvercommitTracker : boost::noncopyable
 {
-    OvercommitResult needToStopQuery(MemoryTracker * tracker, Int64 amount);
+    /// Waits until `amount` bytes of the query `tracker`, already charged to `limited_tracker`, fit into its hard limit.
+    OvercommitResult needToStopQuery(MemoryTracker * tracker, Int64 amount, const MemoryTracker & limited_tracker);
 
-    void tryContinueQueryExecutionAfterFree(Int64 amount);
+    /// Call after the memory usage of `limited_tracker` has decreased.
+    void tryContinueQueryExecutionAfterFree(const MemoryTracker & limited_tracker);
+
+    /// For an allocation that does not wait: whether the usage of `limited_tracker` plus `additional` bytes fits into its
+    /// hard limit when the waiting allocations are not counted. `tracker` is the query, or nullptr outside of a query.
+    /// Returns false if nobody waits, or if the others wait for this query to stop.
+    bool fitsWithoutWaiters(const MemoryTracker * tracker, const MemoryTracker & limited_tracker, Int64 additional = 0);
 
     void onQueryStop(MemoryTracker * tracker);
 
-    virtual ~OvercommitTracker() = default;
+    virtual ~OvercommitTracker();
 
 protected:
     explicit OvercommitTracker(DB::ProcessList * process_list_);
@@ -86,7 +95,6 @@ protected:
     // This mutex is used to disallow concurrent access
     // to picked_tracker and cancellation_state variables.
     DB::SharedMutex overcommit_m;
-    std::condition_variable_any cv;
 
     // Specifies memory tracker of the chosen to stop query.
     // If soft limit is not set, all the queries which reach hard limit must stop.
@@ -100,37 +108,65 @@ protected:
     // require this mutex to be locked, because they read list (or sublist)
     // of queries.
     DB::ProcessList * process_list;
+
+    /// An allocation waiting for memory. Lives on the stack of its thread.
+    struct Waiter : boost::intrusive::list_base_hook<>
+    {
+        Waiter(const MemoryTracker * tracker_, Int64 amount_) : tracker(tracker_), amount(amount_) {}
+
+        /// The query.
+        const MemoryTracker * const tracker;
+        const Int64 amount;
+        /// Set under `overcommit_m` when the allocation is removed from `waiters`, except by its own thread.
+        std::optional<OvercommitResult> result;
+        /// Set under `overcommit_m` until the thread has woken to pick a query.
+        bool has_to_pick = false;
+        /// Released when `result` or `has_to_pick` is set.
+        std::counting_semaphore<> wakeup{0};
+    };
+
+    /// In the order of arrival. While no query is picked, the first one is woken to pick it.
+    boost::intrusive::list<Waiter> waiters;
+
 private:
 
-    void pickQueryToExclude()
-    {
-        if (cancellation_state == QueryCancellationState::NONE)
-        {
-            pickQueryToExcludeImpl();
-            cancellation_state = QueryCancellationState::SELECTED;
-        }
-    }
+    void pickQueryToExclude();
+
+    /// Lets the first waiter pick a query if none is picked.
+    void requestPick();
 
     void reset() noexcept
     {
         picked_tracker = nullptr;
         cancellation_state = QueryCancellationState::NONE;
-        freed_memory = 0;
-        allow_release = true;
     }
 
-    void releaseThreads();
+    /// Admits the waiters that fit into the limit. They are admitted one by one under `overcommit_m`, so two of them
+    /// cannot take the same free memory.
+    void admitWaiters(const MemoryTracker & limited_tracker);
+
+    /// Whether at least one waiter may fit into the limit.
+    bool canAdmit(const MemoryTracker & limited_tracker) const;
+
+    void addWaiter(Waiter & waiter);
+    void removeWaiter(Waiter & waiter);
+    void finishWaiter(Waiter & waiter, OvercommitResult result);
+
+    // If nobody waits for memory and selected query to stop doesn't know about it,
+    // we can continue execution of the selected query.
+    void resetIfNobodyWaits() noexcept
+    {
+        if (waiters.empty() && cancellation_state == QueryCancellationState::SELECTED)
+            reset();
+    }
 
     QueryCancellationState cancellation_state;
 
-    Int64 freed_memory;
+    /// The total size of `waiters`. The limited tracker counts them, but they are not memory in use.
     Int64 required_memory;
 
-    // Both only grow, also over reset(): a released thread may compare its id after the picked query has stopped.
-    size_t next_id; // Id provided to the next thread to come in OvercommitTracker
-    size_t id_to_release; // We can release all threads with id smaller than this
-
-    bool allow_release;
+    /// No waiter is smaller. Can be too low after the smallest one has left.
+    Int64 smallest_waiter;
 };
 
 struct UserOvercommitTracker : OvercommitTracker
