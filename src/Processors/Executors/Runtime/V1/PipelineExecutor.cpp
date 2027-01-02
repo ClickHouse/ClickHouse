@@ -394,6 +394,18 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
     is_execution_finalized = true;
 
+    /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
+    /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
+    /// to be done by the executor threads. It stays within the resource accounting of the query: the CPU slots
+    /// are released only after the hooks have run, on every exit path. A failed executor must not keep its slot either:
+    /// it can be destroyed by another thread.
+    SCOPE_EXIT({
+        single_thread_cpu_slot.reset();
+        tasks.freeCPU();
+        /// No thread spawns anymore: the pool is waited for, or there is no pool.
+        cpu_slots.reset();
+    });
+
     if (exception)
     {
         logProcessorsProfile(getExceptionErrorCode(exception), getExceptionMessage(exception, /*with_stacktrace=*/ false));
@@ -407,17 +419,6 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
         step_profiler->markExecutionFinished();
         step_profiler->addProcessors(graph->getProcessors());
     }
-
-    /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
-    /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
-    /// to be done by the executor threads. It stays within the resource accounting of the query: the CPU slots
-    /// are released only after the hooks have run, on every exit path.
-    SCOPE_EXIT({
-        single_thread_cpu_slot.reset();
-        tasks.freeCPU();
-        /// No thread spawns anymore: the pool is waited for, or there is no pool.
-        cpu_slots.reset();
-    });
 
     for (size_t thread_num = 0; thread_num < tasks.getNumThreads(); ++thread_num)
         tasks.getThreadContext(thread_num).flushWorkIntervals();
