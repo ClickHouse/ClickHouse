@@ -89,6 +89,10 @@ public:
     /// Never set this for a user-visible target table.
     void setSkipTargetInsertAccessCheck(bool skip) { skip_target_insert_access_check = skip; }
 
+    /// Insert into this table instead of the one that has the name in the query now.
+    /// The access check and the search for dependent views still use the name in the query.
+    void setDestinationTable(StoragePtr table) { destination_table = std::move(table); }
+
     /// See `InsertDependenciesBuilder::trySkipVirtualColumn`. For an insert with `no_destination`, after `execute`.
     [[nodiscard]] bool trySkipVirtualColumn(const String & virtual_column) const;
 
@@ -153,6 +157,7 @@ private:
     bool select_ignores_quota = false;
     bool returning_ignores_quota = false;
     bool skip_target_insert_access_check = false;
+    StoragePtr destination_table;
 
     size_t max_threads = 0;
     size_t max_insert_threads = 0;

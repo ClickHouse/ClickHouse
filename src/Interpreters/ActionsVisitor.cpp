@@ -1761,9 +1761,8 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
                 if (auto set = data.prepared_sets->findStorage(set_key))
                     return set;
 
-                if (std::shared_ptr<StorageSet> storage_set = getSetStorageFromTable(table, data.getContext()))
+                if (std::shared_ptr<StorageSet> storage_set = getSetStorageWithAccessCheck(table, data.getContext()))
                 {
-                    storage_set->checkNoRowPolicy(data.getContext());
 #if CLICKHOUSE_CLOUD
                     /// NOLINT(storage-cast): `storage_set` is resolved above.
                     if (auto * storage_shared_set = dynamic_cast<StorageSharedSet *>(storage_set.get()))

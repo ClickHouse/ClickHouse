@@ -109,7 +109,10 @@ private:
 
 /// The `StorageSet` behind a chain of `StorageAlias` wrappers, shared because the caller holds only the wrapper, or nullptr.
 /// With a `context`, each alias needs `SHOW_TABLES` on its target before it is resolved, and if the chain ends in a set,
-/// what `checkNoRowPolicy` requires of the target, which the caller still checks.
+/// every name in the chain needs what `checkNoRowPolicy` requires. A set without an alias is not checked.
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context = nullptr);
+
+/// The same for a caller that takes the set: a set without an alias is checked too.
+std::shared_ptr<StorageSet> getSetStorageWithAccessCheck(const StoragePtr & storage, const ContextPtr & context);
 
 }

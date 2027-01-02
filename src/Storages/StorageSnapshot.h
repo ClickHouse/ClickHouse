@@ -44,11 +44,6 @@ struct StorageSnapshot
     [[nodiscard]] std::shared_ptr<StorageSnapshot> clone(DataPtr data_) const;
     [[nodiscard]] std::shared_ptr<StorageSnapshot> clone(StorageMetadataPtr metadata_, DataPtr data_) const;
 
-    /// Returns an equivalent snapshot that additionally owns `holder`, whose referent must be `storage`.
-    /// Ownership is what keeps that storage alive: DatabaseCatalog::getTablesToDrop treats a dropped
-    /// table as unused as soon as its only remaining shared_ptr is the catalog's own.
-    [[nodiscard]] std::shared_ptr<StorageSnapshot> withStorageHolder(ConstStoragePtr holder) const;
-
     /// Get columns description
     [[nodiscard]] ColumnsDescription getAllColumnsDescription() const;
 
@@ -81,11 +76,6 @@ struct StorageSnapshot
     /// Get default expression for a column.
     /// Takes into account physical and virtual columns.
     [[nodiscard]] std::optional<ColumnDefault> getDefault(const String & column_name) const;
-
-private:
-    /// Empty on almost every snapshot: one that is consumed inside the scope of an owning
-    /// StoragePtr must not delay the drop of its table.
-    ConstStoragePtr storage_holder;
 };
 
 using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;

@@ -16,16 +16,15 @@
 /// took the snapshot keeps a StoragePtr. StorageAlias breaks that: it hands out a snapshot of the table
 /// it points at, which its own caller neither owns nor locks, so the target could be dropped and
 /// destroyed under a running query (heap-use-after-free in IStorage::getStorageID, STID 2350-8243).
-/// withStorageHolder is the opt-in ownership token that closes it. These tests assert the token
-/// mechanism through weak_ptr expiry, which is deterministic and needs no sanitizer.
+/// So its snapshot and its metadata own the target. These tests assert that through weak_ptr expiry,
+/// which is deterministic and needs no sanitizer.
 
 namespace
 {
 
 using namespace DB;
 
-/// The invariant is a property of StorageSnapshot itself and holds for any engine, so the cheapest
-/// storage that can serve the base getStorageSnapshot is enough; a real engine would only add a
+/// The cheapest storage that can serve the base getStorageSnapshot is enough: a real engine would only add a
 /// Context and a disk to the fixture.
 class StorageForSnapshotHolderTest final : public IStorage
 {
@@ -39,129 +38,6 @@ StoragePtr makeStorage(const String & database, const String & table)
     return std::make_shared<StorageForSnapshotHolderTest>(StorageID{database, table});
 }
 
-StoragePtr makeStorage(const String & table)
-{
-    return makeStorage("test_db", table);
-}
-
-StorageSnapshotPtr takeSnapshot(const StoragePtr & storage)
-{
-    return storage->getStorageSnapshot(std::make_shared<StorageInMemoryMetadata>(), nullptr);
-}
-
-}
-
-TEST(StorageSnapshotStorageHolder, PinsTheReferentUntilTheLastSnapshotIsGone)
-{
-    auto storage = makeStorage("pinned");
-    std::weak_ptr<const IStorage> weak = storage;
-    const String expected_name = storage->getStorageID().getFullTableName();
-
-    auto original = takeSnapshot(storage);
-    auto pinned = original->withStorageHolder(storage);
-
-    original.reset();
-    storage.reset();
-
-    /// The token is the only owner left, so the referent is still alive and readable.
-    ASSERT_FALSE(weak.expired());
-    EXPECT_EQ(pinned->storage.getStorageID().getFullTableName(), expected_name);
-
-    auto cloned = pinned->clone(nullptr);
-    pinned.reset();
-
-    /// clone has to carry the token, or every projection and metadata re-wrap would silently drop it.
-    ASSERT_FALSE(weak.expired());
-    EXPECT_EQ(cloned->storage.getStorageID().getFullTableName(), expected_name);
-
-    cloned.reset();
-
-    /// And the token has to be released with the last snapshot, or the table would never be dropped.
-    EXPECT_TRUE(weak.expired());
-}
-
-TEST(StorageSnapshotStorageHolder, DoesNotInstallTheTokenInTheSourceSnapshot)
-{
-    auto storage = makeStorage("shared");
-    std::weak_ptr<const IStorage> weak = storage;
-
-    auto original = takeSnapshot(storage);
-    auto pinned = original->withStorageHolder(storage);
-
-    /// One snapshot is shared between the readers of a query (the query metadata cache and the pinned
-    /// snapshot of CREATE MATERIALIZED VIEW ... POPULATE both hand out the same object), so the token
-    /// must land on a new snapshot instead of being written into shared state.
-    EXPECT_NE(original.get(), pinned.get());
-
-    storage.reset();
-    pinned.reset();
-
-    /// `original` is what such a cache would still be handing out, and it must be exactly as
-    /// non-owning as it was before the call. It is deliberately not dereferenced here.
-    EXPECT_TRUE(weak.expired());
-}
-
-TEST(StorageSnapshotStorageHolder, IsNonOwningWithoutAToken)
-{
-    auto storage = makeStorage("unpinned");
-    std::weak_ptr<const IStorage> weak = storage;
-
-    auto snapshot = takeSnapshot(storage);
-    storage.reset();
-
-    /// The token is opt-in: a snapshot consumed inside the scope of an owning StoragePtr must not
-    /// delay the drop of its table. This is also the control for the assertions above.
-    EXPECT_TRUE(weak.expired());
-}
-
-TEST(StorageSnapshotStorageHolder, AliasChainKeepsTheInnermostReferentPinned)
-{
-    auto base = makeStorage("base");
-    auto intermediate = makeStorage("intermediate_alias");
-    std::weak_ptr<const IStorage> weak_base = base;
-    std::weak_ptr<const IStorage> weak_intermediate = intermediate;
-    const String expected_name = base->getStorageID().getFullTableName();
-
-    /// An `outer_alias -> inner_alias -> base` chain is supported (04946_storage_alias_attach_stored
-    /// _definition.sh), and it resolves innermost-first: the inner link pins the referent it took the
-    /// snapshot from, then the outer link offers its own target, which is the inner alias instead.
-    auto inner = takeSnapshot(base)->withStorageHolder(base);
-    auto outer = inner->withStorageHolder(intermediate);
-
-    inner.reset();
-    base.reset();
-    intermediate.reset();
-
-    /// The first token wins, so the referent stays pinned. An unconditional overwrite would pin the
-    /// intermediate alias instead and leave the referent to be freed under the query.
-    ASSERT_FALSE(weak_base.expired());
-    EXPECT_EQ(outer->storage.getStorageID().getFullTableName(), expected_name);
-
-    /// The intermediate is dropped rather than kept, so a chain does not accumulate pins.
-    EXPECT_TRUE(weak_intermediate.expired());
-}
-
-TEST(StorageSnapshotStorageHolder, CloneWithMetadataCarriesTheToken)
-{
-    auto storage = makeStorage("re_wrapped");
-    std::weak_ptr<const IStorage> weak = storage;
-    const String expected_name = storage->getStorageID().getFullTableName();
-
-    auto pinned = takeSnapshot(storage)->withStorageHolder(storage);
-
-    /// TableNode::updateStorage and TableNode::setTableExpressionModifiers re-wrap a snapshot through
-    /// the two-argument overload, so a table expression carrying `FINAL` or `SAMPLE` reaches it on an
-    /// ordinary read.
-    auto rewrapped = pinned->clone(std::make_shared<StorageInMemoryMetadata>(), pinned->data);
-
-    pinned.reset();
-    storage.reset();
-
-    ASSERT_FALSE(weak.expired());
-    EXPECT_EQ(rewrapped->storage.getStorageID().getFullTableName(), expected_name);
-
-    rewrapped.reset();
-    EXPECT_TRUE(weak.expired());
 }
 
 namespace
@@ -218,4 +94,29 @@ TEST(StorageSnapshotStorageHolder, StorageAliasPinsTheTargetForASnapshotWithoutD
         "test_storage_alias_holder_without_data_db",
         [](const StorageAlias & alias, ContextPtr context)
         { return alias.getStorageSnapshotWithoutData(std::make_shared<StorageInMemoryMetadata>(), context); });
+}
+
+TEST(StorageSnapshotStorageHolder, StorageAliasMetadataPinsTheTarget)
+{
+    const String database_name = "test_storage_alias_holder_metadata_db";
+    auto context = getContext().context;
+
+    auto database = std::make_shared<DatabaseMemory>(database_name, context);
+    DatabaseCatalog::instance().attachDatabase(database_name, database);
+    SCOPE_EXIT({ DatabaseCatalog::instance().detachDatabase(context, database_name, false, false); });
+
+    auto target = makeStorage(database_name, "target");
+    std::weak_ptr<const IStorage> weak_target = target;
+    database->attachTable(context, "target", target, {});
+    target.reset();
+
+    auto alias = std::make_shared<StorageAlias>(StorageID{database_name, "alias"}, context, database_name, "target");
+    StorageMetadataHandle metadata = alias->getInMemoryMetadataPtr(context, false);
+
+    /// From here only the metadata can keep the target alive.
+    database->detachTable(context, "target");
+    EXPECT_FALSE(weak_target.expired());
+
+    metadata = nullptr;
+    EXPECT_TRUE(weak_target.expired());
 }

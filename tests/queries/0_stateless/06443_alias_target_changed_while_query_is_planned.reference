@@ -1,0 +1,47 @@
+String to FixedString
+a string
+The next query reads the new table
+FixedString(16)	1
+The same column types
+a string
+ALTER of a column that the query reads
+before the ALTER
+DROP and CREATE
+before the DROP
+Distributed to MergeTree
+45
+MergeTree to Distributed
+190
+MergeTree to Log: a row policy on the alias, PREWHERE, FINAL
+3
+3
+1
+An alias of an alias
+a string
+The alias is read by merge(), a Buffer table and a materialized view
+a string
+a string
+a string
+Before PREWHERE is planned
+3
+100
+Before the row policy of the target is looked up
+3
+100
+Before the set of a Set table is taken, the user has no grant on the other table
+1
+100
+The same with a row policy on the name in the definition of the alias
+ACCESS_DENIED
+INSERT into the alias, the user has no grant on the other table
+String	1	x100
+FixedString	0	
+view	1
+INSERT into a Buffer table over the alias, the query reads the alias too
+String	2	first copy
+FixedString	0	
+view	2
+INSERT into a Buffer table over the alias, every block looks the target up
+String	1	first
+FixedString	1	second
+view	2

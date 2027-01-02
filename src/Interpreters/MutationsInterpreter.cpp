@@ -163,8 +163,8 @@ void checkNoRowPolicyForSetOperands(
                         table_identifier->formatForErrorMessage());
 
                 auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
-                if (auto storage_set = table_node ? getSetStorageFromTable(table_node->getStorage(), context) : nullptr)
-                    storage_set->checkNoRowPolicy(context);
+                if (table_node)
+                    getSetStorageWithAccessCheck(table_node->getStorage(), context);
             }
         }
 

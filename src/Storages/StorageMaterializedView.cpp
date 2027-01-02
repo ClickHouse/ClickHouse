@@ -565,8 +565,9 @@ QueryProcessingStage::Enum StorageMaterializedView::getQueryProcessingStage(
     const StorageSnapshotPtr &,
     SelectQueryInfo & query_info) const
 {
-    const auto target_metadata = getTargetTable()->getInMemoryMetadataPtr(local_context, false);
-    return getTargetTable()->getQueryProcessingStage(local_context, to_stage, getTargetTable()->getStorageSnapshot(target_metadata, local_context), query_info);
+    const auto target = getTargetTable();
+    const auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
+    return target->getQueryProcessingStage(local_context, to_stage, target->getStorageSnapshot(target_metadata, local_context), query_info);
 }
 
 StorageMetadataHandle StorageMaterializedView::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const
@@ -1418,7 +1419,7 @@ static std::optional<bool> keepsDataOnlyInMemory(
             continue;
         }
         auto underlying = table->getUnderlyingStorages();
-        table = underlying.size() == 1 ? underlying.front() : nullptr;
+        table = underlying.size() == 1 ? underlying.front().storage : nullptr;
     }
     if (unknown)
         return std::nullopt;

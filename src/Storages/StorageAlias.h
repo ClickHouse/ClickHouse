@@ -4,6 +4,9 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Access/Common/AccessType.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <memory>
+#include <mutex>
 #include <optional>
 
 namespace DB
@@ -32,12 +35,14 @@ public:
     bool producesMergeableState(const ContextPtr & query_context) const override;
 
     bool readsFromOtherTables() const override { return true; }
-    std::vector<StoragePtr> getUnderlyingStorages() const override
+    std::vector<UnderlyingStorage> getUnderlyingStorages() const override
     {
         if (auto target = tryGetTargetTable())
-            return {target};
+            return {{std::move(target), getDeclaredTargetID()}};
         return {};
     }
+
+    StorageID getDeclaredTargetID() const { return StorageID(target_database, target_table); }
 
     /// An `Alias` has no data of its own, so a bulk `TRUNCATE ALL TABLES` must skip it.
     /// Only the bulk paths consult this; an explicit `TRUNCATE TABLE <alias>` still truncates the target.
@@ -47,9 +52,11 @@ public:
     /// unique-key table read through an alias would look unconstrained to the planner.
     bool hasUniqueKey() const override;
 
-    /// Get the target storage this alias points to
+    /// Get the target storage this alias points to: by its name with `access_check`, otherwise the one the query already uses.
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
-    StoragePtr tryGetTargetTable() const { return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getContext()); }
+    StoragePtr tryGetTargetTable() const { return getTargetTableOfCurrentQuery(/*throw_if_not_found=*/ false); }
+    /// The one the query already uses, with the grant checked on the name in the definition of the alias.
+    StoragePtr getTargetTableOfQuery(const TargetAccess & access_check) const;
 
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.
@@ -147,7 +154,7 @@ public:
     /// so the check is repeated here, before the data is queued.
     void checkInsertIsAllowed(ContextPtr local_context) const override
     {
-        getTargetTable(TargetAccess{local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);
+        getTargetTableOfQuery({local_context, AccessType::INSERT})->checkInsertIsAllowed(local_context);
     }
 
     /// Mutate target table
@@ -167,15 +174,9 @@ public:
     void updateExternalDynamicMetadataIfExists(ContextPtr local_context) override;
     void checkTableCanBeDropped(ContextPtr /*query_context*/) const override {}
 
-    StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override
-    {
-        auto target = tryGetTargetTable();
-        if (!target)
-            return std::make_shared<StorageInMemoryMetadata>();
+    StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override;
 
-        return target->getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
-    }
-
+    /// Both keep the target alive. Only the one with data also locks it for share, so `read` must be given that one.
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 
@@ -368,6 +369,10 @@ public:
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
 private:
+    StoragePtr getTargetTableOfCurrentQuery(bool throw_if_not_found) const;
+
+    StorageSnapshotPtr getTargetSnapshot(const StorageMetadataPtr & metadata_snapshot, const ContextPtr & query_context, bool with_data) const;
+
     /// The target, after checking the grants that `commands` need on it.
     StoragePtr getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const;
 
@@ -377,6 +382,13 @@ private:
 protected:
     String target_database;
     String target_table;
+
+private:
+    /// The target that each running query uses. An entry lives while the query holds a pointer, metadata, a snapshot or a sink that it
+    /// got through this alias. The value is not a weak pointer to the table: the catalog holds the table too, and that must not count.
+    mutable std::mutex targets_of_queries_mutex;
+    mutable MapWithMemoryTracking<ContextWeakPtr, std::weak_ptr<const StoragePtr>, std::owner_less<>> targets_of_queries
+        TSA_GUARDED_BY(targets_of_queries_mutex);
 };
 
 }

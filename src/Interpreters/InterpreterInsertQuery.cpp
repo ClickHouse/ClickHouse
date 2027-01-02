@@ -253,7 +253,8 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
     }
 
     /// The insert path reads engine facts the proxy of an unloaded table cannot answer.
-    return resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(query.table_id, current_context));
+    return resolveStorageProxyLoading(
+        destination_table ? destination_table : DatabaseCatalog::instance().getTable(query.table_id, current_context));
 }
 
 bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(

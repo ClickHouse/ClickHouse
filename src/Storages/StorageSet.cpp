@@ -256,7 +256,8 @@ void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
 
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context)
 {
-    VectorWithMemoryTracking<StorageID> alias_ids;
+    /// The names in the query and in the definitions of the aliases, whatever the tables are called by now.
+    VectorWithMemoryTracking<StorageID> checked_ids;
     UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
     StoragePtr current = storage;
 
@@ -264,11 +265,11 @@ std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, c
     {
         if (auto storage_set = castStorage<StorageSet>(current, DeferredTable::Load))
         {
-            if (context && !alias_ids.empty())
+            if (context && !checked_ids.empty())
             {
                 const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
-                for (const auto & alias_id : alias_ids)
-                    checkSetOperandAccess(alias_id, metadata->getColumns(), context);
+                for (const auto & checked_id : checked_ids)
+                    checkSetOperandAccess(checked_id, metadata->getColumns(), context);
             }
             return storage_set;
         }
@@ -278,12 +279,24 @@ std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, c
         if (!alias || !visited.insert(alias->getStorageID()).second)
             return nullptr;
 
-        alias_ids.push_back(alias->getStorageID());
+        if (checked_ids.empty())
+            checked_ids.push_back(alias->getStorageID());
+        checked_ids.push_back(alias->getDeclaredTargetID());
         /// As in `StorageAlias::read`, the target is looked up only once the user may see it.
-        current = context ? alias->getTargetTable(StorageAlias::TargetAccess{context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
+        current = context ? alias->getTargetTableOfQuery({context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
     }
 
     return nullptr;
+}
+
+
+std::shared_ptr<StorageSet> getSetStorageWithAccessCheck(const StoragePtr & storage, const ContextPtr & context)
+{
+    auto storage_set = getSetStorageFromTable(storage, context);
+    /// Behind an alias, the current name of the set can be another one than the query was analyzed with.
+    if (storage_set && !castStorage<StorageAlias>(storage, DeferredTable::Load))
+        storage_set->checkNoRowPolicy(context);
+    return storage_set;
 }
 
 
