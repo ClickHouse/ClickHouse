@@ -67,11 +67,11 @@ SELECT 'two if keys, cube', a, b FROM
 )
 ORDER BY a NULLS LAST, b NULLS LAST SETTINGS group_by_use_nulls = 1;
 
--- The query from the report, with the condition and the always-false branch kept as they were.
+-- The query from the report, with the always-false branch cast to the type of the column.
 SELECT 'reported query', x, c FROM
 (
     SELECT (SELECT c0) AS x, count() AS c FROM (SELECT CAST('1', 'Bool')) AS t0(c0)
-    GROUP BY GROUPING SETS ((if(82, c0, (1 IN tuple(2, 2147483648, 5, toUInt128(4), 3)))), ())
+    GROUP BY GROUPING SETS ((if(82, c0, (1 IN tuple(2, 2147483648, 5, toUInt128(4), 3))::Bool)), ())
 )
 ORDER BY x NULLS LAST SETTINGS group_by_use_nulls = 1;
 
@@ -190,6 +190,15 @@ SELECT 'nested dictionary condition, rollup', (SELECT c0) FROM (SELECT 1::Bool A
 GROUP BY if(1, if(dictGet('d05385', 'v', id) = 'x', false, c0), false) WITH ROLLUP
 ORDER BY if(1, if(dictGet('d05385', 'v', id) = 'x', false, c0), false) NULLS LAST
 SETTINGS group_by_use_nulls = 1, optimize_inverse_dictionary_lookup = 1;
+
+-- `if` of a `Bool` and a `UInt8` branch is `UInt8`, so the key does not collapse to the `Bool` column.
+SELECT (SELECT c0) FROM (SELECT 1::Bool) t0(c0)
+GROUP BY if(82, c0, (1 IN tuple(2, 3))) WITH ROLLUP
+SETTINGS group_by_use_nulls = 1; -- { serverError NOT_IMPLEMENTED }
+
+SELECT (SELECT c0) FROM (SELECT 1::Bool) t0(c0)
+GROUP BY if(0, (1 IN tuple(2, 3)), c0) WITH ROLLUP
+SETTINGS group_by_use_nulls = 1; -- { serverError NOT_IMPLEMENTED }
 
 -- A key that does not collapse to the correlated column keeps rejecting the query.
 SELECT (SELECT c0) FROM (SELECT 1::Bool) t0(c0)

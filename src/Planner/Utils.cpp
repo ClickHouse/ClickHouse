@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/transformTypesRecursively.h>
 #include <DataTypes/TypeTree.h>
 
@@ -197,8 +198,20 @@ bool changesVariant(const DataTypePtr & branch_type, const DataTypePtr & target_
 
 DataTypePtr getBranchTargetType(const DataTypePtr & branch_type, const DataTypePtr & common_type)
 {
-    auto target = replaceNestedTypesInPair(branch_type, common_type, adoptCommonLeaf);
-    return target && !changesVariant(branch_type, target) ? target : branch_type;
+    /// A `Bool` where the common type has `UInt8` is replaced even if the rest of the column keeps the branch's type.
+    DataTypePtr result = branch_type;
+    if (!equalsIncludingBool(common_type, branch_type))
+    {
+        auto adopt_bool = [](const DataTypePtr & common_leaf, const DataTypePtr & branch_leaf)
+        {
+            return equalsIncludingBool(common_leaf, branch_leaf) ? branch_leaf : common_leaf;
+        };
+        if (auto replaced = replaceNestedTypesInPair(common_type, branch_type, adopt_bool, /*left_is_common_type=*/ true))
+            result = replaced;
+    }
+
+    auto target = replaceNestedTypesInPair(result, common_type, adoptCommonLeaf);
+    return target && !changesVariant(result, target) ? target : result;
 }
 
 /// Collect a type together with all its nested types, in pre-order.

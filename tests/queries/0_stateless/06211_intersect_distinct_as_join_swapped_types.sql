@@ -1,7 +1,7 @@
 -- `INTERSECT DISTINCT` must return the column types of the first query.
 -- The planner casts the second query to these types if `IDataType::equals` says that the types are different,
 -- or if they differ only in the time zone of a `DateTime` outside a `Variant`. But `equals` ignores other differences
--- too: `Bool` vs `UInt8`, a time zone inside a `Variant`, and the parameters of an aggregate function.
+-- too: a time zone inside a `Variant`, and the parameters of an aggregate function.
 -- In these cases, the second query keeps its own type.
 -- When the join swaps its inputs, it returns the columns of the second query, so the result gets the wrong type,
 -- for example the time zone of the second query.
@@ -27,11 +27,12 @@ SELECT max(explain LIKE '%Input (left): __set_operation_1_%') FROM (EXPLAIN acti
 SELECT d64, toTypeName(d64) FROM (SELECT d64 FROM t_first INTERSECT DISTINCT SELECT d64 FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_1_%') FROM (EXPLAIN actions = 1 SELECT d64 FROM t_first INTERSECT DISTINCT SELECT d64 FROM t_second);
 
+-- The common type of `Bool` and `UInt8` is `UInt8`, so here the planner casts the first query.
 SELECT b, toTypeName(b) FROM (SELECT b FROM t_first INTERSECT DISTINCT SELECT b FROM t_second);
-SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT b FROM t_first INTERSECT DISTINCT SELECT b FROM t_second);
+SELECT max(explain LIKE '%Input (left): __set_operation_1_%') FROM (EXPLAIN actions = 1 SELECT b FROM t_first INTERSECT DISTINCT SELECT b FROM t_second);
 
 SELECT * FROM (SELECT [d], toNullable(d), (d, b) FROM t_first INTERSECT DISTINCT SELECT [d], toNullable(d), (d, b) FROM t_second);
-SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT [d], toNullable(d), (d, b) FROM t_first INTERSECT DISTINCT SELECT [d], toNullable(d), (d, b) FROM t_second);
+SELECT max(explain LIKE '%Input (left): __set_operation_1_%') FROM (EXPLAIN actions = 1 SELECT [d], toNullable(d), (d, b) FROM t_first INTERSECT DISTINCT SELECT [d], toNullable(d), (d, b) FROM t_second);
 
 SELECT v, toTypeName(v) FROM (SELECT d::Variant(DateTime('UTC'), String) AS v FROM t_first INTERSECT DISTINCT SELECT d::Variant(DateTime('Asia/Tokyo'), String) FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT d::Variant(DateTime('UTC'), String) FROM t_first INTERSECT DISTINCT SELECT d::Variant(DateTime('Asia/Tokyo'), String) FROM t_second);
