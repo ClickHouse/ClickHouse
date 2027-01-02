@@ -699,6 +699,7 @@ void executeQuery(
             main_table,
             table_func_ptr,
             new_context,
+            *query_info.storage_limits,
             plans,
             remote_shards,
             static_cast<UInt32>(shards),
@@ -1246,7 +1247,8 @@ void executeQueryWithParallelReplicas(
             processed_stage,
             coordinator,
             std::move(analyzed_read_from_merge_tree),
-            local_replica_index);
+            local_replica_index,
+            *storage_limits);
 
         if (!with_parallel_replicas || connection_pools.size() == 1)
         {

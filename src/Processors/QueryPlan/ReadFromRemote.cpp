@@ -785,7 +785,7 @@ void ReadFromRemote::addLazyPipe(
             my_context = context, my_throttler = throttler, my_log = log,
             my_main_table = main_table, my_table_func_ptr = table_func_ptr,
             my_scalars = scalars, my_external_tables = external_tables,
-            my_stage = stage, my_storage = storage, my_shard_scope_identity = shard_scope_identity,
+            my_stage = stage, my_storage = storage, my_storage_limits = storage_limits, my_shard_scope_identity = shard_scope_identity,
             add_agg_info, add_totals, add_extremes, async_read, async_query_sending,
             parallel_marshalling_threads]() mutable
         -> QueryPipelineBuilder
@@ -862,7 +862,7 @@ void ReadFromRemote::addLazyPipe(
                     local_stage = QueryProcessingStage::WithMergeableStateAfterAggregation;
 
                 auto plan = createLocalPlan(
-                    query, *header, my_context, local_stage, my_shard.shard_info.shard_num, my_shard_count);
+                    query, *header, my_context, local_stage, my_shard.shard_info.shard_num, my_shard_count, *my_storage_limits);
 
                 return std::move(*plan->buildQueryPipeline(QueryPlanOptimizationSettings(my_context), BuildQueryPipelineSettings(my_context)));
             }
@@ -896,6 +896,11 @@ void ReadFromRemote::addLazyPipe(
 
         auto pipe = createRemoteSourcePipe(
             remote_query_executor, add_agg_info, add_totals, add_extremes, async_read, async_query_sending, parallel_marshalling_threads);
+
+        /// `initializePipeline` cannot reach these processors, they do not exist yet when it runs.
+        for (const auto & processor : pipe.getProcessors())
+            processor->setStorageLimits(my_storage_limits);
+
         QueryPipelineBuilder builder;
         builder.init(std::move(pipe));
         return builder;

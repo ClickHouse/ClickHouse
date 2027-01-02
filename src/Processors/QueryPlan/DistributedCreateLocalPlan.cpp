@@ -19,6 +19,7 @@ std::unique_ptr<QueryPlan> createLocalPlan(
     QueryProcessingStage::Enum processed_stage,
     size_t shard_num,
     size_t shard_count,
+    const StorageLimitsList & storage_limits,
     bool build_logical_plan,
     const std::string & default_database)
 {
@@ -56,6 +57,7 @@ std::unique_ptr<QueryPlan> createLocalPlan(
     /// The query is printed from the initiator's resolved query tree.
     select_query_options.positional_arguments_already_resolved = true;
     auto interpreter = InterpreterSelectQueryAnalyzer(query_ast, new_context, select_query_options);
+    interpreter.addStorageLimits(storage_limits);
     query_plan = std::make_unique<QueryPlan>(std::move(interpreter).extractQueryPlan());
 
     addConvertingActions(*query_plan, header, new_context);

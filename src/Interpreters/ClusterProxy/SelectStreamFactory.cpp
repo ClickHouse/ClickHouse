@@ -76,6 +76,7 @@ void SelectStreamFactory::createForShard(
     const StorageID & main_table,
     const ASTPtr & table_func_ptr,
     ContextPtr context,
+    const StorageLimitsList & storage_limits,
     QueryPlanPtrs & local_plans,
     Shards & remote_shards,
     UInt32 shard_count,
@@ -120,7 +121,7 @@ void SelectStreamFactory::createForShard(
         }
 
         local_plans.emplace_back(createLocalPlan(
-            query.ast->clone(), *header, local_context, processed_stage, shard_info.shard_num, shard_count));
+            query.ast->clone(), *header, local_context, processed_stage, shard_info.shard_num, shard_count, storage_limits));
     };
 
     // If lazy is true, a lazy pipe will be created. It will try to use the local replica and, if not possible, will use DelayedSource for reading from remote replica.
@@ -137,7 +138,8 @@ void SelectStreamFactory::createForShard(
         if (settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge])
         {
             query_plan = createLocalPlan(
-                query.ast->clone(), *header, context, processed_stage, shard_info.shard_num, shard_count, true, shard_info.default_database);
+                query.ast->clone(), *header, context, processed_stage, shard_info.shard_num, shard_count, storage_limits,
+                true, shard_info.default_database);
 
             shard_header = query_plan->getCurrentHeader();
         }

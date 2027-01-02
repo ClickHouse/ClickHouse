@@ -200,7 +200,8 @@ std::pair<QueryPlanPtr, bool> createLocalPlanForParallelReplicas(
     QueryProcessingStage::Enum processed_stage,
     ParallelReplicasReadingCoordinatorPtr coordinator,
     QueryPlanStepPtr analyzed_read_from_merge_tree,
-    size_t replica_number)
+    size_t replica_number,
+    const StorageLimitsList & storage_limits)
 {
     checkStackSize();
 
@@ -259,6 +260,7 @@ std::pair<QueryPlanPtr, bool> createLocalPlanForParallelReplicas(
     }
 
     auto interpreter = InterpreterSelectQueryAnalyzer(local_query_tree, new_context, select_query_options);
+    interpreter.addStorageLimits(storage_limits);
     auto query_plan = std::make_unique<QueryPlan>(std::move(interpreter).extractQueryPlan());
 
     const bool allow_view_over_mergetree = context->getSettingsRef()[Setting::parallel_replicas_allow_view_over_mergetree];
