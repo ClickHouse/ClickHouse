@@ -1,0 +1,17 @@
+on fly
+['c']	['z']	0	1	9	\N	2
+['c']	0	1	0
+0
+0
+several commands on fly
+100	[]
+several commands
+100	[]
+patch part after the mutation
+[1]	1
+column name with a dot
+{"b":{"c":7}}	42
+materialized column
+[0]	1
+subcolumn that only the part has
+31
