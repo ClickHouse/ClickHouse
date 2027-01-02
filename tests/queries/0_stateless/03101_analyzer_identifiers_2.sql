@@ -65,7 +65,7 @@ SELECT '---';
 
 SELECT x + 1 AS x, x FROM (SELECT 1 AS x);
 SELECT x, x + 1 AS x FROM (SELECT 1 AS x);
-SELECT 1 AS x, 2 AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT 1 AS x, 2 AS x;
 
 SELECT '---';
 

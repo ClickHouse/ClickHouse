@@ -826,12 +826,43 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
     return stage;
 }
 
+static bool hasDifferentExpressionsWithSameName(const QueryTreeNodePtr & query_tree)
+{
+    const auto * query_node = query_tree ? query_tree->as<QueryNode>() : nullptr;
+    if (!query_node)
+        return false;
+
+    const auto & projection_nodes = query_node->getProjection().getNodes();
+    const auto & projection_columns = query_node->getProjectionColumns();
+
+    /// The same hash as in `deduplicateProjectionAliases`, which strips the alias of the second expression.
+    auto get_expression_hash = [&](size_t position) { return projection_nodes[position]->toAST()->getTreeHash(/*ignore_aliases=*/ true); };
+
+    std::unordered_map<std::string_view, size_t> name_to_first_position;
+    for (size_t position = 0; position < projection_columns.size(); ++position)
+    {
+        auto [it, inserted] = name_to_first_position.emplace(projection_columns[position].name, position);
+        if (inserted)
+            continue;
+
+        /// Columns of two different sources without an alias have the same hash.
+        if (get_expression_hash(it->second) != get_expression_hash(position)
+            || !projection_nodes[it->second]->isEqualLocal(*projection_nodes[position], {.compare_aliases = false}))
+            return true;
+    }
+
+    return false;
+}
+
 QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
     QueryProcessingStage::Enum to_stage, const Settings & settings, size_t nodes, const SelectQueryInfo & query_info) const
 {
+    /// At `Complete` a shard returns columns by projection names, which do not tell apart two different expressions with one name.
+    const bool complete_is_ambiguous = to_stage == QueryProcessingStage::Complete && hasDifferentExpressionsWithSameName(query_info.query_tree);
+
     if (settings[Setting::distributed_group_by_no_merge])
     {
-        if (settings[Setting::distributed_group_by_no_merge] == DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION)
+        if (settings[Setting::distributed_group_by_no_merge] == DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION || complete_is_ambiguous)
         {
             if (settings[Setting::distributed_push_down_limit])
                 return QueryProcessingStage::WithMergeableStateAfterAggregationAndLimit;
@@ -866,7 +897,7 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
 
     /// If there is only one node, the query can be fully processed by the
     /// shard, initiator will work as a proxy only.
-    if (nodes == 1)
+    if (nodes == 1 && !complete_is_ambiguous)
     {
         /// In case the query was processed to
         /// WithMergeableStateAfterAggregation/WithMergeableStateAfterAggregationAndLimit
@@ -877,7 +908,7 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
     }
 
     std::optional<QueryProcessingStage::Enum> optimized_stage = getOptimizedQueryProcessingStageAnalyzer(query_info, settings);
-    if (optimized_stage)
+    if (optimized_stage && !(complete_is_ambiguous && *optimized_stage == QueryProcessingStage::Complete))
     {
         if (*optimized_stage == QueryProcessingStage::Complete)
             return std::min(to_stage, *optimized_stage);

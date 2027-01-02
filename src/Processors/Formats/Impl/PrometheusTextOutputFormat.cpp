@@ -72,6 +72,7 @@ void getColumnPos(const Block & header, const String & col_name, Pred&& pred, Re
 
     if (header.has(col_name, true))
     {
+        header.checkColumnIsUnambiguous(col_name);
         res = header.getPositionByName(col_name);
         const auto & col = header.getByName(col_name);
         if (!pred(col.type, is_optional))

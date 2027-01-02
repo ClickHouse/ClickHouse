@@ -742,6 +742,13 @@ public:
     /// Resolve query node projection columns
     void resolveProjectionColumns(NamesAndTypes projection_columns_value);
 
+    /// Add a projection column to a resolved query node
+    void addProjectionColumn(QueryTreeNodePtr node, NameAndTypePair column)
+    {
+        getProjection().getNodes().push_back(std::move(node));
+        projection_columns.push_back(std::move(column));
+    }
+
     /// Clear query node projection columns
     void clearProjectionColumns()
     {
@@ -791,6 +798,17 @@ public:
         return projection_aliases_to_override;
     }
 
+    /// Names that several different projection columns have. Such a column can be returned, but not read by its name.
+    void setConflictingProjectionNames(NameSet names)
+    {
+        conflicting_projection_names = std::move(names);
+    }
+
+    [[nodiscard]] const NameSet & getConflictingProjectionNames() const
+    {
+        return conflicting_projection_names;
+    }
+
 protected:
     [[nodiscard]] bool isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) const override;
 
@@ -821,6 +839,7 @@ private:
     std::string cte_name;
     NamesAndTypes projection_columns;
     Names projection_aliases_to_override;
+    NameSet conflicting_projection_names;
     ContextMutablePtr context;
     SettingsChanges settings_changes;
     std::vector<String> default_settings;

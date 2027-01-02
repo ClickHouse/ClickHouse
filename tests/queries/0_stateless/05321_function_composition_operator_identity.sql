@@ -8,8 +8,8 @@
 DROP FUNCTION IF EXISTS __compose;
 CREATE FUNCTION __compose AS (x, y) -> x + y;
 
-SELECT arrayMap(__compose(_1, plus(_1, 1)), [1, 2]) AS x, arrayMap(_1 | plus(_1, 1), [1, 2]) AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
-SELECT arrayMap(_1 | plus(_1, 1), [1, 2]) AS x, arrayMap(__compose(_1, plus(_1, 1)), [1, 2]) AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT arrayMap(__compose(_1, plus(_1, 1)), [1, 2]) AS x, arrayMap(_1 | plus(_1, 1), [1, 2]) AS x, x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT arrayMap(_1 | plus(_1, 1), [1, 2]) AS x, arrayMap(__compose(_1, plus(_1, 1)), [1, 2]) AS x, x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 
 -- The same expression written twice is still allowed.
 SELECT arrayMap(__compose(_1, plus(_1, 1)), [1, 2]) AS x, arrayMap(__compose(_1, plus(_1, 1)), [1, 2]) AS x;

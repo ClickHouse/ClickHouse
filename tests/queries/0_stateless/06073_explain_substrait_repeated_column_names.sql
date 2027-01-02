@@ -10,6 +10,10 @@ INSERT INTO t_substrait_repeated_names VALUES (1, 2);
 SELECT JSONExtract(explain, 'relations', 1, 'root', 'input', 'set', 'inputs', 2, 'read', 'baseSchema', 'names', 'Array(String)')
 FROM (EXPLAIN SUBSTRAIT SELECT x, x FROM t_substrait_repeated_names UNION ALL SELECT x, y FROM t_substrait_repeated_names);
 
-EXPLAIN SUBSTRAIT SELECT x, x FROM t_substrait_repeated_names UNION DISTINCT SELECT x, y FROM t_substrait_repeated_names; -- { serverError NOT_IMPLEMENTED }
+-- The DISTINCT covers both columns.
+SELECT arrayMap(
+    expression -> JSONExtractUInt(expression, 'selection', 'directReference', 'structField', 'field'),
+    JSONExtractArrayRaw(explain, 'relations', 1, 'root', 'input', 'aggregate', 'groupingExpressions'))
+FROM (EXPLAIN SUBSTRAIT SELECT x, x FROM t_substrait_repeated_names UNION DISTINCT SELECT x, y FROM t_substrait_repeated_names);
 
 DROP TABLE t_substrait_repeated_names;

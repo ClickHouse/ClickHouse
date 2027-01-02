@@ -19,6 +19,8 @@ CapnProtoRowOutputFormat::CapnProtoRowOutputFormat(
 {
     schema = &schema_parser.getMessageSchema(info.getSchemaInfo());
     const auto & header = getPort(PortKind::Main).getHeader();
+    for (const auto & column : header)
+        header.checkColumnIsUnambiguous(column.name);
     serializer = std::make_unique<CapnProtoSerializer>(header.getDataTypes(), header.getNames(), *schema, format_settings.capn_proto);
 }
 

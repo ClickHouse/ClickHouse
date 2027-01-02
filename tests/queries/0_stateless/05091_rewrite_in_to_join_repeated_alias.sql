@@ -21,4 +21,4 @@ SELECT number IN (SELECT 1) AS one, number IN (SELECT 2) AS two FROM numbers(3) 
 
 -- An alias really used for two different expressions is still rejected.
 SELECT 'a repeated alias over different expressions';
-SELECT dummy IN (SELECT 1) AS ie, dummy IN (SELECT 2) AS ie FROM system.one; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT dummy IN (SELECT 1) AS ie, dummy IN (SELECT 2) AS ie, ie FROM system.one; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }

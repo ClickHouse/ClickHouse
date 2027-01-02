@@ -25,6 +25,7 @@ std::optional<size_t> getColumnIndexForJSONObjectEachRowObjectName(const Block &
             "Column name '{}' from setting format_json_object_each_row_column_for_object_name doesn't exists in header",
             format_settings.json_object_each_row.column_for_object_name);
 
+    header.checkColumnIsUnambiguous(format_settings.json_object_each_row.column_for_object_name);
     size_t index = header.getPositionByName(format_settings.json_object_each_row.column_for_object_name);
     if (!isStringOrFixedString(header.getDataTypes()[index]))
         throw Exception(

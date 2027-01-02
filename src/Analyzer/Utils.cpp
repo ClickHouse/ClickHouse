@@ -2642,4 +2642,56 @@ void removeAliasesRecursive(QueryTreeNodePtr & node)
         removeAliasesRecursive(child);
 }
 
+static NamesAndTypes getColumnsOfQueryOrUnion(const QueryTreeNodePtr & query_or_union_node)
+{
+    if (const auto * query_node = query_or_union_node->as<QueryNode>())
+        return query_node->getProjectionColumns();
+    return query_or_union_node->as<UnionNode &>().computeProjectionColumns();
+}
+
+/// Found by position: the queries of a union can give different names to one column.
+static std::unordered_set<size_t> getConflictingColumnPositions(const QueryTreeNodePtr & query_or_union_node, const NamesAndTypes & columns)
+{
+    std::unordered_map<std::string_view, std::vector<size_t>> name_to_positions;
+    for (size_t position = 0; position < columns.size(); ++position)
+        name_to_positions[columns[position].name].push_back(position);
+
+    if (name_to_positions.size() == columns.size())
+        return {};
+
+    std::unordered_set<size_t> conflicting_positions_in_queries;
+    if (const auto * union_node = query_or_union_node->as<UnionNode>())
+        for (const auto & node : union_node->getQueries().getNodes())
+            conflicting_positions_in_queries.merge(getConflictingColumnPositions(node, getColumnsOfQueryOrUnion(node)));
+
+    const auto * query_node = query_or_union_node->as<QueryNode>();
+
+    std::unordered_set<size_t> conflicting_positions;
+    for (const auto & [name, positions] : name_to_positions)
+    {
+        if (positions.size() == 1)
+            continue;
+
+        const auto & first_column = columns[positions.front()];
+        bool is_conflicting = query_node && query_node->getConflictingProjectionNames().contains(first_column.name);
+        for (size_t position : positions)
+            is_conflicting |= conflicting_positions_in_queries.contains(position) || !columns[position].type->equals(*first_column.type);
+
+        if (is_conflicting)
+            conflicting_positions.insert(positions.begin(), positions.end());
+    }
+
+    return conflicting_positions;
+}
+
+NameSet getConflictingColumnNames(const QueryTreeNodePtr & query_or_union_node)
+{
+    const auto columns = getColumnsOfQueryOrUnion(query_or_union_node);
+
+    NameSet names;
+    for (size_t position : getConflictingColumnPositions(query_or_union_node, columns))
+        names.insert(columns[position].name);
+    return names;
+}
+
 }

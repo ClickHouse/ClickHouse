@@ -135,6 +135,9 @@ public:
     [[nodiscard]] DataTypes getDataTypes() const;
     [[nodiscard]] Names getDataTypeNames() const;
 
+    /// Throws if columns of different types have this name: a lookup by name finds only one of them.
+    void checkColumnIsUnambiguous(const String & name) const;
+
     /// Hash table match `column name -> position in the block`.
 
     [[nodiscard]] const IndexByName & getIndexByName() const { return index_by_name; }

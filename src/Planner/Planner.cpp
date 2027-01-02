@@ -1011,6 +1011,12 @@ void Planner::buildPlanForUnionNode()
         /// already narrow their output to one stream, so a preliminary step there is pure overhead.
         const bool add_pre_distinct = !has_unbounded_arm && union_mode == SelectUnionMode::UNION_DISTINCT && preliminaryDistinctIsUseful(max_threads);
 
+        /// `DistinctStep` identifies the columns by name.
+        const auto result_header = query_plan.getCurrentHeader();
+        const bool has_repeated_names = result_header->getIndexByName().size() != result_header->columns();
+        if (has_repeated_names)
+            renameColumnsByPosition(query_plan, *result_header, [](size_t i) { return fmt::format("__distinct_{}", i); });
+
         if (add_pre_distinct)
         {
             auto pre_distinct_step = std::make_unique<DistinctStep>(
@@ -1042,6 +1048,9 @@ void Planner::buildPlanForUnionNode()
         }
 
         query_plan.addStep(std::move(distinct_step));
+
+        if (has_repeated_names)
+            renameColumnsByPosition(query_plan, *result_header, [&](size_t i) { return result_header->getByPosition(i).name; });
     }
 
     /// The join drops the extremes of the arms, so they are computed on the result.

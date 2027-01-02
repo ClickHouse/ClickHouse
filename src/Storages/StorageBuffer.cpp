@@ -774,8 +774,10 @@ void StorageBuffer::read(
         auto query_tree = query_info.query_tree->clone();
         removeGroupingFunctionSpecializations(query_tree, /*keep_ordinary=*/ true);
 
-        auto interpreter
-            = InterpreterSelectQueryAnalyzer(queryNodeToSelectQuery(query_tree), local_context, buffers_select_query_options, storage);
+        auto ast = queryNodeToSelectQuery(query_tree);
+        deduplicateProjectionAliasesIfFirstIsRead(ast);
+
+        auto interpreter = InterpreterSelectQueryAnalyzer(ast, local_context, buffers_select_query_options, storage);
         interpreter.addStorageLimits(*query_info.storage_limits);
         buffers_plan = std::move(interpreter).extractQueryPlan();
     }

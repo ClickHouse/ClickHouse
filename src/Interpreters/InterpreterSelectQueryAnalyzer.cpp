@@ -48,6 +48,7 @@
 
 #include <Poco/Logger.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 
 #include <array>
 #include <string_view>
@@ -63,6 +64,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int UNSUPPORTED_METHOD;
 }
 
@@ -644,6 +646,18 @@ std::pair<SharedHeader, PlannerContextPtr> InterpreterSelectQueryAnalyzer::getSa
 {
     planner.buildQueryPlanIfNeeded();
     return {planner.getQueryPlan().getCurrentHeader(), planner.getPlannerContext()};
+}
+
+void InterpreterSelectQueryAnalyzer::checkResultNamesAreUnambiguous() const
+{
+    const auto conflicting_names = getConflictingColumnNames(query_tree);
+    if (conflicting_names.empty())
+        return;
+
+    const NameOrderedSet ordered_names(conflicting_names.begin(), conflicting_names.end());
+    throw Exception(ErrorCodes::AMBIGUOUS_COLUMN_NAME,
+        "The query returns several different columns with the name {}, so they cannot be found by name. Use different aliases",
+        backQuote(*ordered_names.begin()));
 }
 
 BlockIO InterpreterSelectQueryAnalyzer::execute()

@@ -487,10 +487,14 @@ public:
 
     /// The rule of names: the n-th input of a name reads the n-th column of that name.
     [[nodiscard]] static InputPositions bindInputsByNames(const NodeRawConstPtrs & inputs, const Block & header);
-    [[nodiscard]] InputPositions bindInputsByNames(const Block & header) const { return bindInputsByNames(inputs, header); }
+    /// The same for the inputs of this DAG. Throws if an input gets a column of another type and the name is ambiguous in the header.
+    [[nodiscard]] InputPositions bindInputsByNames(const Block & header) const;
 
     /// The same as `updateHeader(header)`, but each input reads the column at its position, whatever the names are.
     [[nodiscard]] Block updateHeader(const Block & header, const InputPositions & input_positions) const;
+
+    /// `result` starts with the `num_outputs` outputs. Throws if a calculated one has the name of a later column of another type.
+    void checkCalculatedColumnsAreUnambiguous(const Block & result, size_t num_outputs) const;
 
     /// Match DAG inputs to header columns by name (left-to-right, handling duplicates),
     /// replicating the matching logic from updateHeader.

@@ -43,4 +43,5 @@ $CLICKHOUSE_LOCAL --multiquery -q "
         SELECT 1 SETTINGS output_format_vortex_compression_by_column = {'x': 'unknown'}; -- { serverError BAD_ARGUMENTS }
     INSERT INTO FUNCTION file('$WORKING_DIR/duplicate_column.vortex', Vortex, 'x UInt8')
         SELECT 1 SETTINGS output_format_vortex_compression_by_column = {'x': 'default', 'x': 'compact'}; -- { serverError BAD_ARGUMENTS }
+    SELECT 1 AS x, 'a' AS x FORMAT Vortex SETTINGS output_format_vortex_compression_by_column = {'x': 'compact'}; -- { clientError AMBIGUOUS_COLUMN_NAME }
 " > /dev/null

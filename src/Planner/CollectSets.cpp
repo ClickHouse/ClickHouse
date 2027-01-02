@@ -20,6 +20,7 @@
 #include <Interpreters/Set.h>
 #include <Planner/Planner.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/Utils.h>
 
 #include <unordered_set>
 
@@ -200,6 +201,7 @@ public:
                         if (!subquery_set)
                         {
                             auto executed_ast = subquery_to_execute->toAST({ .set_subquery_cte_name = false });
+                            deduplicateProjectionAliasesIfFirstIsRead(executed_ast);
                             subquery_set = sets.addFromSubquery(executed_set_key, std::move(executed_ast), std::move(subquery_to_execute), settings);
                         }
 
@@ -212,6 +214,7 @@ public:
             }
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
+            deduplicateProjectionAliasesIfFirstIsRead(ast);
             auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
             if (external_table_expected)
                 subquery_set->markExternalTableExpected();

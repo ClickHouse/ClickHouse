@@ -1,0 +1,173 @@
+-- the same rows as without the subquery
+1	1	1
+4	4	0
+5	0	5
+1	1
+2	3
+1	2	0	0
+1	0	0	3
+true	1
+1	0
+2	1
+1	7
+-- forms of the matcher and of the subquery
+1	0
+2	1
+1	0	1	0
+2	1	2	1
+1	0	1	0	101	101
+1	1	1	7	UInt32	UInt8	UInt32
+2	2	2	8	UInt32	UInt8	UInt32
+(1,0)	1
+1	0	1	0
+0	0
+1	1
+5	6
+1	0
+2	1
+7	8
+0	0
+0	1
+1	2
+q	UInt8
+s.q	UInt64
+s.q	UInt64
+(1,0)
+0	10
+1	11
+-- a name reads the same column as before
+redefined
+redefined
+redefined	base	redefined
+1	5
+0	0	0
+1	1	1
+0	0	0	0
+1	1	1	1
+0	0
+1	1
+1	1
+2	2
+3	3
+0	1	1
+1	2	2
+2	3	3
+3	4	4
+20	10	10
+22	11	11
+10	0
+11	1
+12	2
+13	0
+10	0
+11	1
+12	2
+13	2
+1	3	2
+-- a nested * does not change what a name reads from a union
+base
+base
+base
+base
+-- a name after a filter, a window function and in LIMIT BY
+0
+1
+2
+0	3
+1	3
+2	3
+3
+-- distributed, prefer_localhost_replica = 1
+0	0	0	0	0
+1	1	1	1	1
+0	1	1
+0	1	7
+0	10
+1	11
+0	10
+0	10
+1	11
+1	11
+0	10
+true	1
+0	7
+0	0	10
+1	0	11
+2	1	11
+3	0	12
+0	1	0
+0	1	0
+1	1	1	0
+0
+0
+0
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+-- distributed, prefer_localhost_replica = 0
+0	0	0	0	0
+1	1	1	1	1
+0	1	1
+0	1	7
+0	10
+1	11
+0	10
+0	10
+1	11
+1	11
+0	10
+true	1
+0	7
+0	0	10
+1	0	11
+2	1	11
+3	0	12
+0	1	0
+0	1	0
+1	1	1	0
+0
+0
+0
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+-- parallel replicas
+1	2	1

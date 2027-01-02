@@ -1,6 +1,5 @@
--- Multiple expressions with the same alias are an error only if the alias is actually used:
--- referenced by some identifier, or naming a projection column of the result.
--- Aliases that only give names to nested expressions (e.g. to the elements of named tuples) can repeat.
+-- Multiple expressions with the same alias are an error only if the alias is actually used: referenced by some identifier.
+-- Aliases that only name result columns or nested expressions (e.g. the elements of named tuples) can repeat.
 -- https://github.com/ClickHouse/ClickHouse/issues/89201
 
 -- The relaxation is implemented only in the analyzer; the old analyzer still rejects
@@ -38,9 +37,9 @@ SELECT 1 AS x, 2 AS x, x + 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT 1 AS x, 2 AS x ORDER BY x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 WITH x -> x + 1 AS lambda, x -> x + 2 AS lambda SELECT lambda(1); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 
-SELECT 'Conflicting aliases that name projection columns are an error even if not referenced';
-SELECT 1 AS x, 2 AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
-SELECT tuple(1 AS x), 2 AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT 'Conflicting aliases that only name projection columns are allowed';
+SELECT 1 AS x, 2 AS x;
+SELECT tuple(1 AS x), 2 AS x;
 
 SELECT 'Identical duplicate definitions of a referenced alias are still allowed';
 SELECT 1 AS x, 1 AS x, x + 1;

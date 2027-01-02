@@ -2191,6 +2191,22 @@ ActionsDAG::InputPositions ActionsDAG::bindInputsByNames(const NodeRawConstPtrs 
     return input_positions;
 }
 
+ActionsDAG::InputPositions ActionsDAG::bindInputsByNames(const Block & header) const
+{
+    auto input_positions = bindInputsByNames(inputs, header);
+
+    if (header.getIndexByName().size() != header.columns())
+    {
+        for (size_t index = 0; index < inputs.size(); ++index)
+        {
+            if (input_positions[index] && !header.getByPosition(*input_positions[index]).type->equals(*inputs[index]->result_type))
+                header.checkColumnIsUnambiguous(inputs[index]->result_name);
+        }
+    }
+
+    return input_positions;
+}
+
 Block ActionsDAG::updateHeader(const Block & header, const InputPositions & input_positions) const
 {
     if (input_positions.size() != inputs.size())
@@ -2235,11 +2251,30 @@ Block ActionsDAG::updateHeader(const Block & header, const InputPositions & inpu
     for (auto & column : result_columns)
         res.insert(std::move(column));
 
+    const size_t num_outputs = res.columns();
     for (size_t position = 0; position < header.columns(); ++position)
         if (!is_read[position])
             res.insert(header.getByPosition(position));
 
+    checkCalculatedColumnsAreUnambiguous(res, num_outputs);
     return res;
+}
+
+void ActionsDAG::checkCalculatedColumnsAreUnambiguous(const Block & result, size_t num_outputs) const
+{
+    const auto & position_by_name = result.getIndexByName();
+    if (position_by_name.size() == result.columns())
+        return;
+
+    for (size_t position = num_outputs; position < result.columns(); ++position)
+    {
+        const auto & name = result.getByPosition(position).name;
+        if (position_by_name.at(name) >= num_outputs)
+            continue;
+
+        if (std::ranges::any_of(outputs, [&](const Node * node) { return node->type != ActionType::INPUT && node->result_name == name; }))
+            result.checkColumnIsUnambiguous(name);
+    }
 }
 
 ActionsDAG::MatchedInputPositions ActionsDAG::matchInputNodesToHeader(const NodeRawConstPtrs & input_nodes, const Block & header)
@@ -3642,7 +3677,7 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
     NodeRawConstPtrs new_inputs;
 
     /// Avoid new inputs to have the same name as existing inputs.
-    /// It's allowed for DAG but may break Block invariant 'columns with identical name must have identical structure'.
+    /// It's allowed for DAG, but the inputs are bound to the columns of a header by name.
     std::unordered_set<std::string_view> duplicate_inputs;
     size_t duplicate_counter = 0;
     if (avoid_duplicate_inputs)

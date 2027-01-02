@@ -7,6 +7,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/NestedUtils.h>
 
+#include <map>
+
 namespace DB
 {
 
@@ -56,6 +58,10 @@ struct AnalysisTableExpressionData
     mutable bool column_membership_sets_populated = false;
     /// Names of the ALIAS columns whose expressions are being resolved, outermost first.
     std::vector<std::string> alias_columns_in_resolution;
+    /// Columns of a subquery that share a name but not a value, by position. A matcher reads them under unique names.
+    std::map<size_t, ColumnNodePtr> repeated_column_nodes;
+    /// Names of the columns of a subquery that must not be read by name, see `getConflictingColumnNames`.
+    NameSet conflicting_column_names;
 
     /// The keys of `column_names`, `column_identifier_first_parts` and of the column node map are lower-cased (ASCII).
     /// Needed because these are filled lazily inside this struct, after `initializeTableExpressionData` returned.
@@ -75,6 +81,7 @@ struct AnalysisTableExpressionData
     const ColumnNameToColumnNodeMap & getColumnNodeMap() const;
 
     /// Returns the column with the given name, or nullptr if there is no such column.
+    /// Throws `AMBIGUOUS_IDENTIFIER` if the name is in `conflicting_column_names`.
     /// The expression of an ALIAS column is resolved on the first request of that column, because
     /// a table can have thousands of ALIAS columns (e.g. `system.metric_log`) while a query uses a few.
     ColumnNodePtr tryGetColumnNode(std::string_view column_name) const;
@@ -180,6 +187,8 @@ struct AnalysisTableExpressionData
     }
 
 private:
+    void checkColumnIsUnambiguous(const ColumnNodePtr & column_node) const;
+
     /// Resolves the expression of an ALIAS column on its first request.
     void resolveAliasColumnIfNeeded(const ColumnNodePtr & column_node) const;
 

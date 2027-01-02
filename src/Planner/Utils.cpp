@@ -422,6 +422,35 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
         deduplicateProjectionAliasesRecursive(child);
 }
 
+/// Without a JOIN, a name that several columns of a subquery share can read a constant one instead of the first.
+bool readsFirstColumnWithName(const ASTTablesInSelectQuery & tables)
+{
+    const auto is_array_join = [](const ASTPtr & element) { return element->as<ASTTablesInSelectQueryElement &>().array_join != nullptr; };
+    return tables.children.size() > 1 && std::ranges::none_of(tables.children, is_array_join);
+}
+
+void deduplicateProjectionAliasesIfFirstIsRead(const ASTPtr & ast, bool is_first_read)
+{
+    auto * select_query = ast->as<ASTSelectQuery>();
+    if (select_query && is_first_read)
+        deduplicateProjectionAliases(*select_query);
+
+    const auto tables = select_query ? select_query->tables() : nullptr;
+    const bool is_first_read_from_tables = tables && readsFirstColumnWithName(tables->as<ASTTablesInSelectQuery &>());
+    for (const auto & child : ast->children)
+        deduplicateProjectionAliasesIfFirstIsRead(child, select_query ? child != tables || is_first_read_from_tables : is_first_read);
+}
+
+}
+
+void deduplicateProjectionAliasesIfFirstIsRead(const ASTPtr & ast)
+{
+    deduplicateProjectionAliasesIfFirstIsRead(ast, /*is_first_read=*/ true);
+}
+
+namespace
+{
+
 /// Calls of lambdas are already replaced by their bodies, so a call named like a lambda alias visible there is a call of the real
 /// function, but the receiver would take it for the lambda. Strips such aliases, returns the functions called in the scope.
 NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const ContextPtr & context)

@@ -88,7 +88,7 @@ public:
 private:
     void addDuplicatingAlias(const QueryTreeNodePtr & node)
     {
-        aliases.nodes_with_duplicated_aliases.emplace_back(node);
+        aliases.alias_name_to_other_definitions[node->getAlias()].push_back(node);
     }
 
     void updateAliasesIfNeeded(const QueryTreeNodePtr & node)

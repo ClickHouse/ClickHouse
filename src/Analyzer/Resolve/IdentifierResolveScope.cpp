@@ -417,7 +417,8 @@ void dump_list(WriteBuffer & buffer, const String & list_name, const std::ranges
     }
     dump_mapping(buffer, "WINDOW name to window node", window_name_to_window_node);
 
-    dump_list(buffer, "Nodes with duplicated aliases size ", aliases.nodes_with_duplicated_aliases);
+    for (const auto & [_, other_definitions] : aliases.alias_name_to_other_definitions)
+        dump_list(buffer, "Nodes with duplicated aliases size ", other_definitions);
     dump_list(buffer, "Nodes to remove aliases ", aliases.node_to_remove_aliases);
 
     expressions_in_resolve_process_stack.dump(buffer);

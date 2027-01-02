@@ -87,6 +87,7 @@ size_t getColumnOfExpression(const Block & header, const String & setting_name, 
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "There is no column `{}` in the result, but the setting `{}` refers to it. The columns of the result: {}",
             name, setting_name, header.dumpNames());
+    header.checkColumnIsUnambiguous(name);
     return header.getPositionByName(name);
 }
 
@@ -97,7 +98,10 @@ size_t getColumnOfExpression(const Block & header, const String & setting_name, 
 VectorWithMemoryTracking<size_t> findColumns(const Block & header, const String & setting_name, const String & value)
 {
     if (header.has(value))
+    {
+        header.checkColumnIsUnambiguous(value);
         return {header.getPositionByName(value)};
+    }
 
     ParserExpressionList parser(/* allow_alias_without_as_keyword_ = */ false);
     ASTPtr list = parseQuery(

@@ -274,13 +274,13 @@ private:
 
     /// Resolve query tree nodes functions
 
-    void qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
+    using QueryTreeNodesWithNames = std::vector<std::pair<QueryTreeNodePtr, std::string>>;
+
+    void qualifyColumnNodesWithProjectionNames(const QueryTreeNodesWithNames & column_nodes_with_names,
         const TableExpressionNodePtr & table_expression_node,
         const IdentifierResolveScope & scope);
 
     static GetColumnsOptions buildGetColumnsOptions(QueryTreeNodePtr & matcher_node, const ContextPtr & context);
-
-    using QueryTreeNodesWithNames = std::vector<std::pair<QueryTreeNodePtr, std::string>>;
 
     QueryTreeNodesWithNames getMatchedColumnNodesWithNames(const QueryTreeNodePtr & matcher_node,
         const TableExpressionNodePtr & table_expression_node,
