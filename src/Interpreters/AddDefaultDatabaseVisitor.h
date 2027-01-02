@@ -686,7 +686,11 @@ private:
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
-                            child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                            /// An expression named like the database would capture the identifier `database.dictionary`.
+                            if (keep_ambiguous_names)
+                                child->children[i] = make_intrusive<ASTLiteral>(qualified_dictionary_name.getFullName());
+                            else
+                                child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
                         }
                         else if (auto * literal = child->children[i]->as<ASTLiteral>())
                         {

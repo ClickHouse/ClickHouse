@@ -2908,7 +2908,7 @@ void checkTableCanBeAddedWithNoCyclicDependencies(const ASTCreateQuery & create,
     DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(qualified_name, ref_dependencies.dependencies, loading_dependencies);
 }
 
-/// Such a query ignores the case of aliases and lower-cases the name of a dictionary together with its database.
+/// Such a query ignores the case of aliases.
 bool hasCaseInsensitiveQuery(const IAST & ast)
 {
     if (const auto * set_query = ast.as<ASTSetQuery>())
