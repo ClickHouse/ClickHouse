@@ -397,7 +397,8 @@ static bool insertSelectReadsInputFunction(const ASTInsertQuery & insert)
                 continue;
 
             /// The copy is only searched, never executed, so an emptied `WITH` list can stay in place.
-            std::erase(parent->children, element);
+            auto & children = parent->children;
+            children.erase(std::find(children.begin(), children.end(), element));
             removed = true;
         }
     }
