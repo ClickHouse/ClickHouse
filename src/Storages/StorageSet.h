@@ -13,6 +13,11 @@ using DiskPtr = std::shared_ptr<IDisk>;
 class Set;
 using SetPtr = std::shared_ptr<Set>;
 
+class IBackup;
+using BackupPtr = std::shared_ptr<const IBackup>;
+
+struct ReadSettings;
+
 
 /** Common part of StorageSet and StorageJoin.
   */
@@ -32,6 +37,9 @@ public:
     bool hasUnreplicatedTableDataOnDisk() const override { return persistent; }
     Strings getDataPaths() const override { return {path}; }
 
+    void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+    void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+
 protected:
     StorageSetOrJoinBase(
         DiskPtr disk_,
@@ -48,11 +56,19 @@ protected:
 
     std::atomic<UInt64> increment = 0;    /// For the backup file names.
 
+    /// Held by the changes of a `Join` (mutations, `TRUNCATE`, `OPTIMIZE`), and by `BACKUP` and `RESTORE`. A mutation
+    /// replaces the data files and the data in memory with what it read before it, so the rows a restore adds meanwhile
+    /// would be lost, and a backup listing the files meanwhile could miss them.
+    mutable std::mutex mutate_mutex;
+
     /// Restore from backup.
     void restore();
 
 private:
-    void restoreFromFile(const String & file_path);
+    /// The `<number>.bin` files under `path`, in the order they were written.
+    std::vector<std::pair<UInt64, String>> listDataFiles() const;
+    void restoreFromFile(const String & file_path, const ReadSettings & read_settings);
+    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup);
 
     /// Insert the block into the state.
     virtual void insertBlock(const Block & block, ContextPtr context) = 0;
