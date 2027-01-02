@@ -1,0 +1,67 @@
+-- A query for another server is sent as text, and some rewrites of the query put a constant into it as a bare value.
+-- The type of these constants was missing in the text or in the name of the column. The other server read another type,
+-- for example a `String`, or the column was not found.
+
+DROP DICTIONARY IF EXISTS constant_type_dict;
+DROP TABLE IF EXISTS constant_type;
+DROP TABLE IF EXISTS constant_type_dict_source;
+
+CREATE TABLE constant_type
+(
+    k UInt8, d DateTime('UTC'), u UUID, ip4 IPv4, ip6 IPv6,
+    i128 Int128, u128 UInt128, i256 Int256, u256 UInt256, i512 Int512, u512 UInt512,
+    d32 Decimal(9, 2), d64 Decimal(18, 2), d128 Decimal(38, 2), d256 Decimal(76, 2), d512 Decimal(153, 2),
+    m Map(String, UInt8), m128 Map(String, UInt128), j JSON,
+    smax SimpleAggregateFunction(max, UInt8), sany SimpleAggregateFunction(anyLast, String)
+)
+ENGINE = MergeTree ORDER BY k;
+
+-- Only the first row matches both parts of the conditions below.
+INSERT INTO constant_type
+SELECT
+    k, toDateTime(20240100 + x), toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba' || toString(x)), toIPv4(x), toIPv6('::' || toString(x)),
+    x, x, x, x, x, x, x, x, x, x, x, map('a', x), map('a', x), '{"a" : "x' || toString(x) || '"}', x, toString(x)
+FROM values('k UInt8, x UInt8', (5, 2), (6, 2), (5, 3));
+
+CREATE TABLE constant_type_dict_source (id UUID, a String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO constant_type_dict_source SELECT DISTINCT u, if(ip4 = toIPv4(2), 'x', 'y') FROM constant_type;
+CREATE DICTIONARY constant_type_dict (id UUID, a String) PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'constant_type_dict_source')) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(0);
+
+SET serialize_query_plan = 0, prefer_localhost_replica = 0, optimize_inverse_dictionary_lookup = 1;
+
+{% for table in ["constant_type", "remote('127.0.0.{1,2}', currentDatabase(), constant_type)"] -%}
+
+SELECT '-- {{ 'one server' if loop.first else 'two servers' }}';
+
+SELECT count() FROM {{ table }} WHERE (d, k) = (toUInt128(20240102), 5);
+SELECT count() FROM {{ table }} WHERE (ip4, k) = (toUInt128(2), 5);
+
+SELECT
+    countIf((u, k) = (toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba2'), 5)), countIf((ip4, k) = (toIPv4('0.0.0.2'), 5)), countIf((ip6, k) = (toIPv6('::2'), 5)),
+    countIf((i128, k) = (toInt128(2), 5)), countIf((i256, k) = (toInt256(2), 5)), countIf((i512, k) = (toInt512(2), 5)),
+    countIf((u128, k) = (toUInt128(2), 5)), countIf((u256, k) = (toUInt256(2), 5)), countIf((u512, k) = (toUInt512(2), 5)),
+    countIf((d32, k) = (toDecimal32(2, 2), 5)), countIf((d64, k) = (toDecimal64(2, 2), 5)), countIf((d128, k) = (toDecimal128(2, 2), 5)),
+    countIf((d256, k) = (toDecimal256(2, 2), 5)), countIf((d512, k) = (toDecimal512(2, 2), 5)),
+    countIf((m, k) = (map('a', 2::UInt8), 5)), countIf((m128, k) = (map('a', toUInt128(2)), 5)), countIf((j, k) = ('{"a" : "x2"}'::JSON, 5)),
+    countIf((smax, k) = (2::SimpleAggregateFunction(max, UInt8), 5)), countIf((sany, k) = ('2'::SimpleAggregateFunction(anyLast, String), 5))
+FROM {{ table }};
+
+SELECT (u, k) = (toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba2'), 5) AS x, count() FROM {{ table }} GROUP BY x ORDER BY x;
+SELECT countIf(tuple(u) = tuple(toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba2'))) FROM {{ table }};
+SELECT countIf(dictGet(currentDatabase() || '.constant_type_dict', 'a', u) = 'x') FROM {{ table }};
+
+{% endfor -%}
+
+SELECT '-- parallel replicas';
+
+-- No rows are read by the initiator, and the other replicas get the text of the query, not its plan.
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0, parallel_replicas_plan_based = 0, automatic_parallel_replicas_mode = 0;
+
+SELECT count() FROM constant_type WHERE (ip4, k) = (toUInt128(2), 5);
+SELECT countIf((u, k) = (toUUID('61f0c404-5cb3-11e7-907b-a6006ad3dba2'), 5)) FROM constant_type;
+
+DROP DICTIONARY constant_type_dict;
+DROP TABLE constant_type;
+DROP TABLE constant_type_dict_source;

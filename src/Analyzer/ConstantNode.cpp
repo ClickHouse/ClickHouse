@@ -440,8 +440,14 @@ String ConstantNode::getValueStringRepresentation() const
 
 bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTypePtr & data_type)
 {
-    WhichDataType which_field_type(field_type);
-    if (which_field_type.isNullable() || which_field_type.isArray() || which_field_type.isTuple())
+    /// Only these values keep their type in the text of a query. The parser reads, for example,
+    /// a `UUID` or a wide integer back as `String`, and a `Map` as `Array`.
+    const WhichDataType which_field_type(field_type);
+    if (!which_field_type.isNativeInteger() && !which_field_type.isFloat64() && !which_field_type.isString())
+        return true;
+
+    /// `SimpleAggregateFunction` has the type id of its nested type. The text of a `Bool` is `true` or `false`.
+    if (data_type->hasCustomName() && !isBool(data_type))
         return true;
 
     return field_type->getTypeId() != data_type->getTypeId();
