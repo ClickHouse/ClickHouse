@@ -839,8 +839,6 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
     static constexpr size_t min_bytes_to_replicate_by_blocks = 1024;
     static constexpr size_t max_bytes_to_copy_at_once = 16384;
 #if defined(__aarch64__)
-    /// On ARM the loop below is fast for strings of 256 bytes or more, and from 80 bytes if the size is a multiple of 16.
-    /// Blocks are faster for them only when a row writes more bytes.
     static constexpr size_t min_bytes_to_replicate_long_string_by_blocks = 49152;
 #endif
 
@@ -854,6 +852,7 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
 
         size_t min_bytes_for_blocks = min_bytes_to_replicate_by_blocks;
 #if defined(__aarch64__)
+        /// On ARM copying strings of these sizes one by one is fast, so blocks are faster only for larger rows.
         if (string_size >= 256 || (string_size >= 80 && string_size % 16 == 0))
             min_bytes_for_blocks = min_bytes_to_replicate_long_string_by_blocks;
 #endif
