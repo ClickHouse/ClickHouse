@@ -21,3 +21,17 @@ Column 0,   name: a, type: UInt64, ERROR: text "y,3<LINE FEED>" is not like UInt
 is not like UInt64
 1	1
 3	3
+Row 1:
+Column 0,   name: a, type: UInt64, ERROR: text "x,1<LINE FEED>;y,2<LINE FEED>;" is not like UInt64
+Row 2:
+Column 0,   name: a, type: UInt64, ERROR: text "y,2<LINE FEED>;3,3<LINE FEED>" is not like UInt64
+Row 1:
+Column 0,   name: a, type: UInt64, ERROR: text "x,1<LINE FEED>y,2<LINE FEED>3," is not like UInt64
+Maybe it's not possible to deserialize field 0 as CSV
+Row 2:
+Column 0,   name: a, type: UInt64, ERROR: text "y,2<LINE FEED>3,3<LINE FEED>" is not like UInt64
+Maybe it's not possible to deserialize field 0 as CSV
+Row 1:
+Column 0,   name: a, type: UInt64, ERROR: text "x,1<LINE FEED>y,2<LINE FEED>3," is not like UInt64
+Row 2:
+Column 0,   name: a, type: UInt64, ERROR: text "y,2<LINE FEED>3,3<LINE FEED>" is not like UInt64
