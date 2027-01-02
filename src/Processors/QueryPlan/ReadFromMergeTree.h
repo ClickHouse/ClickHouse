@@ -164,6 +164,10 @@ PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_
 /// This check is broader than the property: a function that is not deterministic within a query
 /// (`rand`, but not `today`) counts as well, although it is not block-dependent.
 bool dependsOnItsBlock(const ActionsDAG & actions);
+
+/// The input column an output of the DAG is a plain copy of, through aliases only (the analyzer renames
+/// `a` to `__table1.a` this way); nothing if the output is computed.
+std::optional<String> findPassedThroughInput(const ActionsDAG & dag, const String & output_name);
 }
 
 struct LazyMaterializingRows;
