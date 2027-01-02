@@ -6,6 +6,7 @@
 -- (for example, with members of different kinds) is read as a collection.
 
 -- Part 1. Inputs that were accepted before `GeometryCollection` was added: the results are the same as they were.
+-- The only exception is `(1,2)` in CSV: it was a `LineString` of one point, and now it is a `Point`, as in the other formats.
 
 SELECT '-- TSV';
 SELECT id, variantType(g), g, wkt(g) FROM format(TSV, 'id UInt32, g Geometry', $$1	(1,2)

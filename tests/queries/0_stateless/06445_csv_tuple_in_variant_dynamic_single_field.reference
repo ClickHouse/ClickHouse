@@ -1,0 +1,40 @@
+-- written text
+"('a',1)","x"
+"('a',1)","x"
+"('a',1)","x"
+"(1.5,2.5)","x"
+"()","x"
+-- a bare Tuple column still uses separate columns
+"a",1,"x"
+"('a',1)","y","x"
+('a',1)	x
+-- Variant, round trip
+1	('a',1)	Tuple(String, UInt8)	tail
+2	('double " single \' comma , newline \n end',2)	Tuple(String, UInt8)	tail
+3	(('s',[1,2]),{'k':3})	Tuple(n Tuple(a String, b Array(UInt8)), m Map(String, UInt8))	tail
+4	(7)	Tuple(UInt8)	tail
+5	7	UInt8	tail
+6	\N	None	tail
+6	6
+-- Dynamic, round trip
+1	(\'a\',1)	String	tail
+1	(\'a\',1)	String	tail
+1	('a',1)	Tuple(String, Int64)	tail
+1	('a',1)	Tuple(String, Int64)	true	tail
+([1],2)	Tuple(Array(Int64), Int64)
+([],3)	Tuple(Array(Int64), Int64)
+-- Geometry
+1	(1.5,2.5)	Point	tail
+(1,2)	Point
+[(1,2),(3,4)]	LineString
+[(1,2)]	LineString
+-- the number of seconds is out of range of `Time`, so the types are tried again in the second order
+('999:59:59',1)	Tuple(Time, UInt8)
+-- a number is not a tuple of one element
+(7)	Tuple(UInt8)
+7	UInt8
+-- CustomSeparated
+"('a',1)"|"x"
+"('a',1)"||"x"
+('a',1)	Tuple(String, UInt8)	x
+('a',1)	Tuple(String, UInt8)	x

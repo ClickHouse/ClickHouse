@@ -3,6 +3,7 @@
 #include <Common/checkStackSize.h>
 #include <DataTypes/Serializations/SerializationDynamic.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationDynamicHelpers.h>
 #include <DataTypes/FieldToDataType.h>
@@ -1121,7 +1122,10 @@ void SerializationDynamic::serializeTextCSV(const IColumn & column, size_t row_n
 {
     auto nested_serialize = [&settings](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
     {
-        serialization.serializeTextCSV(col, row, buf, settings);
+        if (const auto * tuple = typeid_cast<const SerializationTuple *>(&serialization))
+            tuple->serializeTextCSVAsSingleField(col, row, buf, settings);
+        else
+            serialization.serializeTextCSV(col, row, buf, settings);
     };
 
     auto serialize_null = [&settings](WriteBuffer & buf)
@@ -1148,12 +1152,17 @@ void SerializationDynamic::deserializeTextCSV(IColumn & column, ReadBuffer & ist
 
     auto try_deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
     {
+        if (const auto * tuple = typeid_cast<const SerializationTuple *>(&serialization))
+            return tuple->tryDeserializeTextCSVFromSingleField(col, buf, settings);
         return serialization.tryDeserializeTextCSV(col, buf, settings);
     };
 
     auto deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
     {
-        serialization.deserializeTextCSV(col, buf, settings);
+        if (const auto * tuple = typeid_cast<const SerializationTuple *>(&serialization))
+            tuple->deserializeTextCSVFromSingleField(col, buf, settings);
+        else
+            serialization.deserializeTextCSV(col, buf, settings);
     };
 
     deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::CSV, check_for_null, try_deserialize_variant, deserialize_variant);

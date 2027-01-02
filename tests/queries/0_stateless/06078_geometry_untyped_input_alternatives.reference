@@ -13,7 +13,7 @@
 12	MultiPolygon	[[[(0,0)]],[]]	MULTIPOLYGON(((0 0)),())
 13	None	\N	\N
 -- CSV
-1	LineString	[(1,2)]	LINESTRING(1 2)
+1	Point	(1,2)	POINT(1 2)
 2	LineString	[(0,0),(3,4)]	LINESTRING(0 0,3 4)
 3	LineString	[(0,0)]	LINESTRING(0 0)
 4	MultiLineString	[[(0,0),(3,4),(3,0),(0,0)]]	MULTILINESTRING((0 0,3 4,3 0,0 0))
