@@ -1,0 +1,23 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>format</name>
+            <values>
+                <value>TSV</value>
+                <value>CSV</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE bool_text_{format} (a Bool, b Bool) ENGINE = File({format})</create_query>
+    <create_query>CREATE TABLE bool_strings (s String) ENGINE = Memory</create_query>
+
+    <fill_query>INSERT INTO bool_text_{format} SELECT number % 2, number % 3 = 0 FROM numbers(5000000)</fill_query>
+    <fill_query>INSERT INTO bool_strings SELECT number % 3 ? 't' : 'false' FROM numbers(5000000)</fill_query>
+
+    <query>SELECT sum(a), sum(b) FROM bool_text_{format} SETTINGS max_threads = 1, input_format_parallel_parsing = 0</query>
+    <query>SELECT sum(toBool(s)) FROM bool_strings SETTINGS max_threads = 1</query>
+
+    <drop_query>DROP TABLE IF EXISTS bool_text_{format}</drop_query>
+    <drop_query>DROP TABLE IF EXISTS bool_strings</drop_query>
+</test>
