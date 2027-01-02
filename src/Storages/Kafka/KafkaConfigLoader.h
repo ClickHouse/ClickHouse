@@ -11,6 +11,7 @@
 #include <Common/Logger.h>
 
 #include <chrono>
+#include <map>
 
 namespace DB
 {
@@ -37,10 +38,16 @@ struct KafkaConfigLoader
     static inline const String CONFIG_KAFKA_CONSUMER_TAG = "consumer";
     static inline const String CONFIG_KAFKA_PRODUCER_TAG = "producer";
 
+    /// The nested `kafka.*` keys that the definition of a table sets over its named collection, with their values.
+    /// Only the overrides are kept, not the resulting collection: the collection is read again for every client,
+    /// so that `ALTER NAMED COLLECTION` and a reload of the server configuration reach an existing table.
+    using NamedCollectionOverrides = std::map<String, String>;
+
     struct LoadConfigParams
     {
         const Poco::Util::AbstractConfiguration & config;
         String & collection_name;
+        const NamedCollectionOverrides & collection_overrides;
         const Names & topics;
         LoggerPtr & log;
         ContextPtr context;
@@ -98,10 +105,15 @@ struct KafkaConfigLoader
     template <typename TKafkaStorage>
     static ProducerConfiguration getProducerConfiguration(TKafkaStorage & storage, const ProducerConfigParams & params);
 
-    /// Throws if a named collection created with SQL sets a property that is not explicitly allowed.
+    /// Takes the overrides out of the collection returned by `tryGetNamedCollectionWithOverrides`.
+    static NamedCollectionOverrides getNamedCollectionOverrides(const NamedCollection & collection);
+
+    /// Throws if a named collection created with SQL, or an override, sets a property that is not explicitly allowed.
+    /// Throws also if an override sets the brokers, the consumer group or the client id: these have table settings.
     /// The same check is done when the configuration of a consumer or a producer is loaded, because the named
     /// collection can change while the table exists.
-    static void checkNamedCollection(const NamedCollection & collection);
+    static void checkNamedCollection(
+        const String & collection_name, const NamedCollectionOverrides & overrides, const ContextPtr & context);
     static bool isSensitiveNamedCollectionKey(std::string_view key);
 };
 }

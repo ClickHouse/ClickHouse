@@ -23,11 +23,11 @@ $CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION ${collection} AS kafka_broker_lis
 $CLICKHOUSE_CLIENT --query_id="$query_id" --log_queries=1 --log_queries_probability=1 -q "
     CREATE TABLE kafka_xml_override (x UInt8) ENGINE = Kafka(${collection},
         \`kafka[0].sasl_oauthbearer_client_secret\` = 'xml_mask_canary',
-        \`kafka.client_id\` = 'visible_client')"
+        \`kafka.client_rack\` = 'visible_rack')"
 
 check_masked()
 {
-    [[ $1 == *"[HIDDEN]"* && $1 != *xml_mask_canary* && $1 == *visible_client* ]]
+    [[ $1 == *"[HIDDEN]"* && $1 != *xml_mask_canary* && $1 == *visible_rack* ]]
 }
 
 ddl=$($CLICKHOUSE_CLIENT --format_display_secrets_in_show_and_select=0 -q 'SHOW CREATE TABLE kafka_xml_override')
