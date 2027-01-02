@@ -30,6 +30,7 @@ CREATE OR REPLACE FUNCTION ${F}_in_column AS x -> x IN arr;
 CREATE OR REPLACE FUNCTION ${F}_alias AS x -> (WITH 'd' AS e SELECT (SELECT dictGet(e, 'v', x) AS e));
 CREATE OR REPLACE FUNCTION ${F}_alias_column AS x -> if(('d' AS e) = '', 0, dictGet(e, 'v', x));
 CREATE OR REPLACE FUNCTION ${F}_alias_constant AS x -> (WITH s AS e, concat('d', '') AS s SELECT (WITH 'd' AS s SELECT dictGet(e, 'v', x)));
+CREATE OR REPLACE FUNCTION ${F}_argument AS x -> (WITH (y, e) -> dictGet(e, 'v', y) AS f SELECT f(x, 'd'));
 CREATE OR REPLACE FUNCTION ${F}_alias_lambda AS x -> arraySum(y -> if(('d' AS e) = '', 0, dictGet(e, 'v', y)), [x]);
 CREATE OR REPLACE FUNCTION ${F}_alias_string AS x -> (dictGet('d' AS s, 'v', x), s);
 CREATE OR REPLACE FUNCTION ${F}_alias_table AS () -> (SELECT max(b.v) FROM (SELECT toUInt64(6) AS v) AS src, src AS b);
@@ -50,7 +51,7 @@ CREATE VIEW ${OTHER}.view_dict AS SELECT ${F}_dict(id) AS r FROM (SELECT 1 AS id
 CREATE MATERIALIZED VIEW ${OTHER}.rmv REFRESH EVERY 1 YEAR ENGINE = MergeTree ORDER BY tuple() AS SELECT assumeNotNull(${F}_table()) AS r;
 SYSTEM WAIT VIEW ${OTHER}.rmv;
 
--- These names are a column or an alias, not a table or a dictionary.
+-- These names are a column, an alias or an argument of a lambda, not a table or a dictionary.
 CREATE TABLE ${OTHER}.t_in (id UInt64, arr Array(UInt64), v ALIAS ${F}_in(id, arr)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO ${OTHER}.t_in (id, arr) VALUES (1, [1]), (2, [1]);
 CREATE TABLE ${OTHER}.t_alias (id UInt64, v ALIAS ${F}_alias_column(id), w ALIAS ${F}_alias_lambda(id)) ENGINE = MergeTree ORDER BY id;
@@ -58,18 +59,22 @@ INSERT INTO ${OTHER}.t_alias (id) VALUES (1);
 CREATE VIEW ${OTHER}.view_alias AS SELECT ${F}_alias(toUInt64(1)) AS r;
 CREATE VIEW ${OTHER}.view_alias_constant AS SELECT ${F}_alias_constant(toUInt64(1)) AS r;
 CREATE VIEW ${OTHER}.view_alias_string AS SELECT ${F}_alias_string(toUInt64(1)) AS r;
+CREATE VIEW ${OTHER}.view_argument AS SELECT ${F}_argument(toUInt64(1)) AS r;
 CREATE VIEW ${OTHER}.view_alias_table AS SELECT ${F}_alias_table() AS r;
 SELECT 't_alias', v, w FROM ${OTHER}.t_alias;
 SELECT 'view_alias', * FROM ${OTHER}.view_alias;
 SELECT 'view_alias_constant', * FROM ${OTHER}.view_alias_constant;
 SELECT 'view_alias_string', * FROM ${OTHER}.view_alias_string;
+SELECT 'view_argument', * FROM ${OTHER}.view_argument;
 SELECT 'view_alias_table', * FROM ${OTHER}.view_alias_table;
 
 -- With this setting the names in the body are marked as tables before they are inlined.
 SET skip_redundant_aliases_in_udf = 1;
 CREATE TABLE ${OTHER}.t_marked (id UInt64, arr Array(UInt64), v ALIAS ${F}_dict(id), w ALIAS ${F}_in_column(id)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO ${OTHER}.t_marked (id, arr) VALUES (1, [1]), (2, [1]);
-ALTER TABLE ${OTHER}.t_marked ADD COLUMN u UInt64 ALIAS ${F}_dict(id);
+ALTER TABLE ${OTHER}.t_marked ADD COLUMN u UInt64 ALIAS if(('${CLICKHOUSE_DATABASE}.e' AS d) = '', 0, ${F}_dict(id));
+CREATE VIEW ${OTHER}.view_argument_marked AS WITH d -> ${F}_dict(toUInt64(1)) AS f SELECT f('e') AS r;
+SELECT 'view_argument_marked', * FROM ${OTHER}.view_argument_marked;
 CREATE TABLE ins_marked (id UInt64) ENGINE = MergeTree ORDER BY id;
 CREATE MATERIALIZED VIEW mv_marked ENGINE = MergeTree ORDER BY tuple() AS WITH 'e' AS d SELECT ${F}_dict(id) AS r FROM ins_marked;
 INSERT INTO ins_marked VALUES (1);
@@ -109,6 +114,7 @@ DROP FUNCTION ${F}_in_column;
 DROP FUNCTION ${F}_alias;
 DROP FUNCTION ${F}_alias_column;
 DROP FUNCTION ${F}_alias_constant;
+DROP FUNCTION ${F}_argument;
 DROP FUNCTION ${F}_alias_lambda;
 DROP FUNCTION ${F}_alias_string;
 DROP FUNCTION ${F}_alias_table;

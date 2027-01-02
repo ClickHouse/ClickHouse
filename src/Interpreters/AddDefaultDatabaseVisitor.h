@@ -200,7 +200,8 @@ private:
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
     mutable UnorderedSetWithMemoryTracking<String> table_aliases;
-    /// The aliases of the expressions of each enclosing select query, lambda and column declaration, the nearest last.
+    /// The aliases of expressions and the arguments of lambdas in each enclosing select query, lambda and column declaration,
+    /// the nearest last.
     mutable VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<String>> alias_scopes;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
@@ -469,9 +470,19 @@ private:
 
     void addAliasScope(const IAST & scope) const
     {
-        UnorderedSetWithMemoryTracking<String> aliases;
+        auto & aliases = alias_scopes.emplace_back();
+        if (!keep_ambiguous_names)
+            return;
+
+        if (const auto * function = scope.as<ASTFunction>(); function && isASTLambdaFunction(*function))
+        {
+            for (const auto & argument : function->arguments->children[0]->as<ASTFunction &>().arguments->children)
+            {
+                if (auto argument_name = tryGetIdentifierName(argument))
+                    aliases.insert(*argument_name);
+            }
+        }
         collectScopeAliases(scope, aliases);
-        alias_scopes.push_back(std::move(aliases));
     }
 
     bool isVisibleAlias(const String & name) const
@@ -631,8 +642,12 @@ private:
                 {
                     if (is_dict_get && i == 0)
                     {
-                        /// `MarkTableIdentifiersVisitor` may have turned the name into an `ASTTableIdentifier` already.
-                        if (auto * identifier = dynamic_cast<ASTIdentifier *>(child->children[i].get()))
+                        auto * identifier = child->children[i]->as<ASTIdentifier>();
+                        /// `MarkTableIdentifiersVisitor` may have marked a name in the body of a function.
+                        if (!identifier && keep_ambiguous_names)
+                            identifier = child->children[i]->as<ASTTableIdentifier>();
+
+                        if (identifier)
                         {
                             /// Identifier already qualified
                             if (identifier->compound())
@@ -643,7 +658,7 @@ private:
                             if (identifier->isParam())
                                 continue;
 
-                            if ((keep_ambiguous_names || identifier->as<ASTTableIdentifier>()) && isVisibleAlias(identifier->name()))
+                            if (isVisibleAlias(identifier->name()))
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);

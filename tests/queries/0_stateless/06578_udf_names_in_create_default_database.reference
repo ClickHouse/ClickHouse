@@ -2,7 +2,9 @@ t_alias	42	42
 view_alias	42
 view_alias_constant	42
 view_alias_string	(42,'d')
+view_argument	42
 view_alias_table	6
+view_argument_marked	99
 mv_marked	99
 mv_marked	100
 t	1	42
@@ -17,6 +19,6 @@ view_dict	42
 rmv	42
 t_in	1	1
 t_in	2	0
-t_marked	1	42	1	42
+t_marked	1	42	1	99
 t_marked	2	0	0	0
 left	2
