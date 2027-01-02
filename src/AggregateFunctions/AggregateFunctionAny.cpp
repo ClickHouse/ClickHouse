@@ -17,14 +17,21 @@ namespace
 {
 
 template <typename Data>
-class AggregateFunctionAny final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAny<Data>>
+class AggregateFunctionAny final
+    : public IAggregateFunctionDataHelperWithLookupTable8<
+        Data,
+        AggregateFunctionAny<Data>,
+        SingleValueDataHelper<Data, AggregateFunctionAny<Data>>>
 {
 private:
+    using Base = IAggregateFunctionDataHelperWithLookupTable8<
+        Data, AggregateFunctionAny, SingleValueDataHelper<Data, AggregateFunctionAny>>;
+
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionAny(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAny<Data>>(argument_types_, {}, argument_types_[0])
+        : Base(argument_types_, {}, argument_types_[0])
     {
         if constexpr (!std::is_same_v<Data, SingleValueReference>)
             serialization = this->result_type->getDefaultSerialization();
@@ -224,14 +231,21 @@ createAggregateFunctionAny(const std::string & name, const DataTypes & argument_
 
 
 template <typename Data>
-class AggregateFunctionAnyLast final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAnyLast<Data>>
+class AggregateFunctionAnyLast final
+    : public IAggregateFunctionDataHelperWithLookupTable8<
+        Data,
+        AggregateFunctionAnyLast<Data>,
+        SingleValueDataHelper<Data, AggregateFunctionAnyLast<Data>>>
 {
 private:
+    using Base = IAggregateFunctionDataHelperWithLookupTable8<
+        Data, AggregateFunctionAnyLast, SingleValueDataHelper<Data, AggregateFunctionAnyLast>>;
+
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionAnyLast(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAnyLast<Data>>(argument_types_, {}, argument_types_[0])
+        : Base(argument_types_, {}, argument_types_[0])
     {
         if constexpr (!std::is_same_v<Data, SingleValueReference>)
             serialization = this->result_type->getDefaultSerialization();

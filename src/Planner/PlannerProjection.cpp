@@ -166,6 +166,22 @@ NamesAndTypes ProjectionPlanner::getSourceColumns() const
     return planner_context->getTableExpressionDataOrThrow(query_tree->as<QueryNode &>().getJoinTreeNode()).getColumns();
 }
 
+NameSet ProjectionPlanner::getStoredExpressionNames() const
+{
+    const auto & query_node = query_tree->as<QueryNode &>();
+    QueryTreeNodes stored_nodes = query_node.getGroupBy().getNodes();
+    if (stored_nodes.empty())
+        collectExpressionsBeforeWindow(query_node.getProjectionNode(), stored_nodes);
+
+    NameSet names;
+    for (const auto & node : stored_nodes)
+        if (!node->as<ColumnNode>())
+            names.insert(getStoredName(node, query_node.getContext()));
+    for (const auto & aggregate : aggregates)
+        names.insert(aggregate.column_name);
+    return names;
+}
+
 ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
 {
     ActionsDAG actions_dag;
