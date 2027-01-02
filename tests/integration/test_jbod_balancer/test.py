@@ -221,3 +221,42 @@ def test_replicated_balanced_merge_fetch(start_cluster):
             node.query("DROP TABLE IF EXISTS tbl SYNC")
             node.query("DROP TABLE IF EXISTS tmp1 SYNC")
             node.query("DROP TABLE IF EXISTS tmp2 SYNC")
+
+
+def test_config_reload_during_merges(start_cluster):
+    """A configuration reload replaces the storage policy while merges select a disk of its volume."""
+    active_parts_query = "SELECT count() FROM system.parts WHERE active AND database = currentDatabase() AND table = 'tbl_reload'"
+    try:
+        node1.query(
+            """
+            CREATE TABLE tbl_reload (a Int32)
+            ENGINE = MergeTree
+            ORDER BY a
+            SETTINGS
+                storage_policy = 'jbod',
+                min_bytes_to_rebalance_partition_over_jbod = 1,
+                max_bytes_to_merge_at_max_space_in_pool = 1024,
+                max_parts_to_merge_at_once = 2
+        """
+        )
+
+        # One part per row, so that merges are being assigned during all of the reloads below.
+        node1.query("SYSTEM STOP MERGES tbl_reload")
+        node1.query(
+            "INSERT INTO tbl_reload SELECT number FROM numbers(1000)",
+            settings={
+                "max_block_size": 1,
+                "min_insert_block_size_rows": 1,
+                "max_insert_threads": 1,
+                "async_insert": 0,
+            },
+        )
+        assert node1.query(active_parts_query) == "1000\n"
+
+        node1.query("SYSTEM START MERGES tbl_reload;" + "SYSTEM RELOAD CONFIG;" * 50)
+
+        # Merges did select disks.
+        assert int(node1.query(active_parts_query)) < 1000
+
+    finally:
+        node1.query("DROP TABLE IF EXISTS tbl_reload SYNC")

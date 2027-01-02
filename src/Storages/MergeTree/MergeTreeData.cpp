@@ -18888,7 +18888,9 @@ ReservationPtr MergeTreeData::balancedReservation(
     {
         try
         {
-            const auto & disks = getStoragePolicy()->getVolume(max_volume_index)->getDisks();
+            /// `volume` owns `disks`: a configuration reload can replace the storage policy at any moment.
+            const auto volume = getStoragePolicy()->getVolume(max_volume_index);
+            const auto & disks = volume->getDisks();
             std::map<String, size_t> disk_occupation;
             std::map<String, std::vector<String>> disk_parts_for_logging;
             for (const auto & disk : disks)
