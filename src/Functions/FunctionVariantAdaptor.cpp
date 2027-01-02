@@ -153,6 +153,10 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         return result;
     }
 
+    /// The set of `IN` can be filled after the function was built, so ask again.
+    if (!function_overload_resolver->useDefaultImplementationForDynamicOrVariantArgument(arguments, variant_argument_index))
+        return function_overload_resolver->build(arguments)->execute(arguments, result_type, variant_column.size(), dry_run);
+
     /// Check if this Variant column contains only values of one type and no NULLs.
     /// In this case we can replace argument with this variant and execute the function without changing all other arguments.
     if (auto non_empty_variant_discr_no_nulls = variant_column.getGlobalDiscriminatorOfOneNoneEmptyVariantNoNulls())

@@ -760,6 +760,7 @@ protected:
       */
     virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
 
+public:
     /** Controls the default `Dynamic` and `Variant` adaptors per argument. When it returns false, a `Dynamic` or `Variant`
       * argument at `argument_index` does not make the function go through the adaptor: the function handles that argument
       * itself, while another `Dynamic` or `Variant` argument still can go through the adaptor.

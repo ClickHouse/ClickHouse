@@ -4,8 +4,11 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
@@ -81,7 +84,9 @@ public:
         if (arguments[0].type->hasDynamicStructure())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Illegal type {} of argument of function {}", arguments[0].type->getName(), getName());
-        return IFunction::getReturnTypeImpl(arguments);
+
+        const auto type = IFunction::getReturnTypeImpl(arguments);
+        return null_is_skipped && isVariant(arguments[0].type) ? makeNullable(type) : type;
     }
 
     /// We can't use the default constant-folding wrapper because it would wrap a
@@ -94,6 +99,18 @@ public:
     [[nodiscard]] bool useDefaultImplementationForDynamic() const override
     {
         return false;
+    }
+
+    /// A single alternative loses its `LowCardinality` and may not convert back to a `Variant` key. A key that has every
+    /// alternative of the operand takes the whole column as it is.
+    [[nodiscard]] bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & arguments, size_t argument_index) const override
+    {
+        if (argument_index != 0 || arguments.size() != 2 || arguments[0].type->hasDynamicStructure())
+            return true;
+        const auto * column_set = tryGetColumnSet(arguments[1].column);
+        const auto future_set = column_set ? column_set->getData() : nullptr;
+        const auto set = future_set ? future_set->get() : nullptr;
+        return !set || set->getDataTypes().size() != 1 || !isVariantExtension(arguments[0].type, set->getDataTypes()[0]);
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return null_is_skipped; }
@@ -150,7 +167,7 @@ public:
 
     [[nodiscard]] bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (ignore_set || arguments.size() != 2 || (null_is_skipped && isNullableOrLowCardinalityNullable(arguments[0].type)))
+        if (ignore_set || arguments.size() != 2 || (null_is_skipped && canContainNull(*arguments[0].type)))
             return false;
 
         const ColumnSet * column_set = tryGetColumnSet(arguments[1].column);
@@ -161,12 +178,12 @@ public:
 
     [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        return executeImpl(arguments, true, input_rows_count);
+        return addNullsOfVariant(executeImpl(arguments, true, input_rows_count), arguments[0]);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        return executeImpl(arguments, false, input_rows_count);
+        return addNullsOfVariant(executeImpl(arguments, false, input_rows_count), arguments[0]);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, bool dry_run, size_t input_rows_count) const
@@ -241,6 +258,14 @@ public:
     }
 
 private:
+    /// The result is always a full column: a constant would depend on the NULLs of the block and could differ from the header.
+    [[nodiscard]] ColumnPtr addNullsOfVariant(const ColumnPtr & result, const ColumnWithTypeAndName & left) const
+    {
+        if (!null_is_skipped || !isVariant(left.type))
+            return result;
+        return ColumnNullable::create(result->convertToFullColumnIfConst(), getOuterNullMap(*left.column->convertToFullColumnIfConst()));
+    }
+
     /// The set argument arrives either bare or wrapped in a ColumnConst.
     static const ColumnSet * tryGetColumnSet(const ColumnPtr & column)
     {
