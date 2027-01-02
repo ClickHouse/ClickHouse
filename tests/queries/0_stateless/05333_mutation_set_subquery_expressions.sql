@@ -21,7 +21,7 @@ ALTER TABLE mutation_set_expressions UPDATE
     v = id IN
         (SELECT k FROM (SELECT number AS k FROM numbers(4)) AS keys
          WHERE k IN (SELECT number FROM numbers(2))),
-    w = v + (SELECT toUInt64(5))
+    w = v + assumeNotNull((SELECT toUInt64(5)))
 WHERE 1;
 SELECT id, v, w FROM mutation_set_expressions ORDER BY id;
 

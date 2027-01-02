@@ -144,6 +144,8 @@ struct FunctionConvertSettings
     const bool check_conversion_from_numbers_to_enum;
     const bool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
     const bool cast_keep_nullable;
+    /// The conversion is a part of a mutation being validated before it is accepted, see `FunctionCast::prevent_dropping_nulls`.
+    const bool inside_mutation_validation;
     const bool json_use_optimized_type_conversion;
     const FormatSettings::DateTimeInputFormat cast_string_to_date_time_mode;
     FormatSettings format_settings;
@@ -171,6 +173,7 @@ struct FunctionConvertSettings
         , check_conversion_from_numbers_to_enum(context ? context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum] : internal_settings.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(context && context->getSettingsRef()[Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands])
         , cast_keep_nullable(context && context->getSettingsRef()[Setting::cast_keep_nullable])
+        , inside_mutation_validation(context && context->isValidatingMutation())
         , json_use_optimized_type_conversion(!context || context->getSettingsRef()[Setting::json_use_optimized_type_conversion])
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
@@ -217,6 +220,7 @@ struct FunctionConvertSettings
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(
               normalizeNestedConversionFormatSettings(base.format_settings).date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
         , cast_keep_nullable(cast_keep_nullable_)
+        , inside_mutation_validation(base.inside_mutation_validation)
         , json_use_optimized_type_conversion(base.json_use_optimized_type_conversion)
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
         , format_settings(normalizeNestedConversionFormatSettings(base.format_settings))
@@ -246,6 +250,7 @@ struct FunctionConvertSettings
         hash.update(check_conversion_from_numbers_to_enum);
         hash.update(date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands);
         hash.update(cast_keep_nullable);
+        hash.update(inside_mutation_validation);
         hash.update(json_use_optimized_type_conversion);
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
@@ -6519,7 +6524,8 @@ public:
             , const DataTypePtr & return_type_
             , std::optional<CastDiagnostic> diagnostic_
             , CastType cast_type_
-            , bool nulls_from_source_only_)
+            , bool nulls_from_source_only_
+            , bool prevent_dropping_nulls_)
         : settings(settings_)
         , cast_name(cast_name_)
         , monotonicity_for_range(std::move(monotonicity_for_range_))
@@ -6528,6 +6534,7 @@ public:
         , diagnostic(std::move(diagnostic_))
         , cast_type(cast_type_)
         , nulls_from_source_only(nulls_from_source_only_)
+        , prevent_dropping_nulls(prevent_dropping_nulls_)
     {
     }
 
@@ -6542,6 +6549,7 @@ public:
     {
         settings.updateHash(hash);
         hash.update(nulls_from_source_only);
+        hash.update(prevent_dropping_nulls);
     }
 
     bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const override
@@ -6580,6 +6588,14 @@ private:
     std::optional<CastDiagnostic> diagnostic;
     CastType cast_type;
     bool nulls_from_source_only;
+
+    /// Reject a conversion from `Nullable` to a non-`Nullable` type (at any nesting level), which throws on NULL
+    /// at execution, when the function is prepared. It is set while a mutation is validated, so a mutation that would fail
+    /// in the background on NULL is rejected before it is accepted. It is not set during execution, so mutations
+    /// accepted earlier still convert by value. It is not set for a constant source: its
+    /// conversion is evaluated while the mutation is analysed, and a scalar subquery is a non-NULL placeholder
+    /// until the mutation runs, so rejecting it by type would reject every `UPDATE x = (SELECT ...)`.
+    bool prevent_dropping_nulls;
 
     static WrapperType createFunctionAdaptor(FunctionPtr function, const DataTypePtr & from_type)
     {

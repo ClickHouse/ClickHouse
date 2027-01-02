@@ -4889,6 +4889,14 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
     {
         /// Conversion from Nullable to non-Nullable.
 
+        /// A conversion asked to report its failures as NULL does not drop NULL values (see below),
+        /// so only a conversion that would throw on NULL or lose them is prevented.
+        if (prevent_dropping_nulls && !report_failures_as_null)
+            throw Exception(
+                ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
+                "Prevent converting Nullable type to non-Nullable type inside mutation, because it fails on NULL values. "
+                "Use assumeNotNull, ifNull or coalesce to convert the value explicitly.");
+
         return [wrapper, skip_not_null_check, report_failures_as_null, exclude_source_nulls]
             (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count) -> ColumnPtr
         {
@@ -5232,8 +5240,12 @@ FunctionBasePtr createFunctionBaseCast(
     {
     }
 
+    const bool source_is_const = !arguments.empty() && arguments[0].column && isColumnConst(*arguments[0].column);
+    const bool prevent_dropping_nulls = settings->inside_mutation_validation && !source_is_const;
+
     return std::make_unique<detail::FunctionCast>(
-        *settings, name, std::move(monotonicity), data_types, return_type, diagnostic, cast_type, nulls_from_source_only);
+        *settings, name, std::move(monotonicity), data_types, return_type, diagnostic, cast_type, nulls_from_source_only,
+        prevent_dropping_nulls);
 }
 
 

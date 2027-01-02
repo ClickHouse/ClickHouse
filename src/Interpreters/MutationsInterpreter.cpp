@@ -952,6 +952,15 @@ MutationsInterpreter::MutationsInterpreter(
     /// the source reads.
     new_context->setSetting("query_plan_convert_join_to_in", Field(0));
 
+    /// Only the admission check of a mutation rejects its conversions from `Nullable` to non-`Nullable` types by type
+    /// (see `FunctionCast::prevent_dropping_nulls`). Execution keeps converting by value: a mutation accepted before
+    /// (by an older server, or with a conversion that is prepared only when the data arrives, like the members of
+    /// `Variant` and `Dynamic`) must still run, and reads applying mutations on the fly must not fail on its type.
+    /// The flag is set by the interpreter's own mode, not inherited: an execution interpreter can be created from
+    /// a validating context, e.g. when a scalar subquery in the predicate of a mutation being validated reads
+    /// another table with `apply_mutations_on_fly`.
+    new_context->setValidatingMutation(!settings.can_execute);
+
     context = std::move(new_context);
 }
 
