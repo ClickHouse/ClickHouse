@@ -12,6 +12,7 @@
 #include <Common/quoteString.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnFixedString.h>
@@ -38,11 +39,13 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
+#include <Functions/LowCardinalityOfKnownValues.h>
 #include <Functions/convertArgumentsFor512BitKernels.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/ComparisonNames.h>
+#include <limits>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -1268,6 +1271,180 @@ public:
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForVariant() const override { return is_null_safe_cmp_mode ? false : params.use_variant_default_implementation; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
     [[nodiscard]] bool isBooleanValued() const override { return true; }
+
+    /// Compare dictionary positions directly for LowCardinality(String / FixedString) = and != with a constant.
+    [[nodiscard]] ColumnPtr executeForLowCardinalityResultImpl(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        if constexpr (is_null_safe_cmp_mode
+            || (!std::is_same_v<Op<int, int>, EqualsOp<int, int>>
+                && !std::is_same_v<Op<int, int>, NotEqualsOp<int, int>>))
+        {
+            return nullptr;
+        }
+        else
+        {
+            if (input_rows_count == 0 || arguments.size() != 2)
+                return nullptr;
+
+            size_t lc_arg = 2;
+            if (typeid_cast<const ColumnLowCardinality *>(arguments[0].column.get()) && isColumnConst(*arguments[1].column))
+                lc_arg = 0;
+            else if (typeid_cast<const ColumnLowCardinality *>(arguments[1].column.get()) && isColumnConst(*arguments[0].column))
+                lc_arg = 1;
+            else
+                return nullptr;
+
+            const size_t const_arg = 1 - lc_arg;
+            const auto & lc_col = assert_cast<const ColumnLowCardinality &>(*arguments[lc_arg].column);
+            const auto & const_col = assert_cast<const ColumnConst &>(*arguments[const_arg].column);
+            if (const_col.onlyNull())
+                return nullptr;
+
+            ColumnPtr const_data_col = const_col.getDataColumnPtr()->convertToFullColumnIfLowCardinality();
+            if (const_data_col->isSparse())
+                const_data_col = const_data_col->convertToFullColumnIfSparse();
+            if (const_data_col->isNullable())
+            {
+                if (const_data_col->isNullAt(0))
+                    return nullptr;
+                const_data_col = assert_cast<const ColumnNullable &>(*const_data_col).getNestedColumnPtr();
+            }
+            if (!const_data_col->supportsGetDataAt())
+                return nullptr;
+
+            const auto & lc_type = assert_cast<const DataTypeLowCardinality &>(*arguments[lc_arg].type);
+            const DataTypePtr lc_nested_type = removeNullable(lc_type.getDictionaryType());
+            const DataTypePtr const_nested_type = removeNullable(removeLowCardinality(arguments[const_arg].type));
+            if (!lc_nested_type->equals(*const_nested_type) || !WhichDataType(lc_nested_type).isStringOrFixedString())
+                return nullptr;
+
+            constexpr bool is_not_equals = std::is_same_v<Op<int, int>, NotEqualsOp<int, int>>;
+            const auto & res_lc_type = assert_cast<const DataTypeLowCardinality &>(*result_type);
+            const bool is_nullable = lc_col.nestedIsNullable();
+            if (res_lc_type.getDictionaryType()->isNullable() != is_nullable)
+                return nullptr;
+
+            const std::optional<UInt64> maybe_target = lc_col.getDictionary().getOrFindValueIndex(const_data_col->getDataAt(0));
+
+            auto build_uniform_non_nullable = [&](UInt8 val) -> ColumnPtr
+            {
+                chassert(!is_nullable);
+                auto values = res_lc_type.getDictionaryType()->createColumn();
+                if (val != 0)
+                    values->insert(Field(static_cast<UInt64>(val)));
+                LowCardinalityOfKnownValues known(res_lc_type, *values);
+                const UInt8 slot = (val != 0) ? static_cast<UInt8>(known.positions[0]) : 0;
+                auto idx = ColumnUInt8::create(input_rows_count, slot);
+                return ColumnLowCardinality::create(
+                    MutableColumnPtr(std::move(known.dictionary)), MutableColumnPtr(std::move(idx)), /*is_shared=*/false);
+            };
+
+            if (!is_nullable && !maybe_target)
+                return build_uniform_non_nullable(is_not_equals ? 1 : 0);
+
+            auto res_indexes = ColumnUInt8::create(input_rows_count);
+            UInt8 * __restrict res_data = res_indexes->getData().data();
+            const IColumn & src_indexes = lc_col.getIndexes();
+            UInt8 any_one = 0;
+
+            auto fill_for_index_type = [&]<typename IndexType>(IndexType) -> bool
+            {
+                const IndexType * __restrict src = assert_cast<const ColumnVector<IndexType> &>(src_indexes).getData().data();
+                const bool target_in_range = maybe_target.has_value()
+                    && (*maybe_target <= static_cast<UInt64>(std::numeric_limits<IndexType>::max()));
+
+                if (!is_nullable)
+                {
+                    if (!target_in_range)
+                        return false;
+                    const IndexType target = static_cast<IndexType>(*maybe_target);
+                    UInt8 seen_one = 0;
+                    if constexpr (is_not_equals)
+                    {
+                        for (size_t i = 0; i < input_rows_count; ++i)
+                        {
+                            const UInt8 v = static_cast<UInt8>(src[i] != target);
+                            res_data[i] = v;
+                            seen_one |= v;
+                        }
+                    }
+                    else
+                    {
+                        for (size_t i = 0; i < input_rows_count; ++i)
+                        {
+                            const UInt8 v = static_cast<UInt8>(src[i] == target);
+                            res_data[i] = v;
+                            seen_one |= v;
+                        }
+                    }
+                    any_one = seen_one;
+                    return true;
+                }
+
+                /// Nullable dictionary slots: 0 is NULL, 1 is 0, 2 is 1.
+                if (!target_in_range)
+                {
+                    constexpr UInt8 non_null_slot = is_not_equals ? 2 : 1;
+                    UInt8 seen_non_null = 0;
+                    for (size_t i = 0; i < input_rows_count; ++i)
+                    {
+                        const UInt8 is_non_null = static_cast<UInt8>(src[i] != 0);
+                        res_data[i] = is_non_null ? non_null_slot : 0;
+                        seen_non_null |= is_non_null;
+                    }
+                    any_one = is_not_equals ? seen_non_null : 0;
+                    return true;
+                }
+
+                const IndexType target = static_cast<IndexType>(*maybe_target);
+                UInt8 seen_one = 0;
+                if constexpr (is_not_equals)
+                {
+                    for (size_t i = 0; i < input_rows_count; ++i)
+                    {
+                        const UInt8 v = (src[i] == 0) ? 0 : static_cast<UInt8>(src[i] != target ? 2 : 1);
+                        res_data[i] = v;
+                        seen_one |= static_cast<UInt8>(v == 2);
+                    }
+                }
+                else
+                {
+                    for (size_t i = 0; i < input_rows_count; ++i)
+                    {
+                        const UInt8 v = (src[i] == 0) ? 0 : static_cast<UInt8>(src[i] == target ? 2 : 1);
+                        res_data[i] = v;
+                        seen_one |= static_cast<UInt8>(v == 2);
+                    }
+                }
+                any_one = seen_one;
+                return true;
+            };
+
+            bool filled = false;
+            switch (lc_col.getSizeOfIndexType())
+            {
+                case sizeof(UInt8): filled = fill_for_index_type(UInt8{}); break;
+                case sizeof(UInt16): filled = fill_for_index_type(UInt16{}); break;
+                case sizeof(UInt32): filled = fill_for_index_type(UInt32{}); break;
+                case sizeof(UInt64): filled = fill_for_index_type(UInt64{}); break;
+                default: throwUnexpectedLowCardinalityIndexType(lc_col.getSizeOfIndexType());
+            }
+
+            if (!filled)
+                return build_uniform_non_nullable(is_not_equals ? 1 : 0);
+
+            const bool has_one = (any_one != 0);
+            auto values = res_lc_type.getDictionaryType()->createColumn();
+            if (has_one)
+                values->insert(Field(static_cast<UInt64>(1)));
+            LowCardinalityOfKnownValues known(res_lc_type, *values);
+            chassert(!has_one || known.positions[0] == (is_nullable ? 2U : 1U));
+
+            return ColumnLowCardinality::create(
+                MutableColumnPtr(std::move(known.dictionary)), MutableColumnPtr(std::move(res_indexes)), /*is_shared=*/false);
+        }
+    }
 private:
     const ComparisonParams params;
 
