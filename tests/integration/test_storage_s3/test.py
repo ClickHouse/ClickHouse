@@ -2587,6 +2587,29 @@ def test_s3_server_credentials_anonymous_on_reload(started_cluster):
     instance.query("DROP TABLE IF EXISTS t_server_credentials_reload")
 
 
+def test_stored_table_sends_own_headers_after_restart(started_cluster):
+    # The mock refuses a request without the header of the table, or with the `Authorization` of `defaultS3.xml`.
+    node = started_cluster.instances["dummy_without_named_collections"]
+    tables = {
+        "t_own_headers_keys": "'user', 'secret'",
+        "t_own_headers_nosign": "NOSIGN",
+    }
+    try:
+        for table, credentials in tables.items():
+            node.query(
+                f"CREATE TABLE {table} (x UInt64) ENGINE = S3('http://resolver:8080/tenant-token/k.csv', "
+                f"{credentials}, 'CSV', headers('X-Tenant-Token' = 'TOKEN'))"
+            )
+        for restart in [False, True]:
+            if restart:
+                node.restart_clickhouse()
+            for table in tables:
+                assert node.query(f"SELECT * FROM {table}") == "1\n", (table, restart)
+    finally:
+        for table in tables:
+            node.query(f"DROP TABLE IF EXISTS {table}")
+
+
 def test_dynamic_s3_disk_persisted_opt_in_survives_reload(started_cluster):
     # A dynamic `disk(type = s3, ...)` created with the credential opt-in records the allowance in its stored
     # definition (a `_server_credentials_allowed` marker), so on restart it keeps using the server credentials
