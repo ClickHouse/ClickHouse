@@ -7,8 +7,10 @@
 #include <base/types.h>
 #include <base/sleep.h>
 #include <Common/ConcurrencyControl.h>
+#include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/randomSeed.h>
+#include <Common/tests/gtest_fail_allocations.h>
 
 namespace ProfileEvents
 {
@@ -1186,3 +1188,171 @@ TEST(ConcurrencyControl, FairShare)
         ASSERT_EQ(t.cc.getFairShare(), 10);
     }
 }
+
+/// Sanitizer runtimes replace `operator new` with one the memory tracker does not see, so these allocations cannot fail.
+#if !defined(SANITIZER)
+
+/// The last allocation of `allocate` is the control block of the returned `shared_ptr`. If it fails, the allocation
+/// is destroyed while `allocate` still holds the mutex that its destructor takes.
+TEST(ConcurrencyControl, AllocateWhenLastAllocationFails)
+{
+    for (const auto * scheduler : {"round_robin", "fair_round_robin", "max_min_fair"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        SlotAllocationPtr probe;
+        const Int64 bytes = peakAllocatedBytes([&] { probe = t.cc.allocate(1, 4); });
+        ASSERT_GT(bytes, 0);
+        probe.reset();
+
+        SlotAllocationPtr allocation;
+        int error_code = 0;
+        abortIfStuck([&]
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                allocation = t.cc.allocate(1, 4);
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        });
+        ASSERT_EQ(error_code, 0);
+        ASSERT_TRUE(allocation);
+
+        std::vector<AcquiredSlotPtr> acquired;
+        while (auto slot = allocation->tryAcquire())
+            acquired.emplace_back(std::move(slot));
+        EXPECT_EQ(acquired.size(), 4u);
+    }
+}
+
+/// The last allocation of `tryAcquire` is the control block of the returned `shared_ptr`. If it fails, a competing
+/// slot is destroyed while `tryAcquire` still holds the mutex that its destructor takes.
+TEST(ConcurrencyControl, TryAcquireWhenLastAllocationFails)
+{
+    for (const auto * scheduler : {"round_robin", "fair_round_robin", "max_min_fair"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        /// The first slot is the non-competing one of `min` (except for round_robin), the second one is competing.
+        auto probe = t.cc.allocate(1, 4);
+        auto probe_first = probe->tryAcquire();
+        AcquiredSlotPtr probe_second;
+        const Int64 bytes = peakAllocatedBytes([&] { probe_second = probe->tryAcquire(); });
+        ASSERT_GT(bytes, 0);
+        ASSERT_TRUE(probe_second);
+
+        auto allocation = t.cc.allocate(1, 4);
+        auto first = allocation->tryAcquire();
+        ASSERT_TRUE(first);
+
+        AcquiredSlotPtr second;
+        int error_code = 0;
+        abortIfStuck([&]
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                second = allocation->tryAcquire();
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        });
+        ASSERT_EQ(error_code, 0);
+        EXPECT_TRUE(second);
+    }
+}
+
+/// A non-competing slot is taken from its counter before it is created. If creating it fails, the allocation cannot
+/// give out all of its slots any more.
+TEST(ConcurrencyControl, TryAcquireNonCompetingWhenLastAllocationFails)
+{
+    for (const auto * scheduler : {"fair_round_robin", "max_min_fair"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        Int64 bytes = 0;
+        {
+            auto probe = t.cc.allocate(1, 4);
+            AcquiredSlotPtr probe_first;
+            bytes = peakAllocatedBytes([&] { probe_first = probe->tryAcquire(); });
+            ASSERT_TRUE(probe_first);
+        }
+        ASSERT_GT(bytes, 0);
+
+        auto allocation = t.cc.allocate(1, 4);
+        std::vector<AcquiredSlotPtr> acquired;
+        acquired.reserve(4);
+        int error_code = 0;
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                if (auto slot = allocation->tryAcquire())
+                    acquired.emplace_back(std::move(slot));
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        }
+        EXPECT_EQ(error_code, 0);
+
+        while (auto slot = allocation->tryAcquire())
+            acquired.emplace_back(std::move(slot));
+        EXPECT_EQ(acquired.size(), 4u);
+    }
+}
+
+/// Growing a saturated allocation inserts it into the waiters, which allocates a list node under the mutex.
+/// The max_min_fair waiters are an intrusive set, so its `setMax` does not allocate.
+TEST(ConcurrencyControl, SetMaxWhenWaiterInsertionFails)
+{
+    for (const auto * scheduler : {"round_robin", "fair_round_robin"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        auto allocation = t.cc.allocate(1, 1);
+
+        Int64 bytes = 0;
+        {
+            auto probe = t.cc.allocate(1, 1);
+            bytes = peakAllocatedBytes([&] { probe->setMax(4); });
+        }
+        ASSERT_GT(bytes, 0);
+
+        int error_code = 0;
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                allocation->setMax(4);
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        }
+        EXPECT_EQ(error_code, 0);
+
+        std::vector<AcquiredSlotPtr> acquired;
+        while (auto slot = allocation->tryAcquire())
+            acquired.emplace_back(std::move(slot));
+        EXPECT_EQ(acquired.size(), 4u);
+    }
+}
+
+#endif

@@ -1,6 +1,7 @@
 #include <Common/ISlotControl.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 
 
@@ -98,6 +99,8 @@ ConcurrencyControlRoundRobinScheduler::Allocation::~Allocation()
         if (granted.compare_exchange_strong(value, value - 1))
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
+            /// `~Slot` takes `mutex`, so creating a slot under it must not throw.
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
             std::unique_lock lock{mutex};
             const size_t slot_id = last_slot_id;
             ++last_slot_id;
@@ -244,6 +247,8 @@ void ConcurrencyControlRoundRobinScheduler::schedule(std::unique_lock<std::mutex
 void ConcurrencyControlRoundRobinScheduler::Allocation::setMax(SlotCount new_max)
 {
     chassert(new_max > 0);
+    /// `limit` is raised before the allocation is inserted into the waiters, so the insertion must not throw.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     std::unique_lock lock{parent.state.mutex};
     bool need_schedule = false;
     {
@@ -328,6 +333,9 @@ ConcurrencyControlFairRoundRobinScheduler::Allocation::~Allocation()
 
 [[nodiscard]] AcquiredSlotPtr ConcurrencyControlFairRoundRobinScheduler::Allocation::tryAcquire()
 {
+    /// Creating a slot must not throw: its counter is already decremented, and `~Slot` of a competing slot takes `mutex`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
     // First try acquire non-competing slot (if any)
     SlotCount value = noncompeting.load();
     while (value)
@@ -484,6 +492,7 @@ void ConcurrencyControlFairRoundRobinScheduler::Allocation::setMax(SlotCount new
     // slots in `limit`, so translate.
     SlotCount new_competing_limit = (new_max > min) ? (new_max - min) : 0;
 
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     std::unique_lock lock{parent.state.mutex};
     bool need_schedule = false;
     {
@@ -569,6 +578,9 @@ ConcurrencyControlMaxMinFairScheduler::Allocation::~Allocation()
 
 [[nodiscard]] AcquiredSlotPtr ConcurrencyControlMaxMinFairScheduler::Allocation::tryAcquire()
 {
+    /// Creating a slot must not throw: its counter is already decremented, and `~Slot` of a competing slot takes `mutex`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
     SlotCount value = noncompeting.load();
     while (value)
     {
@@ -774,6 +786,8 @@ ConcurrencyControl & ConcurrencyControl::instance()
     if (min > max)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ConcurrencyControl: invalid allocation requirements");
 
+    /// The destructor of an allocation takes `state.mutex`, so no allocation under it may throw.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     std::unique_lock lock{state.mutex};
     SlotAllocationPtr allocation;
     switch (scheduler)
