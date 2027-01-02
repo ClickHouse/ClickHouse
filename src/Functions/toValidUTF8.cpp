@@ -135,7 +135,8 @@ struct NameToValidUTF8
 {
     static constexpr auto name = "toValidUTF8";
 };
-using FunctionToValidUTF8 = FunctionStringToString<ToValidUTF8Impl, NameToValidUTF8>;
+using FunctionToValidUTF8 =
+    FunctionStringToString<ToValidUTF8Impl, NameToValidUTF8, /*is_injective=*/ false, IdempotentStringFunction::ForString>;
 
 }
 

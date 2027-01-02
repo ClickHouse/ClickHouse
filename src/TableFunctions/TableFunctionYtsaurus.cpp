@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YTSAURUS
 #include <Storages/YTsaurus/StorageYTsaurus.h>
 
 #include <Common/Exception.h>
@@ -30,6 +27,12 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool enable_ytsaurus_table_function;
+    extern const SettingsBool ytsaurus_check_table_schema;
+}
+
+namespace YTsaurusSetting
+{
+    extern const YTsaurusSettingsBool check_table_schema;
 }
 
 namespace
@@ -93,6 +96,9 @@ void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextP
     ASTs args = func_args.arguments->children;
 
     YTsaurusSettings yt_settings;
+    const auto & settings = context->getSettingsRef();
+
+    yt_settings[YTsaurusSetting::check_table_schema] = settings[Setting::ytsaurus_check_table_schema];
 
     for (auto it = args.begin(); it != args.end(); ++it)
     {
@@ -170,4 +176,3 @@ A table with the specified structure for reading data in the specified ytsaurus 
 }
 
 }
-#endif
