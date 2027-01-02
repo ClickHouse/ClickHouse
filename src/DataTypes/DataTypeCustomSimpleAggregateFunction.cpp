@@ -219,8 +219,7 @@ DataTypePtr createSimpleAggregateFunctionType(const AggregateFunctionPtr & funct
     if (haveSameImplicitTimeZones(*type, *argument_type))
         return type;
 
-    /// The storage type was created by name, and the name does not tell its time zones. Take them from the argument, but
-    /// not the argument itself: the customization refers to it.
+    /// The name does not tell the implicit time zones. The customization refers to the argument, so the argument cannot own it.
     if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(argument_type.get()))
         type = make_intrusive<DataTypeDateTime>(static_cast<const TimezoneMixin &>(*date_time));
     else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(argument_type.get()))
