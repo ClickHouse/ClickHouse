@@ -1,0 +1,13 @@
+join: 2
+join_in_subquery: 2
+join_in_subquery_and_outer_filter: 1
+join_right_side: 2
+outer_filter: 2
+inner_and_outer_filter: 2
+--- data files opened across the cluster
+inner_and_outer_filter	2
+join	2
+join_in_subquery	2
+join_in_subquery_and_outer_filter	1
+join_right_side	2
+outer_filter	2
