@@ -10,6 +10,7 @@
 #include <Interpreters/Squashing.h>
 #include <Processors/Port.h>
 
+#include <cmath>
 #include <optional>
 
 
@@ -194,35 +195,59 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
     staging_bytes = 0;
 }
 
+bool ParquetBlockOutputFormat::writeEncodedRowGroups()
+{
+    if (!workers)
+        return true;
+
+    std::unique_lock lock(mutex);
+
+    /// Wait for background work to complete.
+    while (true)
+    {
+        reapCompletedRowGroups(lock);
+
+        if (background_exception)
+            std::rethrow_exception(background_exception);
+        workers->rethrowException();
+
+        if (is_stopped)
+            return false;
+
+        if (row_groups.empty())
+            return true;
+
+        CurrentThread::checkIfNotCancelled();
+        if (!runTaskInThisThread(lock))
+            condvar.wait(lock);
+    }
+}
+
+void ParquetBlockOutputFormat::writePendingDataImpl()
+{
+    writeEncodedRowGroups();
+}
+
+size_t ParquetBlockOutputFormat::getPendingDataBytes(double default_ratio) const
+{
+    std::lock_guard lock(mutex);
+
+    const double ratio = written_input_bytes
+        ? static_cast<double>(written_output_bytes) / static_cast<double>(written_input_bytes)
+        : default_ratio;
+
+    /// The cast of a value that does not fit into the type is undefined behavior, and so is the cast of a NaN:
+    /// `fmin` and `fmax` return the other argument for a NaN, so a meaningless ratio gives the cap.
+    return static_cast<size_t>(std::fmax(0.0, std::fmin(static_cast<double>(pending_input_bytes) * ratio, 0x1p62)));
+}
+
 void ParquetBlockOutputFormat::finalizeImpl()
 {
     if (!staging_chunks.empty())
         writeRowGroup(std::move(staging_chunks));
 
-    if (workers)
-    {
-        std::unique_lock lock(mutex);
-
-        /// Wait for background work to complete.
-        while (true)
-        {
-            reapCompletedRowGroups(lock);
-
-            if (background_exception)
-                std::rethrow_exception(background_exception);
-            workers->rethrowException();
-
-            if (is_stopped)
-                return;
-
-            if (row_groups.empty())
-                break;
-
-            CurrentThread::checkIfNotCancelled();
-            if (!runTaskInThisThread(lock))
-                condvar.wait(lock);
-        }
-    }
+    if (!writeEncodedRowGroups())
+        return;
 
     if (file_state.offset == 0)
     {
@@ -301,6 +326,9 @@ void ParquetBlockOutputFormat::resetFormatterImpl()
     background_exception = nullptr;
     task_queue.clear();
     row_groups.clear();
+    pending_input_bytes = 0;
+    written_input_bytes = 0;
+    written_output_bytes = 0;
     file_state = {};
     column_sizes_on_disk.clear();
     row_group_offsets.clear();
@@ -387,7 +415,9 @@ void ParquetBlockOutputFormat::writeRowGroupInParallel(Chunks chunks)
             t.column_pieces.emplace_back(Columns{std::move(col)}, num_rows);
         }
         t.mem.set(bytes);
+        r.input_bytes += bytes;
     }
+    pending_input_bytes += r.input_bytes;
 
     if (!workers)
         workers.emplace(*encoding_runner, encoding_runner->maxThreads(), [this] { threadFunction(); });
@@ -412,6 +442,8 @@ void ParquetBlockOutputFormat::reapCompletedRowGroups(std::unique_lock<std::mute
             writeFileHeader(file_state, out);
         }
 
+        const size_t offset_before = file_state.offset;
+
         for (auto & cols : r.column_chunks)
         {
             for (ColumnChunk & col : cols)
@@ -424,6 +456,10 @@ void ParquetBlockOutputFormat::reapCompletedRowGroups(std::unique_lock<std::mute
         finalizeRowGroup(file_state, r.num_rows, options, out);
 
         lock.lock();
+
+        pending_input_bytes -= r.input_bytes;
+        written_input_bytes += r.input_bytes;
+        written_output_bytes += file_state.offset - offset_before;
 
         row_groups.pop_front();
     }

@@ -93,6 +93,11 @@ private:
     DataFileStatisticsPtr current_file_stats;
     std::vector<DataFileStatisticsPtr> completed_file_stats;
     std::optional<size_t> current_file_num_rows = std::nullopt;
+    /// The memory of the chunks written to the current file.
+    UInt64 current_file_chunk_bytes = 0;
+    /// The bytes of the previous data file per byte of the memory of its chunks. Until there is such a file,
+    /// the data is assumed to take as much space in a file as in memory.
+    double previous_file_size_to_memory_ratio = 1;
     std::vector<Iceberg::IcebergPathFromMetadata> data_file_names;
     std::vector<UInt64> data_file_row_counts;
     std::vector<UInt64> data_file_byte_counts;
