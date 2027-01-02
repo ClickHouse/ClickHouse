@@ -893,7 +893,6 @@ QueryTreeNodePtr getSubqueryFromTableExpression(
     return subquery_node;
 }
 
-/// The `PREWHERE` bound to the joined table moves from the parent query into the subquery.
 QueryTreeNodePtr buildSubqueryForJoinedTable(
     const TableExpressionNodePtr & join_table_expression,
     const QueryTreeNodePtr & parent_query_node,
