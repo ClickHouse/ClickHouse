@@ -952,6 +952,46 @@ static void splitAndModifyMutationCommands(
         return name;
     };
 
+    /// A rename of a name that an earlier drop of the batch removed moves the column added again, which the part does not store.
+    NameSet renamed_after_drop;
+    {
+        NameSet dropped_earlier;
+        for (const auto & command : commands)
+        {
+            if (command.type == MutationCommand::Type::DROP_COLUMN && !command.clear)
+                dropped_earlier.insert(command.column_name);
+            else if (command.type == MutationCommand::Type::RENAME_COLUMN && dropped_earlier.contains(command.column_name))
+                renamed_after_drop.insert(command.column_name);
+        }
+    }
+
+    /// The stored missing-column marker that each drop or clear of the batch removes, following the earlier renames of the batch.
+    std::unordered_map<const MutationCommand *, String> marker_dropped_by;
+    {
+        std::unordered_map<String, String> markers; /// name in the batch -> stored name
+        for (const auto & marker : part->getSerializationInfos().getMissingColumns())
+            markers.emplace(marker.name, marker.name);
+
+        for (const auto & command : commands)
+        {
+            auto it = markers.find(command.column_name);
+            if (it == markers.end())
+                continue;
+
+            if (command.type == MutationCommand::Type::RENAME_COLUMN)
+            {
+                auto stored_name = it->second;
+                markers.erase(it);
+                markers[command.rename_to] = std::move(stored_name);
+            }
+            else if (command.type == MutationCommand::Type::DROP_COLUMN)
+            {
+                marker_dropped_by.emplace(&command, it->second);
+                markers.erase(it);
+            }
+        }
+    }
+
     /// `a.b.x` can be a subcolumn of `a.b` even when a column `a` exists, so resolve by type, not by prefix.
     auto getColumnNameInStorage = [&](const String & name) -> std::optional<String>
     {
@@ -1100,6 +1140,16 @@ static void splitAndModifyMutationCommands(
             {
                 for_file_renames.push_back(command);
             }
+            /// `part_columns` keeps the names of the dropped stored columns, and a marker can be renamed to one of them.
+            else if (auto it = marker_dropped_by.find(&command); it != marker_dropped_by.end())
+            {
+                if (command.clear)
+                {
+                    for_interpreter.push_back(command);
+                    mutated_columns.emplace(command.column_name);
+                }
+                for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = it->second});
+            }
             else if (bool share_nested = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets],
                           has_column = part_columns.has(command.column_name),
                           has_nested_column = share_nested && part_columns.hasNested(command.column_name);
@@ -1132,15 +1182,11 @@ static void splitAndModifyMutationCommands(
             }
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
-                /// Marker-only DROP/CLEAR must still update metadata and dependencies.
-                String marker_name = nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                /// Marker-only CLEAR must still update metadata and dependencies.
+                if (command.clear && part->getSerializationInfos().isMissingColumn(nameInPart(command.column_name)))
                 {
-                    if (command.clear)
-                    {
-                        for_interpreter.push_back(command);
-                        mutated_columns.emplace(command.column_name);
-                    }
+                    for_interpreter.push_back(command);
+                    mutated_columns.emplace(command.column_name);
                     for_file_renames.push_back(command);
                 }
             }
@@ -1154,6 +1200,9 @@ static void splitAndModifyMutationCommands(
         /// can be deduced based on difference between part's schema and table schema.
         for (const auto & [rename_to, rename_from] : alter_conversions->getRenameMap())
         {
+            if (renamed_after_drop.contains(rename_from))
+                continue;
+
             if (part_columns.has(rename_from))
             {
                 /// Actual rename
@@ -1321,9 +1370,8 @@ static void splitAndModifyMutationCommands(
         NameSet extra_columns_for_indices;
         /// Renamed earlier in the batch: new name -> (name stored in the part, index of its RENAME_COLUMN in `for_file_renames`).
         UnorderedMapWithMemoryTracking<String, std::pair<String, size_t>> renamed_in_batch;
-        /// Missing-column markers renamed earlier in the batch: new name -> marker name in the part.
-        UnorderedMapWithMemoryTracking<String, String> renamed_markers_in_batch;
-
+        /// Stored names of the columns dropped earlier in the batch: a column added again under such a name is not in the part.
+        NameSet dropped_in_batch;
 
         for (const auto & command : commands)
         {
@@ -1442,13 +1490,23 @@ static void splitAndModifyMutationCommands(
                 /// CLEAR COLUMN must also go to the interpreter, because we might have projections/indexes/materialized
                 /// columns that depend on this column and should be rebuilt.
                 if (command.type == MutationCommand::Type::DROP_COLUMN && command.clear)
-                {
                     for_interpreter.push_back(command);
 
-                    /// Clear the stored column instead of renaming it.
-                    if (auto it = renamed_in_batch.find(command.column_name); it != renamed_in_batch.end())
+                if (command.type == MutationCommand::Type::DROP_COLUMN)
+                {
+                    auto it = renamed_in_batch.find(command.column_name);
+                    const String stored_name = it == renamed_in_batch.end() ? command.column_name : it->second.first;
+                    if (!command.clear)
                     {
-                        for_file_renames[it->second.second] = {.type = MutationCommand::Type::DROP_COLUMN, .column_name = it->second.first, .clear = true};
+                        dropped_in_batch.insert(stored_name);
+                        part_columns.remove(command.column_name);
+                    }
+
+                    /// Remove the stored column in place of its rename, before any later rename to the stored name.
+                    if (it != renamed_in_batch.end())
+                    {
+                        for_file_renames[it->second.second]
+                            = {.type = MutationCommand::Type::DROP_COLUMN, .column_name = stored_name, .clear = command.clear};
                         renamed_in_batch.erase(it);
                         continue;
                     }
@@ -1456,21 +1514,18 @@ static void splitAndModifyMutationCommands(
 
                 for_file_renames.push_back(command);
             }
-            /// Transitive renames are refused, so the source of a RENAME is the name the part stores.
-            else if (command.type == MutationCommand::Type::RENAME_COLUMN)
-            {
-                if (part->getSerializationInfos().isMissingColumn(command.column_name))
-                    renamed_markers_in_batch[command.rename_to] = command.column_name;
-            }
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 /// Marker-only DROP/CLEAR has the same logical effect as physical data.
-                auto renamed_marker = renamed_markers_in_batch.find(command.column_name);
-                String marker_name = renamed_marker != renamed_markers_in_batch.end() ? renamed_marker->second : nameInPart(command.column_name);
-                if (part->getSerializationInfos().isMissingColumn(marker_name))
+                if (auto it = marker_dropped_by.find(&command); it != marker_dropped_by.end())
                 {
                     if (command.clear)
                         for_interpreter.push_back(command);
+                    for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = it->second});
+                }
+                else if (command.clear && part->getSerializationInfos().isMissingColumn(nameInPart(command.column_name)))
+                {
+                    for_interpreter.push_back(command);
                     for_file_renames.push_back(command);
                 }
             }
@@ -1537,7 +1592,8 @@ static void splitAndModifyMutationCommands(
 
         for (const auto & [rename_to, rename_from] : alter_conversions->getRenameMap())
         {
-            for_file_renames.push_back({.type = MutationCommand::Type::RENAME_COLUMN, .column_name = rename_from, .rename_to = rename_to});
+            if (!dropped_in_batch.contains(rename_from) && !renamed_after_drop.contains(rename_from))
+                for_file_renames.push_back({.type = MutationCommand::Type::RENAME_COLUMN, .column_name = rename_from, .rename_to = rename_to});
         }
     }
 
@@ -1681,10 +1737,19 @@ getColumnsForNewDataPart(
     }
 
     /// Resolve marker-only drops after the complete rename chain is known.
+    NameSet removed_markers;
     for (const auto & command : all_commands)
     {
         if (command.type != MutationCommand::DROP_COLUMN || part_columns.has(command.column_name))
             continue;
+
+        /// A marker-only DROP names the marker as stored in the source part.
+        if (!command.clear)
+        {
+            if (serialization_infos.isMissingColumn(command.column_name))
+                removed_markers.insert(command.column_name);
+            continue;
+        }
 
         auto it = renamed_columns_to_from.find(command.column_name);
         const String & original_name = it != renamed_columns_to_from.end() ? it->second : command.column_name;
@@ -1782,11 +1847,11 @@ getColumnsForNewDataPart(
         if (!storage_columns_set.contains(new_name) || (!is_renamed && removed_columns.contains(name)))
             continue;
 
-        /// In compact part we read all columns and all of them are in @updated_header.
+        /// In compact and packed parts we read all columns and all of them are in @updated_header.
         /// But in wide part we must keep serialization infos for columns that are not touched by mutation.
         if (!updated_header.has(new_name))
         {
-            if (!isWidePart(source_part))
+            if (!isWidePart(source_part) || !isPerFilePartStorage(source_part->getDataPartStorage()))
                 continue;
 
             auto source_type = part_columns.getPhysical(name).type;
@@ -1849,11 +1914,15 @@ getColumnsForNewDataPart(
         SerializationInfoByName::MissingColumns new_missing;
         for (const auto & mc : serialization_infos.getMissingColumns())
         {
+            if (removed_markers.contains(mc.name))
+                continue;
+
             auto it = renamed_columns_from_to.find(mc.name);
             bool is_renamed = it != renamed_columns_from_to.end();
             auto new_name = is_renamed ? it->second : mc.name;
 
-            if (!storage_columns_set.contains(new_name) || removed_columns.contains(new_name)
+            /// A drop of a column the part stores removes that column, not a marker renamed into its name.
+            if (!storage_columns_set.contains(new_name) || (removed_columns.contains(new_name) && !part_columns.has(new_name))
                 || (!is_renamed && is_rename_target(new_name)))
                 continue;
             if (updated_header.has(new_name))
@@ -2006,10 +2075,18 @@ getColumnsForNewDataPart(
                         auto renamed_from = renamed_columns_to_from.at(it->name);
                         auto maybe_name_and_type = source_columns.tryGetByName(renamed_from);
                         if (!maybe_name_and_type)
+                        {
+                            /// Only a missing-column marker of the source part is renamed into this name, so the new part does not store it.
+                            if (serialization_infos.isMissingColumn(renamed_from))
+                            {
+                                it = storage_columns.erase(it);
+                                continue;
+                            }
                             throw Exception(
                                 ErrorCodes::LOGICAL_ERROR,
                                 "Got incorrect mutation commands, column {} was renamed from {}, but it doesn't exist in source columns {}",
                                 it->name, renamed_from, source_columns.toString());
+                        }
 
                         /// A full rewrite produces this column at the type in storage, the same
                         /// way it does for the two cases around this one.
@@ -2422,8 +2499,13 @@ static NameToNameVector collectFilesForRenames(
             rename_vector.emplace_back(file_rename_from, file_rename_to);
     };
 
+    NameSet columns_with_removed_streams;
     auto remove_column_streams = [&](const String & column_name)
     {
+        /// `stream_counts` counts each stored column once, so a column removed by several commands releases its streams once.
+        if (!columns_with_removed_streams.insert(column_name).second)
+            return;
+
         /// Delete files if they are no longer shared with another column.
         auto remove_stream = [&](const std::optional<String> & stream_name)
         {
@@ -2459,7 +2541,6 @@ static NameToNameVector collectFilesForRenames(
             });
         }
     };
-    NameSet columns_renamed_to_not_stored;
 
     /// Files owned by the indices that survive this mutation. `metadata_snapshot` is already the
     /// post-drop metadata, so a dropped index is absent here.
@@ -2554,8 +2635,7 @@ static NameToNameVector collectFilesForRenames(
                 /// A rewritten target gets new files: writing through a hardlink would modify the source part.
                 if (!new_part_column_names.contains(command.rename_to) || updated_header.has(command.rename_to))
                 {
-                    if (columns_renamed_to_not_stored.insert(command.column_name).second)
-                        remove_column_streams(command.column_name);
+                    remove_column_streams(command.column_name);
                     continue;
                 }
 

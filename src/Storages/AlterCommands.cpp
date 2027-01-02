@@ -847,6 +847,22 @@ static std::vector<ColumnDescription> columnsAddedByAlter(
 }
 
 
+/// Inserts the columns returned by `columnsAddedByAlter` where `ADD COLUMN ... FIRST | AFTER` places them.
+static void addColumnsAtPosition(ColumnsDescription & columns, const std::vector<ColumnDescription> & columns_to_add, const String & after_column, bool first)
+{
+    if (!after_column.empty() || first)
+    {
+        for (const auto & column : columns_to_add | std::views::reverse)
+            columns.add(column, after_column, first);
+    }
+    else
+    {
+        for (const auto & column : columns_to_add)
+            columns.add(column, after_column, first);
+    }
+}
+
+
 std::optional<AlterCommand> AlterCommand::extractSettingsResets()
 {
     if (type != MODIFY_SETTING || settings_resets.empty())
@@ -865,6 +881,153 @@ std::optional<AlterCommand> AlterCommand::extractSettingsResets()
     reset_command.settings_resets = std::move(settings_resets);
     settings_resets.clear();
     return reset_command;
+}
+
+
+ColumnDescription AlterCommand::getAddedColumnDescription() const
+{
+    ColumnDescription column(column_name, data_type);
+    if (default_expression)
+    {
+        column.default_desc.kind = default_kind;
+        column.default_desc.expression = default_expression;
+    }
+    if (comment)
+        column.comment = *comment;
+
+    if (codec)
+        column.codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(codec, data_type, CodecValidationSettings::trusted());
+
+    column.ttl = ttl;
+
+    if (!settings_changes.empty())
+    {
+        MergeTreeColumnSettings::validate(settings_changes);
+        column.settings = settings_changes;
+    }
+
+    /// The declared statistics are transferred like in CREATE (the types are validated against the
+    /// column data type by the storage in `checkAlterIsPossible`).
+    if (column_statistics_decl)
+        column.statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(column_statistics_decl, column_name, data_type);
+
+    return column;
+}
+
+
+void AlterCommand::modifyColumnDescription(ColumnDescription & column, StorageInMemoryMetadata * metadata, const ContextPtr & context) const
+{
+    /// The result is validated by `validateColumnCodecs` after all commands are applied.
+    if (!subcolumn_name.empty())
+    {
+        if (to_remove == RemoveProperty::CODEC)
+            column.subcolumn_codecs.erase(subcolumn_name);
+        else if (to_remove == RemoveProperty::NO_PROPERTY && codec)
+            column.subcolumn_codecs.set(subcolumn_name, codec);
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Only CODEC can be modified or removed for subcolumn {} of column {}",
+                backQuote(subcolumn_name), backQuote(column_name));
+        return;
+    }
+
+    if (to_remove == RemoveProperty::DEFAULT
+        || to_remove == RemoveProperty::MATERIALIZED
+        || to_remove == RemoveProperty::ALIAS)
+    {
+        column.default_desc = ColumnDefault{};
+    }
+    else if (to_remove == RemoveProperty::CODEC)
+    {
+        column.codec.reset();
+    }
+    else if (to_remove == RemoveProperty::COMMENT)
+    {
+        column.comment = String{};
+    }
+    else if (to_remove == RemoveProperty::TTL)
+    {
+        column.ttl.reset();
+    }
+    else if (to_remove == RemoveProperty::SETTINGS)
+    {
+        column.settings.clear();
+    }
+    else
+    {
+        if (codec)
+            column.codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
+                codec, data_type ? data_type : column.type, CodecValidationSettings::trusted());
+
+        if (comment)
+            column.comment = *comment;
+
+        if (ttl)
+            column.ttl = ttl;
+
+        if (data_type)
+        {
+            if (!isSecondaryDDLReplay(context))
+            {
+                /// The custom name is on the outer type (also when it is `Nullable`) or on the type inside `Nullable`,
+                /// and the new type is built without it.
+                const auto is_simple_aggregate_function = [](const DataTypePtr & checked_type)
+                { return dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(checked_type->getCustomName()) != nullptr; };
+                if (add_enum_values
+                    && (is_simple_aggregate_function(column.type) || is_simple_aggregate_function(removeNullable(column.type))))
+                    throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                        "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
+                        "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
+                        backQuote(column_name), column.type->getName());
+                if (!haveSameSimpleAggregateFunctions(column.type, data_type))
+                    throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                        "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
+                        "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
+                        "cannot change",
+                        backQuote(column_name), column.type->getName(), data_type->getName());
+            }
+            column.type = data_type;
+            /// Update statistics data type to match the new column type
+            if (!column.statistics.empty())
+                column.statistics.data_type = data_type;
+            /// The type changed, so assume that implicit indices may change too
+            if (metadata)
+            {
+                metadata->dropImplicitIndicesForColumn(column_name);
+                metadata->addImplicitIndicesForColumn(column, context);
+            }
+        }
+
+        /// The declared statistics replace the explicit statistics of the column, like the other
+        /// declared properties (implicit statistics from `auto_statistics_types` are re-added by
+        /// the storage). The types are validated by the storage in `checkAlterIsPossible`.
+        if (column_statistics_decl)
+            column.statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(column_statistics_decl, column_name, column.type);
+
+        if (!settings_changes.empty())
+        {
+            MergeTreeColumnSettings::validate(settings_changes);
+            if (append_column_setting)
+                for (const auto & change : settings_changes)
+                    column.settings.setSetting(change.name, change.value);
+            else
+                column.settings = settings_changes;
+        }
+
+        if (!settings_resets.empty())
+        {
+            for (const auto & setting : settings_resets)
+                column.settings.removeSetting(setting);
+        }
+
+        /// Restating the type is not a default decision, so the column keeps the default it
+        /// currently has. Removals are handled by the `to_remove` branches above.
+        if (default_expression)
+        {
+            column.default_desc.kind = default_kind;
+            column.default_desc.expression = default_expression;
+            column.default_desc.ephemeral_default = ephemeral_default;
+        }
+    }
 }
 
 
@@ -896,30 +1059,7 @@ void AlterCommand::apply(
 
     if (type == ADD_COLUMN)
     {
-        ColumnDescription column(column_name, data_type);
-        if (default_expression)
-        {
-            column.default_desc.kind = default_kind;
-            column.default_desc.expression = default_expression;
-        }
-        if (comment)
-            column.comment = *comment;
-
-        if (codec)
-            column.codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(codec, data_type, CodecValidationSettings::trusted());
-
-        column.ttl = ttl;
-
-        if (!settings_changes.empty())
-        {
-            MergeTreeColumnSettings::validate(settings_changes);
-            column.settings = settings_changes;
-        }
-
-        /// The declared statistics are transferred like in CREATE (the types are validated against the
-        /// column data type by the storage in `checkAlterIsPossible`).
-        if (column_statistics_decl)
-            column.statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(column_statistics_decl, column_name, data_type);
+        ColumnDescription column = getAddedColumnDescription();
 
         /// The exact columns this ADD materializes (flatten_nested expansion + IF NOT EXISTS filter).
         /// Empty means a whole-command no-op. validate() advances its snapshot with the same set so
@@ -928,17 +1068,7 @@ void AlterCommand::apply(
         if (columns_to_add.empty())
             return;
 
-        if (!after_column.empty() || first)
-        {
-            for (const auto & col : columns_to_add | std::views::reverse)
-                metadata.columns.add(col, after_column, first);
-        }
-        else
-        {
-            for (const auto & col : columns_to_add)
-                metadata.columns.add(col, after_column, first);
-        }
-
+        addColumnsAtPosition(metadata.columns, columns_to_add, after_column, first);
         metadata.addImplicitIndicesForColumn(column, context);
     }
     else if (type == DROP_COLUMN)
@@ -952,140 +1082,22 @@ void AlterCommand::apply(
         /// Otherwise just clear data on disk
         if (!clear && !partition)
         {
-            if (should_skip_column_operation(column_name))
+            /// With shared offsets `n` names the group of `n.*` columns, the same as in `prepare` and `validate`.
+            bool column_exists = metadata.columns.has(column_name) || (share_nested_offsets && metadata.columns.hasNested(column_name));
+            if (if_exists && !column_exists)
                 return;
             metadata.columns.remove(column_name);
         }
     }
     else if (type == MODIFY_COLUMN)
     {
-        /// `prepare` resolves a subcolumn against the columns before the ALTER. A subcolumn of a column that a previous
-        /// command of the same ALTER adds or changes the type of is resolved here, against the columns so far.
-        String target_column = column_name;
-        String target_subcolumn = subcolumn_name;
-        if (target_subcolumn.empty() && !metadata.columns.has(column_name))
-        {
-            if (auto subcolumn = metadata.columns.tryGetSubcolumn(column_name))
-            {
-                target_column = subcolumn->getNameInStorage();
-                target_subcolumn = subcolumn->getSubcolumnName();
-            }
-        }
-
-        if (skip_absent_column_or_fail("modify", target_column))
+        /// For a subcolumn, `prepare` has set `column_name` to its column and `subcolumn_name` to its name in that column.
+        if (skip_absent_column_or_fail("modify", column_name))
             return;
-        metadata.columns.modify(target_column, after_column, first, [&](ColumnDescription & column)
+        metadata.columns.modify(column_name, after_column, first, [&](ColumnDescription & column)
         {
-            /// The result is validated by `validateColumnCodecs` after all commands are applied.
-            if (!target_subcolumn.empty())
-            {
-                if (to_remove == RemoveProperty::CODEC)
-                    column.subcolumn_codecs.erase(target_subcolumn);
-                else if (to_remove == RemoveProperty::NO_PROPERTY && codec)
-                    column.subcolumn_codecs.set(target_subcolumn, codec);
-                else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Only CODEC can be modified or removed for subcolumn {} of column {}",
-                        backQuote(target_subcolumn), backQuote(target_column));
-                return;
-            }
-
-            if (to_remove == RemoveProperty::DEFAULT
-                || to_remove == RemoveProperty::MATERIALIZED
-                || to_remove == RemoveProperty::ALIAS)
-            {
-                column.default_desc = ColumnDefault{};
-            }
-            else if (to_remove == RemoveProperty::CODEC)
-            {
-                column.codec.reset();
-            }
-            else if (to_remove == RemoveProperty::COMMENT)
-            {
-                column.comment = String{};
-            }
-            else if (to_remove == RemoveProperty::TTL)
-            {
-                column.ttl.reset();
-            }
-            else if (to_remove == RemoveProperty::SETTINGS)
-            {
-                column.settings.clear();
-            }
-            else
-            {
-                if (codec)
-                    column.codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
-                        codec, data_type ? data_type : column.type, CodecValidationSettings::trusted());
-
-                if (comment)
-                    column.comment = *comment;
-
-                if (ttl)
-                    column.ttl = ttl;
-
-                if (data_type)
-                {
-                    if (!isSecondaryDDLReplay(context))
-                    {
-                        /// The custom name is on the outer type (also when it is `Nullable`) or on the type inside `Nullable`,
-                        /// and the new type is built without it.
-                        const auto is_simple_aggregate_function = [](const DataTypePtr & checked_type)
-                        { return dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(checked_type->getCustomName()) != nullptr; };
-                        if (add_enum_values
-                            && (is_simple_aggregate_function(column.type) || is_simple_aggregate_function(removeNullable(column.type))))
-                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
-                                "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
-                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
-                                backQuote(target_column), column.type->getName());
-                        if (!haveSameSimpleAggregateFunctions(column.type, data_type))
-                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
-                                "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
-                                "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
-                                "cannot change",
-                                backQuote(target_column), column.type->getName(), data_type->getName());
-                    }
-                    column.type = data_type;
-                    /// Update statistics data type to match the new column type
-                    if (!column.statistics.empty())
-                        column.statistics.data_type = data_type;
-                    /// The type changed, so assume that implicit indices may change too
-                    metadata.dropImplicitIndicesForColumn(column_name);
-                    metadata.addImplicitIndicesForColumn(column, context);
-                }
-
-                /// The declared statistics replace the explicit statistics of the column, like the other
-                /// declared properties (implicit statistics from `auto_statistics_types` are re-added by
-                /// the storage). The types are validated by the storage in `checkAlterIsPossible`.
-                if (column_statistics_decl)
-                    column.statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(column_statistics_decl, column_name, column.type);
-
-                if (!settings_changes.empty())
-                {
-                    MergeTreeColumnSettings::validate(settings_changes);
-                    if (append_column_setting)
-                        for (const auto & change : settings_changes)
-                            column.settings.setSetting(change.name, change.value);
-                    else
-                        column.settings = settings_changes;
-                }
-
-                if (!settings_resets.empty())
-                {
-                    for (const auto & setting : settings_resets)
-                        column.settings.removeSetting(setting);
-                }
-
-                /// Restating the type is not a default decision, so the column keeps the default it
-                /// currently has. Removals are handled by the `to_remove` branches above.
-                if (default_expression)
-                {
-                    column.default_desc.kind = default_kind;
-                    column.default_desc.expression = default_expression;
-                    column.default_desc.ephemeral_default = ephemeral_default;
-                }
-            }
+            modifyColumnDescription(column, &metadata, context);
         });
-
     }
     else if (type == MODIFY_ORDER_BY)
     {
@@ -2339,8 +2351,10 @@ void AlterCommands::apply(
 }
 
 
-void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets)
+void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets)
 {
+    /// The columns as the previous commands of this ALTER leave them, advanced the way `apply` changes them,
+    /// so that a command is prepared against the columns it is applied to.
     auto columns = metadata.columns;
     std::unordered_set<String> columns_with_full_type_modify;
 
@@ -2359,6 +2373,8 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
         bool has_column = columns.has(command.column_name) || (share_nested_offsets && columns.hasNested(command.column_name));
         if (command.type == AlterCommand::MODIFY_COLUMN)
         {
+            /// If there is no column with this name, the name is resolved as a subcolumn: the command is retargeted
+            /// to the column which contains it, and `subcolumn_name` keeps the name of the subcolumn inside that column.
             if (!has_column)
             {
                 if (auto subcolumn = columns.tryGetSubcolumn(command.column_name))
@@ -2384,15 +2400,11 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                             "in a single ALTER query");
                     }
 
-                    /// `ADD ENUM VALUES` derives the resulting type by merging against the existing column, so
-                    /// the column must be present in the working snapshot. If it is not (e.g. the column is added
-                    /// by a preceding `ADD COLUMN` in the same statement, which does not advance the snapshot),
-                    /// fail explicitly instead of silently dropping the modification.
+                    /// `ADD ENUM VALUES` merges into the existing type, so the column must be in the working snapshot.
                     if (!has_column)
                         throw Exception(
                             ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
-                            "Cannot ADD ENUM VALUES to column {}: it does not exist in the table. Adding enum values to a "
-                            "column created in the same ALTER statement is not supported.",
+                            "Cannot ADD ENUM VALUES to column {}: it does not exist in the table",
                             backQuote(command.column_name));
 
                 }
@@ -2469,22 +2481,28 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                             {
                                 command.data_type = make_intrusive<DataTypeNullable>(command.data_type);
                             }
-
-                            /// Advance the working snapshot so that a subsequent command in the same
-                            /// ALTER statement (e.g. another `ADD ENUM VALUES` on the same column) merges
-                            /// against the already-extended type instead of the original one. Without this,
-                            /// `MODIFY COLUMN x ADD ENUM VALUES('a'), MODIFY COLUMN x ADD ENUM VALUES('b')`
-                            /// would lose `a`, because the commands are applied sequentially afterwards.
-                            columns.modify(command.column_name, [&](ColumnDescription & col) { col.type = command.data_type; });
                         }
                     }
                 }
             }
+
+            if (!command.ignore && columns.has(command.column_name))
+                columns.modify(command.column_name, command.after_column, command.first,
+                    [&](ColumnDescription & column) { command.modifyColumnDescription(column, /*metadata=*/ nullptr, context); });
         }
         else if (command.type == AlterCommand::ADD_COLUMN)
         {
             if (has_column && command.if_not_exists)
                 command.ignore = true;
+            else
+            {
+                ColumnDescription added_column = command.getAddedColumnDescription();
+                addColumnsAtPosition(
+                    columns,
+                    columnsAddedByAlter(columns, added_column, context, command.if_not_exists, share_nested_offsets),
+                    command.after_column,
+                    command.first);
+            }
         }
         else if (command.type == AlterCommand::DROP_COLUMN
                 || command.type == AlterCommand::COMMENT_COLUMN
@@ -2492,6 +2510,10 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
         {
             if (!has_column && command.if_exists && !command.isClearOfBlockColumns(metadata))
                 command.ignore = true;
+            else if (command.type == AlterCommand::DROP_COLUMN && has_column && !command.clear && !command.partition)
+                columns.remove(command.column_name);
+            else if (command.type == AlterCommand::RENAME_COLUMN && columns.has(command.column_name))
+                columns.rename(command.column_name, command.rename_to);
         }
         else if (command.type == AlterCommand::MODIFY_ORDER_BY)
         {
@@ -2735,25 +2757,26 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 checkQuantizedCodecIsSupported(command, table, context);
             }
 
-            ColumnDescription column(column_name, command.data_type);
+            ColumnDescription added_column(column_name, command.data_type);
 
             if (command.default_expression)
             {
-                column.default_desc.expression = command.default_expression->clone();
-                column.default_desc.ephemeral_default = command.ephemeral_default;
-                column.default_desc.kind = command.default_kind;
+                added_column.default_desc.expression = command.default_expression->clone();
+                added_column.default_desc.ephemeral_default = command.ephemeral_default;
+                added_column.default_desc.kind = command.default_kind;
             }
 
-            /// Advance the working snapshot with the exact columns, defaults included, that `apply` would materialize
-            /// (flatten_nested expansion), not a synthetic top-level `n`, so a later command in the
+            /// Advance the working snapshot with the exact columns, defaults included, that `apply` would materialize, at the same
+            /// place (flatten_nested expansion, FIRST / AFTER), not a synthetic top-level `n`, so a later command in the
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
-            for (auto & col : columnsAddedByAlter(all_columns, column, context, command.if_not_exists, share_nested))
+            const auto columns_to_add = columnsAddedByAlter(all_columns, added_column, context, command.if_not_exists, share_nested);
+            for (const auto & col : columns_to_add)
             {
                 if (col.default_desc.expression)
                     new_default_columns.insert(col.name);
                 validateDataType(col.type, type_name_depth_settings);
-                all_columns.add(std::move(col));
             }
+            addColumnsAtPosition(all_columns, columns_to_add, command.after_column, command.first);
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2846,6 +2869,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 /// Later commands of the same ALTER, such as a codec for a subcolumn of the new type, see the new type.
                 all_columns.modify(column_name, [&](ColumnDescription & column) { column.type = command.data_type; });
             }
+
+            if (command.first || !command.after_column.empty())
+                all_columns.modifyColumnOrder(column_name, command.after_column, command.first);
 
             if (command.isRemovingProperty())
             {
@@ -3251,7 +3277,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     /// Parameterized views do not have 'columns' in their metadata
     bool is_parameterized_view = table->as<StorageView>() && table->as<StorageView>()->isParameterizedView();
 
-    if (!is_parameterized_view && all_columns.empty())
+    if (!is_parameterized_view
+        && std::all_of(all_columns.begin(), all_columns.end(), [&](const ColumnDescription & column) { return cleared_columns.contains(column.name); }))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
     validateColumnsDefaultsAndGetSampleBlock(

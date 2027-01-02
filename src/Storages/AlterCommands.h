@@ -216,6 +216,12 @@ struct AlterCommand
         const ColumnsDescription * columns_before_alter = nullptr,
         const MergeTreeSettings * settings_defaults = nullptr) const;
 
+    /// The column of `ADD COLUMN`, before the Nested expansion and the IF NOT EXISTS filter.
+    [[nodiscard]] ColumnDescription getAddedColumnDescription() const;
+
+    /// Changes `column` as `MODIFY COLUMN` does. The implicit indices of `metadata`, if given, follow a type change.
+    void modifyColumnDescription(ColumnDescription & column, StorageInMemoryMetadata * metadata, const ContextPtr & context) const;
+
     /// Determines whether this command requires a mutation and identifies every setting
     /// that enables a matching lazy metadata conversion.
     [[nodiscard]] MutationStageDecision getMutationStageDecision(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
@@ -262,8 +268,8 @@ public:
     void validate(const StoragePtr & table, ContextPtr context) const;
 
     /// Prepare alter commands. Set ignore flag to some of them and set some
-    /// parts to commands from storage's metadata (for example, absent default)
-    void prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets = true);
+    /// parts to commands from storage's metadata (for example, absent default).
+    void prepare(const StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets = true);
 
     /// Apply all alter command in sequential order to storage metadata.
     /// Commands have to be prepared before apply.

@@ -556,7 +556,7 @@ void StorageAlias::forwardAlter(
     }
     commands.validate(target_storage, local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
-    commands.prepare(*target_metadata);
+    commands.prepare(*target_metadata, local_context);
     /// The row policies of the aliases were checked against the commands as prepared before this lock.
     for (const auto & id : aliases)
         checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);
