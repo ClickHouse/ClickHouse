@@ -1,0 +1,11 @@
+prewhere	[1,2]
+prewhere count	2
+prewhere after final	[2]
+where	[2]
+row policy	[1,2]
+row policy after final	[2]
+row policy and prewhere	[(4,1,1)]
+row policy and prewhere use lazy FINAL	1
+rand	[(4,1,1)]
+rand uses lazy FINAL	0
+is_deleted	[1,2]
