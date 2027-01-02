@@ -1088,7 +1088,7 @@ void registerFileSegmentationEngineCSV(FormatFactory & factory)
     };
 
     registerWithNamesAndTypes("CSV", register_func);
-    markFormatWithNamesAndTypesSupportsSamplingColumns("CSV", factory);
+    markFormatWithNamesAndTypesSupportsSamplingColumns("CSV", factory, CSVFormatReader::canReadTupleFromSeparateFields);
 }
 
 void registerCSVSchemaReader(FormatFactory & factory);

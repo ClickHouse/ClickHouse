@@ -2506,9 +2506,10 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
         std::nullopt, uri, compression_method, headers, body, format_settings, context, caller, check_redirect_access, structure_is_required);
 }
 
-bool IStorageURLBase::supportsSubsetOfColumns(const ContextPtr & context) const
+bool IStorageURLBase::supportsSubsetOfColumns(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const
 {
-    return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(format_name, context, format_settings);
+    const auto columns_in_file = storage_snapshot->metadata->getColumns().getAllPhysical().eraseNames(hive_partition_columns_to_read_from_file_path.getNameSet());
+    return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(format_name, context, format_settings, &columns_in_file);
 }
 
 bool IStorageURLBase::supportsPrewhere() const
@@ -2739,7 +2740,7 @@ void IStorageURLBase::read(
         column_names,
         storage_snapshot,
         local_context,
-        supportsSubsetOfColumns(local_context),
+        supportsSubsetOfColumns(storage_snapshot, local_context),
         /*supports_tuple_elements=*/ supports_prewhere,
         PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 
@@ -2948,7 +2949,7 @@ void StorageURLWithFailover::read(
         column_names,
         storage_snapshot,
         local_context,
-        supportsSubsetOfColumns(local_context),
+        supportsSubsetOfColumns(storage_snapshot, local_context),
         /*supports_tuple_elements=*/ supports_prewhere,
         PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 

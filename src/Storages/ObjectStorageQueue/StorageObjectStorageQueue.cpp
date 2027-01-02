@@ -796,9 +796,10 @@ void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
     /// A running cycle still uses the old name, so a removal here would not be complete.
 }
 
-bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & context_) const
+bool StorageObjectStorageQueue::supportsSubsetOfColumns(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context_) const
 {
-    return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context_, format_settings);
+    const auto columns_in_file = storage_snapshot->metadata->getColumns().getAllPhysical().eraseNames(hive_partition_columns_to_read_from_file_path.getNameSet());
+    return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context_, format_settings, &columns_in_file);
 }
 
 class ReadFromObjectStorageQueue : public SourceStepWithFilter
@@ -901,7 +902,7 @@ void StorageObjectStorageQueue::read(
         column_names,
         storage_snapshot,
         local_context,
-        supportsSubsetOfColumns(local_context),
+        supportsSubsetOfColumns(storage_snapshot, local_context),
         /*supports_tuple_elements*/ false,
         PrepareReadingFromFormatHiveParams{file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 
@@ -1255,7 +1256,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             block_io.pipeline.getHeader().getNames(),
             storage_snapshot,
             queue_context,
-            supportsSubsetOfColumns(queue_context),
+            supportsSubsetOfColumns(storage_snapshot, queue_context),
             /*supports_tuple_elements*/ false,
             PrepareReadingFromFormatHiveParams {file_columns,
                 hive_partition_columns_to_read_from_file_path.getNameToTypeMap()}

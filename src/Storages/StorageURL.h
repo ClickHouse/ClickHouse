@@ -220,7 +220,7 @@ protected:
         QueryProcessingStage::Enum & processed_stage,
         size_t max_block_size) const;
 
-    virtual bool supportsSubsetOfColumns(const ContextPtr & context) const;
+    virtual bool supportsSubsetOfColumns(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const;
 
     /// Things required for PREWHERE.
     bool supportsPrewhere() const override;

@@ -216,7 +216,7 @@ private:
     void startup() override;
     void shutdown(bool is_drop) override;
 
-    bool supportsSubsetOfColumns(const ContextPtr & context_) const;
+    bool supportsSubsetOfColumns(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context_) const;
     bool supportsSubcolumns() const override { return true; }
     bool supportsOptimizationToSubcolumns() const override { return false; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }

@@ -528,11 +528,13 @@ size_t StorageObjectStorage::getMaxReadStreams(size_t num_streams, ContextPtr)
     return std::min(num_streams, std::max(1uz, configuration->getPaths().size()));
 }
 
-bool StorageObjectStorage::supportsSubsetOfColumns(const ContextPtr & context) const
+bool StorageObjectStorage::supportsSubsetOfColumns(
+    const StorageSnapshotPtr & storage_snapshot, const NamesAndTypesList & columns_from_path, const ContextPtr & context) const
 {
     if (format_unresolved)
         return false;
-    return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context, format_settings);
+    const auto columns_in_file = storage_snapshot->metadata->getColumns().getAllPhysical().eraseNames(columns_from_path.getNameSet());
+    return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context, format_settings, &columns_in_file);
 }
 
 bool StorageObjectStorage::supportsPrewhere() const
@@ -1048,7 +1050,7 @@ void StorageObjectStorage::read(
         object_storage,
         column_names,
         storage_snapshot,
-        supportsSubsetOfColumns(local_context),
+        supportsSubsetOfColumns(storage_snapshot, hive_columns->hive_partition_columns_to_read_from_file_path, local_context),
         supports_tuple_elements,
         local_context,
         PrepareReadingFromFormatHiveParams{ hive_columns->file_columns, hive_columns->hive_partition_columns_to_read_from_file_path.getNameToTypeMap() });

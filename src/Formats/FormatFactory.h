@@ -22,6 +22,7 @@ namespace DB
 {
 
 class Block;
+class NamesAndTypesList;
 struct Settings;
 class SettingsChanges;
 struct FormatFactorySettings;
@@ -201,9 +202,8 @@ private:
     /// and the name of the message.
     using AdditionalInfoForSchemaCacheGetter = std::function<String(const FormatSettings & settings)>;
 
-    /// Some formats can support reading subset of columns depending on settings.
-    /// The checker should return true if format support append.
-    using SubsetOfColumnsSupportChecker = std::function<bool(const FormatSettings & settings)>;
+    /// Some formats can support reading subset of columns depending on settings and on all the columns stored in the file (nullptr if unknown).
+    using SubsetOfColumnsSupportChecker = std::function<bool(const FormatSettings & settings, const NamesAndTypesList * columns_in_file)>;
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
@@ -425,7 +425,11 @@ public:
 
     void markFormatSupportsSubsetOfColumns(const String & name);
     void registerSubsetOfColumnsSupportChecker(const String & name, SubsetOfColumnsSupportChecker subset_of_columns_support_checker);
-    [[nodiscard]] bool checkIfFormatSupportsSubsetOfColumns(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    [[nodiscard]] bool checkIfFormatSupportsSubsetOfColumns(
+        const String & name,
+        const ContextPtr & context,
+        const std::optional<FormatSettings> & format_settings_ = std::nullopt,
+        const NamesAndTypesList * columns_in_file = nullptr) const;
 
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;

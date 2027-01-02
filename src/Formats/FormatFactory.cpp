@@ -1470,7 +1470,7 @@ void FormatFactory::markFormatSupportsSubsetOfColumns(const String & name)
     auto & target = getOrCreateCreators(name).subset_of_columns_support_checker;
     if (target)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as supporting subset of columns", name);
-    target = [](const FormatSettings &){ return true; };
+    target = [](const FormatSettings &, const NamesAndTypesList *){ return true; };
 }
 
 void FormatFactory::registerSubsetOfColumnsSupportChecker(const String & name, SubsetOfColumnsSupportChecker subset_of_columns_support_checker)
@@ -1552,11 +1552,15 @@ void FormatFactory::setContentType(const String & name, ContentTypeGetter conten
     getOrCreateCreators(name).content_type = std::move(content_type);
 }
 
-bool FormatFactory::checkIfFormatSupportsSubsetOfColumns(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+bool FormatFactory::checkIfFormatSupportsSubsetOfColumns(
+    const String & name,
+    const ContextPtr & context,
+    const std::optional<FormatSettings> & format_settings_,
+    const NamesAndTypesList * columns_in_file) const
 {
     const auto & target = getCreators(name);
     auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
-    return target.subset_of_columns_support_checker && target.subset_of_columns_support_checker(format_settings);
+    return target.subset_of_columns_support_checker && target.subset_of_columns_support_checker(format_settings, columns_in_file);
 }
 
 bool FormatFactory::checkIfFormatIsRandomAccessInput(

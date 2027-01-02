@@ -623,7 +623,10 @@ void registerInputFormatCustomSeparated(FormatFactory & factory)
             factory.markInputFormatIsText(format_name);
         };
         registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);
-        markFormatWithNamesAndTypesSupportsSamplingColumns(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", factory);
+        markFormatWithNamesAndTypesSupportsSamplingColumns(
+            ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated",
+            factory,
+            CustomSeparatedFormatReader::canReadTupleFromSeparateFields);
     }
 
     factory.setDocumentation("CustomSeparated", Documentation{

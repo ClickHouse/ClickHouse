@@ -145,7 +145,8 @@ public:
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
-    bool supportsSubsetOfColumns(const ContextPtr & context) const;
+    bool supportsSubsetOfColumns(
+        const StorageSnapshotPtr & storage_snapshot, const NamesAndTypesList & columns_from_path, const ContextPtr & context) const;
 
     bool isDataLake() const override { return configuration->isDataLakeConfiguration(); }
 

@@ -64,6 +64,12 @@ public:
 
     void setDataTypes(const DataTypes & types) override;
 
+    static bool canReadTupleFromSeparateFields(const FormatSettings & settings)
+    {
+        return settings.csv.deserialize_separate_columns_into_tuple && settings.csv.tuple_delimiter == settings.csv.delimiter;
+    }
+    [[nodiscard]] bool readsTupleFromSeparateFields() const override { return canReadTupleFromSeparateFields(format_settings); }
+
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
     /// Reads a field from `istr`, which is either the buffer of the reader or a buffer with the rest of the row.

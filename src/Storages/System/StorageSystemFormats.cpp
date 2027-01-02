@@ -52,7 +52,7 @@ void StorageSystemFormats::fillData(MutableColumns & res_columns, ContextPtr con
         bool has_external_schema = creators.external_schema_reader_creator != nullptr;
         bool prefers_large_blocks = creators.prefers_large_blocks;
         bool supports_append = has_output_format && FormatFactory::instance().checkIfFormatSupportAppend(format_name, context, settings);
-        bool supports_subset_of_columns = creators.subset_of_columns_support_checker && creators.subset_of_columns_support_checker(settings);
+        bool supports_subset_of_columns = creators.subset_of_columns_support_checker && creators.subset_of_columns_support_checker(settings, nullptr);
 
         res_columns[0]->insert(format_name);
         res_columns[1]->insert(has_input_format);

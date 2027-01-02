@@ -2076,9 +2076,11 @@ std::pair<ColumnsDescription, String> StorageFile::getTableStructureAndFormatFro
         std::nullopt, paths, compression_method, format_settings, context, archive_info, structure_is_required);
 }
 
-bool StorageFile::supportsSubsetOfColumns(const ContextPtr & context) const
+bool StorageFile::supportsSubsetOfColumns(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const
 {
-    return format_name != "Distributed" && FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(format_name, context, format_settings);
+    const auto columns_in_file = storage_snapshot->metadata->getColumns().getAllPhysical().eraseNames(hive_partition_columns_to_read_from_file_path.getNameSet());
+    return format_name != "Distributed"
+        && FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(format_name, context, format_settings, &columns_in_file);
 }
 
 bool StorageFile::supportsPrewhere() const
@@ -3729,7 +3731,7 @@ void StorageFile::read(
         column_names,
         storage_snapshot,
         context,
-        supportsSubsetOfColumns(context),
+        supportsSubsetOfColumns(storage_snapshot, context),
         /*supports_tuple_elements=*/ supports_prewhere,
         PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
 
