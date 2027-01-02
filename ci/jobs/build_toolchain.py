@@ -437,6 +437,7 @@ def main():
         stages.insert(0, stage)
 
     arch = get_arch()
+    with_clang_tidy = arch == "aarch64"
     toolchain_file = get_toolchain_file()
     print(f"Building toolchain for {arch}")
     print(f"Using ClickHouse toolchain file: {toolchain_file}")
@@ -1125,7 +1126,7 @@ def main():
         )
 
         components = STAGE2_DISTRIBUTION_COMPONENTS + (
-            ["clang-tidy"] if arch == "aarch64" else []
+            ["clang-tidy"] if with_clang_tidy else []
         )
         cmake_cmd = (
             f"cmake -G Ninja"
@@ -1495,7 +1496,7 @@ def main():
         # `cmake/clang_tidy.cmake` looks for the versioned name first
         clang_tidy = f"{STAGE2_INSTALL_DIR}/bin/clang-tidy"
         clang_tidy_versioned = f"{clang_tidy}-{LLVM_VERSION}"
-        if os.path.exists(clang_tidy) and not os.path.lexists(clang_tidy_versioned):
+        if with_clang_tidy and not os.path.lexists(clang_tidy_versioned):
             os.symlink("clang-tidy", clang_tidy_versioned)
             print(f"Created symlink {clang_tidy_versioned} -> clang-tidy")
 
@@ -1590,6 +1591,22 @@ def main():
             )
             res = results[-1].is_ok()
             clean_dirs(lld_test_dir)
+
+        # `custom-inc-dec-in-expression` is defined under `CustomChecks` in `.clang-tidy`
+        if res and with_clang_tidy:
+            clang_tidy_test_source = f"{TEMP}/toolchain-clang-tidy-test.cpp"
+            with open(clang_tidy_test_source, "w") as f:
+                f.write("int f(int * a, int i) { return a[i++]; }\n")
+            results.append(
+                Result.from_commands_run(
+                    name="Test clang-tidy",
+                    command=(
+                        f"{clang_tidy_versioned} --config-file={REPO_PATH}/.clang-tidy --experimental-custom-checks"
+                        f" {clang_tidy_test_source} -- | grep custom-inc-dec-in-expression"
+                    ),
+                )
+            )
+            res = results[-1].is_ok()
 
         # The executables link jemalloc, musl, zlib and zstd statically, and their licenses must ship with them
         if res:
