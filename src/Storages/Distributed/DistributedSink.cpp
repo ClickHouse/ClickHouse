@@ -201,6 +201,7 @@ DistributedSink::DistributedSink(
     const StorageMetadataPtr & metadata_snapshot_,
     const ClusterPtr & cluster_,
     bool insert_sync_,
+    bool is_async_insert_flush_,
     UInt64 insert_timeout_,
     const Names & columns_to_send_)
     : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
@@ -211,6 +212,7 @@ DistributedSink::DistributedSink(
     , query_string(query_ast->formatWithSecretsOneLine())
     , cluster(cluster_)
     , insert_sync(insert_sync_)
+    , is_async_insert_flush(is_async_insert_flush_)
     , allow_materialized(context->getSettingsRef()[Setting::insert_allow_materialized_columns])
     , insert_timeout(insert_timeout_)
     , columns_to_send(columns_to_send_.begin(), columns_to_send_.end())
@@ -893,9 +895,18 @@ void DistributedSink::writeToLocal(const Cluster::ShardInfo & shard_info, const 
 
     try
     {
+        /// Even in background mode a local shard runs on the flush worker. A view that sends
+        /// back to this server must not queue behind it. Keep the settings for queued shards intact.
+        auto local_context = context;
+        if (is_async_insert_flush)
+        {
+            local_context = Context::createCopy(context);
+            local_context->setSetting("async_insert", false);
+        }
+
         InterpreterInsertQuery interp(
             query_ast,
-            context,
+            local_context,
             allow_materialized,
             /* no_squash= */ false,
             /* no_destination= */ false,

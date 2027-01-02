@@ -1437,7 +1437,7 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     }
 
     /// DistributedSink will not own cluster, but will own ConnectionPools of the cluster
-    return std::make_shared<DistributedSink>(sink_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
+    return std::make_shared<DistributedSink>(sink_context, *this, metadata_snapshot, cluster, insert_sync, async_insert, timeout, columns_to_send);
 }
 
 

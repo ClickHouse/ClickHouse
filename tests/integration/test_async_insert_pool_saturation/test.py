@@ -463,7 +463,7 @@ def drop_loopback_tables():
         node.query(f"DROP TABLE IF EXISTS {table}")
 
 
-@pytest.mark.parametrize("target", ["distributed", "remote_function"])
+@pytest.mark.parametrize("target", ["distributed", "remote_function", "local_shard"])
 def test_flush_does_not_wait_for_queued_remote_insert(target):
     log_comment = f"sync_send_{uuid4().hex}"
     settings = {**DEADLOCK_SETTINGS, "log_comment": log_comment}
@@ -483,7 +483,17 @@ def test_flush_does_not_wait_for_queued_remote_insert(target):
                 "AS remote('127.0.0.2', currentDatabase(), 'dst')"
             )
             node.query("CREATE MATERIALIZED VIEW mv TO rmt AS SELECT x FROM src")
-            insert = "INSERT INTO src VALUES (1)"
+            if target == "local_shard":
+                # Only remote shards go to the background queue. The flush writes this
+                # local shard inline, including the view's synchronous send back to us.
+                node.query(
+                    "CREATE TABLE dist AS src "
+                    "ENGINE = Distributed(local_shard, currentDatabase(), src)"
+                )
+                settings["distributed_foreground_insert"] = 0
+                insert = "INSERT INTO dist VALUES (1)"
+            else:
+                insert = "INSERT INTO src VALUES (1)"
 
         # The flush holds the only worker while it sends the rows to this server
         # and waits for them, so a queued forwarded insert is never flushed.
