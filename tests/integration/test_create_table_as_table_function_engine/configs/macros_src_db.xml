@@ -1,0 +1,5 @@
+<clickhouse>
+    <macros>
+        <src_db>default</src_db>
+    </macros>
+</clickhouse>

@@ -50,13 +50,14 @@ def create_collection(node, collection, url, credentials, options=""):
     node.query(f"CREATE NAMED COLLECTION {collection} AS url = '{url}'{options}")
 
 
+# A column list keeps the table function in the definition.
 ENGINE_AND_TABLE_FUNCTION = pytest.mark.parametrize(
     "name, definition, credentials",
     [
         pytest.param("engine", "(x UInt64) ENGINE = S3({})", True, id="engine"),
         pytest.param(
             "table_function",
-            "AS s3({}, structure = 'x UInt64')",
+            "(x UInt64) AS s3({}, structure = 'x UInt64')",
             True,
             id="table_function",
         ),
@@ -65,7 +66,7 @@ ENGINE_AND_TABLE_FUNCTION = pytest.mark.parametrize(
         ),
         pytest.param(
             "url_table_function",
-            "AS url({}, structure = 'x UInt64')",
+            "(x UInt64) AS url({}, structure = 'x UInt64')",
             False,
             id="url_table_function",
         ),

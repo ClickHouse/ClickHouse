@@ -13,3 +13,4 @@ dict
 t3_renamed
 t3_renamed	MergeTree
 value	String
+rt	Distributed

@@ -12,10 +12,8 @@ SELECT * FROM t2 LIMIT 18;
 CREATE TABLE t3 AS remote('127.0.0.1', numbers(100));
 SELECT * FROM t3 where number > 17 and number < 25;
 
-CREATE TABLE t4 AS numbers(100);
-SELECT count() FROM t4 where number > 74;
+CREATE TABLE t4 AS numbers(100); -- { serverError SUPPORT_IS_DISABLED }
 
 DROP TABLE t1;
 DROP TABLE t2;
 DROP TABLE t3;
-DROP TABLE t4;

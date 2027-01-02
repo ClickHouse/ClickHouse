@@ -56,7 +56,8 @@ public:
     static constexpr auto name = "merge";
     std::string getName() const override { return name; }
 
-    ASTPtr getTableEngineDefinition() const override;
+    ASTPtr getTableEngineDefinition(bool /*columns_inferred_from_this_call*/) const override;
+    bool canRewriteStoredDefinitionToTableEngine() const override { return has_database_argument; }
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
@@ -66,9 +67,33 @@ private:
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
+    /// The database and the regular expression of the tables are evaluated when the function is parsed. In the target of
+    /// a table defined by `remote`, the access to what they match is checked for the user who defines the table, and the
+    /// tables are read later with other credentials, so the definition keeps their values: a computed name could match
+    /// other tables then. The argument of `REGEXP` is a literal already.
+    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override
+    {
+        if (!ast_function.arguments)
+            return;
+        auto & args = ast_function.arguments->children;
+        if (args.size() == 1)
+        {
+            args[0] = evaluateConstantExpressionAsLiteral(args[0], context);
+        }
+        else if (args.size() == 2)
+        {
+            auto [is_regexp, database_ast] = StorageMerge::evaluateDatabaseName(args[0], context);
+            if (!is_regexp)
+                args[0] = database_ast;
+            args[1] = evaluateConstantExpressionAsLiteral(args[1], context);
+        }
+    }
+
     String source_database_name_or_regexp;
     String source_table_regexp;
     bool database_is_regexp = false;
+    /// Without a database argument the call reads the current database of each evaluation.
+    bool has_database_argument = false;
 };
 
 VectorWithMemoryTracking<size_t> TableFunctionMerge::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
@@ -119,6 +144,7 @@ void TableFunctionMerge::parseArguments(const ASTPtr & ast_function, ContextPtr 
     {
         auto [is_regexp, database_ast] = StorageMerge::evaluateDatabaseName(args[0], context);
 
+        has_database_argument = true;
         database_is_regexp = is_regexp;
 
         if (!is_regexp)
@@ -136,19 +162,14 @@ void TableFunctionMerge::parseArguments(const ASTPtr & ast_function, ContextPtr 
     }
 }
 
-ASTPtr TableFunctionMerge::getTableEngineDefinition() const
+ASTPtr TableFunctionMerge::getTableEngineDefinition(bool /*columns_inferred_from_this_call*/) const
 {
     ASTPtr database = make_intrusive<ASTLiteral>(source_database_name_or_regexp);
     if (database_is_regexp)
         database = makeASTFunction("REGEXP", database);
 
-    auto engine = makeASTFunction("Merge", database, make_intrusive<ASTLiteral>(source_table_regexp));
-    engine->setNoEmptyArgs(true);
-    engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
-
-    auto storage = make_intrusive<ASTStorage>();
-    storage->set(storage->engine, engine);
-    return storage;
+    ASTPtr table_regexp = make_intrusive<ASTLiteral>(source_table_regexp);
+    return makeTableEngineDefinition("Merge", {database, table_regexp});
 }
 
 ColumnsDescription TableFunctionMerge::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const

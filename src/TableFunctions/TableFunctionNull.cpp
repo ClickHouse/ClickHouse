@@ -1,4 +1,5 @@
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/StorageNull.h>
@@ -34,6 +35,9 @@ public:
 
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+    bool canRewriteStoredDefinitionToTableEngine() const override { return !has_structure_argument; }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "Null"; }
@@ -42,6 +46,8 @@ private:
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
     String structure = "auto";
+    /// Set for any structure argument, also for one that evaluates to `auto`.
+    bool has_structure_argument = false;
     ColumnsDescription structure_hint;
 
     const ColumnsDescription default_structure{NamesAndTypesList{{"dummy", make_intrusive<DataTypeUInt8>()}}};
@@ -59,7 +65,17 @@ void TableFunctionNull::parseArguments(const ASTPtr & ast_function, ContextPtr c
             "Table function '{}' requires 'structure' argument or empty argument", getName());
 
     if (!arguments.empty())
+    {
+        has_structure_argument = true;
         structure = checkAndGetLiteralArgument<String>(evaluateConstantExpressionOrIdentifierAsLiteral(arguments[0], context), "structure");
+    }
+}
+
+ASTPtr TableFunctionNull::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call)
+        return nullptr;
+    return makeTableEngineDefinition("Null", {});
 }
 
 ColumnsDescription TableFunctionNull::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const

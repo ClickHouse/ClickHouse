@@ -1,0 +1,17 @@
+--- G1: the query asks for CREATE VIEW
+ACCESS_DENIED
+grant CREATE VIEW
+0
+--- G2: CREATE VIEW is enough, CREATE TABLE is not needed
+CREATE VIEW db.g1 (`x` UInt32) DEFINER = u1 SQL SECURITY DEFINER AS SELECT x FROM db.src
+--- G3: a reader without a grant on the source
+2
+--- G4: the definer loses its grant on the source
+ACCESS_DENIED
+--- G5: the creator has no grant on the source
+ACCESS_DENIED
+0
+--- G6: ON CLUSTER
+CREATE VIEW db.g6 (`x` UInt32) DEFINER = u1 SQL SECURITY DEFINER AS SELECT x FROM db.src
+--- G7: a function without a table engine, a user without grants
+SUPPORT_IS_DISABLED

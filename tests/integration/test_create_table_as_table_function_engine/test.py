@@ -1,8 +1,13 @@
+import os
 import uuid
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import read_metadata, write_metadata
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+CONFIG_DIR = "/etc/clickhouse-server/config.d"
 
 cluster = ClickHouseCluster(__file__)
 
@@ -13,11 +18,12 @@ node_on = cluster.add_instance(
     with_zookeeper=True,
 )
 
-# Stores the query as written.
+# Stores the query as written. The migration tests restart it.
 node_off = cluster.add_instance(
     "node_off",
     main_configs=["configs/cluster.xml", "configs/setting_off.xml"],
     with_zookeeper=True,
+    stay_alive=True,
 )
 
 nodes = (node_on, node_off)
@@ -40,6 +46,29 @@ def started_cluster():
 
 def show_create(node, table):
     return node.query(f"SHOW CREATE TABLE {table} FORMAT TSVRaw")
+
+
+def add_configs(node, *names):
+    for name in names:
+        node.copy_file_to_container(
+            os.path.join(SCRIPT_DIR, "configs", name), f"{CONFIG_DIR}/{name}"
+        )
+
+
+def remove_configs(node, *names):
+    for name in names:
+        node.exec_in_container(["rm", "-f", f"{CONFIG_DIR}/{name}"])
+
+
+def fill_source(node):
+    # `src_1` is a `Memory` table: it is empty after a restart.
+    node.query("TRUNCATE TABLE default.src_1")
+    node.query("INSERT INTO default.src_1 VALUES (1)")
+
+
+def restart(node):
+    node.restart_clickhouse()
+    fill_source(node)
 
 
 def test_create(started_cluster):
@@ -134,3 +163,131 @@ def test_table_engine_grant(started_cluster):
 
     node_on.query("DROP TABLE default.t_grant SYNC")
     node_on.query("DROP USER u_engine")
+
+
+def test_migration_at_restart(started_cluster):
+    node_off.query("DROP TABLE IF EXISTS default.t_mig SYNC")
+    node_off.query("CREATE TABLE default.t_mig AS merge(currentDatabase(), '^src_')")
+
+    try:
+        # Without the setting a restart keeps the definition.
+        restart(node_off)
+        assert FUNCTION_FORM in show_create(node_off, "default.t_mig")
+
+        add_configs(node_off, "migration_on.xml")
+        restart(node_off)
+        create = show_create(node_off, "default.t_mig")
+        assert ENGINE_FORM in create
+        assert "AS merge" not in create
+        assert node_off.query("SELECT count() FROM default.t_mig") == "1\n"
+        assert node_off.contains_in_log("t_mig. is rewritten from")
+    finally:
+        remove_configs(node_off, "migration_on.xml")
+        restart(node_off)
+
+    # The definition stays rewritten without the setting.
+    create = show_create(node_off, "default.t_mig")
+    assert ENGINE_FORM in create
+    assert "AS merge" not in create
+
+    node_off.query("DROP TABLE default.t_mig SYNC")
+
+
+def test_migration_skips_replicated_database(started_cluster):
+    for node in nodes:
+        node.query("DROP DATABASE IF EXISTS rdb SYNC")
+
+    zookeeper_path = f"/test/rdb_{uuid.uuid4()}"
+    node_on.query(
+        f"CREATE DATABASE rdb ENGINE = Replicated('{zookeeper_path}', 's1', 'r_on')"
+    )
+    node_off.query(
+        f"CREATE DATABASE rdb ENGINE = Replicated('{zookeeper_path}', 's1', 'r_off')"
+    )
+
+    # `node_off` stores the query as written, and so does the other replica.
+    node_off.query("CREATE TABLE rdb.t_mig_rdb AS merge('default', '^src_')")
+    node_on.query("SYSTEM SYNC DATABASE REPLICA rdb")
+    for node in nodes:
+        assert FUNCTION_FORM in show_create(node, "rdb.t_mig_rdb")
+
+    add_configs(node_off, "migration_on.xml")
+    try:
+        restart(node_off)
+
+        assert FUNCTION_FORM in show_create(node_off, "rdb.t_mig_rdb")
+        assert not node_off.contains_in_log("t_mig_rdb. is rewritten from")
+
+        keeper_definition = node_on.query(
+            f"SELECT value FROM system.zookeeper WHERE path = '{zookeeper_path}/metadata' AND name = 't_mig_rdb'"
+        )
+        assert "AS merge(" in keeper_definition
+
+        # The replica did not have to recover: no table was moved away.
+        for node in nodes:
+            node.query("SYSTEM SYNC DATABASE REPLICA rdb")
+            assert FUNCTION_FORM in show_create(node, "rdb.t_mig_rdb")
+            assert (
+                node.query(
+                    "SELECT count() FROM system.databases WHERE name = 'rdb_broken_tables'"
+                )
+                == "0\n"
+            )
+    finally:
+        remove_configs(node_off, "migration_on.xml")
+        restart(node_off)
+        for node in nodes:
+            node.query("DROP DATABASE IF EXISTS rdb SYNC")
+
+
+def test_migration_keeps_union_system_log_table(started_cluster):
+    add_configs(node_off, "migration_on.xml", "migration_union_logs.xml")
+    try:
+        # The union table is created when the log is flushed.
+        restart(node_off)
+        node_off.query("SYSTEM FLUSH LOGS query_log")
+        assert "AS merge(" in show_create(node_off, "system.all_query_log")
+
+        # It is loaded with the migration on, and the next flush checks that the server still owns it.
+        restart(node_off)
+        node_off.query("SYSTEM FLUSH LOGS query_log")
+        assert "AS merge(" in show_create(node_off, "system.all_query_log")
+        assert not node_off.contains_in_log("all_query_log. is rewritten from")
+        assert not node_off.contains_in_log("was not created by the")
+    finally:
+        remove_configs(node_off, "migration_on.xml", "migration_union_logs.xml")
+        restart(node_off)
+
+
+def test_migration_keeps_expression(started_cluster):
+    node_off.query("DROP TABLE IF EXISTS default.t_expr SYNC")
+
+    source_metadata_path = node_off.query(
+        "SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = 'src_1'"
+    ).strip()
+    metadata_path = os.path.join(os.path.dirname(source_metadata_path), "t_expr.sql")
+
+    # A definition as an older server stored it: the argument is still an expression. A new query stores its value.
+    definition = (
+        "ATTACH TABLE _ UUID '10000000-0000-4000-8000-000000143471' (x UInt8) "
+        "AS merge(getMacro('src_db'), '^src_')"
+    )
+
+    add_configs(node_off, "migration_on.xml", "macros_src_db.xml")
+    try:
+        node_off.stop_clickhouse()
+        write_metadata(node_off, metadata_path, definition)
+        node_off.start_clickhouse()
+        fill_source(node_off)
+
+        # The value of the macro on this server is not written into the definition.
+        stored = read_metadata(node_off, metadata_path)
+        assert "AS merge(getMacro('src_db'), '^src_')" in stored
+        assert "ENGINE" not in stored
+        assert node_off.contains_in_log("t_expr. is kept as written")
+        assert node_off.query("SELECT count() FROM default.t_expr") == "1\n"
+    finally:
+        # The table goes first: it cannot load without the macro.
+        node_off.query("DROP TABLE IF EXISTS default.t_expr SYNC")
+        remove_configs(node_off, "migration_on.xml", "macros_src_db.xml")
+        restart(node_off)

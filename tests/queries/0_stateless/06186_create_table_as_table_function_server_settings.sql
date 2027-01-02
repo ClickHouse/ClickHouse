@@ -1,26 +1,29 @@
--- The arguments of a table created AS `values`, `numbers`, `zeros`, `primes` or `generate_series` are evaluated with the
--- server settings, so the table keeps its rows when it is attached under other session settings.
+-- Tags: no-replicated-database
 
-DROP TABLE IF EXISTS t_values;
-DROP TABLE IF EXISTS t_values_inferred;
-DROP TABLE IF EXISTS t_numbers;
-DROP TABLE IF EXISTS t_zeros;
-DROP TABLE IF EXISTS t_primes;
-DROP TABLE IF EXISTS t_series;
-DROP TABLE IF EXISTS t_saved;
+-- The arguments of a table defined AS `values`, `numbers`, `zeros`, `primes` or `generate_series` are evaluated with the
+-- server settings, so the table keeps its rows when it is attached under other session settings.
+-- A new `CREATE TABLE` with these functions is not supported, after its arguments are checked: the tables are defined
+-- by a full `ATTACH`, which needs no `UUID` in an `Ordinary` database.
+
 DROP TABLE IF EXISTS t_numbers_basic;
 DROP TABLE IF EXISTS t_bool;
 DROP TABLE IF EXISTS t_wallaby;
+SET allow_deprecated_database_ordinary = 1;
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
+USE {CLICKHOUSE_DATABASE_1:Identifier};
 
 -- Control: the two settings give different values here, so the comparisons below are not trivially equal.
 SET date_time_input_format = 'best_effort_us', cast_string_to_date_time_mode = 'best_effort_us';
 SELECT 'control us', toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC'));
-CREATE TABLE t_values AS values('d DateTime(\'UTC\')', '1/2/2024 10:00:00');
-CREATE TABLE t_values_inferred AS values(toDateTime('1/2/2024 10:00:00', 'UTC'));
-CREATE TABLE t_numbers AS numbers(toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
-CREATE TABLE t_zeros AS zeros(toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
-CREATE TABLE t_primes AS primes(toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
-CREATE TABLE t_series AS generate_series(1, toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
+-- A full `ATTACH` logs that it is not recommended.
+SET send_logs_level = 'fatal';
+ATTACH TABLE t_values (d DateTime('UTC')) AS values('d DateTime(\'UTC\')', '1/2/2024 10:00:00');
+ATTACH TABLE t_values_inferred (c1 DateTime('UTC')) AS values(toDateTime('1/2/2024 10:00:00', 'UTC'));
+ATTACH TABLE t_numbers (number UInt64) AS numbers(toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
+ATTACH TABLE t_zeros (zero UInt8) AS zeros(toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
+ATTACH TABLE t_primes (prime UInt64) AS primes(toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
+ATTACH TABLE t_series (generate_series UInt64) AS generate_series(1, toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC')));
 CREATE TABLE t_saved ENGINE = Memory AS SELECT
     (SELECT any(d) FROM t_values) AS v, (SELECT any(c1) FROM t_values_inferred) AS vi,
     (SELECT count() FROM t_numbers) AS n, (SELECT count() FROM t_zeros) AS z,
@@ -62,23 +65,18 @@ ATTACH TABLE t_series;
 SELECT 'attached under basic', (SELECT any(d) FROM t_values) = v,
     (SELECT count() FROM t_numbers) = n, (SELECT count() FROM t_zeros) = z, (SELECT count() FROM t_primes) = p,
     (SELECT count() FROM t_series) = s FROM t_saved;
+USE {CLICKHOUSE_DATABASE:Identifier};
 CREATE TABLE t_numbers_basic AS numbers(toDayOfMonth(toDateTime('1/2/2024 00:00:00', 'UTC'))); -- { serverError CANNOT_PARSE_DATETIME }
 
--- A definition the server settings reject is refused at CREATE, instead of creating a table that cannot be attached.
+-- A definition the server settings reject is refused at a full ATTACH, instead of creating a table that cannot be attached again.
 SET bool_true_representation = 'da';
-CREATE TABLE t_bool AS values('b Bool', 'da'); -- { serverError CANNOT_PARSE_BOOL }
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_bool (b Bool) AS values('b Bool', 'da'); -- { serverError CANNOT_PARSE_BOOL }
 
 -- A fresh definition is checked as the query: an aggregate whose codec the query does not enable is refused.
 SET enable_wallaby_codec = 0;
 CREATE TABLE t_wallaby AS values('x Float64', arrayReduce('estimateCompressionRatio(\'Wallaby\')', [1.])); -- { serverError BAD_ARGUMENTS }
 
-DROP TABLE t_values;
-DROP TABLE t_values_inferred;
-DROP TABLE t_numbers;
-DROP TABLE t_zeros;
-DROP TABLE t_primes;
-DROP TABLE t_series;
-DROP TABLE t_saved;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 DROP TABLE IF EXISTS t_numbers_basic;
 DROP TABLE IF EXISTS t_bool;
 DROP TABLE IF EXISTS t_wallaby;

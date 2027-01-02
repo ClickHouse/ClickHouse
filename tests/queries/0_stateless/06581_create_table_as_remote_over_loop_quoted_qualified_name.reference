@@ -1,0 +1,10 @@
+function	table t of the other database
+in_loop	table t of the other database
+in_view	table t of the other database
+in_cluster	table t of the other database
+in_engine	table t of the other database
+CREATE TABLE db.in_cluster (`s` String) AS cluster('test_shard_localhost', loop('db_src', 't'))
+CREATE TABLE db.in_engine (`s` String) ENGINE = Remote('127.0.0.1', loop('db_src', 't'))
+CREATE TABLE db.in_loop (`s` String) ENGINE = Remote('127.0.0.1', loop('db_src', 't'))
+CREATE TABLE db.in_view (`s` String) AS remote('127.0.0.1', view(SELECT * FROM loop('db_src', 't') LIMIT 1))
+a row policy applies to it

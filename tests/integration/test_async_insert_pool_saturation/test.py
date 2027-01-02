@@ -242,7 +242,7 @@ def test_buffer_flush_does_not_wait_for_queued_remote_insert(flush):
         node.query("CREATE TABLE dst (x UInt64) ENGINE = MergeTree ORDER BY x")
         node.query(f"GRANT INSERT ON default.dst TO {receiver}")
         node.query(
-            "CREATE TABLE rmt AS remote('127.0.0.2', currentDatabase(), 'dst', "
+            "CREATE TABLE rmt (x UInt64) AS remote('127.0.0.2', currentDatabase(), 'dst', "
             f"'{receiver}', '')"
         )
         node.query(

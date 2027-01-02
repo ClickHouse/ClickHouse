@@ -182,6 +182,14 @@ private:
         const ASTPtr & ast,
         LoadingStrictnessLevel mode);
 
+    /// Loads a table stored `AS f(...)` with the table engine of `f` and stores that definition; false if it is to be loaded as written.
+    bool tryLoadTableWithMigratedDefinition(
+        ContextMutablePtr local_context,
+        const String & file_path,
+        const QualifiedTableName & name,
+        const ASTCreateQuery & query,
+        LoadingStrictnessLevel mode);
+
     void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
     /// The flag lives in the table's data directory. Take the create query for a table that is not
