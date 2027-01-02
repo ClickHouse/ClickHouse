@@ -37,7 +37,7 @@ GatherSend
   Aggregating
     Expression
       JoinLogical
-        Filter
+        Expression
           JoinLogical
             Expression
               Distinct
