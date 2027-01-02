@@ -1,0 +1,15 @@
+<test>
+    <!-- Results of repeated haystacks are reused only on the RE2 path, so the JIT is disabled. -->
+    <settings>
+        <compile_regular_expressions>0</compile_regular_expressions>
+    </settings>
+
+    <query>SELECT count() FROM test.hits WHERE NOT ignore(replaceRegexpAll(Referer, '^https?://(?:www\\.)?([^/]+)/.*$', '\\1'))</query>
+    <query>SELECT count() FROM test.hits WHERE NOT ignore(replaceRegexpOne(URL, '^https?://(?:www\\.)?([^/]+)/.*$', '\\1'))</query>
+
+    <!-- One repeated haystack. -->
+    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(replaceRegexpAll(materialize('https://example.com/path/repeated'), '^https?://(?:www\\.)?([^/]+)/.*$', '\\1'))</query>
+
+    <!-- Distinct haystacks: the overhead of the cache. -->
+    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(replaceRegexpAll(concat('https://example.com/path/', toString(number)), '^https?://(?:www\\.)?([^/]+)/.*$', '\\1'))</query>
+</test>

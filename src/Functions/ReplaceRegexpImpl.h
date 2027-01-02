@@ -9,8 +9,10 @@
 #include <Interpreters/JIT/CompileRegexp.h>
 #include <base/types.h>
 
+#include <array>
 #include <functional>
 #include <limits>
+#include <string_view>
 #include <vector>
 
 namespace DB
@@ -270,6 +272,52 @@ struct ReplaceRegexpImpl
         }
     }
 
+    /// The results of the last few distinct haystacks of a block, so that frequent values do not run the regexp again.
+    /// Haystacks are compared directly instead of being hashed: a comparison usually ends at the size or at the first bytes.
+    struct ResultCache
+    {
+        struct Entry
+        {
+            std::string_view haystack; /// Points into the haystack column. Null if the entry is unused.
+            size_t result_offset = 0;
+            size_t result_size = 0;
+        };
+
+        std::array<Entry, 4> entries;
+        size_t next = 0; /// The oldest entry, which is replaced next.
+    };
+
+    /// `processString` which reuses the result if the same haystack is in `cache`.
+    static void processStringCached(
+        ResultCache & cache,
+        const char * haystack_data,
+        size_t haystack_length,
+        ColumnString::Chars & res_data,
+        ColumnString::Offset & res_offset,
+        const re2::RE2 & searcher,
+        int num_captures,
+        const Instructions & instructions,
+        CancellationBudget & budget)
+    {
+        const std::string_view haystack(haystack_data, haystack_length);
+        for (const auto & entry : cache.entries)
+        {
+            if (entry.haystack.data() && entry.haystack == haystack)
+            {
+                auto * result = res_data.begin() + entry.result_offset;
+                res_data.insertFromItself(result, result + entry.result_size);
+                res_offset += entry.result_size;
+                budget.charge(haystack_length + entry.result_size);
+                return;
+            }
+        }
+
+        const size_t result_offset = res_offset;
+        processString(haystack_data, haystack_length, res_data, res_offset, searcher, num_captures, instructions, budget);
+        cache.entries[cache.next] = {haystack, result_offset, res_offset - result_offset};
+        cache.next = (cache.next + 1) % cache.entries.size();
+    }
+
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
     /// `capture_starts`/`capture_ends` are scratch arrays of at least `RegexpJITMatcher::num_captures` elements.
@@ -503,6 +551,7 @@ struct ReplaceRegexpImpl
             }
         }
 
+        ResultCache cache;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             budget.charge();
@@ -515,7 +564,7 @@ struct ReplaceRegexpImpl
             if (matcher)
                 processStringJIT(hs_data, hs_length, res_data, res_offset, jit_searcher, capture_starts.data(), capture_ends.data(), instructions, budget);
             else
-                processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
+                processStringCached(cache, hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;
         }
     }
@@ -743,6 +792,7 @@ struct ReplaceRegexpImpl
         int num_captures = std::min(searcher.NumberOfCapturingGroups() + 1, max_captures);
         Instructions instructions = createInstructions(replacement, num_captures, budget);
 
+        ResultCache cache;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             budget.charge();
@@ -751,7 +801,7 @@ struct ReplaceRegexpImpl
             const char * hs_data = reinterpret_cast<const char *>(haystack_data.data() + from);
             const size_t hs_length = n;
 
-            processString(hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
+            processStringCached(cache, hs_data, hs_length, res_data, res_offset, searcher, num_captures, instructions, budget);
             res_offsets[i] = res_offset;
         }
     }
