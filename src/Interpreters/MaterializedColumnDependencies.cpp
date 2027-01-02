@@ -1,6 +1,8 @@
 #include <Interpreters/MaterializedColumnDependencies.h>
 
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/replaceSubcolumnsToGetSubcolumnFunctionInQuery.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
@@ -10,6 +12,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int MULTIPLE_EXPRESSIONS_FOR_ALIAS;
+}
 
 static bool isMaterializedColumn(const ColumnDescription & column)
 {
@@ -70,7 +77,21 @@ MaterializedColumnDependencies::findNode(const String & column_name) const
 
     /// `analyze` rewrites in place, so keep `materialized.expression` pristine for callers.
     auto query = materialized.expression->clone();
-    materialized.dependencies = TreeRewriter(context).analyze(query, source_columns_)->requiredSourceColumns();
+    try
+    {
+        materialized.dependencies = TreeRewriter(context).analyze(query, source_columns_)->requiredSourceColumns();
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS)
+            throw;
+
+        /// TreeRewriter collects aliases across the whole expression. Resolve them in their
+        /// lambda scopes instead, without executing subqueries just to find the inputs.
+        auto actions = analyzeExpressionToActionsDAG(
+            materialized.expression->clone(), source_columns_, context, /*add_aliases=*/true, /*project_result=*/true, /*build_subquery_sets=*/false);
+        materialized.dependencies = actions.getRequiredColumnsNames();
+    }
     materialized.reads_ephemeral = std::ranges::any_of(
         materialized.dependencies, [&](const auto & dependency) { return ephemeral_columns.contains(dependency); });
 
