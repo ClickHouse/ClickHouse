@@ -408,7 +408,7 @@ void updateTTL(
 {
     SessionTimezoneBlockerInThread session_timezone_blocker;
     auto expr_and_set = ttl_entry.buildExpression(context);
-    for (auto & subquery : expr_and_set.sets->getSubqueries())
+    for (auto & subquery : expr_and_set.sets)
         subquery->buildSetInplace(context);
 
     auto ttl_column = ITTLAlgorithm::executeExpressionAndGetColumn(expr_and_set.expression, block, ttl_entry.result_column);
@@ -419,7 +419,7 @@ void updateTTL(
     if (ttl_entry.where_expression_ast)
     {
         auto where_expr_and_set = ttl_entry.buildWhereExpression(context);
-        for (auto & subquery : where_expr_and_set.sets->getSubqueries())
+        for (auto & subquery : where_expr_and_set.sets)
             subquery->buildSetInplace(context);
 
         where_column = ITTLAlgorithm::executeExpressionAndGetColumn(where_expr_and_set.expression, block, ttl_entry.where_result_column);

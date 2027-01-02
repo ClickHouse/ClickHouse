@@ -705,7 +705,7 @@ void MaterializedPostgreSQLConsumer::preserveUnchangedToastValues(StorageData & 
         InterpreterSelectQueryAnalyzer interpreter(
             select,
             select_context,
-            SelectQueryOptions().setInternal(true).ignoreAccessCheck());
+            SelectQueryOptions().setInternal(true));
         auto io = interpreter.execute();
         PullingPipelineExecutor executor(io.pipeline);
 

@@ -22,7 +22,6 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
@@ -140,7 +139,6 @@ namespace Setting
     extern const SettingsInt64 zstd_window_log_max;
     extern const SettingsBool use_hive_partitioning;
     extern const SettingsUInt64 max_streams_for_files_processing_in_cluster_functions;
-    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsString url_base;
     extern const SettingsDouble limit;
     extern const SettingsDouble offset;
@@ -363,20 +361,11 @@ namespace
         }
 
         ASTPtr query = body.query->clone();
-        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
-        {
-            /// The analyzer accepts the `ASTSubquery` wrapper directly (it unwraps it internally).
-            /// Pass the view source of a materialized view, so that the body reads the inserted block (see above).
-            if (auto view_source = body_context->getViewSource(); view_source && !body_context->isViewInnerQuery())
-                return InterpreterSelectQueryAnalyzer(query, body_context, subquery_options, view_source).buildQueryPipeline();
-            return InterpreterSelectQueryAnalyzer(query, body_context, subquery_options).buildQueryPipeline();
-        }
-
-        /// The old planner's `InterpreterSelectWithUnionQuery` expects an `ASTSelectWithUnionQuery`,
-        /// not the `ASTSubquery` wrapper that is stored for the body. Unwrap it here.
-        if (const auto * subquery = query->as<ASTSubquery>())
-            query = subquery->children.at(0);
-        return InterpreterSelectWithUnionQuery(query, body_context, subquery_options).buildQueryPipeline();
+        /// The analyzer accepts the `ASTSubquery` wrapper directly (it unwraps it internally).
+        /// Pass the view source of a materialized view, so that the body reads the inserted block (see above).
+        if (auto view_source = body_context->getViewSource(); view_source && !body_context->isViewInnerQuery())
+            return InterpreterSelectQueryAnalyzer(query, body_context, subquery_options, view_source).buildQueryPipeline();
+        return InterpreterSelectQueryAnalyzer(query, body_context, subquery_options).buildQueryPipeline();
     }
 
     QueryPipelineBuilder buildBodyQueryPipeline(const IStorageURLBase::Body & body, const ContextPtr & context)

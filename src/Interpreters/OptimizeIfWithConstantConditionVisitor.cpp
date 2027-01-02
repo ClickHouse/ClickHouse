@@ -5,6 +5,7 @@
 #include <Parsers/ASTHelpers.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Interpreters/OptimizeIfWithConstantConditionVisitor.h>
+#include <Functions/FunctionFactory.h>
 #include <IO/WriteHelpers.h>
 
 
@@ -64,7 +65,8 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
                 }
             }
         }
-        else if (function->name == "toUInt8" || function->name == "toInt8" || function->name == "identity" || function->name == "__scalarSubqueryResult")
+        else if (const auto & name = FunctionFactory::instance().getCanonicalNameIfAny(function->name);
+                 name == "toUInt8" || name == "toInt8" || name == "identity" || name == "__scalarSubqueryResult")
         {
             if (const auto * expr_list = function->arguments->as<ASTExpressionList>())
             {
@@ -74,7 +76,7 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
                 if (!tryExtractConstValueFromCondition(expr_list->children.at(0), value))
                     return false;
 
-                if (function->name == "toUInt8" || function->name == "toInt8")
+                if (name == "toUInt8" || name == "toInt8")
                     value = static_cast<UInt8>(value);
                 return true;
             }
@@ -84,11 +86,23 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
     return false;
 }
 
+/// Whether `ast` defines an alias that is referenced by one of `referenced_names`.
+static bool definesReferencedAlias(const IAST & ast, const std::unordered_set<String> & referenced_names)
+{
+    if (const auto & alias = ast.tryGetAlias(); !alias.empty() && referenced_names.contains(alias))
+        return true;
+    for (const auto & child : ast.children)
+        if (definesReferencedAlias(*child, referenced_names))
+            return true;
+    return false;
+}
+
 void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_node, ASTPtr & ast)
 {
     checkStackSize();
 
-    if (function_node.name != "if")
+    /// The names of functions may be not normalized yet: `IF` is `if` too.
+    if (FunctionFactory::instance().getCanonicalNameIfAny(function_node.name) != "if")
         return;
 
     if (!function_node.arguments)
@@ -109,8 +123,22 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
     if (tryExtractConstValueFromCondition(condition_expr, condition))
     {
         ASTPtr replace_ast = condition ? then_expr : else_expr;
-        bool replacement_supports_alias = dynamic_cast<ASTWithAlias *>(replace_ast.get());
         String if_alias = ast->tryGetAlias();
+
+        if (referenced_names)
+        {
+            /// The definitions of aliases in the condition and in the branch that is not taken disappear.
+            if (definesReferencedAlias(*condition_expr, *referenced_names)
+                || definesReferencedAlias(condition ? *else_expr : *then_expr, *referenced_names))
+                return;
+
+            /// The alias of the taken branch is replaced by the alias of `if`.
+            String replace_alias = replace_ast->tryGetAlias();
+            if (!if_alias.empty() && !replace_alias.empty() && replace_alias != if_alias && referenced_names->contains(replace_alias))
+                return;
+        }
+
+        bool replacement_supports_alias = dynamic_cast<ASTWithAlias *>(replace_ast.get());
         /// We cannot set the resulting alias if the replace ast does not support it (e.g. ASTAsterisk), so it's better to do nothing
         if (!if_alias.empty() && !replacement_supports_alias)
             return;

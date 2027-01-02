@@ -32,7 +32,6 @@
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/QueryViewsLog.h>
@@ -705,7 +704,7 @@ private:
             QueryExecutionCounters::RepeatedPipelineBuildScope repeated_build_scope(view_id.getFullTableName());
 
             InterpreterSelectQueryAnalyzer interpreter(
-                select_query, local_context, SelectQueryOptions().ignoreAccessCheck(), local_context->getViewSource());
+                select_query, local_context, SelectQueryOptions(), local_context->getViewSource());
             pipeline = interpreter.buildQueryPipeline();
         }
 

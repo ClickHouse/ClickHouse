@@ -70,13 +70,14 @@ enum class TTLValidationMode
     Attach,
 };
 
-class PreparedSets;
-using PreparedSetsPtr = std::shared_ptr<PreparedSets>;
+class FutureSetFromSubquery;
+using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 struct ExpressionAndSets
 {
     ExpressionActionsPtr expression;
-    PreparedSetsPtr sets;
+    /// The sets of `IN (subquery)` in the expression. They are not built: whoever executes the expression builds them first.
+    std::vector<FutureSetFromSubqueryPtr> sets;
 };
 
 /// Common struct for TTL record in storage

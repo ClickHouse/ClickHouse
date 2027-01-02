@@ -528,7 +528,6 @@ WhatIfResult estimateHypotheticalObjects(
     local_context->resetSettingsToDefaultValue({"force_data_skipping_indices"});
 
     SelectQueryOptions query_options;
-    query_options.setExplain();
     QueryPlan plan;
     ContextPtr plan_context = local_context;
 

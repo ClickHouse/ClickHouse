@@ -3,7 +3,6 @@
 #include <utility>
 #include <Processors/Transforms/JoiningTransform.h>
 
-#include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinParameters.h>

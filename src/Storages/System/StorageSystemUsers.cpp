@@ -291,7 +291,7 @@ ColumnsDescription StorageSystemUsers::getColumnsDescription()
 
 void StorageSystemUsers::checkAccessRights(ContextPtr context) const
 {
-    /// If "select_from_system_db_requires_grant" is enabled the access rights were already checked in InterpreterSelectQuery.
+    /// If "select_from_system_db_requires_grant" is enabled the access rights were already checked by `checkAccessRights` in the planner.
     const auto & access_control = context->getAccessControl();
     if (!access_control.doesSelectFromSystemDatabaseRequireGrant())
         context->checkAccess(AccessType::SHOW_USERS);

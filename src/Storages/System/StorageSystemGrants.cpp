@@ -296,7 +296,8 @@ public:
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
-        /// Check access even if the pipeline never requests a chunk.
+        /// Check access even if the pipeline never requests a chunk. If `select_from_system_db_requires_grant`
+        /// is enabled, the access rights were already checked by `checkAccessRights` in the planner.
         if (!context->getAccessControl().doesSelectFromSystemDatabaseRequireGrant())
             context->checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
 
