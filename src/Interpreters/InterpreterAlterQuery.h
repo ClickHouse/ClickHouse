@@ -30,6 +30,10 @@ public:
 
     BlockIO execute() override;
 
+    /// Prepares `ast`, the `ALTER` query or one declaration of an `ADD` command, as it is stored: expands the SQL UDFs
+    /// and replaces the legacy `toTime`.
+    static void prepareDefinitions(ASTPtr & ast, const ContextPtr & context_);
+
     /// `row_exists_column_kind` distinguishes the hidden lightweight-delete marker from an ordinary
     /// physical column. An unknown kind requires both `ALTER DELETE` and `ALTER UPDATE` for `_row_exists = 0`.
     /// `context_` resolves the source table of `ATTACH`/`REPLACE PARTITION ... FROM`, so that a session

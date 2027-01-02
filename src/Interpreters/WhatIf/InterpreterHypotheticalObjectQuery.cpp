@@ -1,12 +1,12 @@
 #include <Interpreters/WhatIf/InterpreterHypotheticalObjectQuery.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/FunctionNameNormalizer.h>
+#include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
@@ -44,14 +44,6 @@ namespace MergeTreeSetting
 
 namespace
 {
-
-ASTPtr expandUserDefinedSQLFunctions(const ASTPtr & declaration, const ContextPtr & context)
-{
-    ASTPtr expanded = declaration->clone();
-    if (!UserDefinedSQLFunctionFactory::instance().empty())
-        UserDefinedSQLFunctionVisitor::visit(expanded, context);
-    return expanded;
-}
 
 /// the real `ALTER TABLE ... ADD INDEX` or `ADD PROJECTION` validation, so `CREATE` cannot accept what `ALTER` rejects
 void checkHypotheticalObjectIsAddable(
@@ -93,12 +85,13 @@ BlockIO createHypotheticalProjection(
     HypotheticalObjectStore & store,
     const ContextPtr & context)
 {
-    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`,
-    /// so the stored declaration does not depend on the current database of the `EXPLAIN WHATIF` that validates it again
-    ASTPtr expanded_projection_decl = expandUserDefinedSQLFunctions(query.projection_decl, context);
-    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_projection_decl);
+    /// prepared and qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`, so the stored
+    /// declaration does not depend on the session of the `EXPLAIN WHATIF` that validates it again
+    ASTPtr declaration = query.projection_decl->clone();
+    InterpreterAlterQuery::prepareDefinitions(declaration, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(declaration);
 
-    auto projection_desc = buildHypotheticalProjection(expanded_projection_decl, merge_tree, metadata, query.if_not_exists, context);
+    auto projection_desc = buildHypotheticalProjection(declaration, merge_tree, metadata, query.if_not_exists, context);
     /// the table has a projection with this name, so the `ALTER` would add nothing
     if (query.if_not_exists && metadata->projections.has(projection_desc.name))
         return {};
@@ -130,13 +123,14 @@ BlockIO createHypotheticalIndex(
             return {};
     }
 
-    /// SQL UDFs are expanded and tables qualified with the database of the table, as for `ALTER TABLE ... ADD INDEX`
-    ASTPtr expanded_index_decl = expandUserDefinedSQLFunctions(query.index_decl, context);
-    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(expanded_index_decl);
+    /// prepared and qualified with the database of the table, as for `ALTER TABLE ... ADD INDEX`
+    ASTPtr declaration = query.index_decl->clone();
+    InterpreterAlterQuery::prepareDefinitions(declaration, context);
+    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(declaration);
 
-    auto index_desc = describeHypotheticalIndex(expanded_index_decl, metadata, context);
-    checkHypotheticalIndexColumnsAccess(index_desc, expanded_index_decl, table_id, metadata, context);
-    validateHypotheticalIndex(index_desc, expanded_index_decl, merge_tree, metadata, context);
+    auto index_desc = describeHypotheticalIndex(declaration, metadata, context);
+    checkHypotheticalIndexColumnsAccess(index_desc, declaration, table_id, metadata, context);
+    validateHypotheticalIndex(index_desc, declaration, merge_tree, metadata, context);
     store.add(table_id, index_desc, query.if_not_exists);
     return {};
 }
@@ -259,6 +253,7 @@ void validateHypotheticalIndex(
 
 BlockIO InterpreterHypotheticalObjectQuery::execute()
 {
+    FunctionNameNormalizer::visit(query_ptr.get());
     const auto & query = query_ptr->as<ASTHypotheticalObjectQuery &>();
     auto context = getContext();
 

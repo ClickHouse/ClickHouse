@@ -1,0 +1,4 @@
+i_name	lower(s)	1
+i_time	toTimeWithFixedDate(ts)	1
+p	p (SELECT toTimeWithFixedDate(ts), lower(s) ORDER BY toTimeWithFixedDate(ts))	1
+status:       applicable
