@@ -252,6 +252,16 @@ void QueryPlan::addStep(QueryPlanStepPtr step)
         isInitialized() ? 1 : 0);
 }
 
+void QueryPlan::insertStepAbove(Node * node, QueryPlanStepPtr step)
+{
+    chassert(step->getInputHeaders().size() == 1);
+    chassert(blocksHaveEqualStructure(*node->step->getOutputHeader(), *step->getInputHeaders().front()));
+    chassert(blocksHaveEqualStructure(*node->step->getOutputHeader(), *step->getOutputHeader()));
+
+    auto * child = &nodes.emplace_back(std::move(*node));
+    *node = Node{.step = std::move(step), .children = {child}};
+}
+
 QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     const QueryPlanOptimizationSettings & optimization_settings,
     const BuildQueryPipelineSettings & build_pipeline_settings,

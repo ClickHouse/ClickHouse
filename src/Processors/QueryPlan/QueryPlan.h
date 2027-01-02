@@ -316,6 +316,8 @@ public:
 
     Node * getRootNode() const { return root; }
     void replaceRootNode(Node * new_root) { root = new_root; }
+    /// Inserts a step between `node`, which does not have to be the root, and its parent. `node` then holds the new step.
+    void insertStepAbove(Node * node, QueryPlanStepPtr step);
     static std::pair<Nodes, QueryPlanResourceHolder> detachNodesAndResources(QueryPlan && plan);
     void replaceNodeWithPlan(Node * node, QueryPlan plan);
     void replaceNodeWithPlan(Node * node, QueryPlan plan, SharedHeader expected_header);

@@ -1,0 +1,48 @@
+1	8
+1	8
+1	8
+1	8
+1
+1
+13
+13
+13
+8	8
+buf0	0	\N
+buf0	1	6
+buf0	2	10
+buf0	3	10
+buf1	0	\N
+buf1	1	6
+buf1	2	10
+buf1	3	10
+mixed0	0	10	20	1	\N
+mixed0	1	11	21	2	0
+mixed0	2	12	22	3	1
+mixed0	3	\N	\N	3	2
+mixed1	0	10	20	1	\N
+mixed1	1	11	21	2	0
+mixed1	2	12	22	3	1
+mixed1	3	\N	\N	3	2
+exists0	0	1	1	1
+exists0	1	1	1	0
+exists0	2	1	0	0
+exists0	3	0	0	0
+exists1	0	1	1	1
+exists1	1	1	1	0
+exists1	2	1	0	0
+exists1	3	0	0	0
+having0	1	7
+having0	3	11
+
+having0	0	18
+having1	1	7
+having1	3	11
+
+having1	0	18
+4
+1	8
+left	0	\N
+left	1	6
+left	2	10
+left	3	10

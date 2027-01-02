@@ -218,6 +218,8 @@ struct DecorrelationContext
     /// Whether the correlated columns of the decorrelated plan may come from the distinct outer values, where `NULL`
     /// is a value. Otherwise they are equal inner columns, which the retained `equals` filter never lets be `NULL`.
     bool uses_correlated_domain = false;
+    /// See buildQueryPlanForCorrelatedSubquery.
+    QueryPlan::Node * shared_input_root = nullptr;
     /// Whether a scalar subquery adds the missing groups of its aggregates (see canRestoreEmptyGroupsOfScalarSubquery).
     bool restores_empty_groups_of_scalar_subquery = false;
     /// The aggregation whose result is the result of the scalar subquery, whose missing groups are filled after the JOIN
@@ -449,10 +451,26 @@ QueryPlan buildCorrelatedDomainPlan(DecorrelationContext & context)
 {
     context.uses_in_memory_buffer = referencedInputUsesInMemoryBuffer(context);
     context.uses_correlated_domain = true;
-    context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader()));
+
+    /// A buffered reference needs its own root, because the buffer optimization rewrites the referenced step.
+    auto * reference_root = context.uses_in_memory_buffer ? nullptr : context.shared_input_root;
+    if (reference_root
+        && std::ranges::all_of(
+            context.correlated_subquery.correlated_column_identifiers,
+            [&](const auto & column) { return reference_root->step->getOutputHeader()->has(column); }))
+    {
+        if (!typeid_cast<const CommonSubplanStep *>(reference_root->step.get()))
+            context.query_plan.insertStepAbove(
+                reference_root, std::make_unique<CommonSubplanStep>(reference_root->step->getOutputHeader()));
+    }
+    else
+    {
+        context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader()));
+        reference_root = context.query_plan.getRootNode();
+    }
 
     auto buffer_header = std::make_shared<Block>();
-    const auto & input_header = context.query_plan.getCurrentHeader();
+    const auto & input_header = reference_root->step->getOutputHeader();
     for (const auto & column : context.correlated_subquery.correlated_column_identifiers)
     {
         /// Decorrelation runs inside-out, and the correlated inputs of an intermediate scope are
@@ -472,7 +490,7 @@ QueryPlan buildCorrelatedDomainPlan(DecorrelationContext & context)
     QueryPlan domain_plan;
     domain_plan.addStep(std::make_unique<CommonSubplanReferenceStep>(
         buffer_header,
-        context.query_plan.getRootNode(),
+        reference_root,
         context.correlated_subquery.correlated_column_identifiers));
     domain_plan.getRootNode()->step->setStepDescription("Input for " + context.correlated_subquery.action_node_name, 100);
 
@@ -2066,7 +2084,8 @@ void buildQueryPlanForCorrelatedSubquery(
     const PlannerContextPtr & planner_context,
     QueryPlan & query_plan,
     const CorrelatedSubquery & correlated_subquery,
-    const SelectQueryOptions & select_query_options)
+    const SelectQueryOptions & select_query_options,
+    QueryPlan::Node * shared_input_root)
 {
     auto * query_node = correlated_subquery.query_tree->as<QueryNode>();  /// NOLINT(clang-analyzer-deadcode.DeadStores)
     auto * union_node = correlated_subquery.query_tree->as<UnionNode>();  /// NOLINT(clang-analyzer-deadcode.DeadStores)
@@ -2098,7 +2117,8 @@ void buildQueryPlanForCorrelatedSubquery(
                 .query_plan = std::move(query_plan),
                 .correlated_query_plan = std::move(correlated_plan),
                 .correlated_plan_steps = std::move(correlated_step_map),
-                .scope_stack = { DecorrelationScope{} }
+                .scope_stack = { DecorrelationScope{} },
+                .shared_input_root = shared_input_root,
             };
 
             const auto * counting_aggregate = findCountingAggregateOfScalarSubqueryResult(context);
@@ -2153,7 +2173,8 @@ void buildQueryPlanForCorrelatedSubquery(
                 .query_plan = std::move(query_plan),
                 .correlated_query_plan = std::move(correlated_plan),
                 .correlated_plan_steps = std::move(correlated_step_map),
-                .scope_stack = { DecorrelationScope{} }
+                .scope_stack = { DecorrelationScope{} },
+                .shared_input_root = shared_input_root,
             };
 
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
