@@ -6298,9 +6298,8 @@ std::unique_ptr<LazilyReadFromMergeTree> ReadFromMergeTree::keepOnlyRequiredColu
 
     required_source_columns = all_column_names;
 
-    lazy_read_rows = std::make_shared<LazyMaterializingRows>();
-    new_reading->setLazyMaterializingRows(lazy_read_rows);
-    columns_read_lazily = columns_to_remove;
+    new_reading->setLazyMaterializingRows(lazy_read_rows.emplace_back(std::make_shared<LazyMaterializingRows>()));
+    columns_read_lazily.insert(columns_read_lazily.end(), columns_to_remove.begin(), columns_to_remove.end());
 
     return new_reading;
 }
@@ -6834,8 +6833,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
     auto & result = getAnalysisResult();
 
     /// The parts this read finally reads are the ones the lazy read of the columns it leaves out reads its rows from.
-    if (lazy_read_rows)
-        lazy_read_rows->addPartsOfMainRead(result.parts_with_ranges, storage_snapshot);
+    for (const auto & rows : lazy_read_rows)
+        rows->addPartsOfMainRead(result.parts_with_ranges, storage_snapshot);
 
     /// Before any pool or processor copies the settings: both build the PREWHERE steps and must agree on them.
     reader_settings.read_ahead_prewhere_columns = canReadPrewhereColumnsAhead(result.parts_with_ranges);
@@ -8678,9 +8677,8 @@ ReadFromMergeTree::removeUnusedColumnsAndCreateLazyReadStep(
 
     auto result = applyColumnPruning(pruning);
 
-    lazy_read_rows = std::make_shared<LazyMaterializingRows>();
-    lazy_reading->setLazyMaterializingRows(lazy_read_rows);
-    columns_read_lazily = std::move(columns_to_read_lazily);
+    lazy_reading->setLazyMaterializingRows(lazy_read_rows.emplace_back(std::make_shared<LazyMaterializingRows>()));
+    columns_read_lazily.insert(columns_read_lazily.end(), columns_to_read_lazily.begin(), columns_to_read_lazily.end());
 
     return {std::move(result), std::move(lazy_reading)};
 }

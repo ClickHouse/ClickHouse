@@ -800,9 +800,9 @@ UseProjectionsResult optimizeUseNormalProjections(
             /// The lazy read made before addresses them by `_part_offset`, which the projection gives as the offsets of the
             /// parent part where it stores them, see above. A lazy read made after this has the offsets of the projection.
             projection_reading_step->shareLazyReadOf(*reading);
-            if (const auto & lazy_read_rows = reading->getLazyReadRows();
-                lazy_read_rows && need_parent_part_offset && best_candidate->projection->with_parent_part_offset)
-                lazy_read_rows->projection_parts_by_parent_part_offsets = true;
+            if (need_parent_part_offset && best_candidate->projection->with_parent_part_offset)
+                for (const auto & lazy_read_rows : reading->getLazyReadRows())
+                    lazy_read_rows->projection_parts_by_parent_part_offsets = true;
         }
     }
 

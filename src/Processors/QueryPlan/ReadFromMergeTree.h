@@ -900,13 +900,13 @@ public:
     /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
     /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.
     bool hasLazilyReadColumns() const { return !columns_read_lazily.empty(); }
-    /// The columns the lazy read reads for the rows of this one.
+    /// The columns the lazy reads read for the rows of this one.
     const Names & getColumnsReadLazily() const { return columns_read_lazily; }
     /// Makes this read, which replaces `other` or serves some of its parts, put its parts where the lazy read of `other`
     /// reads them from.
     void shareLazyReadOf(const ReadFromMergeTree & other);
-    /// The rows the lazy read of the columns this read leaves out reads, or null without such a lazy read.
-    const LazyMaterializingRowsPtr & getLazyReadRows() const { return lazy_read_rows; }
+    /// The rows of each lazy read of the columns this read leaves out; a read can be split more than once.
+    const VectorWithMemoryTracking<LazyMaterializingRowsPtr> & getLazyReadRows() const { return lazy_read_rows; }
 
     /// The columns `addStartingPartOffsetAndPartOffset` reads, where they are in the output header, and whether it added
     /// them. The columns the output header had keep their order.
@@ -1191,8 +1191,8 @@ private:
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
 
-    /// The rows the lazy read of the columns this read leaves out reads, and those columns. See `hasLazilyReadColumns`.
-    LazyMaterializingRowsPtr lazy_read_rows;
+    /// The rows the lazy reads of the columns this read leaves out read, and those columns. See `hasLazilyReadColumns`.
+    VectorWithMemoryTracking<LazyMaterializingRowsPtr> lazy_read_rows;
     Names columns_read_lazily;
 
     ExpressionActionsPtr virtual_row_conversion;

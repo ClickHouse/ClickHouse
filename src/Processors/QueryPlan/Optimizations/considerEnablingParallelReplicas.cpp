@@ -1845,6 +1845,8 @@ static bool decideAtBoundary(
         /// An updater for each read: the blocks are counted once by the updater, and two reads of a table load them twice.
         /// The two halves of a lazily materialized read are one read, found by the rows they share, like the coordinated one.
         UnorderedMapWithMemoryTracking<const LazyMaterializingRows *, RuntimeDataflowStatisticsCacheUpdaterPtr> lazy_read_updaters;
+        for (const auto & lazy_rows : source_reading_step->getLazyReadRows())
+            lazy_read_updaters[lazy_rows.get()] = updater;
         for (auto * read_step : collectReadSteps(*single_replica_plan_boundary))
         {
             /// The coordinated read and its own lazy half are set up above, and their bytes are `input_bytes`.
@@ -1853,18 +1855,19 @@ static bool decideAtBoundary(
                 continue;
             if (!read_step->supportsDataflowStatisticsCollection())
                 continue;
-            const LazyMaterializingRows * lazy_rows = nullptr;
+            VectorWithMemoryTracking<LazyMaterializingRowsPtr> lazy_read_rows;
             if (const auto * read = typeid_cast<const ReadFromMergeTree *>(read_step))
-                lazy_rows = read->getLazyReadRows().get();
+                lazy_read_rows = read->getLazyReadRows();
             else if (const auto * lazy_read = typeid_cast<const LazilyReadFromMergeTree *>(read_step))
-                lazy_rows = lazy_read->getLazyMaterializingRows().get();
-            RuntimeDataflowStatisticsCacheUpdaterPtr updater_of_read = lazy_rows ? lazy_read_updaters[lazy_rows] : nullptr;
+                lazy_read_rows.push_back(lazy_read->getLazyMaterializingRows());
+            RuntimeDataflowStatisticsCacheUpdaterPtr updater_of_read;
+            for (const auto & lazy_rows : lazy_read_rows)
+                if (auto it = lazy_read_updaters.find(lazy_rows.get()); it != lazy_read_updaters.end())
+                    updater_of_read = it->second;
             if (!updater_of_read)
-            {
                 updater_of_read = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block, /*duplicated=*/ true);
-                if (lazy_rows)
-                    lazy_read_updaters[lazy_rows] = updater_of_read;
-            }
+            for (const auto & lazy_rows : lazy_read_rows)
+                lazy_read_updaters[lazy_rows.get()] = updater_of_read;
             read_step->setRuntimeDataflowStatisticsCacheUpdater(updater_of_read);
         }
     }
