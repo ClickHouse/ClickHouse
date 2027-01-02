@@ -1,0 +1,3 @@
+cold UNION ALL statistics OK
+hot UNION ALL statistics OK
+optimized JOIN build/probe rows OK

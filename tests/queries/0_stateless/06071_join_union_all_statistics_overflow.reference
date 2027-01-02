@@ -1,0 +1,1 @@
+overflowing UNION ALL estimate keeps the small table as build side OK
