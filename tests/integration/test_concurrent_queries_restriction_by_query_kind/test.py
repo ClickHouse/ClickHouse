@@ -1,8 +1,10 @@
 import time
+import uuid
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node_insert = cluster.add_instance(
@@ -117,6 +119,71 @@ def test_select(started_cluster):
         "insert into test_concurrent_insert values (0)",
         2,
         10,
+    )
+
+
+def replace_queries_of_other_kind(node, query_kind, old_sql, new_sql, limit):
+    assert_eq_with_retry(
+        node,
+        "show processlist settings show_processlist_include_internal = 0",
+        "",
+        retry_count=100,
+        sleep_time=0.1,
+    )
+
+    query_ids = [f"replace_{query_kind}_{uuid.uuid4().hex}" for _ in range(limit + 1)]
+    old_queries = [
+        node.get_query_request(old_sql, stdin="", query_id=query_id)
+        for query_id in query_ids
+    ]
+
+    ids = ", ".join(f"'{query_id}'" for query_id in query_ids)
+    assert_eq_with_retry(
+        node,
+        f"select count() from system.processes where query_id in ({ids})",
+        str(len(query_ids)),
+        retry_count=100,
+        sleep_time=0.1,
+    )
+
+    # each new query waits for an old query of another kind to stop
+    new_queries = [
+        node.get_query_request(
+            new_sql,
+            stdin="",
+            query_id=query_id,
+            settings={
+                "replace_running_query": 1,
+                "replace_running_query_max_wait_ms": 10000,
+            },
+        )
+        for query_id in query_ids
+    ]
+
+    errors = [query.get_answer_and_error()[1] for query in new_queries]
+    for query in old_queries:
+        query.get_answer_and_error()
+
+    assert (
+        sum(1 for e in errors if f"Too many simultaneous {query_kind} queries" in e)
+        == 1
+    ), f"Expected exactly 1 replacing query to fail because of too many simultaneous queries, got errors: {errors}"
+
+
+def test_replace_running_query(started_cluster):
+    replace_queries_of_other_kind(
+        node_select2,
+        "select",
+        "insert into test_concurrent_insert select sleep(3)",
+        "select sleep(3)",
+        2,
+    )
+    replace_queries_of_other_kind(
+        node_insert,
+        "insert",
+        "select sleep(3)",
+        "insert into test_concurrent_insert select sleep(3)",
+        2,
     )
 
 
