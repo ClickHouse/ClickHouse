@@ -3878,30 +3878,33 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isVectorSimilarityIndex())
         read_hints.vector_search_results.reset();
 
-    auto create_update_partial_disjunction_result_fn = [&](size_t range_begin) -> KeyCondition::UpdatePartialDisjunctionResultFn
+    auto create_update_partial_disjunction_result_fn = [&](size_t range_begin, size_t range_end) -> KeyCondition::UpdatePartialDisjunctionResultFn
     {
         if (use_skip_indexes_for_disjunctions && key_condition_rpn_template)
         {
             /// One bit per element of the RPN template per mark.
             const size_t rpn_size = key_condition_rpn_template->getRPN().size();
-            return [range_begin, rpn_size, &partial_disjunction_result](size_t position, bool element_result, bool is_unknown)
+            return [range_begin, range_end, rpn_size, &partial_disjunction_result](size_t position, bool element_result, bool is_unknown)
             {
                 /// Index conditions may have extra condition-local RPN nodes after rewrites.
                 /// `mergePartialResultsForDisjunctions` reads only positions from
                 /// `key_condition_rpn_template`, so leave extra positions at the default.
-                if (is_unknown || position >= rpn_size)
+                if (is_unknown || element_result || position >= rpn_size)
                     return;
 
-                const auto bit_index = partial_disjunction_result.bitIndex(range_begin, rpn_size, position);
-                if (bit_index >= partial_disjunction_result.bits.size())
+                for (size_t mark = range_begin; mark < range_end; ++mark)
                 {
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
-                        bit_index, partial_disjunction_result.bits.size(), range_begin, partial_disjunction_result.first_mark, position);
-                }
+                    const auto bit_index = partial_disjunction_result.bitIndex(mark, rpn_size, position);
+                    if (bit_index >= partial_disjunction_result.bits.size())
+                    {
+                        throw Exception(
+                            ErrorCodes::LOGICAL_ERROR,
+                            "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
+                            bit_index, partial_disjunction_result.bits.size(), mark, partial_disjunction_result.first_mark, position);
+                    }
 
-                partial_disjunction_result.bits[bit_index] = element_result;
+                    partial_disjunction_result.bits[bit_index] = false;
+                }
             };
         }
         return nullptr;
@@ -3933,7 +3936,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
             {
                 for (size_t mark = range.begin; mark < range.end; ++mark)
                 {
-                    if (may_be_true_on_range(mark, mark + 1, create_update_partial_disjunction_result_fn(mark)))
+                    if (may_be_true_on_range(mark, mark + 1, create_update_partial_disjunction_result_fn(mark, mark + 1)))
                     {
                         if (res.empty() || mark - res.back().end > min_marks_for_seek)
                             res.push_back(MarkRange(mark, mark + 1));
@@ -4040,8 +4043,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 for (size_t granule_num = granule_num_begin; granule_num < granule_num_end; ++granule_num)
                 {
                     const MarkRange data_range = data_range_of(granule_num);
-                    for (size_t mark = data_range.begin; mark < data_range.end; ++mark)
-                        condition->reportBulkRejectedGranule(create_update_partial_disjunction_result_fn(mark));
+                    condition->reportBulkRejectedGranule(create_update_partial_disjunction_result_fn(data_range.begin, data_range.end));
                 }
             };
 
@@ -4193,15 +4195,15 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 }
                 else
                 {
-                    size_t range_begin = std::max(ranges[i].begin, index_mark * skip_index_granularity);
-                    bool may_be_true = condition->mayBeTrueOnGranule(granule, create_update_partial_disjunction_result_fn(range_begin));
-
-                    if (!may_be_true)
-                        continue;
-
                     MarkRange data_range(
                         std::max(ranges[i].begin, index_mark * skip_index_granularity),
                         std::min(ranges[i].end, (index_mark + 1) * skip_index_granularity));
+
+                    bool may_be_true = condition->mayBeTrueOnGranule(
+                        granule, create_update_partial_disjunction_result_fn(data_range.begin, data_range.end));
+
+                    if (!may_be_true)
+                        continue;
 
                     if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
                         res.push_back(data_range);

@@ -1,0 +1,28 @@
+<test iceberg="0">
+    <!-- Every index granule (32768 rows) holds one of ten value ranges in each column, so each side of the `OR`
+         keeps a tenth of the index granules and the query reads a fifth of the marks. -->
+
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <create_query>
+        CREATE TABLE skip_index_or_coarse (id UInt64, x String CODEC(ZSTD(1)), y String CODEC(ZSTD(1)),
+            INDEX ix x TYPE minmax GRANULARITY 4, INDEX iy y TYPE minmax GRANULARITY 4)
+        ENGINE = MergeTree ORDER BY id
+    </create_query>
+    <fill_query>
+        INSERT INTO skip_index_or_coarse
+        SELECT number,
+            concat(toString(intDiv(number, 32768) % 10), '_', hex(intHash64(number))),
+            concat(toString((intDiv(number, 32768) + 5) % 10), '_', hex(intHash64(number + 1)))
+        FROM numbers(40000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE skip_index_or_coarse FINAL</fill_query>
+
+    <query>SELECT count() FROM skip_index_or_coarse WHERE x = '1_8000000000000000' OR y = '8_8000000000000000' SETTINGS use_skip_indexes_on_data_read = 1</query>
+    <query>SELECT count() FROM skip_index_or_coarse WHERE x = '1_8000000000000000' OR y = '8_8000000000000000' SETTINGS use_skip_indexes_on_data_read = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS skip_index_or_coarse</drop_query>
+</test>
