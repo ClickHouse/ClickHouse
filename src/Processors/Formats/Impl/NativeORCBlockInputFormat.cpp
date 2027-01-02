@@ -192,7 +192,8 @@ struct ORCPredicateColumnTypes
 
 /// Defined below, next to the read path whose binding of columns and tuple elements to the file schema it repeats,
 /// so pruning and reading always agree on the column.
-static const ORC::Type * findORCTypeOfPredicateColumn(const ORCPredicateColumnTypes & column, const ORC::Type & schema, bool ignore_case);
+static const ORC::Type * findORCTypeOfPredicateColumn(
+    const ORCPredicateColumnTypes & column, const ORC::Type & schema, const FormatSettings & format_settings);
 
 /// True when `path` is a named tuple element at every level, so it is a file leaf with its own
 /// statistics. Nullable, LowCardinality and Array are transparent; anything else is refused,
@@ -853,7 +854,7 @@ static void buildORCSearchArgumentImpl(
             }
 
             const auto & column_type = column_types->result_type;
-            const auto * orc_type = findORCTypeOfPredicateColumn(*column_types, schema, ignore_case);
+            const auto * orc_type = findORCTypeOfPredicateColumn(*column_types, schema, format_settings);
             if (!orc_type)
             {
                 builder.literal(ORC::TruthValue::YES_NO_NULL);
@@ -1282,7 +1283,7 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
         if (!column_types)
             continue;
 
-        const auto * orc_type = findORCTypeOfPredicateColumn(*column_types, schema, ignore_case);
+        const auto * orc_type = findORCTypeOfPredicateColumn(*column_types, schema, format_settings);
         if (!orc_type)
             continue;
 
@@ -1367,10 +1368,30 @@ static void getFileReader(
 static VectorWithMemoryTracking<std::optional<size_t>> matchORCStructFieldsByName(
     const ORC::Type * orc_type, const Strings & element_names, bool ignore_case, bool * ambiguous);
 
+/// Whether the column read from `orc_type` may have the subcolumn `name`, also one that is not a field, e.g. the sizes of a list.
+static bool mayHaveORCSubcolumn(const ORC::Type & orc_type, std::string_view name, const FormatSettings & format_settings)
+{
+    bool skipped = false;
+    auto type = parseORCType(&orc_type, true, false, nullptr, skipped, format_settings.max_parser_depth);
+    if (!type || skipped)
+        return true;
+    type = makeNullableRecursively(type, format_settings);
+    if (type->hasSubcolumn(name))
+        return true;
+    return format_settings.orc.case_insensitive_column_matching
+        && std::ranges::any_of(type->getSubcolumnNames(), [&](const String & subcolumn) { return boost::iequals(subcolumn, name); });
+}
+
 /// With `ambiguous`, a name that matches several fields only case-insensitively sets it and resolves to nothing instead of throwing.
 static const ORC::Type * traverseDownORCTypeByName(
-    const std::string & target, const ORC::Type * orc_type, DataTypePtr & type, bool ignore_case, bool * ambiguous = nullptr)
+    const std::string & target,
+    const ORC::Type * orc_type,
+    DataTypePtr & type,
+    const FormatSettings & format_settings,
+    bool * ambiguous = nullptr)
 {
+    const bool ignore_case = format_settings.orc.case_insensitive_column_matching;
+
     /// Recurses the file-controlled ORC type tree. The matching CH type (and the requested column
     /// name) bound the depth in practice, but keep a stack backstop here too, since this runs in
     /// prepareFileReader before the readColumnFromORCColumn guard is reached.
@@ -1425,15 +1446,41 @@ static const ORC::Type * traverseDownORCTypeByName(
     if (ORC::STRUCT == orc_type->getKind())
     {
         /// The fields of the root are columns, and one named like a dotted request wins over a subcolumn of another one.
+        /// Otherwise the shortest prefix that names a column with this subcolumn is its column.
         if (orc_type->getColumnId() == 0 && target.contains('.'))
         {
-            if (auto column = matchORCStructFieldsByName(orc_type, {target}, ignore_case, ambiguous).front())
+            auto find_column = [&](std::string_view name)
+            { return matchORCStructFieldsByName(orc_type, {String(name)}, ignore_case, ambiguous).front(); };
+            if (auto column = find_column(target))
                 return orc_type->getSubtype(*column);
             if (ambiguous && *ambiguous)
                 return nullptr;
+            VectorWithMemoryTracking<std::pair<const ORC::Type *, std::string_view>> columns_without_field;
+            for (const auto & [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(target))
+            {
+                auto subcolumn_type = type;
+                const auto column = find_column(column_name);
+                const auto * subcolumn_orc_type = column
+                    ? traverseDownORCTypeByName(String(subcolumn_name), orc_type->getSubtype(*column), subcolumn_type, format_settings, ambiguous)
+                    : nullptr;
+                if (ambiguous && *ambiguous)
+                    return nullptr;
+                if (subcolumn_orc_type)
+                {
+                    /// A shorter prefix that has it, but not as a field, is read instead.
+                    if (std::ranges::any_of(columns_without_field, [&](const auto & column_and_subcolumn)
+                        { return mayHaveORCSubcolumn(*column_and_subcolumn.first, column_and_subcolumn.second, format_settings); }))
+                        return nullptr;
+                    type = subcolumn_type;
+                    return subcolumn_orc_type;
+                }
+                if (column)
+                    columns_without_field.emplace_back(orc_type->getSubtype(*column), subcolumn_name);
+            }
+            return nullptr;
         }
         const auto [next_target, next_orc_type] = search_struct_field(target, orc_type);
-        return next_orc_type ? traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous) : nullptr;
+        return next_orc_type ? traverseDownORCTypeByName(next_target, next_orc_type, type, format_settings, ambiguous) : nullptr;
     }
     if (ORC::LIST == orc_type->getKind())
     {
@@ -1451,7 +1498,7 @@ static const ORC::Type * traverseDownORCTypeByName(
             {
                 /// Adjust CH type to avoid inconsistency between CH and ORC type brought by flattened Nested type.
                 type = array_type->getNestedType();
-                return traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous);
+                return traverseDownORCTypeByName(next_target, next_orc_type, type, format_settings, ambiguous);
             }
         }
     }
@@ -1481,10 +1528,12 @@ static std::optional<size_t> findORCStructFieldByName(const ORC::Type * orc_type
     return matchORCStructFieldsByName(orc_type, {name}, ignore_case).front();
 }
 
-static const ORC::Type * findORCTypeOfPredicateColumn(const ORCPredicateColumnTypes & column, const ORC::Type & schema, bool ignore_case)
+static const ORC::Type * findORCTypeOfPredicateColumn(
+    const ORCPredicateColumnTypes & column, const ORC::Type & schema, const FormatSettings & format_settings)
 {
+    const bool ignore_case = format_settings.orc.case_insensitive_column_matching;
     auto type = column.header_column->type;
-    const auto * orc_type = traverseDownORCTypeByName(column.header_column->name, &schema, type, ignore_case);
+    const auto * orc_type = traverseDownORCTypeByName(column.header_column->name, &schema, type, format_settings);
     for (const auto & substream : column.path)
     {
         if (!orc_type)
@@ -1974,7 +2023,7 @@ void NativeORCBlockInputFormat::prepareFileReader()
         bool name_is_ambiguous = false;
         if (!column_mapper || absent)
             orc_type = traverseDownORCTypeByName(
-                column.name, &file_schema, adjusted_type, ignore_case, absent ? &name_is_ambiguous : nullptr);
+                column.name, &file_schema, adjusted_type, format_settings, absent ? &name_is_ambiguous : nullptr);
         if (absent && (orc_type || name_is_ambiguous))
         {
             absent_column_has_namesake = true;
@@ -2074,7 +2123,7 @@ void NativeORCBlockInputFormat::prepareFileReader()
             auto adjusted_type = required.type;
             bool name_is_ambiguous = false;
             const auto * field_by_name
-                = traverseDownORCTypeByName(required.name, &file_schema, adjusted_type, ignore_case, &name_is_ambiguous);
+                = traverseDownORCTypeByName(required.name, &file_schema, adjusted_type, format_settings, &name_is_ambiguous);
             const auto field_by_id
                 = resolveORCFieldByIcebergId(required.name, *filter_column_mapper, file_schema, ignore_case, field_ids_cache);
             if (name_is_ambiguous || (field_by_name && field_by_id && *field_by_id != field_by_name))
@@ -4067,14 +4116,16 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         {
             bool read_from_nested = false;
 
-            /// Check if it's a column from nested table.
-            String nested_table_name = Nested::extractTableName(header_column.name);
-            auto orc_nested_column_it
-                = nested_table_name == header_column.name || isColumnOfDataLakeSchema(header_column.name, column_mapper)
-                ? name_to_column_ptr.end()
-                : find_orc_column(nested_table_name);
-            if (orc_nested_column_it != name_to_column_ptr.end())
+            /// Check if it's a column from nested table: the shortest prefix of its name that is a column with this subcolumn.
+            for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
             {
+                if (isColumnOfDataLakeSchema(header_column.name, column_mapper))
+                    break;
+                const String nested_table_name(table_name);
+                const auto orc_nested_column_it = find_orc_column(nested_table_name);
+                if (orc_nested_column_it == name_to_column_ptr.end())
+                    continue;
+
                 /// Keyed by the file's spelling, so requests that differ only by case share one.
                 const String & resolved_nested_table_name = orc_nested_column_it->first;
                 if (!nested_tables.contains(resolved_nested_table_name))
@@ -4086,7 +4137,11 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                             && !isColumnOfDataLakeSchema(name_and_type.name, column_mapper))
                             nested_columns.push_back(name_and_type);
                     }
-                    auto nested_table_type = Nested::collect(nested_columns).front().type;
+                    /// `collect` groups by the first dot, so the table gets a name without one.
+                    NamesAndTypesList nested_members;
+                    for (const auto & name_and_type : nested_columns)
+                        nested_members.emplace_back("_." + name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
+                    auto nested_table_type = Nested::collect(nested_members).front().type;
 
                     const auto & orc_column_with_type = orc_nested_column_it->second;
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
@@ -4132,6 +4187,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     if (case_insensitive_matching)
                         column.name = header_column.name;
                     read_from_nested = true;
+                    break;
                 }
             }
 

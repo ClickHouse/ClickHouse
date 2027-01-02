@@ -1,0 +1,23 @@
+struct	0	10
+struct	1	11
+nested	0	20	30
+nested	1	21	31
+list	0	[0,1]	['p','q']
+list	1	[1,2]	['p','q']
+filter	1
+case-insensitive	0	10
+case-insensitive	1	11
+with the struct	0	(10,(20),30)	10
+with the struct	1	(11,(21),31)	11
+no missing columns	0	10
+no missing columns	1	11
+two prefixes	0	200	400
+two prefixes	1	201	401
+two prefixes, filter	1
+without the subcolumn	0	600	800
+without the subcolumn	1	601	801
+read too	0	500	600	(700)	800
+read too	1	501	601	(701)	801
+pushed down	0
+sizes	([1,2])	2
+sizes	([1,2])	2
