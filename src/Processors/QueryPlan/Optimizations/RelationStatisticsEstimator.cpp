@@ -14,6 +14,7 @@
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
+#include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -48,6 +49,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -931,12 +933,22 @@ std::optional<RelationStats> estimateDirectRelationStats(
 RelationStats estimateRelationStatsUnderFilter(
     QueryPlan::Node & node, const ActionsDAG::Node * filter, bool filter_over_expressions, RelationStatsOptions options)
 {
+    checkStackSize();
+
     if (auto direct_stats = estimateDirectRelationStats(node, filter, filter_over_expressions, options))
         return std::move(*direct_stats);
 
     if (const auto * reference = typeid_cast<const CommonSubplanReferenceStep *>(node.step.get()))
         return estimateRelationStatsUnderFilter(
             *reference->getSubplanReferenceRoot(), filter, /*filter_over_expressions=*/false, options);
+
+    if (node.children.empty())
+        return {};
+
+    /// The first input supplies all output rows and columns unchanged.
+    /// Additional inputs only build lookup sets and contribute no rows to the result.
+    if (typeid_cast<const DelayedCreatingSetsStep *>(node.step.get()) || typeid_cast<const CreatingSetsStep *>(node.step.get()))
+        return estimateRelationStatsUnderFilter(*node.children.front(), filter, /*filter_over_expressions=*/false, options);
 
     const auto kind = classifyUnaryStepStats(*node.step);
     /// Unsupported steps must stop before their children are visited: the result is unknown anyway.
