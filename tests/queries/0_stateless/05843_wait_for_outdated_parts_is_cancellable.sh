@@ -37,6 +37,22 @@ wait
 # The cancelled queries changed nothing.
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(x) FROM t_outdated_wait"
 
+# A table that becomes read-only loads no parts, so a query that waits for them gets an error instead of waiting forever.
+query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_readonly"
+$CLICKHOUSE_CLIENT --query_id "$query_id" -q "CHECK TABLE t_outdated_wait PART 'all_1_1_0'" 2>&1 | grep -o -m1 'TABLE_IS_PERMANENTLY_READ_ONLY' &
+pid=$!
+# After a second the query is in the wait: nothing else in it takes that long.
+for _ in {1..300}; do
+    [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$query_id' AND elapsed >= 1") == 1 ]] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_outdated_wait MODIFY SETTING table_readonly = 1"
+timeout 30 tail --pid="$pid" -f /dev/null || {
+    echo "CHECK TABLE still waits for a read-only table"
+    $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$query_id' ASYNC FORMAT Null"
+}
+wait
+
 # Dropping the table stops the sleep instead of waiting for it.
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_outdated_wait SYNC"
 $CLICKHOUSE_CLIENT -m -q "

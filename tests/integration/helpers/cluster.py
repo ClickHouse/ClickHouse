@@ -7256,12 +7256,14 @@ class ClickHouseInstance:
         return p.join(self.config_d_dir, "0_common_delay_merges_after_startup.xml")
 
     def write_delay_merges_after_startup_config(self):
-        # Tests expect background merges right after a restart. Older versions do not know the setting,
-        # so it is written only for the server built from these sources.
+        # Tests expect background merges and the loading of Outdated parts right after a restart. Older versions
+        # do not know these settings, so they are written only for the server built from these sources.
         with open(self.delay_merges_after_startup_config_path(), "w") as f:
             f.write(
-                f"<{self.config_root_name}><merge_tree><delay_merges_after_startup_seconds>0"
-                f"</delay_merges_after_startup_seconds></merge_tree></{self.config_root_name}>\n"
+                f"<{self.config_root_name}><merge_tree>"
+                "<delay_merges_after_startup_seconds>0</delay_merges_after_startup_seconds>"
+                "<delay_outdated_parts_loading_after_startup_seconds>0</delay_outdated_parts_loading_after_startup_seconds>"
+                f"</merge_tree></{self.config_root_name}>\n"
             )
 
     def restart_with_latest_version(

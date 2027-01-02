@@ -515,6 +515,8 @@ private:
 
     void startBackgroundMovesIfNeeded() override;
     bool areBackgroundWorkersEnabled() const override { return background_workers_enabled; }
+    /// The cleanup thread found nothing to remove before the load, so its next run can be `max_cleanup_delay_period` away.
+    void onPostponedOutdatedPartsLoaded() override { cleanup_thread.wakeupAfterLoadingParts(); }
     bool isReadonlyCommitInFlight() const override { return readonly_commit_in_flight; }
 
     BackupEntries backupMutations(UInt64 version, const String & data_path_in_backup) const;
@@ -559,6 +561,7 @@ private:
         bool moves = false;
     };
     void startBackgroundWorkers(StartedBackgroundWorkers * started = nullptr);
+    UInt64 getOutdatedPartsLoadingDelayMs() const;
     void finishBackgroundWorkers(const StartedBackgroundWorkers & started) noexcept;
     /// Stops every background task of the table: the periodic refresh tasks, the part loaders, the cleanup
     /// thread and all assignees. Idempotent. Used after `shutdown_called` is set, both by `shutdown` and by a

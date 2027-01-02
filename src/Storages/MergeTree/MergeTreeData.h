@@ -2616,6 +2616,10 @@ protected:
     BackgroundSchedulePoolTaskHolder outdated_data_parts_loading_task;
     PartLoadingTreeNodes outdated_unloaded_data_parts TSA_GUARDED_BY(outdated_data_parts_mutex);
     bool outdated_data_parts_loading_canceled TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
+    /// The load starts after a delay and loads one part at a time, until a query waits for the parts.
+    mutable bool outdated_data_parts_loading_postponed TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
+    /// Stays set when a query ends the delay.
+    bool outdated_data_parts_loading_was_postponed TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
 
     mutable std::mutex unexpected_data_parts_mutex;
     mutable std::condition_variable unexpected_data_parts_cv;
@@ -2649,7 +2653,7 @@ protected:
     std::atomic_bool storage_is_writable = false;
 
     void loadOutdatedDataParts(bool is_async);
-    void startOutdatedAndUnexpectedDataPartsLoadingTask();
+    void startOutdatedAndUnexpectedDataPartsLoadingTask(UInt64 outdated_parts_delay_ms = 0);
     void stopOutdatedAndUnexpectedDataPartsLoadingTask();
 
     BackgroundSchedulePoolTaskHolder refresh_parts_task;
@@ -2795,6 +2799,8 @@ private:
     /// the waits for them return at once while it is unset, exactly as for a read-only table, because
     /// nothing is loading.
     virtual bool areBackgroundWorkersEnabled() const { return true; }
+
+    virtual void onPostponedOutdatedPartsLoaded() {}
 
     /// Whether the table is still durably read-only. `StorageMergeTree` keeps it set while a settings
     /// `ALTER` of a read-only table is between making `table_readonly = 0` visible in memory and

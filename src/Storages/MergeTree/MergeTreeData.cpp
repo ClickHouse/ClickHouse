@@ -5444,7 +5444,8 @@ try
     auto requeue_failed_parts = [&]() TSA_REQUIRES(outdated_data_parts_mutex)
     {
         std::lock_guard lock(failed_parts_mutex);
-        outdated_unloaded_data_parts.insert(outdated_unloaded_data_parts.end(), failed_parts.begin(), failed_parts.end());
+        /// At the front, because the loop takes parts from the back: a part that keeps failing must not hold up the others.
+        outdated_unloaded_data_parts.insert(outdated_unloaded_data_parts.begin(), failed_parts.begin(), failed_parts.end());
         failed_parts.clear();
     };
 
@@ -5471,6 +5472,7 @@ try
         ThreadFuzzer::maybeInjectSleep();
         FailPointInjection::pauseFailPoint(FailPoints::mt_pause_before_loading_outdated_part);
         PartLoadingTree::NodePtr part;
+        bool one_at_a_time = false;
 
         {
             std::lock_guard lock(outdated_data_parts_mutex);
@@ -5499,6 +5501,7 @@ try
 
             part = outdated_unloaded_data_parts.back();
             outdated_unloaded_data_parts.pop_back();
+            one_at_a_time = outdated_data_parts_loading_postponed;
         }
 
         /// The captured locals will outlive runner, so capturing by reference is ok
@@ -5595,6 +5598,10 @@ try
             has_retryable_exception = true;
             break;
         }
+
+        /// No query waits for these parts, so the load leaves most of the disk to the queries.
+        if (one_at_a_time)
+            runner.waitForAllToFinishAndRethrowFirstError();
     }
 
     /// Wait for every queued load without holding `outdated_data_parts_mutex`: a load that found the
@@ -5654,6 +5661,8 @@ try
     outdated_data_parts_cv.notify_all();
     /// Transactional merges and mutations wait for the outdated parts to be loaded.
     triggerBackgroundOperations();
+    if (outdated_data_parts_loading_was_postponed)
+        onPostponedOutdatedPartsLoaded();
 }
 catch (...)
 {
@@ -5695,6 +5704,12 @@ void MergeTreeData::waitForOutdatedPartsToBeLoaded() const TSA_NO_THREAD_SAFETY_
 
     std::unique_lock lock(outdated_data_parts_mutex);
 
+    if (outdated_data_parts_loading_postponed)
+    {
+        outdated_data_parts_loading_task.getTaskInfoPtr()->schedule();
+        outdated_data_parts_loading_postponed = false;
+    }
+
     /// Nothing notifies the condition variable on `KILL QUERY` or `max_execution_time`, so wait in slices to notice them.
     /// The query is checked after the last slice too, because the caller changes the table right after the wait.
     bool done = false;
@@ -5704,6 +5719,11 @@ void MergeTreeData::waitForOutdatedPartsToBeLoaded() const TSA_NO_THREAD_SAFETY_
         {
             return outdated_data_parts_loading_finished || outdated_data_parts_loading_canceled;
         });
+
+        /// A read-only table loads no parts, and the caller must not continue without them.
+        if (!done && !areBackgroundWorkersEnabled())
+            throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY,
+                "The table became read-only before its outdated data parts were loaded");
 
         if (query_status)
         {
@@ -5762,10 +5782,23 @@ void MergeTreeData::waitForUnexpectedPartsToBeLoaded() const TSA_NO_THREAD_SAFET
     LOG_TRACE(log, "Finished waiting for unexpected data parts to be loaded");
 }
 
-void MergeTreeData::startOutdatedAndUnexpectedDataPartsLoadingTask()
+void MergeTreeData::startOutdatedAndUnexpectedDataPartsLoadingTask(UInt64 outdated_parts_delay_ms)
 {
     if (outdated_data_parts_loading_task)
-        outdated_data_parts_loading_task->activateAndSchedule();
+    {
+        std::lock_guard lock(outdated_data_parts_mutex);
+        outdated_data_parts_loading_postponed = outdated_parts_delay_ms != 0;
+        outdated_data_parts_loading_was_postponed = outdated_data_parts_loading_postponed;
+        outdated_data_parts_loading_task->activate();
+        if (outdated_data_parts_loading_postponed)
+        {
+            LOG_DEBUG(log, "Loading of {} outdated data parts is postponed by {} ms",
+                outdated_unloaded_data_parts.size(), outdated_parts_delay_ms);
+            outdated_data_parts_loading_task->scheduleAfter(outdated_parts_delay_ms);
+        }
+        else
+            outdated_data_parts_loading_task->schedule();
+    }
     if (unexpected_data_parts_loading_task)
         unexpected_data_parts_loading_task->activateAndSchedule();
 }
