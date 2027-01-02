@@ -83,4 +83,5 @@ def test_optimize_rejects_equality_deletes(started_cluster_iceberg_no_spark):
         f"OPTIMIZE TABLE {table_name}", settings={"allow_experimental_iceberg_compaction": 1, **NOCACHE}
     )
     assert "NOT_IMPLEMENTED" in error and "live equality delete file" in error, error
+    assert first_delete_file not in error, error
     assert sorted(instance.get_files_list_in_container(table_path)) == files_before
