@@ -3,6 +3,9 @@
 # so its output header must be exactly that column: a plan that declares another header is refused with `INCORRECT_DATA`
 # while it is read, and so is a `ReadFromStorage` step of another storage. The server keeps serving, and well-formed
 # plans are executed.
+# Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
+# `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, and a
+# `Join` step whose strictness does not fit its kind.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -19,7 +22,7 @@ DATABASE = E("CLICKHOUSE_DATABASE", "default")
 CLIENT = "system one plan deserialization header"
 REVISION = 54482   # pinned, so the revision-gated fields of the handshake are fixed
 VERSION = 21       # DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION, pinned so the byte layout is fixed too
-U8, U64, UNNAMED_TUPLE, NULLABLE = b"\x01", b"\x04", b"\x1f", b"\x23"   # BinaryTypeIndex
+U8, U16, U64, UNNAMED_TUPLE, NULLABLE = b"\x01", b"\x02", b"\x04", b"\x1f", b"\x23"   # BinaryTypeIndex
 
 
 def vu(x):
@@ -90,14 +93,18 @@ def last_packet(f):
         else:
             return packet, rows
 
-def run(label, step, payload, columns):
-    # A plan of a single step with no children, then the empty block that ends the external tables of the query,
-    # so that the server executes the plan if it accepts it.
-    plan = (vu(VERSION) + vu(0) + b"\x00" + vu(0)                         # version, max_threads, concurrency, no children
+def run(label, step, payload, columns, children=(), query_kind=1):
+    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none, then the empty block that
+    # ends the external tables of the query, so that the server executes the plan if it accepts it.
+    # `query_kind` 2 declares a secondary query, which any client can do.
+    plan_children = vu(len(children)) + b"".join(
+        vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
+        for child_step, child_payload, child_columns in children)
+    plan = (vu(VERSION) + vu(0) + b"\x00" + plan_children                 # version, max_threads, concurrency, children
             + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
     qid = os.urandom(16).hex()
-    info = (b"\x01" + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
+    info = (bytes([query_kind]) + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
             + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
             + vu(0) + vu(1) + bytes(7))   # depth, patch, no tracing/replicas/script/jwt
     with socket.socket() as s:
@@ -134,6 +141,57 @@ for step, payload in (("ReadFromSystemOne", b""), ("ReadFromStorage", sb("System
     for label, columns in HEADERS:
         run(f"{step} {label}", step, payload, columns)
 run("ReadFromStorage of another storage", "ReadFromStorage", sb("Memory"), [("dummy", U8)])
+# A `ReadNothing` step produces the header it declares, and a `Limit` step the header of its input.
+for label, columns in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)]), ("other type", [("a", U16)]),
+                       ("no columns", [])):
+    run(f"Limit {label}", "Limit", b"\x00\x01\x00", columns, [("ReadNothing", b"", [("a", U8)])])   # flags, limit 1, offset 0
+# The two inputs of a `Union` or an `IntersectOrExcept` step must have the same header.
+for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):   # no flags, EXCEPT ALL
+    for label, second in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)]), ("other type", [("a", U16)]),
+                          ("two columns", [("a", U8), ("b", U8)])):
+        run(f"{step} {label}", step, payload, [("a", U8)], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", second)])
+# A plan of a secondary query, which other servers send and any client can declare, is refused with the same code.
+for label, columns in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)])):
+    run(f"Limit {label} secondary", "Limit", b"\x00\x01\x00", columns, [("ReadNothing", b"", [("a", U8)])], query_kind=2)
+for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):
+    run(f"{step} other name secondary", step, payload, [("a", U8)],
+        [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])], query_kind=2)
+
+def inp(name, type_):
+    return b"\x00" + sb(name) + type_ + vu(0) + b"\x00"   # an `INPUT` node: no children, no column
+
+def dag(nodes, inputs, outputs):
+    return (vu(len(nodes)) + b"".join(nodes) + vu(len(inputs)) + b"".join(map(vu, inputs))
+            + vu(len(outputs)) + b"".join(map(vu, outputs)))
+
+INNER, LEFT, RIGHT, FULL, CROSS, COMMA, PASTE = (bytes([kind]) for kind in range(7))   # JoinKind
+UNSPECIFIED, ALL, ASOF, ANTI = b"\x00", b"\x03", b"\x04", b"\x06"   # JoinStrictness
+
+def join(nodes, inputs, outputs, kind, strictness, keys):
+    # A join, marked as optimized, whose actions after the join are the outputs.
+    payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs)   # no flags, one DAG
+    payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(0) + kind + strictness + b"\x00"   # no residual filter, default locality
+    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + b"\x01"   # actions after the join, optimizer flags
+
+# `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join. The right
+# side has a row, which a `FULL` or a `RIGHT ANTI` join returns as not joined.
+KEY = b"\x04" + sb("equals(a, dummy)") + U8 + vu(2) + vu(0) + vu(1) + b"\x00" + sb("equals")   # a `FUNCTION` node
+def run_join(label, kind, strictness, query_kind=1, keys=()):
+    columns = [("a", U8), ("dummy", U8)]
+    payload = join([inp(*column) for column in columns] + [KEY] * len(keys), [0, 1], [0, 1], kind, strictness, keys)
+    run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", payload, columns,
+        [("ReadNothing", b"", columns[:1]), ("ReadFromSystemOne", b"", columns[1:])], query_kind=query_kind)
+
+run_join("Comma UNSPECIFIED", COMMA, UNSPECIFIED)
+run_join("Paste ALL", PASTE, ALL)
+run_join("Full ALL with a key", FULL, ALL, keys=[2])
+run_join("Right ANTI with a key", RIGHT, ANTI, keys=[2])
+for query_kind in (1, 2):
+    for name, kind in (("Cross", CROSS), ("Comma", COMMA), ("Paste", PASTE)):
+        run_join(f"{name} ASOF", kind, ASOF, query_kind)
+    for name, kind in (("Inner", INNER), ("Left", LEFT), ("Right", RIGHT), ("Full", FULL)):
+        run_join(f"{name} UNSPECIFIED", kind, UNSPECIFIED, query_kind)
+    run_join("Full ANTI with a key", FULL, ANTI, query_kind, keys=[2])
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"

@@ -418,6 +418,12 @@ void DisksClient::addDisk(String disk_name, std::optional<String> path)
     }
 
     DiskPtr disk = uninitialized_disks.at(disk_name).first();
+    if (!disk)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The disk '{}' of type '{}' is not supported by clickhouse-disks",
+            disk_name,
+            config.getString("storage_configuration.disks." + disk_name + ".type", "local"));
     chassert(disk_name == disk->getName());
     if (!path.has_value())
     {

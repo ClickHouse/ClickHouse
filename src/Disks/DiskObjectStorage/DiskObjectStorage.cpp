@@ -854,7 +854,10 @@ void DiskObjectStorage::prepareRead(
         }
     }
 
-    const StoredObjects storage_objects = metadata_storage->getStorageObjects(path);
+    StoredObjects storage_objects = metadata_storage->getStorageObjects(path);
+
+    if (settings.remote_fs_settings.ignore_object_size && !metadata_storage->mayCacheByObjectPath() && storage_objects.size() == 1)
+        storage_objects.front().bytes_size = StoredObject::UnknownSize;
 
     auto read_settings = settings;
     auto global_context = Context::getGlobalContextInstance();
@@ -913,9 +916,11 @@ void DiskObjectStorage::prepareRead(
     /// during rewrite of a file blob id will be reused but previously cached segments will not be invalidated.
     /// NOTE: It is not possible to implement invalidate method for page cache like fs cache implements, because
     ///       page cache stores data in internal hash map keyed by offset and lengh of blob segment that are a query level settings.
+    /// A read-only `plain` or `plain_rewritable` disk is excluded as well: its objects can still be replaced at the same paths
+    /// by another writer sharing the object storage, and the cache key does not contain any version of the object.
     const bool use_page_cache =
         read_settings.page_cache_settings.cache
-        && (metadata_storage->areBlobPathsRandom() || metadata_storage->isReadOnly())
+        && (metadata_storage->areBlobPathsRandom() || (metadata_storage->isReadOnly() && !metadata_storage->isPlain()))
         && (use_distributed_cache
             ? read_settings.use_page_cache_with_distributed_cache
             : (read_settings.use_page_cache_for_disks_without_file_cache && !file_cache_enabled));
@@ -1024,7 +1029,12 @@ void DiskObjectStorage::applyNewSettings(const Poco::Util::AbstractConfiguration
     /// settings comparison in `applyNewSettings` does not cover (e.g. the proxy configuration).
     for (const auto & [location, info] : cluster->getConfiguration())
         object_storages->takePointingTo(location)->applyNewSettings(
-            config, info.config_prefix, context, IObjectStorage::ApplyNewSettingsOptions{.allow_client_change = true, .force_client_rebuild = true});
+            config, info.config_prefix, context,
+            IObjectStorage::ApplyNewSettingsOptions{
+                .allow_client_change = true,
+                .force_client_rebuild = true,
+                .server_disk_reload = true,
+            });
 
     {
         std::unique_lock lock(resource_mutex);

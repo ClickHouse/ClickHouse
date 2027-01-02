@@ -3,6 +3,7 @@
 #include <Core/FormatFactorySettings.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsQuirks.h>
 #include <Core/UUID.h>
 #include <Common/Macros.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -48,7 +49,6 @@ namespace Setting
     extern const SettingsString s3queue_default_zookeeper_path;
     extern const SettingsBool enable_object_storage_queue_hive_partitioning;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
-    extern const SettingsS3UriStyle s3_uri_style;
 }
 
 namespace ObjectStorageQueueSetting
@@ -61,21 +61,9 @@ namespace
 {
 
 #if USE_AWS_S3
-ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configuration & configuration, const ContextPtr & context)
+ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configuration & configuration, const ContextPtr &)
 {
-    /// `S3::URI` keeps the user info in the endpoint or the bucket name, so such a URL is parsed again without it.
-    auto url = configuration.url;
-    if (!url.uri.getUserInfo().empty())
-    {
-        Poco::URI uri = url.uri;
-        uri.setUserInfo("");
-        url = S3::URI(
-            uri.toString(),
-            /*allow_archive_path_syntax*/ false,
-            /*keep_presigned_query_parameters*/ true,
-            /*uri_style*/ context->getSettingsRef()[Setting::s3_uri_style]);
-    }
-    return {configuration.getTypeName(), url.endpoint, url.bucket, configuration.getRawPath().path};
+    return {configuration.getTypeName(), configuration.url.endpoint, configuration.url.bucket, configuration.getRawPath().path};
 }
 #endif
 
@@ -103,12 +91,20 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
-    StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        args.engine_args,
+        args.getLocalContext(),
+        false,
+        &args.table_id,
+        args.mode,
+        args.is_restore_from_backup);
 
     // Use format settings from global server context + settings from
     // the SETTINGS clause of the create query. Settings from current
     // session and user are ignored.
     std::optional<FormatSettings> format_settings;
+    SettingsChanges format_settings_changes;
 
     /// A stored definition is not validated again.
     const bool is_attach = !isFreshDefinition(args.mode);
@@ -165,13 +161,24 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
+        /// The legacy `s3queue_` prefix is stripped first, so prefixed format settings reach the parser
+        /// (`loadFromQuery` strips it only on a local copy of the changes).
+        SettingsChanges format_changes = ObjectStorageQueueSettings::normalizeChanges(args.storage_def->settings->changes);
+        /// `Settings` cannot check the valueless form of a queue setting it does not have.
+        std::erase_if(format_changes, [](const SettingChange & change)
+        {
+            return ObjectStorageQueueSettings::hasBuiltin(change.name) && !Settings::hasBuiltin(change.name);
+        });
         Settings settings = args.getContext()->getSettingsCopy();
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
+        doSettingsSanityCheckClamp(settings, getLogger("SettingsSanity"));
         format_settings = getFormatSettings(args.getContext(), settings);
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(settings);
     }
     else
     {
         format_settings = getFormatSettings(args.getContext());
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(args.getContext()->getSettingsRef());
     }
 
     if ((*queue_settings)[ObjectStorageQueueSetting::use_hive_partitioning])
@@ -253,6 +260,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         args.getContext(),
         allow_server_credentials_in_user_queries,
         format_settings,
+        std::move(format_settings_changes),
         args.storage_def,
         args.mode,
         std::move(source),
@@ -534,6 +542,7 @@ Default value: Number of CPUs or 16.
 
 By default `processing_threads_num` will produce one `INSERT`, so it will only download files and parse in multiple threads.
 But this limits the parallelism, so for better throughput use `parallel_inserts=true`, this will allow to insert data in parallel (but keep in mind that it will result in higher number of generated data parts for MergeTree family).
+In `ordered` mode with `buckets = 1` all files share one processed position, so the files are inserted by one `INSERT`.
 
 <Note>
 `INSERT`s will be spawned with respect to `max_process*_before_commit` settings.

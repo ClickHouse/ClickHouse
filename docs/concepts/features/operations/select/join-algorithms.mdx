@@ -25,7 +25,7 @@ The `direct` algorithm performs a lookup in the right-hand side for each row of 
 
 The following right-hand sides qualify:
 
-- [Dictionaries](/concepts/features/dictionaries), except dictionaries with a range key.
+- [Dictionaries](/concepts/features/dictionaries), except dictionaries with a range key and dictionaries with the `ip_trie` or a polygon layout. A lookup in these dictionaries does not find the rows with an equal key.
 - Tables with the [`EmbeddedRocksDB`](/reference/engines/table-engines/integrations/embedded-rocksdb), [`KeeperMap`](/reference/engines/table-engines/special/keepermap), or [`Redis`](/reference/engines/table-engines/integrations/redis) engine.
 - `MergeTree` tables, since 25.12, only when `join_algorithm` is set to `direct` as the single value. ClickHouse pushes the JOIN key filter of each left-hand block into a read of the right-hand table. This is efficient when the key can use the primary key index of the right-hand table. Otherwise, ClickHouse scans the right-hand table for each block of the left-hand side.
 
@@ -102,7 +102,7 @@ The initial number of buckets is [`grace_hash_join_initial_buckets`](/reference/
 
 **When it is used.** The `hash` and `parallel_hash` algorithms switch to `grace_hash` automatically when the right-hand side exceeds the spill threshold. Selecting `grace_hash` explicitly makes the JOIN partition the right-hand side from the first block, without an in-memory phase. The algorithm supports `INNER`, `LEFT`, `RIGHT`, and `FULL` JOINs with `ALL`, `ANY`, `SEMI`, and `ANTI` strictness.
 
-**Memory and spilling.** Memory use is bounded by the spill threshold. A larger initial number of buckets reduces memory use and increases execution time. The algorithm requires a non-zero spill threshold and configured temporary storage. Without a threshold, ClickHouse skips `grace_hash` when other algorithms are listed in `join_algorithm`, and rejects the query when `grace_hash` is the only value.
+**Memory and spilling.** Memory use is bounded by the spill threshold, except for a bucket that a split cannot make smaller, see [`max_bytes_before_external_join`](/reference/settings/session-settings/max-bytes#max_bytes_before_external_join). A larger initial number of buckets reduces memory use and increases execution time. The algorithm requires a non-zero spill threshold and configured temporary storage. Without a threshold, ClickHouse skips `grace_hash` when other algorithms are listed in `join_algorithm`, and rejects the query when `grace_hash` is the only value.
 
 **Limitations.** It does not support `ASOF` JOINs or multiple JOIN keys combined with `OR`. Reading and writing temporary files makes it slower than an in-memory hash JOIN.
 
@@ -197,7 +197,7 @@ The following table lists the JOIN types that each algorithm supports for each s
 The following rules also apply:
 
 - `ANY FULL` JOINs are rejected before an algorithm is selected, for every algorithm.
-- `ASOF` JOINs are supported only by `hash` and `full_sorting_merge`. `parallel_full_sorting_merge` executes an `ASOF` JOIN as a single `full_sorting_merge` JOIN.
+- `ASOF` JOINs are supported only by `hash` and `full_sorting_merge`. `parallel_full_sorting_merge` executes an `ASOF` JOIN as `full_sorting_merge`. Since version 27.1, `query_plan_join_shard_by_pk_ranges` also splits an `ASOF` JOIN, by its equality keys only.
 - `partial_merge` supports `RIGHT` and `FULL` JOINs only with `ALL` strictness.
 - The block nested loop fallback does not support `ASOF`, `PASTE`, or `ANY FULL` JOINs.
 - Only `hash`, and its alias `parallel_hash`, support multiple JOIN keys combined with `OR` in the `ON` clause. The `auto` value executes such JOINs with `hash`.

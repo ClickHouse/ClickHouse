@@ -11,6 +11,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Interpreters/PreparedSets.h>
@@ -120,7 +121,7 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
     return columns;
 }
 
-static void removeFromOutput(ActionsDAG & dag, const std::string name)
+static void removeFromOutput(ActionsDAG & dag, const std::string & name)
 {
     const auto * node = &dag.findInOutputs(name);
     auto & outputs = dag.getOutputs();
@@ -282,10 +283,11 @@ bool hasRowDependentFunctions(const ActionsDAG & dag)
 }
 
 /// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
+/// Without `parts` any column may be missing.
 static bool hasStatefulDefaultOfMissingColumn(
     const String & column_name,
     const ColumnsDescription & columns,
-    const RangesInDataParts & parts,
+    const RangesInDataParts * parts,
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ContextPtr & context,
     ContextMutablePtr & defaults_context,
@@ -331,7 +333,7 @@ static bool hasStatefulDefaultOfMissingColumn(
         return !current_column || !isNullableOrLowCardinalityNullable(column_in_part->type)
             || isNullableOrLowCardinalityNullable(current_column->type);
     };
-    if (std::ranges::all_of(parts, is_read_without_default))
+    if (parts && std::ranges::all_of(*parts, is_read_without_default))
         return false;
 
     /// Like the reader, check the default with all experimental settings on, since they may be disabled in the current context.
@@ -373,7 +375,21 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
     return std::ranges::any_of(columns, [&](const String & column)
     {
         return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            column, columns_description, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            visited_columns);
+    });
+}
+
+/// A source other than `ReadFromMergeTree` does not tell which columns its files lack.
+static bool hasStatefulDefaultOfColumns(const SourceStepWithFilter & reading, const Names & columns)
+{
+    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    ContextMutablePtr defaults_context;
+    NameSet visited_columns;
+    return std::ranges::any_of(columns, [&](const String & column)
+    {
+        return hasStatefulDefaultOfMissingColumn(
+            column, columns_description, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
             visited_columns);
     });
 }
@@ -413,6 +429,10 @@ bool optimizePrewhere(
     if (typeid_cast<ReadFromMerge *>(child_node->step.get()))
         return false;
 
+    /// The source builds its new header from names, so the names connect the rest of the filter to that header.
+    if (!filter_step->readsByNames())
+        return false;
+
     const auto & storage_snapshot = source_step_with_filter->getStorageSnapshot();
     const auto & storage = storage_snapshot->storage;
     if (!storage.canMoveConditionsToPrewhere())
@@ -445,7 +465,7 @@ bool optimizePrewhere(
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
     /// Statistics are only used to reorder conditions, so skip if there is just one.
-    const auto & filter_root_node = filter_step->getExpression().findInOutputs(filter_step->getFilterColumnName());
+    const auto & filter_root_node = filter_step->getFilterNode();
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
@@ -496,11 +516,15 @@ bool optimizePrewhere(
         && hasStatefulDefaultOfMissingColumns(
             *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
         return false;
+    if (!read_from_merge_tree_step && hasStatefulDefaultOfColumns(*source_step_with_filter, queried_columns))
+        return false;
 
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_uncompressed_sizes;
     if (single_node_sizing)
     {
         column_compressed_sizes = single_node_sizing->column_compressed_sizes;
+        column_uncompressed_sizes = single_node_sizing->column_uncompressed_sizes;
     }
     else
     {
@@ -510,7 +534,10 @@ bool optimizePrewhere(
         if (column_sizes.empty())
             return false;
         for (const auto & [name, sizes] : column_sizes)
+        {
             column_compressed_sizes[name] = sizes.data_compressed;
+            column_uncompressed_sizes[name] = sizes.data_uncompressed;
+        }
     }
 
     /// These two optimizations conflict:
@@ -560,10 +587,11 @@ bool optimizePrewhere(
     /// Only the probe plan of automatic parallel replicas reads it.
     if (use_pruned_parts && settings[Setting::automatic_parallel_replicas_mode] != 0)
         read_from_merge_tree_step->setPrewhereSizing(
-            std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, selectivity_estimator));
+            std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, column_uncompressed_sizes, selectivity_estimator));
 
     MergeTreeWhereOptimizer where_optimizer{
         std::move(column_compressed_sizes),
+        std::move(column_uncompressed_sizes),
         storage_snapshot,
         std::move(selectivity_estimator),
         queried_columns,
@@ -611,13 +639,15 @@ bool optimizePrewhere(
         /// the merge sums or copies every column it gets, so prewhere computes only the conditions
         const ActionsDAG::NodeRawConstPtrs conditions(optimize_result.prewhere_nodes_list.begin(), optimize_result.prewhere_nodes_list.end());
         ColumnsWithTypeAndName condition_inputs;
-        for (const auto & column : ActionsDAG::cloneSubDAG(conditions, false).getRequiredColumns())
-            condition_inputs.emplace_back(nullptr, column.type, column.name);
+        visitNodesPostOrder(conditions, [&](const ActionsDAG::Node * node)
+        {
+            if (node->type == ActionsDAG::ActionType::INPUT)
+                condition_inputs.emplace_back(nullptr, node->result_type, node->result_name);
+        });
 
-        const auto & filter_column_name = filter_step->getFilterColumnName();
+        const size_t filter_output = filter_step->getFilterOutput();
         const bool removes_filter = filter_step->removesFilterColumn();
-        auto pushed = filter_step->getExpression().splitActionsForFilterPushDown(
-            filter_column_name, removes_filter, conditions, condition_inputs);
+        auto pushed = filter_step->splitActionsForFilterPushDown(conditions, condition_inputs);
         if (!pushed)
             return false;
 
@@ -626,21 +656,28 @@ bool optimizePrewhere(
         prewhere_info->remove_prewhere_column = pushed->remove_filter;
         prewhere_info->prewhere_actions = std::move(pushed->dag);
 
-        remaining_expr = std::move(filter_step->getExpression());
-        fully_moved_to_prewhere = pushed->is_filter_const_after_push_down || !remaining_expr.tryFindInOutputs(filter_column_name);
+        fully_moved_to_prewhere = pushed->is_filter_const_after_push_down;
 
         /// a kept filter column stays a full column for the steps above
         if (!fully_moved_to_prewhere && !removes_filter
-            && !isColumnConst(*filter_step->getOutputHeader()->getByName(filter_column_name).column)
-            && isColumnConst(*remaining_expr.updateHeader(*filter_step->getInputHeaders().front()).getByName(filter_column_name).column))
-            remaining_expr.addOrReplaceInOutputs(remaining_expr.materializeNode(remaining_expr.findInOutputs(filter_column_name), false));
+            && !isColumnConst(*filter_step->getOutputHeader()->getByPosition(filter_output).column)
+            && isColumnConst(*filter_step->getBoundExpression().updateHeader(*filter_step->getInputHeaders().front()).getByPosition(filter_output).column))
+            filter_step->materializeFilterColumn();
+
+        if (fully_moved_to_prewhere)
+        {
+            remaining_expr = filter_step->takeExpressionWithoutFilter().dag;
+            remaining_expr.removeUnusedActions(false);
+        }
+        else
+            remaining_expr = filter_step->takeExpression().dag;
     }
     else
     {
         remaining_expr = splitAndFillPrewhereInfo(
             prewhere_info,
             fully_moved_to_prewhere && filter_step->removesFilterColumn(),
-            std::move(filter_step->getExpression()),
+            filter_step->takeExpression().dag,
             filter_step->getFilterColumnName(),
             optimize_result.prewhere_nodes,
             optimize_result.prewhere_nodes_list);
@@ -757,11 +794,15 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 
     /// A function that depends on other rows, like `rowNumberInAllBlocks`, would see only the rows that pass the filter.
     auto & filter_step = typeid_cast<FilterStep &>(*node.step);
-    auto & dag = filter_step.getExpression();
+    const auto & dag = filter_step.getExpression();
     if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
         return false;
 
-    const auto & condition = dag.findInOutputs(filter_step.getFilterColumnName());
+    /// The source builds its new header from names, so the names connect the rest of the filter to that header.
+    if (!filter_step.readsByNames())
+        return false;
+
+    const auto & condition = filter_step.getFilterNode();
     if (const auto supported_columns = storage.supportedPrewhereColumns())
         for (const auto * input : ActionsDAG::cloneSubDAG({&condition}, false).getInputs())
             if (!prewhereSupportedColumnsContain(*supported_columns,
@@ -770,7 +811,7 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 
     auto prewhere_info = std::make_shared<PrewhereInfo>();
     auto remaining_expression = splitAndFillPrewhereInfo(
-        prewhere_info, filter_step.removesFilterColumn(), std::move(dag), filter_step.getFilterColumnName(), {&condition}, {&condition});
+        prewhere_info, filter_step.removesFilterColumn(), filter_step.takeExpression().dag, filter_step.getFilterColumnName(), {&condition}, {&condition});
     source->updatePrewhereInfo(prewhere_info);
 
     auto expression_step = std::make_unique<ExpressionStep>(source->getOutputHeader(), std::move(remaining_expression));
