@@ -4,10 +4,8 @@
 #include <unordered_set>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -643,11 +641,11 @@ bool AggregatingStep::canUseRadixUniqExact() const
 void AggregatingStep::buildRadixUniqExact(
     QueryPipelineBuilder & pipeline,
     const AggregatingTransformParamsPtr & transform_params,
-    size_t max_threads,
-    size_t new_temporary_data_merge_threads,
+    const size_t max_threads,
+    const size_t new_temporary_data_merge_threads,
     const StatsCollectingParams & stats_collecting_params,
-    bool spill_on_request,
-    std::optional<size_t> grouped_index) const
+    const bool spill_on_request,
+    std::optional<size_t> grouped_index)
 {
     const auto & aggregator_params = transform_params->params;
     const auto & output_header = transform_params->getHeader();
