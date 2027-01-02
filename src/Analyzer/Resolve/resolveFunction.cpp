@@ -443,18 +443,6 @@ bool hasNestedQueryOrUnion(const IQueryTreeNode & node)
     return false;
 }
 
-bool isFunctionAliasInScope(const String & name, const IdentifierResolveScope & scope)
-{
-    for (const auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
-    {
-        if (current_scope->aliases.alias_name_to_lambda_node.contains(name)
-            || current_scope->global_with_aliases.alias_name_to_lambda_node.contains(name))
-            return true;
-    }
-
-    return false;
-}
-
 bool isSafeCountScalarSubqueryForEarlyShortCircuit(
     const QueryNode & query,
     const IdentifierResolveScope & scope);
@@ -470,7 +458,7 @@ bool hasUnsafeFunctionForEarlyShortCircuit(
 
     if (const auto * function = node->as<FunctionNode>())
     {
-        if (isFunctionAliasInScope(function->getFunctionName(), scope))
+        if (scope.hasFunctionAlias(function->getFunctionName()))
             return true;
 
         /// throwIf is eligible for runtime lazy execution itself, but when it is inside a
@@ -1948,35 +1936,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           *
           * Example: SELECT count(*) FROM test_table
           * Example: SELECT countState(*) FROM test_table;
-          *
-          * To determine if it's safe to remove the asterisk, we check the transformsArgumentTypes() method
-          * of each combinator. If any combinator transforms argument types (returns true), it's not safe to remove the asterisk.
           */
-        String base_function_name = function_name;
-        bool safe_to_remove_asterisk = true;
-
-        while (AggregateFunctionCombinatorPtr combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(base_function_name))
-        {
-            if (combinator->transformsArgumentTypes())
-            {
-                safe_to_remove_asterisk = false;
-                break;
-            }
-
-            base_function_name = base_function_name.substr(0, base_function_name.size() - combinator->getName().size());
-        }
-
-        auto base_function_name_lowercase = Poco::toLower(base_function_name);
-        auto function_name_lowercase = Poco::toLower(function_name);
-
-        /// Only remove asterisks for exactly "count" or "countstate" (possibly with combinators),
-        /// not for other functions like "countDistinct" which is a separate function
-        /// countDistinct gets transformed to uniqExact and requires arguments
-        bool is_count_function = (base_function_name_lowercase == "count" || base_function_name_lowercase == "countstate");
-        bool is_count_variant = is_count_function && function_name_lowercase.starts_with(base_function_name_lowercase);
-        bool is_not_count_distinct = function_name_lowercase != "countdistinct";
-
-        if (safe_to_remove_asterisk && is_count_variant && is_not_count_distinct)
+        if (functionDropsUnqualifiedMatcherArgument(function_name))
         {
             auto & arguments = function_node_ptr->getArguments().getNodes();
 
@@ -2462,8 +2423,20 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                                         }
 
                                         auto lambda_args_node = std::make_shared<LambdaArgumentsNode>(std::move(lambda_arg_names));
-                                        argument_nodes[0] = std::make_shared<LambdaNode>(
+                                        auto function_reference_lambda = std::make_shared<LambdaNode>(
                                             std::move(lambda_args_node), std::move(func_call), false /*is_operator*/);
+
+                                        /// The snapshots of the named windows taken for the identifier, as for a SQL user defined
+                                        /// function `f` in `arrayMap(f, arr)` with `f` as `x -> count() OVER w`, go to the lambda
+                                        /// that replaces it, see `argument_window_snapshots` below.
+                                        if (auto snapshots_it = lambda_call_window_snapshots.find(argument_nodes[0]);
+                                            snapshots_it != lambda_call_window_snapshots.end())
+                                        {
+                                            auto snapshots = snapshots_it->second;
+                                            lambda_call_window_snapshots[function_reference_lambda] = std::move(snapshots);
+                                        }
+
+                                        argument_nodes[0] = std::move(function_reference_lambda);
                                     }
                                 }
                             }
@@ -2479,6 +2452,22 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       * before the arguments are resolved, so downstream only the standard lambda machinery is
       * involved and no runtime support is needed.
       */
+    /** The snapshots of the named windows taken for the arguments by `expandMatchersInsideProjectionExpression`.
+      * An argument that becomes a lambda, as the identifier `f` of a lambda alias in `arrayMap(f, arr)` or an argument
+      * lifted to a lambda below, is replaced by another node, so its snapshots are passed to the lambda by position.
+      */
+    std::vector<std::shared_ptr<const NamedWindowSnapshotsByName>> argument_window_snapshots;
+    if (!lambda_call_window_snapshots.empty())
+    {
+        const auto & argument_nodes = function_node_ptr->getArguments().getNodes();
+        argument_window_snapshots.resize(argument_nodes.size());
+        for (size_t i = 0; i < argument_nodes.size(); ++i)
+        {
+            if (auto snapshots_it = lambda_call_window_snapshots.find(argument_nodes[i]); snapshots_it != lambda_call_window_snapshots.end())
+                argument_window_snapshots[i] = snapshots_it->second;
+        }
+    }
+
     {
         auto & argument_nodes = function_node_ptr->getArguments().getNodes();
 
@@ -2597,7 +2586,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 bool any_placeholder_resolves = false;
                 for (const auto & placeholder_name : placeholder_names)
                 {
-                    if (isFunctionAliasInScope(placeholder_name, scope)
+                    if (scope.hasFunctionAlias(placeholder_name)
                         || tryResolveIdentifier({Identifier{placeholder_name}, IdentifierLookupContext::EXPRESSION}, scope, {}).isResolved())
                     {
                         any_placeholder_resolves = true;
@@ -3262,6 +3251,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             }
 
             auto lambda_expression_clone = lambda_expression_untyped->clone();
+            /// See `expandMatchersInsideProjectionExpression`.
+            if (auto snapshots_it = lambda_call_window_snapshots.find(node); snapshots_it != lambda_call_window_snapshots.end())
+                takeLambdaCallWindowSnapshots(lambda_expression_clone, snapshots_it->second);
 
             IdentifierResolveScope & lambda_scope = createIdentifierResolveScope(lambda_expression_clone, &scope /*parent_scope*/);
             lambda_scope.inlined_call_arguments_projection_names = arguments_projection_names;
@@ -3604,6 +3596,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             auto & lambda_argument = function_arguments[function_lambda_argument_index];
             auto lambda_to_resolve = lambda_argument->clone();
+            /// See `expandMatchersInsideProjectionExpression`.
+            if (argument_window_snapshots.size() == function_arguments.size() && argument_window_snapshots[function_lambda_argument_index])
+                takeLambdaCallWindowSnapshots(lambda_to_resolve, argument_window_snapshots[function_lambda_argument_index]);
+            else if (auto snapshots_it = lambda_call_window_snapshots.find(lambda_argument); snapshots_it != lambda_call_window_snapshots.end())
+                takeLambdaCallWindowSnapshots(lambda_to_resolve, snapshots_it->second);
             auto & lambda_to_resolve_typed = lambda_to_resolve->as<LambdaNode &>();
             validateLambdaArgumentNames(lambda_to_resolve_typed, scope);
 

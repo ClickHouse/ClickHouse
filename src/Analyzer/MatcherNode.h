@@ -126,7 +126,7 @@ public:
 
     /// Returns true if matcher match column, false otherwise.
     /// A regexp is compared with `column_name`, names written in the query are compared with `name_key`.
-    bool isMatchingColumn(const std::string & column_name, const std::string & name_key);
+    [[nodiscard]] bool isMatchingColumn(const std::string & column_name, const std::string & name_key) const;
 
     /// Returns true if `EXCEPT` removes the column or `REPLACE` substitutes it (an `APPLY` before them uses the column)
     [[nodiscard]] bool isColumnDiscardedByTransformers(const std::string & column_name, const std::string & name_key) const;
