@@ -160,6 +160,7 @@
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
+#include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/DeferredPartsSync.h>
 #include <Storages/MergeTree/FetchPartitionFromRemote.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
@@ -13068,6 +13069,7 @@ public:
         bool reset_level_,
         const std::optional<RemoteTableData> & remote_table_data,
         const String & another_time_zone_of_parts_,
+        const StorageMetadataPtr & metadata_of_parts_of_another_table_,
         const StorageMetadataPtr & metadata_of_parts_with_another_partition_key_,
         const String & note_about_another_partition_key_)
         : storage(storage_)
@@ -13078,6 +13080,7 @@ public:
         , parts_of_another_table(remote_table_data.has_value())
         , restore_as_detached(remote_table_data && remote_table_data->detached)
         , another_time_zone_of_parts(another_time_zone_of_parts_)
+        , metadata_of_parts_of_another_table(metadata_of_parts_of_another_table_)
         , metadata_of_parts_with_another_partition_key(metadata_of_parts_with_another_partition_key_)
         , note_about_another_partition_key(note_about_another_partition_key_)
     {
@@ -13091,6 +13094,9 @@ public:
     /// The time zone of the server that has made the data parts, if it is another one than the time zone of this server.
     /// Empty otherwise.
     const String & getAnotherTimeZoneOfParts() const { return another_time_zone_of_parts; }
+
+    /// The metadata of the table of the backup if the data parts were made by another table. Otherwise nullptr.
+    const StorageMetadataPtr & getMetadataOfPartsOfAnotherTable() const { return metadata_of_parts_of_another_table; }
 
     /// The metadata of the table of the backup if it is another table with a different partition key:
     /// its data parts have to get the partitions of this table before they are loaded. Otherwise nullptr.
@@ -13221,6 +13227,7 @@ private:
     const bool parts_of_another_table;
     const bool restore_as_detached;
     const String another_time_zone_of_parts;
+    const StorageMetadataPtr metadata_of_parts_of_another_table;
     const StorageMetadataPtr metadata_of_parts_with_another_partition_key;
     const String note_about_another_partition_key;
     size_t num_parts = 0;
@@ -13312,6 +13319,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     /// As for `ATTACH PARTITION ... FROM`, check that the columns and keys match the source definition.
     /// The partition key can differ if each part fits one destination partition. In that case we adapt
     /// the parts to their new partitions before loading them.
+    StorageMetadataPtr metadata_of_parts_of_another_table;
     StorageMetadataPtr metadata_of_parts_with_another_partition_key;
     String note_about_another_partition_key;
     String another_time_zone_of_parts;
@@ -13328,7 +13336,11 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
 
         const auto metadata_in_backup = getMetadataOfAdoptedParts(create_query_in_backup->as<const ASTCreateQuery &>(), restorer.getContext());
         const auto my_metadata = getInMemoryMetadataPtr(getContext(), false);
-        checkStructureOfAdoptedParts(nullptr, metadata_in_backup, my_metadata, /* allow_different_partition_key= */ true);
+        /// The secondary indices can differ: the data parts keep the files of the indices that fit this table,
+        /// and lose the files of the other indices, see `dropIndicesOfAdoptedPartThatDoNotFit`.
+        checkStructureOfAdoptedParts(
+            nullptr, metadata_in_backup, my_metadata, /* allow_different_partition_key= */ true, /* check_secondary_indices= */ false);
+        metadata_of_parts_of_another_table = metadata_in_backup;
 
         /// The setting names the streams with the sizes of the arrays of `Nested` columns in the files of the parts.
         /// The definition of the other table shows it only if it was set for that table. If it was set for all tables
@@ -13394,6 +13406,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
         reset_level,
         remote_table_data,
         another_time_zone_of_parts,
+        metadata_of_parts_of_another_table,
         metadata_of_parts_with_another_partition_key,
         note_about_another_partition_key);
 
@@ -13491,6 +13504,9 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
         size_t file_size = backup->copyFileToDisk(joinBackupPath(part_path_in_backup, filename), disk, pathToGenericString(temp_part_dir / pathFromString(filename)), WriteMode::Rewrite, fsync_files);
         reservation->update(reservation->getSize() - file_size);
     }
+
+    if (const auto & src_metadata = restored_parts_holder->getMetadataOfPartsOfAnotherTable())
+        dropIndicesOfAdoptedPartThatDoNotFit(src_metadata, part_info, disk, pathToGenericString(temp_part_dir));
 
     if (const auto & src_metadata = restored_parts_holder->getMetadataOfPartsWithAnotherPartitionKey())
     {
@@ -13665,6 +13681,174 @@ std::optional<String> MergeTreeData::adoptPartRestoredFromBackup(
     MergeTreePartInfo adopted_part_info = part_info;
     adopted_part_info.setPartitionId(partition->getID(my_metadata->getPartitionKey().sample_block));
     return adopted_part_info.getPartNameAndCheckFormat(format_version);
+}
+
+void MergeTreeData::dropIndicesOfAdoptedPartThatDoNotFit(
+    const StorageMetadataPtr & src_metadata, const MergeTreePartInfo & part_info, const DiskPtr & disk, const String & temp_part_dir) const
+{
+    const auto read_settings = getReadSettings();
+
+    VolumePtr single_disk_volume;
+    {
+        ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+        single_disk_volume = std::make_shared<SingleDiskVolume>(disk->getName(), disk, 0);
+    }
+    const fs::path part_dir{temp_part_dir};
+    const auto [part_storage, mark_type] = MergeTreeDataPartBuilder::getPartStorageAndMarkType(
+        single_disk_volume, pathToGenericString(part_dir.parent_path()), pathToGenericString(part_dir.filename()), read_settings);
+
+    /// A part with no files with data has no indices either.
+    if (!part_storage || !mark_type)
+        return;
+
+    MergeTreeDataPartChecksums checksums;
+    {
+        auto in = part_storage->readFile("checksums.txt", read_settings, {});
+        if (!checksums.read(*in))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Data part {} of another table has checksums of an old format: it cannot be attached to table {}",
+                part_info.getPartNameAndCheckFormat(format_version), getStorageID().getNameForLogs());
+    }
+
+    const auto my_metadata = getInMemoryMetadataPtr(getContext(), false);
+    const String mrk_extension = mark_type->getFileExtension();
+    auto & index_factory = MergeTreeIndexFactory::instance();
+
+    const auto & src_indices = src_metadata->getSecondaryIndices();
+    const auto & my_indices = my_metadata->getSecondaryIndices();
+
+    /// The files of an index are found by its name and its type, not by its definition, so the files of the indices
+    /// of the other table that are not in its definition (the implicit min-max indices) are found too.
+    struct IndexFiles
+    {
+        String name;
+        String type;
+        bool fits = false;
+    };
+    VectorWithMemoryTracking<IndexFiles> indices;
+
+    for (const auto & index : my_indices)
+    {
+        /// An index fits if the other table has it with the same definition. The definition of the other table
+        /// does not show its implicit indices, and an implicit index is made the same way from the column,
+        /// so the files that the part has for an implicit index of this table are the files of the same index.
+        bool fits;
+        if (src_indices.has(index.name))
+            fits = src_indices.getByName(index.name).definition_ast->formatIgnoringRedundantParentheses()
+                == index.definition_ast->formatIgnoringRedundantParentheses();
+        else
+            fits = index.isImplicitlyCreated();
+        indices.push_back({index.name, index.type, fits});
+    }
+
+    for (const auto & index : src_indices)
+        if (!my_indices.has(index.name))
+            indices.push_back({index.name, index.type, false});
+
+    for (const auto & column : my_metadata->getColumns().getAllPhysical())
+    {
+        String name = IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX + column.name;
+        if (!my_indices.has(name) && !src_indices.has(name))
+            indices.push_back({std::move(name), "minmax", false});
+    }
+
+    /// The names of the files of an index: as a file of the part (possibly with a hash instead of a long name),
+    /// and as a file in the archive of the small indices.
+    auto add_files_of_index = [&](const IndexFiles & index, bool escape_filename, NameSet & files)
+    {
+        const String file_name = getIndexFileName(index.name, escape_filename);
+        for (const auto & substream : index_factory.getPotentialSubstreams(index.type))
+        {
+            const String stream_name = file_name + substream.suffix;
+            for (const String & extension : {substream.extension, mrk_extension})
+            {
+                files.insert(stream_name + extension);
+                if (auto actual_name = IMergeTreeDataPart::getStreamNameOrHash(stream_name, extension, checksums))
+                    files.insert(*actual_name + extension);
+            }
+        }
+    };
+
+    NameSet files_to_keep;
+    NameSet files_to_check;
+    for (const auto & index : indices)
+    {
+        if (index.fits)
+            add_files_of_index(index, my_metadata->escape_index_filenames, files_to_keep);
+
+        /// The other table could name the files in either way.
+        add_files_of_index(index, true, files_to_check);
+        add_files_of_index(index, false, files_to_check);
+    }
+
+    NameSet files_to_remove;
+    for (const auto & [file_name, _] : checksums.files)
+    {
+        if (files_to_keep.contains(file_name))
+            continue;
+        /// Any other file of a skip index belongs to an index that is dropped.
+        if (files_to_check.contains(file_name) || file_name.starts_with(SKIP_INDEX_FILE_PREFIX))
+            files_to_remove.insert(file_name);
+    }
+
+    NameSet files_to_remove_from_archive;
+    const auto * disk_storage = dynamic_cast<const DataPartStorageOnDiskBase *>(part_storage.get());
+    if (disk_storage && disk_storage->hasSkipIndicesPackedArchive())
+    {
+        if (disk_storage->hasUnsupportedSkipIndicesPackedArchive())
+        {
+            /// Its skip indices are not used, and the files in it cannot be chosen.
+            files_to_remove.insert(String(SKIP_INDICES_PACKED_FILENAME));
+        }
+        else
+        {
+            for (const auto & file_name : files_to_check)
+                if (!files_to_keep.contains(file_name) && disk_storage->isFileInPackedSkipIndicesArchive(file_name))
+                    files_to_remove_from_archive.insert(file_name);
+        }
+    }
+
+    if (files_to_remove.empty() && files_to_remove_from_archive.empty())
+        return;
+
+    const auto write_settings = getContext()->getWriteSettings();
+    const bool sync = (*getSettings())[MergeTreeSetting::fsync_after_insert];
+
+    part_storage->beginTransaction();
+    try
+    {
+        /// A packed part rewrites the whole archive on commit of this transaction.
+        if (const size_t max_bytes_to_buffer = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part])
+            part_storage->setTemporaryDataForTransaction(getContext()->getTempDataOnDisk(), max_bytes_to_buffer);
+
+        /// The archive is read in full before it is written again.
+        if (!files_to_remove_from_archive.empty())
+            disk_storage->filterPackedSkipIndicesArchiveTo(
+                files_to_remove_from_archive, *part_storage, write_settings, read_settings, checksums, sync);
+
+        for (const auto & file_name : files_to_remove)
+        {
+            part_storage->removeFileIfExists(file_name);
+            checksums.files.erase(file_name);
+        }
+
+        /// The archive is not written if no file is left in it.
+        if (!checksums.files.contains(String(SKIP_INDICES_PACKED_FILENAME)))
+            part_storage->removeFileIfExists(String(SKIP_INDICES_PACKED_FILENAME));
+
+        auto out_checksums = part_storage->writeFile("checksums.txt", 4096, write_settings);
+        checksums.write(*out_checksums);
+        out_checksums->finalize();
+        if (sync)
+            out_checksums->sync();
+
+        part_storage->commitTransaction();
+    }
+    catch (...)
+    {
+        part_storage->undoTransaction();
+        throw;
+    }
 }
 
 namespace
@@ -17172,7 +17356,7 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
 
 void MergeTreeData::checkStructureOfAdoptedParts(
     const MergeTreeData * src_data, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
-    bool allow_different_partition_key) const
+    bool allow_different_partition_key, bool check_secondary_indices) const
 {
     /// The copied parts would leave behind the delete bitmaps that other parts hold for them, and a destination needs
     /// its keys deduplicated.
@@ -17254,7 +17438,7 @@ void MergeTreeData::checkStructureOfAdoptedParts(
         return true;
     };
 
-    if (!check_definitions(my_snapshot->getSecondaryIndices(), src_snapshot->getSecondaryIndices()))
+    if (check_secondary_indices && !check_definitions(my_snapshot->getSecondaryIndices(), src_snapshot->getSecondaryIndices()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different secondary indices");
 
     if (!check_definitions(my_snapshot->getProjections(), src_snapshot->getProjections()))

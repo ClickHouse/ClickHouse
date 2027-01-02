@@ -2246,7 +2246,14 @@ backup or decoding and rewriting the rows.
 The following requirements and restrictions apply to both commands.
 
 - Both tables must be of the `MergeTree` family and must have the same columns, sorting key and primary key.
-  The secondary indices and the projections of the source table must be defined in the destination table as well.
+  The projections of the source table must be defined in the destination table as well.
+- The secondary indices can differ. A data part keeps the files of an index that the destination table has
+  with the same definition (including the implicit indices of the settings `add_minmax_index_for_numeric_columns`
+  and `add_minmax_index_for_string_columns`), and loses the files of the other indices: the indices that the destination
+  table does not have and the indices that it defines in another way. Such an index of the destination table is not used
+  for the data part, as for an index added after the part was written, until
+  [MATERIALIZE INDEX](/reference/statements/alter/skipping-index) or a merge. The setting
+  `enforce_index_structure_match_on_partition_manipulation` is not applied.
 - The partition key of the destination table can differ if the partition key of the source table is more granular:
   all rows of every data part have to belong to one partition of the destination table.
   For example, the partitions of a table partitioned by day can be fetched into a table partitioned by month,
@@ -2269,6 +2276,10 @@ The following requirements and restrictions apply to both commands.
     if the expression has such a function, or if its value is converted to a date or a time by the type of the column,
     as in `ts DateTime DEFAULT '2026-11-15 12:00:00'`. The same goes for an `ALIAS` column that a key, an index
     or a projection mentions.
+  - The time zone of a server is the time zone of its configuration, which it tells on connection. The setting
+    `session_timezone`, such as in the settings profile of the background operations, is not looked at. If the data parts
+    were written with another time zone than that of their server, their partitions and keys can differ from what
+    the destination table calculates, and this is not detected.
   - The TTL expressions are not looked at: a data part keeps the times when its rows expire as the source table has calculated them,
     until the part is merged.
 - The setting `share_nested_offsets` must have the same value for both tables.

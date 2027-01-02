@@ -1616,10 +1616,11 @@ public:
 
     /// Checks that the data parts of a table with the metadata `src_snapshot` can become data parts of this table:
     /// the columns, the keys, the indices and the projections fit. `src_data` is the table of the parts, or nullptr
-    /// if the parts came from another server (see `restorePartsFromBackup`).
+    /// if the parts came from another server (see `restorePartsFromBackup`). The secondary indices are not checked
+    /// if `check_secondary_indices` is false: the caller drops the files of the indices that do not fit.
     void checkStructureOfAdoptedParts(
         const MergeTreeData * src_data, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
-        bool allow_different_partition_key) const;
+        bool allow_different_partition_key, bool check_secondary_indices = true) const;
 
     /// Whether the partition keys of two tables have the same definition.
     static bool hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs);
@@ -2544,6 +2545,13 @@ protected:
     /// which has a different partition key. All rows of the part have to belong to one partition of this table.
     /// Returns the new name of the part, or `std::nullopt` if the part has no rows: there is nothing to adopt then.
     std::optional<String> adoptPartRestoredFromBackup(
+        const StorageMetadataPtr & src_metadata, const MergeTreePartInfo & part_info, const DiskPtr & disk, const String & temp_part_dir) const;
+
+    /// A data part of another table (see `RestoreSettings::remote_table_data`) keeps the files of the secondary indices
+    /// that this table has with the same definition, and loses the files of the other indices: the indices that this
+    /// table does not have, and the indices that it defines in another way. The part has no data of such an index of
+    /// this table, as if the index was added after the part was written, until `MATERIALIZE INDEX` or a merge.
+    void dropIndicesOfAdoptedPartThatDoNotFit(
         const StorageMetadataPtr & src_metadata, const MergeTreePartInfo & part_info, const DiskPtr & disk, const String & temp_part_dir) const;
 
     /// Attaches restored parts to the storage.
