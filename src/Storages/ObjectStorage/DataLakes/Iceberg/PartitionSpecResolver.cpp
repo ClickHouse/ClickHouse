@@ -111,9 +111,9 @@ const PartitionSpecResolver::ResolvedPartitionSpec & PartitionSpecResolver::reso
             "No Iceberg schema defines all source columns referenced by partition spec {}",
             spec_id);
 
-    auto schema_for_spec = schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
+    resolved.source_schema = schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
     auto shared_sample_block = std::make_shared<const Block>(std::move(*spec_sample_block));
-    ChunkPartitioner partitioner(spec_fields, schema_for_spec->getArray(f_fields), context, shared_sample_block);
+    ChunkPartitioner partitioner(spec_fields, resolved.source_schema->getArray(f_fields), context, shared_sample_block);
     resolved.partition_types = partitioner.getResultTypes();
 
     /// `truncate` of a column promoted from `int` to `long` is a `long`, the type in the current schema.

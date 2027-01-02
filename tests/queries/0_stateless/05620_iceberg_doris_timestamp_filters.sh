@@ -31,8 +31,7 @@ function filter_queries()
 #     insert into tb_ts_filter values (2, timestamp '2024-05-30 20:34:56.1');
 #     ...
 #     insert into tb_ts_filter values (7, timestamp '2024-05-30 20:34:56.123456');
-# The values are compared with literals of different precision. A `timestamp` without time zone is read as
-# `DateTime64(6)` in the session time zone, so the time zone is set to UTC.
+# The values are compared with literals of different precision.
 echo "tb_ts_filter"
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
     SELECT * FROM icebergLocal('warehouse/wh/multi_catalog/tb_ts_filter') ORDER BY id;
@@ -84,12 +83,7 @@ echo "tb_ts_ntz_filter"
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "$(filter_queries warehouse/wh/test_db/tb_ts_ntz_filter "${NTZ_PREDICATES[@]}")"
 
 # The same in the `Asia/Shanghai` session time zone: a `timestamp` without time zone is a wall-clock value,
-# so the values and the filter results must not depend on the session time zone.
-# Currently the values are shifted by the session time zone offset (`20:34:56.123456`), the equality and `<` filters
-# return nothing, and the `>` filters return the shifted row (https://github.com/ClickHouse/ClickHouse/issues/130025).
-# The reference records the current behavior. The expected results are the ones of the UTC block above:
-# `2024-06-11 12:34:56.123456` for the whole table and for the first, fourth and fifth predicates, nothing for
-# the second and third ones, and `2	2024-05-30 20:34:56.100000` for the predicate on `tb_ts_filter`.
+# so the values and the filter results are the ones of the UTC blocks above.
 echo "tb_ts_ntz_filter Asia/Shanghai"
 $CLICKHOUSE_LOCAL --session_timezone Asia/Shanghai -q "
     SELECT * FROM icebergLocal('warehouse/wh/test_db/tb_ts_ntz_filter');

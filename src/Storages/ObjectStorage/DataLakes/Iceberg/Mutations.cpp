@@ -970,7 +970,8 @@ static void writeDeletionVectorManifests(
                 .spec_id = spec_id,
                 .spec = resolved_spec.spec,
                 .columns = resolved_spec.partition_columns,
-                .types = resolved_spec.partition_types},
+                .types = resolved_spec.partition_types,
+                .source_schema = resolved_spec.source_schema},
             "puffin",
             sample_block,
             /*with_partition_summary=*/ !resolved_spec.partition_types.empty());

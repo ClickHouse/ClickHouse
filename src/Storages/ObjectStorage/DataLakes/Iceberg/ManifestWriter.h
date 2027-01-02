@@ -119,6 +119,8 @@ struct ManifestPartitioning
     Poco::JSON::Object::Ptr spec;
     std::vector<String> columns;
     DataTypes types;
+    /// The schema with the source fields of `spec`, if the schema of the manifest may lack them.
+    Poco::JSON::Object::Ptr source_schema = {};
 };
 
 /// A manifest file written by a snapshot.

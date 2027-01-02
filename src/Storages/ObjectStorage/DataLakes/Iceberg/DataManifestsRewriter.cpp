@@ -116,9 +116,9 @@ std::optional<std::pair<UInt32, UInt32>> tryParseIcebergDecimal(const String & s
 }
 
 /// The Avro primitive type `getAvroType` declares for `type`.
-String getDeclaredAvroPartitionType(const DataTypePtr & type, bool is_binary)
+String getDeclaredAvroPartitionType(const DataTypePtr & type, const String & source_type)
 {
-    auto avro_type = getAvroType(removeNullable(type), /* field_id */ 0, is_binary);
+    auto avro_type = getAvroType(removeNullable(type), /* field_id */ 0, source_type);
     if (avro_type.type() == typeid(Poco::JSON::Object::Ptr))
         return avro_type.extract<Poco::JSON::Object::Ptr>()->getValue<String>("type");
     return avro_type.convert<String>();
@@ -150,7 +150,7 @@ DataTypePtr getManifestPartitionType(const DataTypePtr & partitioner_type, const
         return partitioner_type->isNullable() ? makeNullable(result) : result;
     }
 
-    String declared = getDeclaredAvroPartitionType(partitioner_type, source_type == "binary");
+    String declared = getDeclaredAvroPartitionType(partitioner_type, source_type);
     if (declared == required)
         return partitioner_type;
 
@@ -498,7 +498,8 @@ void DataManifestsRewriter::writeManifest(
             .spec_id = group.partition_spec_id,
             .spec = resolved_spec.spec,
             .columns = resolved_spec.partition_columns,
-            .types = resolved_spec.partition_types},
+            .types = resolved_spec.partition_types,
+            .source_schema = resolved_spec.source_schema},
         write_format,
         sample_block,
         /*with_partition_summary=*/ true);
@@ -626,8 +627,8 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No Iceberg schema defines all source columns referenced by partition spec {}", spec_id);
     }
 
-    auto schema_for_spec = persistent_table_components.schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
-    auto schema_fields = schema_for_spec->getArray(f_fields);
+    resolved.source_schema = persistent_table_components.schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
+    auto schema_fields = resolved.source_schema->getArray(f_fields);
 
     /// The Iceberg type of each partition source column. `ChunkPartitioner` resolves the source columns among the
     /// top-level fields only, so a nested source column (or a source of a non-primitive type) is not supported.

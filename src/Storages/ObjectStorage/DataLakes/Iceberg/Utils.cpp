@@ -1513,7 +1513,7 @@ void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, I
             column_name, format_version);
 }
 
-Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary)
+Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, const String & source_type)
 {
     switch (type->getTypeId())
     {
@@ -1542,7 +1542,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary)
             Poco::JSON::Object::Ptr timestamp_type = new Poco::JSON::Object;
             timestamp_type->set("type", "long");
             timestamp_type->set("logicalType", "timestamp-micros");
-            timestamp_type->set("adjust-to-utc", assert_cast<const DataTypeDateTime64 &>(*type).hasExplicitTimeZone());
+            timestamp_type->set("adjust-to-utc", source_type == Iceberg::f_timestamptz || source_type == Iceberg::f_timestamptz_ns);
             return timestamp_type;
         }
         case TypeIndex::Float32:
@@ -1550,7 +1550,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary)
         case TypeIndex::Float64:
             return "double";
         case TypeIndex::String:
-            return is_binary ? "bytes" : "string";
+            return source_type == Iceberg::f_binary ? "bytes" : "string";
         case TypeIndex::UUID:
         {
             Poco::JSON::Object::Ptr uuid_type = new Poco::JSON::Object;
@@ -1587,7 +1587,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary)
             auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             Poco::JSON::Array::Ptr union_array = new Poco::JSON::Array;
             union_array->add("null");
-            union_array->add(getAvroType(type_nullable->getNestedType(), field_id, is_binary));
+            union_array->add(getAvroType(type_nullable->getNestedType(), field_id, source_type));
             return union_array;
         }
         default:

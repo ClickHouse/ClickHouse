@@ -192,8 +192,9 @@ String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot);
 std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter);
 bool isIcebergVariantType(const DataTypePtr & type);
 void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, Int64 format_version, const String & column_name);
-/// Iceberg `binary` reads as `String` like `string` but is an Avro `bytes`.
-Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary = false);
+/// `source_type` is the Iceberg type of the partition source field: `binary` reads as `String` like `string` but is an
+/// Avro `bytes`, and `timestamp` reads as a UTC `DateTime64` like `timestamptz` but is not adjusted to UTC.
+Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, const String & source_type);
 /// Whether `getAvroType` supports the type, i.e. a manifest partition field of this type can be written.
 bool canGetAvroType(const DataTypePtr & type);
 

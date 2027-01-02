@@ -80,13 +80,14 @@ rm -rf "${RENAME_DIR}"
 # `UInt64` is absent: `CREATE` of an Iceberg table rejects it, because Iceberg `long` cannot
 # represent every `UInt64` value.
 # DateTime/DateTime64(3) are deliberately absent - they map to `timestamp`, whose reader is
-# DateTime64(6), and the value survives neither this path nor a plain INSERT on master. That is a
-# separate pre-existing write-side scale bug, so asserting on it here would pin corrupted data.
+# DateTime64(6, 'UTC'), and the value survives neither this path nor a plain INSERT on master.
+# That is a separate pre-existing write-side scale bug, so asserting on it would pin corrupted data.
+# The session time zone is UTC, because `timestamp` is read back in UTC.
 lossy_insert() {
     local label="$1" type="$2" value="$3"
     local dir="${CLICKHOUSE_TMP}/04365_insert_lossy_${label}_${CLICKHOUSE_TEST_UNIQUE_NAME}"
     rm -rf "${dir}"; mkdir -p "${dir}/t"
-    ${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 --async_insert=0 --multiquery -q "
+    ${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 --async_insert=0 --session_timezone=UTC --multiquery -q "
 CREATE TABLE src (c0 ${type}) ENGINE = MergeTree ORDER BY c0;
 CREATE TABLE t (c0 ${type}) ENGINE = IcebergLocal('${dir}/t/', 'Avro');
 CREATE MATERIALIZED VIEW mv TO t AS SELECT c0 FROM src;
