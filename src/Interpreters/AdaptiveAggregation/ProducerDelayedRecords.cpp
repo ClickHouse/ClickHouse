@@ -83,28 +83,34 @@ namespace
         }
     }
 
-    /// Only tails that follow their records and shared counts need the positions.
-    /// Compile both loops because every extra instruction limits the cache misses the appends can overlap.
+    /// Open partition tails and shared counts use the same array of record addresses in
+    /// different batches. Argument records always need addresses for the gather. Key-only and
+    /// count records can skip the store, so dispatch those loops once per batch.
     template <typename RecordKey, typename Record, typename Append>
     ALWAYS_INLINE void appendRecords(
         AdaptiveAggregationProducer & producer, const Record & format, Sharing sharing, const Append & append)
     {
         auto * tails = producer.tryGetTails<RecordKey>();
         const bool track_tails = sharing == Sharing::Skipped && tails && tails->tracksRecords();
-        if (!track_tails && sharing != Sharing::PublishCounts)
-        {
-            append(std::false_type{}, nullptr);
-            return;
-        }
+        const bool publish_counts = sharing == Sharing::PublishCounts;
+        const auto positions = track_tails || publish_counts ? producer.misses.prepareRecordPositions() : std::span<char *>{};
 
-        const auto positions = producer.misses.prepareRecordPositions();
-        append(std::true_type{}, positions.data());
+        if constexpr (Record::with_arguments)
+            append(format, positions.data());
+        else if (positions.empty())
+            append(format, std::false_type{}, nullptr);
+        else
+            append(format, std::true_type{}, positions.data());
+
         if (track_tails)
             tails->recordsWritten(format, positions);
-        else if constexpr (requires { format.multiplicityOffset(); })
-            producer.session->combiner.publish(producer, positions, format.multiplicityOffset());
-        else
-            UNREACHABLE();
+        else if (publish_counts)
+        {
+            if constexpr (requires { format.multiplicityOffset(); })
+                producer.session->combiner.publish(producer, positions, format.multiplicityOffset());
+            else
+                UNREACHABLE();
+        }
     }
 }
 
@@ -131,7 +137,7 @@ AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(
     };
 
     size_t extra_records = 0;
-    const auto append = [&]<bool with_positions>(std::bool_constant<with_positions>, char ** positions)
+    const auto append = [&]<bool with_positions>(const Record &, std::bool_constant<with_positions>, char ** positions)
     {
         partitions->appendFixed(
             total,
@@ -331,8 +337,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         }
     };
 
-    const auto append_argument_records = [&]<typename Record, bool with_positions>(
-        const Record & format, std::bool_constant<with_positions>, char ** record_positions) ALWAYS_INLINE
+    const auto append_argument_records = [&]<typename Record>(const Record & format, char ** record_positions) ALWAYS_INLINE
     {
         const auto & argument_layout = *adaptive_argument_layout;
         /// The multiplicities of the batch, or null when every record of the batch stands for one row (see
@@ -359,10 +364,12 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         std::array<char *, adaptive_argument_staging_batch_rows> slot_field_rows{};
         std::array<UInt32, adaptive_argument_staging_batch_rows> diverged_records{};
 
-        std::array<char *, adaptive_argument_staging_batch_rows> argument_rows{};
-        for (size_t batch_begin = 0; batch_begin < total; batch_begin += argument_rows.size())
+        /// The gather reuses the record addresses when available. Otherwise it needs only one batch.
+        std::array<char *, adaptive_argument_staging_batch_rows> batch_positions{};
+        for (size_t batch_begin = 0; batch_begin < total; batch_begin += batch_positions.size())
         {
-            const size_t batch_end = std::min(total, batch_begin + argument_rows.size());
+            char ** const positions = record_positions ? record_positions + batch_begin : batch_positions.data();
+            const size_t batch_end = std::min(total, batch_begin + batch_positions.size());
             size_t batch_diverged = 0;
             for (size_t i = batch_begin; i < batch_end; ++i)
             {
@@ -381,9 +388,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                 const size_t fixed_slot_bytes = format.slots.fixedFieldBytes(record_mask);
                 const size_t bytes = format.bytesFor(key_size, variable_values.bytes()) + fixed_slot_bytes;
                 char * record = partitions.append(partition, bytes);
-                argument_rows[i - batch_begin] = record;
-                if constexpr (with_positions)
-                    record_positions[i] = record;
+                positions[i - batch_begin] = record;
                 format.slots.writeMask(record, record_mask);
                 if (record_mask)
                 {
@@ -421,7 +426,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                 const auto & [column, rows] = arguments[field.position];
                 column->gatherSelectedIntoRows(
                     {rows + batch_begin, batch_rows},
-                    {argument_rows.data(), batch_rows},
+                    {positions, batch_rows},
                     field.offset,
                     /*null_map=*/ nullptr);
             }
@@ -448,17 +453,12 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         {
             if constexpr (std::is_same_v<Record, StagedFixedKeyRecord<RecordKey, Record::with_count>>)
                 return adaptive.appendFixedKeyRecords(format, sharing);
+            else if constexpr (Record::with_arguments)
+                appendRecords<RecordKey>(adaptive, format, sharing, append_argument_records);
             else
-            {
-                appendRecords<RecordKey>(adaptive, format, sharing, [&](auto with_positions, char ** positions) ALWAYS_INLINE
-                {
-                    if constexpr (Record::with_arguments)
-                        append_argument_records(format, with_positions, positions);
-                    else
-                        append_key_records(format, with_positions, positions);
-                });
-                return {.key_bytes = key_bytes, .record_bytes = record_bytes};
-            }
+                appendRecords<RecordKey>(adaptive, format, sharing, append_key_records);
+
+            return {.key_bytes = key_bytes, .record_bytes = record_bytes};
         });
 
     /// The kernel and the writer decide on keeping the key bytes from the same state, and every kept byte belongs to
@@ -478,7 +478,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache &, \
         Arena &) const;
 
-APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
 
 /// `executeFrozen` also instantiates the variants whose `ChunkedState` differs from `StateNoCache`.
