@@ -38,6 +38,8 @@ StoragePtr IDatabase::getTable(const String & name, ContextPtr context) const
     if (auto storage = tryGetTable(name, context))
         return storage;
 
+    throwIfCanExplainMissingTable(name, context);
+
     TableNameHints hints(this->shared_from_this(), context);
     /// hint is a pair which holds a single database_name and table_name suggestion for the given table name.
     auto hint = hints.getHintForTable(name);
