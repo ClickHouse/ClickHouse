@@ -23,6 +23,7 @@
 #include <Common/CacheLine.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
@@ -121,6 +122,15 @@ public:
         TKey key = column.getElement(row_num);
 
         chassert(!sorted.load(std::memory_order_acquire));
+
+        /// No inequality with `NaN` is true, so a row with a `NaN` key never matches.
+        /// It must not be an entry either: `NaN` breaks the strict weak ordering that the sort and the search need,
+        /// and the search could then miss the matches of the other rows.
+        if constexpr (is_floating_point<TKey>)
+        {
+            if (isNaN(key))
+                return;
+        }
 
         entries.emplace_back(key, static_cast<UInt32>(row_refs.size()));
         row_refs.emplace_back(RowRef(block_no, row_num));
