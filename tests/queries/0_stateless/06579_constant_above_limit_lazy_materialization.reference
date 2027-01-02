@@ -31,6 +31,13 @@ UTC	1970-01-01 00:00:02	b
 -- the columns are read lazily on both shards
 2
 2
+2
+-- a filter that PREWHERE has cut
+3	a\0\0	[1,2]
+3	a\0\0	[1,2]
+3	b\0\0	[3]
+3	b\0\0	[3]
+2
 -- above ARRAY JOIN in a distributed plan
 3	ax\0
 3	bx\0
