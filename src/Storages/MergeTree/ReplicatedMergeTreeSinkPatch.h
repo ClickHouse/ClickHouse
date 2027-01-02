@@ -22,6 +22,8 @@ public:
 private:
     void finishDelayed(const ZooKeeperWithFaultInjectionPtr & zookeeper) override;
     TemporaryPartPtr writeNewTempPart(BlockWithPartition & block) override;
+    void addCommitChecks(const IMergeTreeDataPart & part, Coordination::Requests & ops) const override;
+    [[noreturn]] void throwCommitCheckFailed(const IMergeTreeDataPart & part) const override;
     UInt64 getDataVersionInPartition(const String & original_partition_id) const;
 
     LightweightUpdateHolderInKeeper update_holder;

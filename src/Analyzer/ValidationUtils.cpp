@@ -17,6 +17,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -131,7 +132,14 @@ public:
         , original_group_by_keys_nodes(original_group_by_keys_nodes_)
         , original_group_by_keys(original_group_by_keys_nodes_.begin(), original_group_by_keys_nodes_.end())
         , query_node(query_node_)
-    {}
+    {
+        for (const auto & key : group_by_keys_nodes)
+        {
+            group_by_keys_node_types |= nodeTypeMask(*key);
+            if (const auto * function_key = key->as<FunctionNode>())
+                group_by_keys_function_names.insert(function_key->getFunctionName());
+        }
+    }
 
     void visitImpl(const QueryTreeNodePtr & node)
     {
@@ -245,13 +253,31 @@ private:
 
         const auto * function_node = node->as<FunctionNode>();
         bool result = (function_node && function_node->isAggregationCall())
-            || (!group_by_keys.empty() && group_by_keys.contains(node));
+            || (canBeEqualToGroupByKey(*node) && group_by_keys.contains(node));
         node_is_aggregate_function_or_in_group_by_keys.emplace(node.get(), result);
         return result;
     }
 
+    static UInt32 nodeTypeMask(const IQueryTreeNode & node)
+    {
+        return UInt32(1) << static_cast<UInt32>(node.getNodeType());
+    }
+
+    /// The lookup hashes the whole subtree of the node, and it is asked for every node of an expression.
+    /// Equal nodes have the same type, and equal functions have the same name, so most nodes need no hash.
+    [[nodiscard]] bool canBeEqualToGroupByKey(const IQueryTreeNode & node) const
+    {
+        if (!(group_by_keys_node_types & nodeTypeMask(node)))
+            return false;
+
+        const auto * function_node = node.as<FunctionNode>();
+        return !function_node || group_by_keys_function_names.contains(function_node->getFunctionName());
+    }
+
     const QueryTreeNodes & group_by_keys_nodes;
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> group_by_keys;
+    UInt32 group_by_keys_node_types = 0;
+    NameSet group_by_keys_function_names;
     const QueryTreeNodes & original_group_by_keys_nodes;
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> original_group_by_keys;
     const QueryTreeNodePtr & query_node;
@@ -414,6 +440,49 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS, ROLLUP, CUBE or GROUPING SETS are not supported without aggregation");
 }
 
+const ColumnNode * findColumnOfOuterExpression(const QueryTreeNodePtr & node)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
+    VectorWithMemoryTracking<const ColumnNode *> columns_of_expressions;
+
+    traverseQueryTree(node,
+        [&](const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) { return visited_nodes.insert(child_node.get()).second; },
+        [&](const QueryTreeNodePtr & current_node)
+        {
+            const auto * column_node = current_node->as<ColumnNode>();
+            auto column_source = column_node ? column_node->getColumnSourceOrNull() : nullptr;
+            if (column_source
+                && (column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS
+                    || column_source->getNodeType() == QueryTreeNodeType::INTERPOLATE))
+                columns_of_expressions.push_back(column_node);
+        });
+
+    for (const auto * column_node : columns_of_expressions)
+        if (!visited_nodes.contains(column_node->getColumnSource().get()))
+            return column_node;
+
+    return nullptr;
+}
+
+void validateAggregateAndWindowFunctionArguments(const std::vector<QueryTreeNodePtr> & function_nodes)
+{
+    for (const auto & function_node : function_nodes)
+    {
+        const auto * column_node = findColumnOfOuterExpression(function_node);
+        if (!column_node)
+            continue;
+
+        bool is_lambda_argument = column_node->getColumnSource()->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS;
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Reading {} {} from {} function {} is not supported, because the function is calculated before {}",
+            is_lambda_argument ? "lambda argument" : "INTERPOLATE column",
+            backQuote(column_node->getColumnName()),
+            function_node->as<FunctionNode &>().isWindowCall() ? "window" : "aggregate",
+            function_node->formatASTForErrorMessage(),
+            is_lambda_argument ? "the lambda" : "INTERPOLATE");
+    }
+}
+
 namespace
 {
 
@@ -569,6 +638,11 @@ void validateTreeSize(const QueryTreeNodePtr & node,
 void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
 {
     size_t traversal_size = 0;
+    validateTreeTraversalSize(node, max_size, traversal_size);
+}
+
+void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size, size_t & traversal_size)
+{
     VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process{node.get()};
 
     /// A node that several nodes refer to is counted for every reference. So the loop makes at most max_size + 1 steps.
@@ -577,7 +651,8 @@ void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
         const auto * node_to_process = nodes_to_process.back();
         nodes_to_process.pop_back();
 
-        if (++traversal_size > max_size)
+        ++traversal_size;
+        if (traversal_size > max_size)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Query tree is too big. Maximum: {}",
                 max_size);

@@ -108,11 +108,13 @@ INSERT INTO covid19
     );
 ```
 
-5. It goes pretty quick - let's see how many rows were inserted:
+5. Count the rows in the dataset.
+
+Run the queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) or remove the `datasets.` prefix to use the table you loaded.
 
 ```sql
 SELECT formatReadableQuantity(count())
-FROM covid19;
+FROM datasets.covid19;
 ```
 
 ```response
@@ -125,7 +127,7 @@ FROM covid19;
 
 ```sql
 SELECT formatReadableQuantity(sum(new_confirmed))
-FROM covid19;
+FROM datasets.covid19;
 ```
 
 ```response
@@ -142,7 +144,7 @@ SELECT
    new_confirmed,
    location_key,
    date
-FROM covid19;
+FROM datasets.covid19;
 ```
 
 8. This query determines the latest values for each location. We can't use `max(date)` because not all countries reported every day, so we grab the last row using `ROW_NUMBER`:
@@ -154,7 +156,7 @@ WITH latest_deaths_data AS
             new_deceased,
             new_confirmed,
             ROW_NUMBER() OVER (PARTITION BY location_key ORDER BY date DESC) AS rn
-     FROM covid19)
+     FROM datasets.covid19)
 SELECT location_key,
        date,
        new_deceased,
@@ -172,7 +174,7 @@ SELECT
    new_confirmed,
    location_key,
    date
-FROM covid19
+FROM datasets.covid19
 WHERE location_key = 'US_DC';
 ```
 
@@ -208,7 +210,7 @@ WITH confirmed_lag AS (
       PARTITION BY location_key
       ORDER BY date
     ) AS confirmed_previous_day
-  FROM covid19
+  FROM datasets.covid19
 ),
 confirmed_percent_change AS (
   SELECT
