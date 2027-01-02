@@ -49,7 +49,8 @@ public:
         IDataLakeMetadata::FileProgressCallback callback_,
         Iceberg::TableStateSnapshotPtr table_snapshot_,
         Iceberg::IcebergDataSnapshotPtr data_snapshot_,
-        Iceberg::PersistentTableComponents persistent_components);
+        Iceberg::PersistentTableComponents persistent_components,
+        bool added_files_only_ = false);
 
     ObjectInfoPtr next(size_t) override;
 
@@ -79,6 +80,9 @@ private:
     const Iceberg::TableStateSnapshotPtr table_state_snapshot;
     Iceberg::IcebergDataSnapshotPtr data_snapshot;
     Iceberg::PersistentTableComponents persistent_components;
+    /// Of the data manifests, only the `ADDED` entries are returned: the manifests of `data_snapshot` are the ones
+    /// written by the `append` snapshots after the cursor of a stream.
+    const bool added_files_only;
     /// Shared read-only by the threads parsing data and delete manifests concurrently.
     std::shared_ptr<const ActionsDAG> manifest_filter_dag;
     /// One pruner per partition spec and schema identity across this iterator's manifest walk.
