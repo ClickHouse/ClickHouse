@@ -11,7 +11,7 @@ SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 64, optimize_aggregation_in_order = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, serialize_query_plan = 0;
 SET group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000;
-SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, max_bytes_to_sort = 0;
 -- The read cannot estimate its bytes with the injection that splits its ranges, so a limit of the bytes to
 -- read would keep the optimization off.
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
@@ -30,11 +30,18 @@ INSERT INTO t_limits SELECT if(number % 20 < 5, concat('heavy', toString(number 
 SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0, max_insert_threads = 1;
 
 -- The column `k` holds less than 1 MB of decoded bytes, and the query counts less than 1 MB of read bytes.
-SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_01_within', max_rows_to_read = 270336, max_bytes_to_read = 1000000000, max_rows_to_group_by = 67584;
+SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_01_within', max_rows_to_read = 270336, max_bytes_to_read = 1000000000, max_rows_to_group_by = 67584, max_rows_to_sort = 67584;
 SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_02_rows_to_read', max_rows_to_read = 270335, max_block_size = 65536;
 SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_03_bytes_to_read', max_bytes_to_read = 4000000, max_block_size = 65536;
 SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_04_rows_to_group_by', max_rows_to_group_by = 67583, max_block_size = 65536;
 SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null SETTINGS log_comment = 'limits_05_break', max_rows_to_read = 1000000, read_overflow_mode = 'break', max_block_size = 65536;
+
+-- A pass that learns keys may sort more rows than the final `LIMIT`. The selected rows bound the number
+-- of groups but give no bound on the number of bytes in the aggregate results.
+SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null
+SETTINGS log_comment = 'limits_06_sort_rows', max_rows_to_sort = 67583, sort_overflow_mode = 'break', max_block_size = 65536;
+SELECT k, count() AS c FROM t_limits GROUP BY k ORDER BY c DESC LIMIT 5 FORMAT Null
+SETTINGS log_comment = 'limits_07_sort_bytes', max_bytes_to_sort = 1000000000, max_block_size = 65536;
 
 -- The first run can spill during the pilot. The second uses the learned keys and skips the pilot, so only
 -- the candidate pass can spill. The group count alone must allow the conversion to a two-level table.

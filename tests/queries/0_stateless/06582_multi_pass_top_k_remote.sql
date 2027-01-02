@@ -6,7 +6,7 @@ SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 8192, optimize_aggregation_in_order = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, serialize_query_plan = 0;
 SET use_query_condition_cache = 0, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
-SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, max_bytes_to_sort = 0;
 SET collect_hash_table_stats_during_aggregation = 1, adaptive_aggregator_top_k_cache_candidates = 1;
 
 DROP TABLE IF EXISTS t_topk_remote;

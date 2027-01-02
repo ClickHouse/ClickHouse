@@ -1,5 +1,6 @@
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 
+#include <Core/Settings.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Access/Common/QuotaDefs.h>
 #include <Access/EnabledQuota.h>
@@ -21,6 +22,12 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsUInt64 max_bytes_to_sort;
+    extern const SettingsUInt64 max_rows_to_sort;
+}
 
 namespace MultiPassTopKImpl
 {
@@ -93,6 +100,16 @@ bool limitsHoldForPasses(const ReadFromMergeTree & read, const AggregationSettin
     const size_t rows = read.getAnalyzedResult()->selected_rows;
     if (settings.max_rows_to_group_by && settings.max_rows_to_group_by < rows)
         return false;
+
+    /// A pass that learns candidates can sort more groups than the final `LIMIT` needs. A sort limit could
+    /// throw or, with `sort_overflow_mode = 'break'`, silently discard a winner. Each group has at least
+    /// one input row, but the size of the aggregate results in bytes is unknown.
+    const auto context = read.getContext();
+    const auto & query_settings = context->getSettingsRef();
+    const size_t max_rows_to_sort = query_settings[Setting::max_rows_to_sort];
+    if ((max_rows_to_sort && max_rows_to_sort < rows) || query_settings[Setting::max_bytes_to_sort])
+        return false;
+
     if (const auto & storage_limits = read.getQueryInfo().storage_limits)
     {
         /// The estimate looks up the columns of every part, so only a limit of bytes pays for it.
@@ -110,7 +127,7 @@ bool limitsHoldForPasses(const ReadFromMergeTree & read, const AggregationSettin
                 return false;
         }
     }
-    if (const auto quota = read.getContext()->getQuota())
+    if (const auto quota = context->getQuota())
         for (const auto & usage : quota->getAllUsage())
             for (const auto & interval : usage.intervals)
                 if (interval.max[static_cast<size_t>(QuotaType::READ_ROWS)] || interval.max[static_cast<size_t>(QuotaType::READ_BYTES)])
