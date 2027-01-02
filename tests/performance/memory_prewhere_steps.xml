@@ -1,0 +1,25 @@
+<test>
+    <create_query>
+        CREATE TABLE mem_prewhere_steps (a UInt32, b UInt32, c UInt32, d UInt32, e UInt64) ENGINE = Memory
+    </create_query>
+
+    <fill_query>
+        INSERT INTO mem_prewhere_steps
+        SELECT
+            cityHash64(number, 1) % 100,
+            cityHash64(number, 2) % 100,
+            cityHash64(number, 3) % 100,
+            cityHash64(number, 4) % 100,
+            number
+        FROM numbers_mt(60000000)
+        SETTINGS max_insert_threads = 8
+    </fill_query>
+
+    <!-- Multi-step PREWHERE where every step keeps a random part of the rows. -->
+    <query tag='steps keep most rows'>SELECT sum(e) FROM mem_prewhere_steps WHERE a &lt; 90 AND b &lt; 90 AND c &lt; 90 AND d &lt; 90 SETTINGS max_threads = 4</query>
+    <query tag='steps keep half of the rows'>SELECT sum(e) FROM mem_prewhere_steps WHERE a &lt; 50 AND b &lt; 50 AND c &lt; 50 AND d &lt; 50 SETTINGS max_threads = 4</query>
+    <query tag='two bit conditions'>SELECT count() FROM mem_prewhere_steps WHERE bitAnd(a, 1) = 0 AND bitAnd(b, 2) = 0 SETTINGS max_threads = 4</query>
+    <query tag='selective first step'>SELECT sum(e) FROM mem_prewhere_steps WHERE a = 7 AND b &lt; 90 AND c &lt; 90 AND d &lt; 90 SETTINGS max_threads = 4</query>
+
+    <drop_query>DROP TABLE IF EXISTS mem_prewhere_steps</drop_query>
+</test>
