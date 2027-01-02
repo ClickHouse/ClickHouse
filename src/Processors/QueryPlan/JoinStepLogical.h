@@ -38,6 +38,8 @@ struct PreparedJoinStorage
     std::shared_ptr<StorageJoin> storage_join;
     std::shared_ptr<const IKeyValueEntity> storage_key_value;
 
+    bool has_additional_filter = false;
+
     operator bool() const { return storage_join || storage_key_value; } /// NOLINT
 
     template <typename Visitor>

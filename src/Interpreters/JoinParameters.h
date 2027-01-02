@@ -40,6 +40,8 @@ struct JoinParameters
     /// The prepared right side, at most one of the two.
     std::shared_ptr<StorageJoin> storage_join;
     std::shared_ptr<const IKeyValueEntity> storage_key_value;
+    /// `additional_table_filters` applies to the right table, and a lookup cannot apply it.
+    bool has_additional_filter = false;
     /// The column of the storage for each column of the right header. Empty for a column that the query computes.
     VectorWithMemoryTracking<String> right_storage_columns;
 

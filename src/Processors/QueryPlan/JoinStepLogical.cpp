@@ -2734,6 +2734,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         prepared_join_storage = std::move(logical_lookup->getPreparedJoinStorage());
         parameters.storage_join = prepared_join_storage.storage_join;
         parameters.storage_key_value = prepared_join_storage.storage_key_value;
+        parameters.has_additional_filter = prepared_join_storage.has_additional_filter;
     }
 
     auto & join_expression = join_operator.expression;

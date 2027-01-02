@@ -1,0 +1,23 @@
+-- Join table, filter by table name
+2	b
+-- Join table, filter on an ALIAS column
+2	b
+-- the kind of the Join table does not limit a filtered join
+1	
+2	b
+5	
+-- Join table, filter by alias on a column that is not selected
+1	1
+2	0
+5	0
+-- dictionary
+1	
+2	b
+5	
+-- a dictionary that cannot be read in full is still looked up, so a filter on it is refused
+2	b
+5	
+-- the prepared table is used unless the filter is on it
+1
+1
+0

@@ -196,6 +196,12 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const JoinParametersPtr
         right_table_expression_header_with_storage_column_names.insert(right_table_expression_column_with_storage_column_name);
     }
 
+    if (parameters->has_additional_filter)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "A direct JOIN cannot apply `additional_table_filters` to its right table, and reading that table in full "
+            "can return other rows than a lookup. To filter and join the rows that such a read returns, "
+            "set `join_algorithm` to 'hash'");
+
     return std::make_shared<DirectKeyValueJoin>(parameters, storage, right_table_expression_header_with_storage_column_names);
 }
 

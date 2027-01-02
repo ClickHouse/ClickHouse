@@ -98,6 +98,9 @@ public:
 
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
+    /// Any text can be looked up, but `read` returns only the training n-grams.
+    bool supportsFullRead() const override { return false; }
+
     template <typename Func>
     decltype(auto) visitModel(Func && func) const
     {
