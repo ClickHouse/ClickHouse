@@ -11,6 +11,8 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
 #include <optional>
@@ -60,12 +62,20 @@ VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getEquiJoinKey
     return pairs;
 }
 
+/// The copy prunes the read below the expression, so its functions run on fewer rows and on other blocks
+bool dependsOnReadRows(const ActionsDAG & dag)
+{
+    return isSensitiveToEvaluationCount(dag) || dag.hasBlockDependentFunctions();
+}
+
 /// Keep in sync with what `optimizePrimaryKeyConditionAndLimit` walks up through, or the copy never prunes
 bool isTransparentForPropagation(const IQueryPlanStep * step)
 {
     if (const auto * expr = typeid_cast<const ExpressionStep *>(step))
-        return !expr->getExpression().hasArrayJoin();
-    return typeid_cast<const FilterStep *>(step) != nullptr;
+        return !expr->getExpression().hasArrayJoin() && !dependsOnReadRows(expr->getExpression());
+    if (const auto * filter = typeid_cast<const FilterStep *>(step))
+        return !dependsOnReadRows(filter->getExpression());
+    return false;
 }
 
 /// Walk down transparent steps until `predicate` matches or the chain ends
@@ -104,16 +114,35 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
     if (!read)
         return {};
 
+    const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
+    /// The read's own filters also run only on the rows the copy keeps
+    if (const auto prewhere = source.getPrewhereInfo(); prewhere && dependsOnReadRows(prewhere->prewhere_actions))
+        return {};
+    if (const auto row_level_filter = source.getRowLevelFilter(); row_level_filter && dependsOnReadRows(row_level_filter->actions))
+        return {};
+
     if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(read->step.get()))
     {
         /// Without `use_primary_key` the copy would just be a full scan filter
         if (!merge_tree->getContext()->getSettingsRef()[Setting::use_primary_key])
             return {};
+        /// The reader would fill such a default, or apply a pending mutation or a masking policy, only on the rows the
+        /// primary key keeps
+        const auto mutations = merge_tree->getMutationsSnapshot();
+        if (hasStatefulDefaultOfMissingColumns(
+                *merge_tree, merge_tree->getParts(), merge_tree->requiredSourceColumns(), /*or_sensitive_to_evaluation_count=*/true)
+            || (mutations && mutations->hasDataMutations())
+            || merge_tree->getMergeTreeData().hasEnabledMaskingPolicies(merge_tree->getContext()))
+            return {};
+        /// An absolute `SAMPLE` size or offset becomes a fraction of the rows the primary key keeps
+        const auto & query_info = merge_tree->getQueryInfo();
+        const auto is_absolute = [](const auto & ratio) { return ratio && ratio->numerator > ratio->denominator; };
+        if (is_absolute(query_info.getSampleSizeRatio()) || is_absolute(query_info.getSampleOffsetRatio()))
+            return {};
         const auto & primary_key = merge_tree->getStorageMetadata()->getPrimaryKey();
         return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());
     }
 
-    const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
     const auto & header = *source.getOutputHeader();
     NameSet result;
     for (const auto & [_, target_column] : substitution)
@@ -257,6 +286,9 @@ size_t tryPropagateToSide(
     auto * target_root = join_node->children[target_idx];
     if (!source_filter)
         return 0;
+    /// The join's own expressions also run on the rows the copy leaves
+    if (dependsOnReadRows(typeid_cast<const JoinStepLogical &>(*join_node->step).getActionsDAG()))
+        return 0;
     const auto prunable_columns = getTargetPrunableColumns(target_root, substitution);
     if (prunable_columns.empty())
         return 0;
@@ -264,7 +296,9 @@ size_t tryPropagateToSide(
     SubstitutionMap filter_level_sub;
     for (const auto & [join_name, target_col] : substitution)
     {
-        if (auto filter_name = resolveDown(source_root, join_name, /*stop_at_filter=*/true))
+        /// A source filter above the join reads the join's own names
+        auto filter_name = source_root ? resolveDown(source_root, join_name, /*stop_at_filter=*/true) : std::optional<std::string>(join_name);
+        if (filter_name)
             filter_level_sub[*filter_name] = target_col;
     }
 
@@ -315,20 +349,66 @@ size_t tryPropagateToSide(
     return 1;
 }
 
+/// Every row of an INNER `ASOF` join has equal keys on both sides, so a copy of a key atom to either side only drops rows
+/// this filter drops
+size_t tryPropagateFromFilterAboveAsofJoin(QueryPlan::Node * filter_node, QueryPlan::Nodes & nodes)
+{
+    const auto * filter = typeid_cast<const FilterStep *>(filter_node->step.get());
+    if (!filter || filter_node->children.size() != 1)
+        return 0;
+    /// The filter's other conjuncts then see fewer rows
+    if (dependsOnReadRows(filter->getExpression()))
+        return 0;
+    auto * join_node = filter_node->children.front();
+    const auto * join = typeid_cast<const JoinStepLogical *>(join_node->step.get());
+    if (!join || join_node->children.size() != 2)
+        return 0;
+    const auto & op = join->getJoinOperator();
+    if (op.strictness != JoinStrictness::Asof || op.kind != JoinKind::Inner)
+        return 0;
+
+    const auto & join_outputs = join->getActionsDAG().getOutputs();
+    const auto & left_header = *join_node->children[0]->step->getOutputHeader();
+    const auto & right_header = *join_node->children[1]->step->getOutputHeader();
+    SubstitutionMap to_left;
+    SubstitutionMap to_right;
+    for (const auto & [lhs, rhs] : getEquiJoinKeyPairs(op))
+    {
+        /// The filter reads the join output, which is the right key itself only if the join passes the key through
+        if (std::ranges::find(join_outputs, rhs.getNode()) == join_outputs.end())
+            continue;
+        if (left_header.has(lhs.getColumn().name))
+            to_left[rhs.getColumnName()] = lhs.getColumn();
+        if (right_header.has(rhs.getColumn().name))
+            to_right[rhs.getColumnName()] = rhs.getColumn();
+    }
+
+    size_t propagated = 0;
+    if (!to_left.empty())
+        propagated += tryPropagateToSide(join_node, 0, /*source_root=*/nullptr, filter, to_left, nodes);
+    if (!to_right.empty())
+        propagated += tryPropagateToSide(join_node, 1, /*source_root=*/nullptr, filter, to_right, nodes);
+    return propagated;
+}
+
 }
 
 size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &)
 {
+    if (typeid_cast<const FilterStep *>(parent_node->step.get()))
+        return tryPropagateFromFilterAboveAsofJoin(parent_node, nodes);
+
     auto * join = typeid_cast<JoinStepLogical *>(parent_node->step.get());
     if (!join || parent_node->children.size() != 2)
         return 0;
 
     const auto & op = join->getJoinOperator();
     /// The copied atom is a function of the key alone, so it takes whole key groups: it cannot
-    /// change which row `Any` picks, nor whether `Semi` finds a match. `any_join_distinct_right_table_keys`
-    /// rewrites `ANY` into `Semi` / `RightAny`, so those shapes arrive here as well
+    /// change which row `Any` picks, whether `Semi` finds a match, nor which row `Asof` finds closest.
+    /// `any_join_distinct_right_table_keys` rewrites `ANY` into `Semi` / `RightAny`, so those shapes arrive here as well
     if (op.strictness != JoinStrictness::All && op.strictness != JoinStrictness::Any
-        && op.strictness != JoinStrictness::Semi && op.strictness != JoinStrictness::RightAny)
+        && op.strictness != JoinStrictness::Semi && op.strictness != JoinStrictness::RightAny
+        && op.strictness != JoinStrictness::Asof)
         return 0;
     if (op.kind == JoinKind::Full || op.kind == JoinKind::Paste)
         return 0;

@@ -22,6 +22,9 @@ struct FunctionProperties
     bool is_deterministic_in_scope_of_query = true;
     /// The result depends on other rows or on their order, e.g. `runningDifference`.
     bool is_stateful = false;
+    /// The result depends on the block, e.g. `JSONDynamicPaths`, or evaluating it is observable, e.g. `sleep`.
+    bool depends_on_evaluated_rows = false;
+    bool is_higher_order = false;
 };
 
 /// The properties of the function with this name: an `EXECUTABLE` or `WASM` user-defined function, or a function of

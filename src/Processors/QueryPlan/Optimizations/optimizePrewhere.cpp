@@ -291,7 +291,8 @@ static bool hasStatefulDefaultOfMissingColumn(
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ContextPtr & context,
     ContextMutablePtr & defaults_context,
-    NameSet & visited_columns)
+    NameSet & visited_columns,
+    bool or_sensitive_to_evaluation_count)
 {
     checkStackSize();
 
@@ -355,19 +356,24 @@ static bool hasStatefulDefaultOfMissingColumn(
     {
         return true;
     }
-    if (expression_info.is_stateful_function)
+    if (expression_info.is_stateful_function
+        || (or_sensitive_to_evaluation_count
+            && (!expression_info.is_deterministic_function || expression_info.depends_on_evaluated_rows)))
         return true;
 
     IdentifierNameSet identifiers;
     column_default->expression->collectIdentifierNames(identifiers);
     for (const auto & identifier : identifiers)
-        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
+        if (hasStatefulDefaultOfMissingColumn(
+                identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns,
+                or_sensitive_to_evaluation_count))
             return true;
 
     return false;
 }
 
-bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
+bool hasStatefulDefaultOfMissingColumns(
+    const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns, bool or_sensitive_to_evaluation_count)
 {
     const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
     ContextMutablePtr defaults_context;
@@ -376,7 +382,7 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
     {
         return hasStatefulDefaultOfMissingColumn(
             column, columns_description, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
-            visited_columns);
+            visited_columns, or_sensitive_to_evaluation_count);
     });
 }
 
@@ -390,7 +396,7 @@ static bool hasStatefulDefaultOfColumns(const SourceStepWithFilter & reading, co
     {
         return hasStatefulDefaultOfMissingColumn(
             column, columns_description, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
-            visited_columns);
+            visited_columns, /* or_sensitive_to_evaluation_count */ false);
     });
 }
 

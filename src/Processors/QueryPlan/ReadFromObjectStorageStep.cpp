@@ -232,7 +232,8 @@ bool ReadFromObjectStorageStep::canSkipDataByFilterOn(const ColumnWithTypeAndNam
     if (configuration->isDataLakeConfiguration())
         return false;
     return formatSkipsDataByStatistics(configuration->format, format_settings ? *format_settings : getFormatSettings(getContext()))
-        && info.canSkipDataByStatisticsOf(column);
+        && info.canSkipDataByStatisticsOf(column)
+        && !info.skippingDataCanChangeDefaults(getContext());
 }
 
 bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics() const
