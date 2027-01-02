@@ -4650,6 +4650,22 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
                     std::move(right_query_plan),
                     table_expressions_outer_scope_columns[i],
                     planner_context));
+
+                /// The header of an intermediate stage is computed on the initiator, with the constants of ALIAS columns.
+                /// A SEMI join returns no rows without a match.
+                if (select_query_options.to_stage == QueryProcessingStage::Complete && join_node.getStrictness() != JoinStrictness::Semi)
+                {
+                    auto mark_padded = [&](const TableExpressionNodePtr & join_side)
+                    {
+                        for (const auto & padded_table_expression : extractTableExpressions(join_side))
+                            planner_context->getTableExpressionDataOrThrow(padded_table_expression).setIsPaddedByOuterJoin(true);
+                    };
+
+                    if (isLeftOrFull(join_node.getKind()))
+                        mark_padded(join_node.getRightTableExpressionNodeTyped());
+                    if (isRightOrFull(join_node.getKind()))
+                        mark_padded(join_node.getLeftTableExpressionNodeTyped());
+                }
             }
         }
         else if (table_expression_node_type == QueryTreeNodeType::CROSS_JOIN)

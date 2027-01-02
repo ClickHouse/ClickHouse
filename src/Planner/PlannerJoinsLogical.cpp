@@ -247,6 +247,8 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
     else if (hides_non_preserved_side && isRight(join_operator.kind))
         preserved_side = JoinTableSide::Right;
 
+    UnorderedMapWithMemoryTracking<String, JoinActionRef> constant_keys; /// By column: a column can be in several keys.
+
     JoinActionRef::AddFunction using_concat_function(FunctionFactory::instance().get("firstNonDefault", nullptr));
     for (size_t i = 0; i < num_nodes; ++i)
     {
@@ -301,6 +303,14 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             return component;
         };
 
+        VectorWithMemoryTracking<JoinActionRef> outputs;
+        /// An ALIAS column and its constant can be in one header with different types, so their names must differ.
+        auto rename_constant = [](auto & dag, const auto & nodes)
+        {
+            const auto * constant = nodes.at(0);
+            return &dag.addAlias(*constant, calculateConstantActionNodeName((*constant->column)[0], constant->result_type));
+        };
+
         std::vector<size_t> args_to_cast;
         for (size_t inner_column_index = 0; inner_column_index < inner_columns.size(); ++inner_column_index)
         {
@@ -311,10 +321,24 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             const bool keep_original_type = preserved_side == inner_column_side;
 
             auto & arg = args.emplace_back(builder_context.addExpression(inner_column));
+            auto & output = outputs.emplace_back(arg);
+            const auto & column_name = arg.getColumnName();
+            auto constant_key = constant_keys.find(column_name);
+            if (arg.getNode()->column || constant_key != constant_keys.end())
+            {
+                if (auto input = builder_context.expression_actions.findNode(column_name, /*is_input=*/ true, /*throw_if_not_found=*/ false))
+                {
+                    output = input;
+                    if (constant_key == constant_keys.end())
+                        constant_key = constant_keys.emplace(column_name, JoinActionRef::transform({arg}, rename_constant)).first;
+                    arg = constant_key->second;
+                }
+            }
             if (arg.fromNone())
                 arg.setSourceRelations(BitSet().set(0));
 
-            if (!arg.getType()->equals(*result_type) && !keep_original_type)
+            const bool needs_cast = !arg.getType()->equals(*result_type) || !output.getType()->equals(*result_type);
+            if (needs_cast && !keep_original_type)
                 args_to_cast.push_back(inner_column_index);
         }
 
@@ -324,16 +348,16 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
 
         for (size_t index : args_to_cast)
         {
-            const auto & arg = args[index];
-            const auto & arg_type = arg.getType();
+            const auto & output = outputs[index];
+            const auto & output_type = output.getType();
             const bool is_merged_key_component = left_args.size() > 1 && index < left_args.size();
             if (is_merged_key_component
-                && removeLowCardinality(arg_type)->canBeInsideNullable() && removeLowCardinality(lhs.getType())->canBeInsideNullable()
-                && fillIsColumnDefault(arg_type) && fillIsColumnDefault(lhs.getType())
-                && !conversionKeepsDefault(arg_type, result_type))
-                JoinActionRef::transform({arg, lhs}, cast_filled_component);
+                && removeLowCardinality(output_type)->canBeInsideNullable() && removeLowCardinality(lhs.getType())->canBeInsideNullable()
+                && fillIsColumnDefault(output_type) && fillIsColumnDefault(lhs.getType())
+                && !conversionKeepsDefault(output_type, result_type))
+                JoinActionRef::transform({output, lhs}, cast_filled_component);
             else
-                JoinActionRef::transform({arg}, cast_to_super);
+                JoinActionRef::transform({output}, cast_to_super);
         }
 
         /// For ASOF join, the last column in USING list is the ASOF column
