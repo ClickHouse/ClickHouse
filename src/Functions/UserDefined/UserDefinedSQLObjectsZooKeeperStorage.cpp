@@ -277,9 +277,21 @@ bool UserDefinedSQLObjectsZooKeeperStorage::storeObjectImpl(
     /// The write is already acknowledged, so a failure here must not fail the statement: the object is persisted, and
     /// `storeObject` must register it in the live registry. Instead, drop the cached session so that the next access
     /// (at the latest by the watching thread) re-reads all objects and sets the watches again.
+    /// `refreshObject` is not used here, because it removes the entry when the object cannot be loaded: `tryLoadObject`
+    /// returns null not only when the node is gone, but also when reading or parsing it fails (e.g. on an allocation failure).
+    /// Removing the entry would drop the placeholder that `storeObject` allocated before the write, and `storeObject` would
+    /// have to allocate a new entry after the write is committed. So the entry is kept, and everything is reloaded instead.
     try
     {
-        refreshObject(zookeeper, object_type, object_name);
+        if (auto ast = tryLoadObject(zookeeper, object_type, object_name))
+        {
+            setObject(object_name, *ast);
+        }
+        else
+        {
+            LOG_WARNING(log, "Cannot load the stored user-defined object {} back, all objects will be reloaded", backQuote(object_name));
+            resetAfterError();
+        }
     }
     catch (...)
     {
