@@ -140,6 +140,12 @@ struct IdentifierResolveResult
     /// of several joined tables, so `resolved_identifier` is empty and no join tree column may win.
     bool ambiguous_in_join_tree = false;
 
+    /// The identifier is an `ALIAS` column of a table that is named by the alias of an array-joined column
+    /// (see `IdentifierResolver::tryResolveAliasColumnByArrayJoinAlias`), and it is resolved into a subcolumn
+    /// of the array-joined column. Where a resolved column gives its own name to the result, this result
+    /// has the name of the identifier as it is written.
+    bool is_alias_column_by_array_join_alias = false;
+
     static IdentifierResolveResult ambiguousInJoinTree()
     {
         return { .resolved_identifier = nullptr, .resolve_place = IdentifierResolvePlace::NONE, .ambiguous_in_join_tree = true };
