@@ -64,6 +64,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_case_insensitive_syntax;
+    extern const SettingsBool prefer_column_name_to_alias;
 }
 
 namespace ErrorCodes
@@ -226,6 +227,130 @@ void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
     ast = make_intrusive<ASTIdentifier>(std::move(name_parts));
     if (!alias.empty())
         ast->setAlias(alias);
+}
+
+/// The names that an expression binds itself: the parameters of the lambdas and the aliases.
+struct BoundNames
+{
+    NameSet parameters;
+    /// The aliases of values, separately for the whole expression and for the body of each lambda.
+    std::vector<NameSet> aliases;
+    /// Only the name of a function call refers to these, see `collectLambdaBodyLambdaAliases`.
+    NameSet callable;
+
+    /// `ast` is the body of a lambda or the whole expression.
+    void addAliases(const ASTPtr & ast, const ColumnsDescription & columns)
+    {
+        NameSet callable_aliases;
+        collectLambdaBodyLambdaAliases(ast, callable_aliases, callable);
+        callable.merge(callable_aliases);
+        aliases.emplace_back();
+        std::vector<std::pair<String, String>> aliases_of_callable;
+        addValueAliases(ast, columns, aliases_of_callable);
+
+        /// In `f AS g` with the alias `f` of a lambda, `g` is a value only if `f` is also the alias of a value.
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (const auto & [alias, name] : aliases_of_callable)
+                if (hasAlias(name))
+                    changed |= aliases.back().insert(alias).second;
+        }
+    }
+
+    void addValueAliases(const ASTPtr & ast, const ColumnsDescription & columns, std::vector<std::pair<String, String>> & aliases_of_callable)
+    {
+        checkStackSize();
+
+        if (tryGetLambda(ast))
+            return;
+
+        if (auto alias = ast->tryGetAlias(); !alias.empty())
+        {
+            /// A compound name does not refer to a lambda.
+            const auto * identifier = ast->as<ASTIdentifier>();
+            const String name = identifier && !identifier->compound() ? identifier->name() : "";
+            if (callable.contains(name) && !parameters.contains(name)
+                && !columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name) && !columns.hasNested(name))
+                aliases_of_callable.emplace_back(alias, name);
+            else
+                aliases.back().insert(alias);
+        }
+
+        for (const auto & child : ast->children)
+            addValueAliases(child, columns, aliases_of_callable);
+    }
+
+    /// An alias does not bind its name in its own expression.
+    void removeAliasOf(const IAST & ast) { aliases.back().erase(ast.tryGetAlias()); }
+
+    [[nodiscard]] bool hasAlias(const String & name) const
+    {
+        return std::ranges::any_of(aliases, [&](const auto & names) { return names.contains(name); });
+    }
+
+    /// Unlike a parameter, an alias is found only by the first part: the unquoted `a.b` does not refer to the alias `a.b`.
+    [[nodiscard]] bool contains(const ASTIdentifier & identifier) const
+    {
+        return isLambdaParameterReference(identifier, parameters) || hasAlias(identifier.name_parts.front());
+    }
+};
+
+/// Collects the columns of the table that the expression reads by name, and makes their names not compound.
+/// As in a SELECT, `a.b` is the column `a.b` if the table has one, not a subcolumn of `a`, unless the expression binds this name.
+void bindNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns, BoundNames names, NameSet & column_names)
+{
+    checkStackSize();
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        String name = identifier->name();
+        names.removeAliasOf(*ast);
+        if (!columns.has(name) || names.contains(*identifier))
+            return;
+        /// As one part, the name would refer to an alias `a.b` of the expression.
+        if (identifier->compound() && !names.hasAlias(name))
+            replaceIdentifier(ast, {name});
+        column_names.insert(name);
+        return;
+    }
+
+    if (auto * lambda = tryGetLambda(ast))
+    {
+        for (const auto * parameter : getLambdaParameters(*lambda))
+            names.parameters.insert((*parameter)->as<ASTIdentifier &>().name());
+        auto & body = lambda->arguments->children[1];
+        names.addAliases(body, columns);
+        bindNamesToColumns(body, columns, std::move(names), column_names);
+        return;
+    }
+
+    names.removeAliasOf(*ast);
+    for (auto & child : ast->children)
+        bindNamesToColumns(child, columns, names, column_names);
+}
+
+NameSet bindNamesToColumns(ASTPtr & default_expression, const ColumnsDescription & columns)
+{
+    BoundNames names;
+    names.addAliases(default_expression, columns);
+    NameSet column_names;
+    bindNamesToColumns(default_expression, columns, std::move(names), column_names);
+    return column_names;
+}
+
+/// The names that a default reads: the columns of the table, and the names of other things, such as subcolumns.
+NameSet bindAndGetRequiredNames(ASTPtr & default_expression, const ColumnsDescription & columns)
+{
+    NameSet column_names = bindNamesToColumns(default_expression, columns);
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(default_expression);
+    NameSet names = data.requiredColumns();
+    /// `requiredColumns` ignores the scopes of the aliases.
+    std::erase_if(names, [&](const auto & name) { return columns.has(name); });
+    names.merge(column_names);
+    return names;
 }
 
 bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & lambda_parameters)
@@ -494,19 +619,21 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
+        /// The validation of the defaults also ignores the alias of the whole expression. It may be the name of another column.
+        if (!column_default_expr->tryGetAlias().empty())
+            column_default_expr->setAlias({});
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
-        RequiredSourceColumnsVisitor::Data columns_context;
-        RequiredSourceColumnsVisitor(columns_context).visit(column_default_expr);
-        NameSet required_columns_names = columns_context.requiredColumns();
+        const NameSet names_in_default = bindAndGetRequiredNames(column_default_expr, columns);
+        NameSet required_columns_names = names_in_default;
 
         /// The expression may read a subcolumn of a column that is not in the block and is calculated here as well
         /// (`d DEFAULT a.x.y` next to an omitted `a.x`), or of a column of the block whose NULLs are replaced by its
         /// default here. The subcolumn is taken from that calculated column:
         /// left as it is, the name would be looked up in the block, where another column may offer a subcolumn with
         /// the same name (the path `x.y` of a `JSON` column `a`).
-        for (const auto & name : columns_context.requiredColumns())
+        for (const auto & name : names_in_default)
         {
             if (block.has(name) || columns.has(name))
                 continue;
@@ -694,6 +821,26 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
+/// Whether the expressions read a column that is not in the header, but has the name of a subcolumn (`a.b` of `a`)
+/// or of a `Nested` structure (`n` of `n.a`) of the header.
+bool readColumnNamedLikeSubcolumn(const Block & header, const ASTs & expressions, const ColumnsDescription & columns)
+{
+    NameSet names;
+    for (const auto & expression : expressions)
+    {
+        auto expression_copy = expression->clone();
+        names.merge(bindNamesToColumns(expression_copy, columns));
+    }
+    std::erase_if(names, [&](const auto & name) { return header.has(name); });
+
+    auto any_prefix = [](const String & name, auto && predicate)
+    {
+        return std::ranges::any_of(Nested::getAllColumnAndSubcolumnPairs(name), [&](const auto & pair) { return predicate(String(pair.first)); });
+    };
+    return std::ranges::any_of(names, [&](const auto & name) { return any_prefix(name, [&](const auto & prefix) { return header.has(prefix); }); })
+        || std::ranges::any_of(header, [&](const auto & column) { return any_prefix(column.name, [&](const auto & prefix) { return names.contains(prefix); }); });
+}
+
 ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns)
 {
     auto execution_context = Context::createCopy(context);
@@ -701,6 +848,9 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
         execution_context->setSetting("enable_case_insensitive_syntax", false);
+    /// The aliases of the list are the values of the columns.
+    if (context->getSettingsRef()[Setting::prefer_column_name_to_alias] && readColumnNamedLikeSubcolumn(header, expr_list->children, columns))
+        execution_context->setSetting("prefer_column_name_to_alias", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
@@ -837,6 +987,21 @@ static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Blo
     return name;
 }
 
+NameOrderedSet getNamesReadByDefault(const ASTPtr & default_expression, const ColumnsDescription & columns)
+{
+    auto expression = default_expression->clone();
+    NameSet column_names = bindNamesToColumns(expression, columns);
+
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(expression);
+
+    NameOrderedSet result;
+    for (const auto & [name, _] : data.required_names)
+        if (column_names.contains(name) || !columns.has(name) || columns.hasPhysical(name))
+            result.insert(name);
+    return result;
+}
+
 NameSet getColumnsReadByDefault(
     const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns)
 {
@@ -848,9 +1013,7 @@ NameSet getColumnsReadByDefault(
         auto expression = expressions.back()->clone();
         expressions.pop_back();
 
-        RequiredSourceColumnsVisitor::Data data;
-        RequiredSourceColumnsVisitor(data).visit(expression);
-        for (const auto & required : data.requiredColumns())
+        for (const auto & required : bindAndGetRequiredNames(expression, columns))
         {
             auto name = getColumnOfSubcolumn(columns, available_columns, required);
             if (!visited.insert(name).second)
@@ -1459,15 +1622,18 @@ NameSet getNonDeterministicDefaults(
             return false;
 
         const auto it = defaults.find(column->getNameInStorage());
-        if (it == defaults.end() || !is_filled_from_default_in_some_part(it->first))
+        if (it == defaults.end())
+            return false;
+
+        /// No part holds an `ALIAS` or `EPHEMERAL` column, but it can hold a subcolumn of that name.
+        if (columns.hasPhysical(it->first) && !is_filled_from_default_in_some_part(it->first))
             return false;
 
         if (const auto visited_it = visited.find(it->first); visited_it != visited.end())
             return visited_it->second;
 
-        RequiredSourceColumnsVisitor::Data required_columns;
         auto expression = it->second.expression->clone();
-        RequiredSourceColumnsVisitor(required_columns).visit(expression);
+        const auto required_names = bindAndGetRequiredNames(expression, columns);
 
         if (!context_for_defaults)
         {
@@ -1476,7 +1642,7 @@ NameSet getNonDeterministicDefaults(
         }
 
         const bool result = callsNonDeterministicFunction(*it->second.expression, context_for_defaults)
-            || std::ranges::any_of(required_columns.requiredColumns(), is_non_deterministic);
+            || std::ranges::any_of(required_names, is_non_deterministic);
         visited.emplace(it->first, result);
         return result;
     };

@@ -20,6 +20,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/inplaceBlockConversions.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -89,17 +90,19 @@ bool injectRequiredColumnsRecursively(
     /// stages.
     checkStackSize();
 
-    /// In a default expression a name of an `EPHEMERAL` column means that column, as on insert, not a stored subcolumn
+    const auto & table_columns = storage_snapshot->metadata->getColumns();
+
+    /// In a default expression a name of an `ALIAS` or `EPHEMERAL` column means that column, as on insert, not a stored subcolumn
     /// of the same name, which `StorageSnapshot` resolves it to. The column is not stored: it is evaluated from its own
     /// default, so the inputs of that are read instead.
     if (is_default_dependency)
     {
-        if (auto ephemeral_default = storage_snapshot->metadata->getColumns().getDefault(column_name);
-            ephemeral_default && ephemeral_default->kind == ColumnDefaultKind::Ephemeral)
+        if (auto not_stored_default = table_columns.getDefault(column_name);
+            not_stored_default && !table_columns.hasPhysical(column_name))
         {
-            IdentifierNameSet identifiers;
-            if (ephemeral_default->expression)
-                ephemeral_default->expression->collectIdentifierNames(identifiers);
+            NameOrderedSet identifiers;
+            if (not_stored_default->expression)
+                identifiers = getNamesReadByDefault(not_stored_default->expression, table_columns);
 
             bool result = false;
             for (const auto & identifier : identifiers)
@@ -212,11 +215,8 @@ bool injectRequiredColumnsRecursively(
     }
 
     /// collect identifiers required for evaluation
-    IdentifierNameSet identifiers;
-    default_expression->collectIdentifierNames(identifiers);
-
     bool result = false;
-    for (const auto & identifier : identifiers)
+    for (const auto & identifier : getNamesReadByDefault(default_expression, table_columns))
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
             options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);

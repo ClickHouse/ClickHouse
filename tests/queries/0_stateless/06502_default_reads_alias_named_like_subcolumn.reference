@@ -1,0 +1,75 @@
+-- a wide and a compact part without the columns
+all_1_1_0	Wide
+all_2_2_0	Compact
+tuple	[11,11]	[11,11]	[11,11]
+tuple, String	['11','11']	['11','11']	['11','11']
+array size	[13,13]	[13,13]
+null map	[10,10]	[10,10]
+map keys	[['y','x'],['y','x']]	[['y','x'],['y','x']]
+JSON path	[11,11]	[11,11]	[11,11]
+with the stored columns	11	11	11	13	13	['y','x']	['y','x']	(777,'field')	[1,2,3]	{'x':1,'y':2}
+with the stored columns	11	11	11	13	13	['y','x']	['y','x']	(777,'field')	[1,2,3]	{'x':1,'y':2}
+PREWHERE on the tuple	11	11	11
+PREWHERE on the tuple	11	11	11
+PREWHERE on the ALIAS	11	11	11
+PREWHERE on the ALIAS	11	11	11
+PREWHERE on the twin	11	11	11
+PREWHERE on the twin	11	11	11
+-- an ALIAS column without such a subcolumn: the part stores no other column, so it is read to know the number of rows
+[8,10]
+[8,10]
+-- the stored subcolumn is read for the keys of the table
+FINAL	11	11	11
+SAMPLE	11	11	11
+-- merges store the value of the ALIAS
+horizontal	11	11	11	['y','x']	['y','x']
+vertical	11	11	11	['y','x']	['y','x']
+vertical	12	12	12	['z']	['z']
+t_horizontal	Horizontal
+t_vertical	Vertical
+-- mutations store the value of the ALIAS
+on fly	11	11	11
+stored	11	11	11
+-- INSERT
+1	11	11	11	11	11	11
+2	11	11	11	11	11	11
+3	11	11	11	11	11	11
+4	11	11	11	11	11	11
+Memory	11	11	11
+an omitted stored column	11	11	11
+-- `prefer_column_name_to_alias` works as before if no default reads such a name
+1	12	11	777	4
+-- a name that the expression itself binds still wins over the column, as in a SELECT
+lambda	777	777
+alias	1	50	50
+alias	2	50	50
+alias in a lambda	1	2
+alias in a lambda	2	4
+-- an alias binds its name only in its lambda, and not in its own expression
+old part	outside	15	15	15
+old part	own	12	12	12	12
+old part	whole	12	12	12
+INSERT	17	17	13	13	13	12	12
+omitted in a row	1	22	26	26
+omitted in a row	2	11	17	17
+a stored column	1	12	12	12
+a stored column	2	13	13	13
+-- an alias of a lambda binds only the name of a function
+old part	13	13	15	4	62	82	2
+INSERT	14	14	17	7	63	83	3
+SELECT	14	14	17	7	63	83	3
+-- the inputs of an ALIAS are not read for a name that the expression itself binds
+499500
+499500
+549500
+1001000
+1001000
+499500
+1499500
+-- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS
+0	0	0	0	1	1	1	1	1
+-- a column is not read a second time if its default depends on a non-deterministic ALIAS
+5
+5
+1	0
+1	0

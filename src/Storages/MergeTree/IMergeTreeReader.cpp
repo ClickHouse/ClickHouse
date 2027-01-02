@@ -573,26 +573,24 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
 
-        /// `EPHEMERAL` columns are only among the columns of the table, not among the virtual columns.
+        /// `ALIAS` and `EPHEMERAL` columns are only among the columns of the table, not among the virtual columns.
         const auto & combined_columns = storage_snapshot->metadata->getColumns();
 
-        /// A subcolumn with the name of an `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`) is not
-        /// that column. In the default expressions the name means the `EPHEMERAL` column, as on insert, so the subcolumn
+        /// A subcolumn with the name of an `ALIAS` or `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`)
+        /// is not that column. In the default expressions the name means the column, as on insert, so the subcolumn
         /// is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
-        auto is_subcolumn_named_as_ephemeral = [&](const NameAndTypePair & column)
+        /// If the table has no such subcolumn, the name is of the column itself, which can be read to know the number of rows.
+        auto is_named_as_not_stored = [&](const String & name)
         {
-            if (!column.isSubcolumn())
-                return false;
-            const auto * description = combined_columns.tryGet(column.name);
-            return description && description->default_desc.kind == ColumnDefaultKind::Ephemeral;
+            return combined_columns.has(name) && !combined_columns.hasPhysical(name)
+                && combined_columns.hasSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name);
         };
 
-        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `EPHEMERAL`
-        /// column is never read, so a column with its name there is such a subcolumn.
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`).
         /// The block may become empty, the number of rows is passed to the expressions separately.
-        for (const auto & column : combined_columns)
-            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral && additional_columns.has(column.name))
-                additional_columns.erase(column.name);
+        for (const auto & name : additional_columns.getNames())
+            if (is_named_as_not_stored(name))
+                additional_columns.erase(name);
 
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
@@ -601,7 +599,7 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (res_columns[pos] && is_subcolumn_named_as_ephemeral(*it))
+            if (res_columns[pos] && is_named_as_not_stored(it->name))
             {
                 /// Already read, it is returned as is.
                 continue;
@@ -632,11 +630,11 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            bool named_as_ephemeral = is_subcolumn_named_as_ephemeral(*it);
-            if (named_as_ephemeral && res_columns[pos])
+            bool named_as_not_stored = is_named_as_not_stored(it->name);
+            if (named_as_not_stored && res_columns[pos])
                 continue;
 
-            if (!named_as_ephemeral && additional_columns.has(it->name))
+            if (!named_as_not_stored && additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
                 continue;

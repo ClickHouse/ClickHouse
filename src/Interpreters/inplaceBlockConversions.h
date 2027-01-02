@@ -50,6 +50,10 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     bool null_as_default = false,
     const NameToNameMap & nested_sizes_sources = {});
 
+/// The names in a default that can mean columns or subcolumns of the table. A name that the expression binds itself, as a
+/// parameter of a lambda or as an alias, does not mean the `ALIAS` or `EPHEMERAL` column with this name.
+NameOrderedSet getNamesReadByDefault(const ASTPtr & default_expression, const ColumnsDescription & columns);
+
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.
 NameSet getColumnsReadByDefault(

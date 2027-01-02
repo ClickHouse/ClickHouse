@@ -15,6 +15,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/misc.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -291,11 +292,14 @@ static bool hasStatefulDefaultOfMissingColumn(
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ContextPtr & context,
     ContextMutablePtr & defaults_context,
-    NameSet & visited_columns)
+    NameSet & visited_columns,
+    bool is_default_dependency)
 {
     checkStackSize();
 
-    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    /// In a default the name means the `ALIAS` or `EPHEMERAL` column, not a stored subcolumn that has this name.
+    bool is_not_stored = is_default_dependency && columns.has(column_name) && !columns.hasPhysical(column_name);
+    auto column = is_not_stored ? std::nullopt : columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
     String name_in_storage = column ? column->getNameInStorage() : column_name;
     if (!visited_columns.insert(name_in_storage).second)
         return false;
@@ -333,7 +337,8 @@ static bool hasStatefulDefaultOfMissingColumn(
         return !current_column || !isNullableOrLowCardinalityNullable(column_in_part->type)
             || isNullableOrLowCardinalityNullable(current_column->type);
     };
-    if (parts && std::ranges::all_of(*parts, is_read_without_default))
+    /// A column that became `ALIAS` or `EPHEMERAL` may be calculated even if an old part still holds it.
+    if (!is_not_stored && parts && std::ranges::all_of(*parts, is_read_without_default))
         return false;
 
     /// Like the reader, check the default with all experimental settings on, since they may be disabled in the current context.
@@ -358,10 +363,9 @@ static bool hasStatefulDefaultOfMissingColumn(
     if (expression_info.is_stateful_function)
         return true;
 
-    IdentifierNameSet identifiers;
-    column_default->expression->collectIdentifierNames(identifiers);
-    for (const auto & identifier : identifiers)
-        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
+    for (const auto & identifier : getNamesReadByDefault(column_default->expression, columns))
+        if (hasStatefulDefaultOfMissingColumn(
+                identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns, /*is_default_dependency=*/ true))
             return true;
 
     return false;
@@ -376,7 +380,7 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
     {
         return hasStatefulDefaultOfMissingColumn(
             column, columns_description, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
-            visited_columns);
+            visited_columns, /*is_default_dependency=*/ false);
     });
 }
 
@@ -390,7 +394,7 @@ static bool hasStatefulDefaultOfColumns(const SourceStepWithFilter & reading, co
     {
         return hasStatefulDefaultOfMissingColumn(
             column, columns_description, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
-            visited_columns);
+            visited_columns, /*is_default_dependency=*/ false);
     });
 }
 
