@@ -11,9 +11,13 @@ namespace CompactionStatistics
 
 /** Estimate approximate amount of disk space needed for merge. With a surplus.
   * `current_time` is the moment expired parts are recognized at; 0 means the local clock.
+  * If `can_use_ttl_merges` is false, the merge keeps expired rows, so expired parts are counted.
   */
 UInt64 estimateNeededDiskSpaceForMerge(
-    const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted = false, time_t current_time = 0);
+    const MergeTreeDataPartsVector & source_parts,
+    const bool & account_for_deleted = false,
+    time_t current_time = 0,
+    bool can_use_ttl_merges = true);
 
 /** Estimate approximate amount of disk space needed to mutate a part. With a surplus.
   * A mutation may write back the rows of a part whose TTL has expired, so such a part counts like any other.

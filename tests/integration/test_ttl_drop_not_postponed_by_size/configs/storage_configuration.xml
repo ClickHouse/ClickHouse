@@ -29,6 +29,14 @@
                 <type>local</type>
                 <path>/ttl_drop_gate_mixed/</path>
             </gate_mixed>
+            <gate_hot>
+                <type>local</type>
+                <path>/ttl_drop_gate_hot/</path>
+            </gate_hot>
+            <gate_cold>
+                <type>local</type>
+                <path>/ttl_drop_gate_cold/</path>
+            </gate_cold>
         </disks>
         <policies>
             <only_a>
@@ -80,6 +88,23 @@
                     </main>
                 </volumes>
             </only_mixed>
+            <only_hot>
+                <volumes>
+                    <main>
+                        <disk>gate_hot</disk>
+                    </main>
+                </volumes>
+            </only_hot>
+            <tiered>
+                <volumes>
+                    <hot>
+                        <disk>gate_hot</disk>
+                    </hot>
+                    <cold>
+                        <disk>gate_cold</disk>
+                    </cold>
+                </volumes>
+            </tiered>
         </policies>
     </storage_configuration>
 </clickhouse>
