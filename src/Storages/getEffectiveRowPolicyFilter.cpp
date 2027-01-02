@@ -77,12 +77,14 @@ bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & s
 {
     try
     {
+        Exception::SuppressErrorCodesScope suppress_error_codes;
         return getEffectiveRowPolicyFilter(storage, storage_id, context) != nullptr;
     }
-    catch (const Exception & e)
+    catch (Exception & e)
     {
         if (e.code() == ErrorCodes::ACCESS_DENIED)
             return true;
+        e.recordToSystemErrors();
         throw;
     }
 }

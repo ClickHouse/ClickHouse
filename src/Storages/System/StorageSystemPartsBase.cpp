@@ -23,6 +23,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Access/ContextAccess.h>
 #include <Databases/IDatabase.h>
 #include <Parsers/ASTIdentifier.h>
@@ -256,6 +257,14 @@ StoragesInfo::getProjectionParts(MergeTreeData::DataPartStateVector & state, boo
     }
 
     return data->getProjectionPartsVectorForInternalUsage({State::Active}, &state, need_stop);
+}
+
+bool StoragesInfo::hasRowOrMaskingPolicy(const ContextPtr & context) const
+{
+    /// Reads apply masking policies by the table's current name, so both names are checked.
+    const StorageID listed_id(database, table);
+    return isReadRestrictedByRowPolicies(*data, listed_id, context) || MergeTreeData::hasEnabledMaskingPolicies(listed_id, context)
+        || data->hasEnabledMaskingPolicies(context);
 }
 
 StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_database, std::optional<ActionsDAG> filter_by_other_columns, ContextPtr context)

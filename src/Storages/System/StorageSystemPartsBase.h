@@ -58,6 +58,8 @@ struct StoragesInfo
     /// and time limits, and if the time limit is exceeded in the 'break' mode, stops early.
     MergeTreeData::DataPartsVector getParts(MergeTreeData::DataPartStateVector & state, bool has_state_column, const std::shared_ptr<QueryStatus> & query_status) const;
     MergeTreeData::ProjectionPartsVector getProjectionParts(MergeTreeData::DataPartStateVector & state, bool has_state_column, const std::shared_ptr<QueryStatus> & query_status) const;
+
+    [[nodiscard]] bool hasRowOrMaskingPolicy(const ContextPtr & context) const;
 };
 
 /** A helper class that enumerates the storages that match given query. */
@@ -154,8 +156,7 @@ protected:
 
     virtual RowSource getRowSource() const { return RowSource::DataParts; }
 
-    /// Called once per storage before its rows. Returns nullptr to skip the storage
-    /// if the query ran into its time limit in the 'break' mode.
+    /// Called once per storage before its rows. Returns nullptr to skip the storage.
     virtual StorageProcessingStatePtr prepareStorage(ContextPtr /*context*/, const StoragesInfo & /*info*/, const std::vector<UInt8> & /*columns_mask*/)
     {
         return std::make_unique<StorageProcessingState>();
