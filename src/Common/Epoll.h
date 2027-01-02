@@ -110,6 +110,9 @@ public:
 private:
     int epoll_fd;
     std::atomic<int> events_count;
+#if defined(OS_SUNOS)
+    bool has_nested_epolls;
+#endif
 #if defined(OS_DARWIN)
     /// kqueue's EV_ADD re-arms an existing registration instead of failing, so unlike
     /// epoll_ctl(EPOLL_CTL_ADD) it cannot report EEXIST on its own. Track the registered descriptors

@@ -28,7 +28,17 @@ namespace ErrorCodes
 
 #if defined(OS_LINUX) || defined(OS_SUNOS)
 
-Epoll::Epoll(EpollNesting) : events_count(0)
+#if defined(OS_SUNOS)
+/// The illumos kernel can lose a wakeup of `epoll_wait` if it comes from an epoll descriptor nested in this one.
+/// The event is not lost, the next `epoll_wait` returns it. So wait at most this many milliseconds at a time.
+static constexpr int max_wait_on_illumos = 100;
+#endif
+
+Epoll::Epoll([[maybe_unused]] EpollNesting nesting)
+    : events_count(0)
+#if defined(OS_SUNOS)
+    , has_nested_epolls(nesting != EpollNesting::Leaf)
+#endif
 {
     epoll_fd = epoll_create1(0);
     if (epoll_fd == -1)
@@ -36,6 +46,9 @@ Epoll::Epoll(EpollNesting) : events_count(0)
 }
 
 Epoll::Epoll(Epoll && other) noexcept : epoll_fd(other.epoll_fd), events_count(other.events_count.load())
+#if defined(OS_SUNOS)
+    , has_nested_epolls(other.has_nested_epolls)
+#endif
 {
     other.epoll_fd = -1;
 }
@@ -45,6 +58,9 @@ Epoll & Epoll::operator=(Epoll && other) noexcept
     epoll_fd = other.epoll_fd;
     other.epoll_fd = -1;
     events_count.store(other.events_count.load());
+#if defined(OS_SUNOS)
+    has_nested_epolls = other.has_nested_epolls;
+#endif
     return *this;
 }
 
@@ -87,12 +103,18 @@ size_t Epoll::getManyReady(int max_events, epoll_event * events_out, int timeout
     int ready_size = 0;
     while (true)
     {
-        ready_size = epoll_wait(epoll_fd, events_out, max_events, timeout);
+        int wait_timeout = timeout;
+#if defined(OS_SUNOS)
+        if (has_nested_epolls && (timeout < 0 || timeout > max_wait_on_illumos))
+            wait_timeout = max_wait_on_illumos;
+#endif
+        ready_size = epoll_wait(epoll_fd, events_out, max_events, wait_timeout);
 
-        /// If `ready_size` = 0, it's timeout.
-        if (ready_size < 0)
+        /// If `ready_size` = 0, it's timeout, unless only a part of it was waited for.
+        const bool is_partial_wait = ready_size == 0 && wait_timeout != timeout;
+        if (ready_size < 0 || is_partial_wait)
         {
-            if (errno == EINTR)
+            if (is_partial_wait || errno == EINTR)
             {
                 /// Only a positive timeout accrues against a deadline. A zero timeout is a
                 /// non-blocking readiness probe (callers use getManyReady(..., 0) to detect an
