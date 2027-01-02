@@ -7308,7 +7308,7 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
     {
         for (auto & child : elem->getChildren())
         {
-            if (child)
+            if (child && expressions_visitor.needChildVisit(elem, child))
                 expressions_visitor.visit(child);
         }
     }

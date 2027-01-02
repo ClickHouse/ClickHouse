@@ -13,7 +13,7 @@ namespace DB
 bool isGroupConcatWithSeparatorArgument(const FunctionNode & function_node, const ContextPtr & context);
 
 /** Visitor that extracts expression and function aliases from node and initialize scope tables with it.
-  * Does not go into child lambdas and queries.
+  * Does not go into lambdas and queries, also when the traversal starts from one: their aliases are visible only inside them.
   *
   * Important:
   * Identifier nodes with aliases are added both in alias to expression and alias to function map.
@@ -51,6 +51,11 @@ public:
 
     bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
     {
+        /// Only the node that the traversal starts from can be such a parent, e.g. `WHERE (SELECT 1 AS x)`.
+        const auto parent_type = parent->getNodeType();
+        if (parent_type == QueryTreeNodeType::LAMBDA || parent_type == QueryTreeNodeType::QUERY || parent_type == QueryTreeNodeType::UNION)
+            return false;
+
         if (auto * /*lambda_node*/ _ = child->as<LambdaNode>())
         {
             updateAliasesIfNeeded(child);
@@ -104,9 +109,6 @@ private:
 
         // Table expressions (TABLE, TABLE_FUNCTION) have their own alias namespace
         // and are handled during join tree resolution, not expression alias collection.
-        // They can be encountered here when a scalar subquery in PREWHERE/QUALIFY/etc.
-        // contains a table function with an alias (e.g., VALUES(...) AS t), because
-        // the visitor recurses into the subquery's children including its join tree.
         if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::TABLE_FUNCTION)
             return;
 
