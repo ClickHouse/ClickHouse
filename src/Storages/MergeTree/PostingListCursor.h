@@ -86,7 +86,8 @@ struct LazyPostingsStats
 /// in the dictionary stream and decoded entirely in `prepareSegment`; no .pst stream is used.
 ///
 /// Two access patterns:
-///   1. Iterator: `valid` / `value` / `next` / `advance` — for leapfrog intersection.
+///   1. Iterator: `valid` / `value` / `next` / `advance` — for leapfrog intersection. It walks the stored values:
+///      doc_ids, or ids of blocks of rows for a coarse posting list, which only `lazyIntersectPostingLists` expects.
 ///   2. Linear scan: `linearOr` / `linearAnd` — for brute-force bitmap operations.
 class PostingListCursor
 {
@@ -104,7 +105,8 @@ public:
 
     /// Fully-materialized posting list over a pre-flattened, shared, immutable sorted array (analyzer-folded
     /// or already-decoded postings). Cardinality, density and the row-id range derive from the array itself.
-    explicit PostingListCursor(PaddedPODArrayPtr shared_values_);
+    /// A non-zero `coarse_shift_` means the array holds ids of blocks of `1 << coarse_shift_` rows.
+    explicit PostingListCursor(PaddedPODArrayPtr shared_values_, UInt8 coarse_shift_ = 0);
 
     /// Sets bits in `data` for all doc_ids in [row_offset, row_offset + num_rows).
     /// Returns the range of rows for which bytes were set.
@@ -116,17 +118,20 @@ public:
     /// Returns the range of rows for which counters were incremented.
     PostingsApplyWindow linearAnd(UInt8 * data, size_t row_offset, size_t num_rows, UInt8 num_applied);
 
-    /// Move to the next doc_id.
+    /// Move to the next stored value.
     void next();
 
-    /// True if cursor points to a valid doc_id.
+    /// True if cursor points to a valid stored value.
     [[nodiscard]] bool valid() const { return is_valid; }
 
-    /// Current doc_id. Undefined when `valid` returns false.
+    /// Current stored value. Undefined when `valid` returns false.
     [[nodiscard]] uint32_t value() const { return decoded_values_ptr[index]; }
 
-    /// Advance to the first doc_id >= target.
+    /// Advance to the first stored value >= target.
     void advance(uint32_t target);
+
+    /// Non-zero for a coarse posting list, whose stored values are ids of blocks of `1 << coarse_shift` rows.
+    [[nodiscard]] UInt8 getCoarseShift() const { return coarse_shift; }
 
     /// Posting list density: cardinality / (max_doc_id - min_doc_id + 1).
     /// Used to choose between leapfrog and brute-force algorithms.
@@ -160,7 +165,7 @@ private:
     /// itself: `prepareSegment` compares it with the row range of the token. Invoked on a cache miss (or when there is no cache).
     PostingListSegment buildPostingSegment(size_t segment_idx);
 
-    /// Advance to the first doc_id >= target within the current segment.
+    /// Advance to the first stored value >= target within the current segment.
     /// Uses binary search on `block_last_row_ids` for O(log N) access.
     /// Returns false if target exceeds this segment's range.
     bool advanceImpl(uint32_t target);
@@ -168,7 +173,7 @@ private:
     /// Decode the packed block at `block_idx` into `decoded_values`.
     void decodeBlock(size_t block_idx);
 
-    /// Linear scan over an embedded (fully materialized) posting list.
+    /// Linear scan over an embedded (fully materialized) posting list, of rows or of blocks of rows.
     /// Returns the range of rows written.
     template <PadOp op>
     PostingsApplyWindow linearEmbedded(UInt8 * data, size_t row_offset, size_t num_rows);
@@ -176,7 +181,7 @@ private:
     /// Linear scan over a compressed posting list: iterates segments and packed blocks, with
     /// segment- and block-level skips for regions already resolved by `op` (see `canSkipRegion`).
     /// Returns the range of rows written.
-    template <PadOp op>
+    template <PadOp op, bool coarse>
     PostingsApplyWindow linearSegments(UInt8 * data, size_t row_offset, size_t num_rows, UInt8 num_applied);
 
     /// Linear scan over the decoded values (`decoded_values_ptr`), resumed from the read position `index`.
@@ -184,6 +189,11 @@ private:
     /// Inlined: `linearSegments` calls it for every decoded block.
     template <PadOp op>
     ALWAYS_INLINE PostingsApplyWindow linearDecoded(UInt8 * data, size_t row_offset, size_t num_rows);
+
+    /// The same for decoded block ids of a coarse posting list: pads the rows of the blocks clipped to the window.
+    /// Leaves `index` at the first block that is not entirely before the end of the window.
+    template <PadOp op>
+    PostingsApplyWindow linearDecodedCoarse(UInt8 * data, size_t row_offset, size_t num_rows);
 
     MergeTreeReaderStream * stream = nullptr;
     const TokenPostingsInfo * info = nullptr;
@@ -197,6 +207,9 @@ private:
 
     size_t total_segments = 0;
     bool is_embedded = false;
+
+    /// See `getCoarseShift`.
+    UInt8 coarse_shift = 0;
     double density_val = 0;
 
     /// Set for the shared-array cursor: the postings are read from this shared, immutable, sorted array.

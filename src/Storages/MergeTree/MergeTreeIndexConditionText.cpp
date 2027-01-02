@@ -316,6 +316,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
     MergeTreeIndexTextPostprocessorPtr postprocessor_,
     bool has_positions_,
+    bool has_coarse_postings_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
     JSONIndexArgumentTypes json_argument_types_,
     TextIndexAutomatonBudgetPtr automaton_budget_)
@@ -333,6 +334,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , has_postprocessor(postprocessor && postprocessor->hasActions())
     , automaton_budget(automaton_budget_ ? std::move(automaton_budget_) : std::make_shared<TextIndexAutomatonBudget>())
     , has_positions(has_positions_)
+    , has_coarse_postings(has_coarse_postings_)
 {
     if (!predicate)
     {
@@ -388,6 +390,13 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
 
         for (const auto & search_query : element.text_search_queries)
         {
+            /// A coarse posting list also holds the rows next to the matching ones, so it never answers a predicate alone.
+            if (has_coarse_postings && search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact)
+            {
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Exact direct read of function '{}' from a text index with coarse postings", search_query->getFunctionName());
+            }
+
             all_search_tokens_set.insert(search_query->getTokens().begin(), search_query->getTokens().end());
             all_search_queries[search_query->getHash()] = search_query;
         }
@@ -511,6 +520,11 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getHintOrNoneMode() const
     return settings[Setting::query_plan_text_index_add_hint] ? TextIndexDirectReadMode::Hint : TextIndexDirectReadMode::None;
 }
 
+TextIndexDirectReadMode MergeTreeIndexConditionText::getExactOrHintMode() const
+{
+    return has_coarse_postings ? getHintOrNoneMode() : TextIndexDirectReadMode::Exact;
+}
+
 TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const String & function_name) const
 {
     const bool is_array_tokenizer = (tokenizer->getType() == ITokenizer::Type::Array);
@@ -521,21 +535,21 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
     {
         const bool is_exact = function_name == "equals" || function_name == "in" || function_name == "globalIn"
             || function_name == "has" || function_name == "mapContainsKeyValue";
-        return is_exact ? TextIndexDirectReadMode::Exact : TextIndexDirectReadMode::None;
+        return is_exact && !has_coarse_postings ? TextIndexDirectReadMode::Exact : TextIndexDirectReadMode::None;
     }
 
     if (function_name == "hasToken"
         || function_name == "hasAnyTokens"
         || function_name == "hasAllTokens")
     {
-        return TextIndexDirectReadMode::Exact;
+        return getExactOrHintMode();
     }
 
     if (function_name == "hasPhrase")
-        return has_positions ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
+        return has_positions ? getExactOrHintMode() : getHintOrNoneMode();
 
-    /// Exact mode requires array tokenizer with neither pre- nor postprocessor.
-    const bool can_be_exact_read_mode = is_array_tokenizer && !has_preprocessor && !has_postprocessor;
+    /// Exact mode requires array tokenizer with neither pre- nor postprocessor, and postings of single rows.
+    const bool can_be_exact_read_mode = is_array_tokenizer && !has_preprocessor && !has_postprocessor && !has_coarse_postings;
 
     if (function_name == "equals"
         || function_name == "has"
@@ -671,11 +685,13 @@ bool queryMayBeTrueInRange(
 
     if (search_mode == TextSearchMode::All || !query_builder.needReadPostings())
     {
-        /// An allocation-free check that the folded posting list has a value in the closed range of rows.
+        /// An allocation-free check that the folded posting list has a value in the closed range of rows,
+        /// or in the blocks that hold them for a coarse index.
+        const auto stored_range = current_range->toStored(query_builder.coarse_shift);
         return roaring::api::roaring_bitmap_intersect_with_range(
             &query_builder.postings->roaring,
-            current_range->begin,
-            static_cast<UInt64>(current_range->end) + 1);
+            stored_range.begin,
+            static_cast<UInt64>(stored_range.end) + 1);
     }
 
     return true;
@@ -1674,7 +1690,7 @@ bool MergeTreeIndexConditionText::trySearchLikePattern(
         return false;
 
     const auto is_exact = (is_infix || tokenizer->getType() == ITokenizer::Type::Array) && allow_exact_mode;
-    const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
+    const auto pattern_read_mode = is_exact ? getExactOrHintMode() : getHintOrNoneMode();
 
     out.function = RPNElement::FUNCTION_LIKE;
     out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));
@@ -2056,7 +2072,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         auto exact_if_single_token = [&](const VectorWithMemoryTracking<String> & phrase_tokens)
         {
             if (!use_positions && candidate_for_exact_mode && !column_is_nullable && phrase_tokens.size() == 1)
-                direct_read_mode = TextIndexDirectReadMode::Exact;
+                direct_read_mode = getExactOrHintMode();
         };
 
         /// An Array phrase carries the tokens verbatim: neither the tokenizer nor the preprocessor applies.
@@ -2155,7 +2171,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             if (patterns.size() == 1 && affix_patterns_allowed)
             {
                 const auto is_exact = is_array_tokenizer && candidate_for_exact_mode;
-                const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
+                const auto pattern_read_mode = is_exact ? getExactOrHintMode() : direct_read_mode;
 
                 out.function = RPNElement::FUNCTION_LIKE;
                 out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));

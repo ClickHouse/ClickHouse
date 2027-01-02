@@ -141,9 +141,10 @@ PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsIn
     const UInt64 max_cardinality = info.getMaxSegmentCardinality(segment_idx);
     if (segment.doc_count > max_cardinality)
     {
+        const auto segment_range = info.getStoredRange(segment_idx);
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted posting list segment: segment {} holds {} row ids, while its row range [{}, {}] and its token allow at most {}",
-            segment_idx, segment.doc_count, info.ranges[segment_idx].begin, info.ranges[segment_idx].end, max_cardinality);
+            segment_idx, segment.doc_count, segment_range.begin, segment_range.end, max_cardinality);
     }
 
     const bool has_weights = scoring != TextIndexScoringKind::None;
