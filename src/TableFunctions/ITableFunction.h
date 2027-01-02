@@ -19,6 +19,7 @@ namespace DB
 
 class AccessFlags;
 class Context;
+struct StorageID;
 
 /** Interface for table functions.
   *
@@ -138,6 +139,11 @@ public:
     /// Whether `checkSourceAccess` passes, without throwing.
     bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
 
+    /// Check the access needed to read the metadata of the objects this function derives from, as
+    /// opposed to its source kind, which `checkSourceAccess` covers. Called from both base-class
+    /// seams: resolving a structure is a `DESCRIBE` and needs `SHOW COLUMNS`, naming needs `SHOW TABLES`.
+    virtual void checkSourceObjectAccess(const ContextPtr & /*context*/, bool /*for_structure*/) const {}
+
     /// Check the `CREATE TEMPORARY TABLE` grant, required to use a table function unless it is allowed
     /// in readonly mode and the query is not an insert.
     void checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const;
@@ -174,6 +180,15 @@ protected:
     /// a positional argument is an ordinary comparison and is still analyzed.
     static void appendNamedArgumentIndexes(
         const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
+
+    /// Check `access_type` on the name the function was given, before that name is resolved.
+    void checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const;
+
+    /// Metadata of an `Alias` is its target's, so reading it also needs `access_type` on the target,
+    /// the way `DESCRIBE` of that name does. Takes the resolved storage so the check binds to the
+    /// object whose metadata is consumed.
+    void checkSourceStorageAccess(
+        const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const;
 
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
