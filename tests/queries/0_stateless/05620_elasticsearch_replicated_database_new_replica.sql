@@ -6,7 +6,7 @@ CREATE DATABASE {CLICKHOUSE_DATABASE:Identifier} ENGINE = Replicated('/test/{dat
 
 SET distributed_ddl_output_mode = 'none';
 SET enable_elasticsearch = 1;
-CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.es_function AS elasticsearch('http://localhost:1', 'logs');
+CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.es_function (document JSON) AS elasticsearch('http://localhost:1', 'logs');
 CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.es_engine (document JSON) ENGINE = Elasticsearch('http://localhost:1', 'logs');
 
 -- A new replica restores the tables from the stored definitions, without the settings of the session that created them.

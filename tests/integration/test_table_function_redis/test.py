@@ -227,3 +227,38 @@ def test_data_type(started_cluster):
 
     assert len(response) == 1
     assert response[0] == ["2023-06-01 00:00:00", "2023-06-01 00:00:00"]
+
+
+def test_create_table_as_table_function(started_cluster):
+    client = get_redis_connection()
+    address = get_address_for_ch()
+
+    # clean all
+    client.flushall()
+    client.close()
+
+    table_function = (
+        f"redis('{address}', 'k', 'k String, v UInt32', 1, 'clickhouse', 10)"
+    )
+
+    node.query("DROP TABLE IF EXISTS redis_tf")
+    node.query(f"CREATE TABLE redis_tf AS {table_function}")
+
+    # The table is stored as a table of the engine, with db_index and the password at the slots of the engine.
+    create_statement = node.query("SHOW CREATE TABLE redis_tf")
+    assert (
+        f"ENGINE = Redis(\\'{address}\\', 1, \\'[HIDDEN]\\', 10)" in create_statement
+    )
+    assert "PRIMARY KEY k" in create_statement
+
+    node.query("INSERT INTO redis_tf VALUES ('a', 1), ('b', 2)")
+
+    expected = "a\t1\nb\t2\n"
+    assert node.query("SELECT * FROM redis_tf ORDER BY k") == expected
+    assert node.query(f"SELECT * FROM {table_function} ORDER BY k") == expected
+
+    node.query("DETACH TABLE redis_tf")
+    node.query("ATTACH TABLE redis_tf")
+    assert node.query("SELECT * FROM redis_tf ORDER BY k") == expected
+
+    node.query("DROP TABLE redis_tf")
