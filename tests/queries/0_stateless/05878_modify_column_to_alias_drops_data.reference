@@ -47,6 +47,7 @@ queued	1	8
 same alter	1	43	UInt64
 cleared attached	7	[5]	[0]
 cleared attached stores	['n.a']
+renamed attached	0	7
 drop index	1	0
 add index mutations	0
 ttl	1	0	5

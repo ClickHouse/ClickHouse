@@ -5280,7 +5280,9 @@ static void addColumnIfAllAreDropped(
         const auto name = alter_conversions.columnHasNewName(column.name) ? alter_conversions.getColumnNewName(column.name) : column.name;
         if (columns.hasPhysical(name) || name == RowExistsColumn::name)
             return;
-        stores_column_of_table |= columns.has(name) || alter_conversions.isColumnDropped(column.name, share_nested_offsets);
+        /// A column renamed before the part was attached is dropped under its new name.
+        stores_column_of_table |= columns.has(name)
+            || (applied_conversions.hasDroppedColumns() && alter_conversions.isColumnDropped(column.name, share_nested_offsets));
     }
 
     /// A mutation fails on a part that stores only columns unknown to the table, because adding them back recovers its data.

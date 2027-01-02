@@ -30,6 +30,7 @@ DROP TABLE IF EXISTS t_only_q_patch;
 DROP TABLE IF EXISTS t_queued;
 DROP TABLE IF EXISTS t_same_alter;
 DROP TABLE IF EXISTS t_cleared_attached;
+DROP TABLE IF EXISTS t_renamed_attached;
 DROP TABLE IF EXISTS t_drop_index;
 DROP TABLE IF EXISTS t_add_index;
 DROP TABLE IF EXISTS t_ttl;
@@ -312,6 +313,17 @@ SELECT 'cleared attached', q, n.a, n.b FROM t_cleared_attached;
 SELECT 'cleared attached stores', groupArray(column) FROM system.parts_columns
 WHERE database = currentDatabase() AND table = 't_cleared_attached' AND active AND column NOT LIKE '\\_%';
 
+-- The part stores the only column under the name from before the part was attached.
+CREATE TABLE t_renamed_attached (q UInt32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/05878_t_renamed_attached', 'r1') ORDER BY tuple();
+INSERT INTO t_renamed_attached VALUES (42);
+ALTER TABLE t_renamed_attached ADD COLUMN id UInt64;
+ALTER TABLE t_renamed_attached DETACH PARTITION ALL;
+ALTER TABLE t_renamed_attached RENAME COLUMN q TO p;
+ALTER TABLE t_renamed_attached ATTACH PARTITION ALL;
+ALTER TABLE t_renamed_attached MODIFY COLUMN p UInt32 ALIAS toUInt32(id + 7);
+SELECT 'renamed attached', id, p FROM t_renamed_attached;
+
 -- An earlier clause of the ALTER may drop or add the index that reads the column.
 CREATE TABLE t_drop_index (id UInt64, q UInt32, INDEX i q TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_drop_index VALUES (1, 42);
@@ -360,6 +372,7 @@ DROP TABLE t_only_q_patch;
 DROP TABLE t_queued;
 DROP TABLE t_same_alter;
 DROP TABLE t_cleared_attached;
+DROP TABLE t_renamed_attached;
 DROP TABLE t_drop_index;
 DROP TABLE t_add_index;
 DROP TABLE t_ttl;
