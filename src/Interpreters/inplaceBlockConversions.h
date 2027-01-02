@@ -66,8 +66,9 @@ NameToNameMap getNestedSizesSources(
 void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
 
 /// Tries to convert columns in block to required_columns
+/// The NULLs of `columns_with_nulls_to_default` are replaced by a DEFAULT, as if their type in block were Nullable.
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
-    const ColumnsDescription & columns, bool forbid_default_defaults = false);
+    const ColumnsDescription & columns, bool forbid_default_defaults = false, const NameSet & columns_with_nulls_to_default = {});
 
 /// Of `column_names`, the ones a read can fill from a `DEFAULT` that calls a non-deterministic function, such as `rand64`,
 /// itself or through the defaults of the columns it reads. Two reads of a part that lacks such a column fill it with

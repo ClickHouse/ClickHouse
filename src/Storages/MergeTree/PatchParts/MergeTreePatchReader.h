@@ -33,6 +33,9 @@ public:
     IMergeTreeReader * getReader() const { return reader.get(); }
     std::optional<NameAndTypePair> tryGetSubcolumnToExtract(const String & name) const { return subcolumns_to_extract.tryGetByName(name); }
 
+    /// The type of @column_name in the patch blocks this reader returns, nullptr if it does not read the column.
+    DataTypePtr getColumnTypeInPatch(const String & column_name) const;
+
 protected:
     ReadResult readPatchRanges(MarkRanges ranges);
 
