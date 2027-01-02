@@ -20,6 +20,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatFactory.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/MultiSearchImpl.h>
@@ -2465,8 +2466,9 @@ static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
     {
         result = ActionsDAG::evaluatePartialResult(default_input, subdag.getOutputs(), /*input_rows_count=*/ 1);
     }
-    catch (const Exception &)
+    catch (const Exception & e)
     {
+        rethrowIfQueryCancelled(e);
         return true;
     }
 

@@ -11,6 +11,8 @@
 namespace DB
 {
 
+class Exception;
+
 /// Throttled cancellation checkpoint for a loop inside one function call. Lives on the stack of a single
 /// vector call, so it is never shared between threads. Counted in loop ITERATIONS, not bytes: an iteration
 /// can cost a full search or match attempt while advancing almost no data. Bytes are charged on top,
@@ -65,5 +67,9 @@ std::function<void()> makeCancellationCheck(std::string function_name);
 /// The same check, made once for the query of `context`: throws also under `timeout_overflow_mode = 'break'`, for work
 /// that must not act on a partial result. `operation` names the work in the message.
 void throwIfQueryCancelled(const ContextPtr & context, std::string_view operation);
+
+/// For a catch block that ignores the failures of a best-effort evaluation: rethrows a timeout, which the `break`
+/// overflow mode raises without marking the query as killed, and throws if the query is killed.
+void rethrowIfQueryCancelled(const Exception & e);
 
 }
