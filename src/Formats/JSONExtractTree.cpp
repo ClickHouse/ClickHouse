@@ -175,7 +175,7 @@ bool tryGetNumericValueFromJSONElement(
     bool allow_type_conversion,
     bool no_int_truncation_from_double,
     bool precise_float_parsing,
-    String & error)
+    String * error)
 {
     switch (element.type())
     {
@@ -189,7 +189,8 @@ bool tryGetNumericValueFromJSONElement(
             }
             else if (!allow_type_conversion || !accurate::convertNumeric<Float64, NumberType, false>(element.getDouble(), value))
             {
-                error = fmt::format("cannot convert double value {} to {}", element.getDouble(), TypeName<NumberType>);
+                if (error)
+                    *error = fmt::format("cannot convert double value {} to {}", element.getDouble(), TypeName<NumberType>);
                 return false;
             }
             else if (no_int_truncation_from_double && static_cast<Float64>(value) != element.getDouble())
@@ -197,21 +198,24 @@ bool tryGetNumericValueFromJSONElement(
                 /// The JSON double has a fractional part (or is otherwise not exactly representable as `NumberType`).
                 /// Refuse the conversion so that the caller (e.g. `VariantNode`) can fall through to a
                 /// floating-point or `Decimal` member that represents the value losslessly.
-                error = fmt::format("cannot convert non-integral double value {} to {} without truncation", element.getDouble(), TypeName<NumberType>);
+                if (error)
+                    *error = fmt::format("cannot convert non-integral double value {} to {} without truncation", element.getDouble(), TypeName<NumberType>);
                 return false;
             }
             break;
         case ElementType::UINT64:
             if (!accurate::convertNumeric<UInt64, NumberType, false>(element.getUInt64(), value))
             {
-                error = fmt::format("cannot convert UInt64 value {} to {}", element.getUInt64(), TypeName<NumberType>);
+                if (error)
+                    *error = fmt::format("cannot convert UInt64 value {} to {}", element.getUInt64(), TypeName<NumberType>);
                 return false;
             }
             break;
         case ElementType::INT64:
             if (!accurate::convertNumeric<Int64, NumberType, false>(element.getInt64(), value))
             {
-                error = fmt::format("cannot convert Int64 value {} to {}", element.getInt64(), TypeName<NumberType>);
+                if (error)
+                    *error = fmt::format("cannot convert Int64 value {} to {}", element.getInt64(), TypeName<NumberType>);
                 return false;
             }
             break;
@@ -221,7 +225,8 @@ bool tryGetNumericValueFromJSONElement(
                 value = static_cast<NumberType>(element.getBool());
                 break;
             }
-            error = fmt::format("cannot convert bool value to {}", TypeName<NumberType>);
+            if (error)
+                *error = fmt::format("cannot convert bool value to {}", TypeName<NumberType>);
             return false;
         case ElementType::STRING:
         {
@@ -234,7 +239,8 @@ bool tryGetNumericValueFromJSONElement(
                 const bool parsed = precise_float_parsing ? tryReadFloatTextPrecise(value, rb) : tryReadFloatImpreciseForCompatibility(value, rb);
                 if (!parsed || !rb.eof())
                 {
-                    error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
+                    if (error)
+                        *error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
                     return false;
                 }
             }
@@ -251,7 +257,8 @@ bool tryGetNumericValueFromJSONElement(
                         digits.remove_prefix(1);
                     if (!digits.empty() && std::all_of(digits.begin(), digits.end(), isNumericASCII))
                     {
-                        error = fmt::format("value {} is out of bounds of type {}", element.getString(), TypeName<NumberType>);
+                        if (error)
+                            *error = fmt::format("value {} is out of bounds of type {}", element.getString(), TypeName<NumberType>);
                         return false;
                     }
                 }
@@ -262,13 +269,15 @@ bool tryGetNumericValueFromJSONElement(
                 const bool parsed = precise_float_parsing ? tryReadFloatTextPrecise(tmp_float, rb) : tryReadFloatImpreciseForCompatibility(tmp_float, rb);
                 if (!parsed || !rb.eof())
                 {
-                    error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
+                    if (error)
+                        *error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
                     return false;
                 }
 
                 if (!accurate::convertNumeric<Float64, NumberType, false>(tmp_float, value))
                 {
-                    error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
+                    if (error)
+                        *error = fmt::format("cannot parse {} value here: \"{}\"", TypeName<NumberType>, element.getString());
                     return false;
                 }
 
@@ -276,7 +285,8 @@ bool tryGetNumericValueFromJSONElement(
                 {
                     /// The JSON string parsed as a non-integral float. Refuse the truncating conversion so
                     /// `VariantNode` can fall through to a floating-point or `Decimal` member.
-                    error = fmt::format("cannot parse {} value here: \"{}\" (non-integral)", TypeName<NumberType>, element.getString());
+                    if (error)
+                        *error = fmt::format("cannot parse {} value here: \"{}\" (non-integral)", TypeName<NumberType>, element.getString());
                     return false;
                 }
             }
@@ -381,7 +391,8 @@ public:
                 return true;
             }
 
-            error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
+            if (insert_settings.build_error_messages)
+                error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
             return false;
         }
 
@@ -394,9 +405,9 @@ public:
         }
 
         NumberType value{};
-        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, error))
+        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, insert_settings.build_error_messages ? &error : nullptr))
         {
-            if (error.empty())
+            if (insert_settings.build_error_messages && error.empty())
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
@@ -437,7 +448,8 @@ public:
                 return true;
             }
 
-            error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
+            if (insert_settings.build_error_messages)
+                error = fmt::format("cannot parse {} value from null", TypeName<NumberType>);
             return false;
         }
 
@@ -451,9 +463,9 @@ public:
         }
 
         NumberType value;
-        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, error))
+        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/ true, insert_settings.allow_type_conversion, insert_settings.no_int_truncation_from_double, format_settings.precise_float_parsing, insert_settings.build_error_messages ? &error : nullptr))
         {
-            if (error.empty())
+            if (insert_settings.build_error_messages && error.empty())
                 error = fmt::format("cannot read {} value from JSON element: {}", TypeName<NumberType>, jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
@@ -1751,9 +1763,9 @@ public:
             auto array = element.getArray();
             auto it = array.begin();
 
-            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index)
+            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index, ++it)
             {
-                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it++, insert_settings, format_settings, error))
+                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it, insert_settings, format_settings, error))
                 {
                     were_valid_elements = true;
                     note_inserted_element(index);
@@ -1766,7 +1778,8 @@ public:
                 else
                 {
                     set_size(old_size);
-                    error += fmt::format(" (during reading tuple {} element)", index);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (during reading tuple {} element)", index);
                     return false;
                 }
             }
@@ -1781,9 +1794,9 @@ public:
             if (name_to_index_map.empty())
             {
                 auto it = object.begin();
-                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index)
+                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index, ++it)
                 {
-                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it++).second, insert_settings, format_settings, error))
+                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it).second, insert_settings, format_settings, error))
                     {
                         were_valid_elements = true;
                         note_inserted_element(index);
@@ -1796,7 +1809,8 @@ public:
                     else
                     {
                         set_size(old_size);
-                        error += fmt::format(" (during reading tuple {} element)", index);
+                        if (insert_settings.build_error_messages)
+                            error += fmt::format(" (during reading tuple {} element)", index);
                         return false;
                     }
                 }
@@ -1838,7 +1852,8 @@ public:
                     else if (!insert_settings.insert_default_on_invalid_elements_in_complex_types)
                     {
                         set_size(old_size);
-                        error += fmt::format(" (during reading tuple element \"{}\")", key);
+                        if (insert_settings.build_error_messages)
+                            error += fmt::format(" (during reading tuple element \"{}\")", key);
                         return false;
                     }
                 }
@@ -1915,7 +1930,8 @@ public:
                 {
                     key_col.popBack(key_col.size() - offsets.back());
                     value_col.popBack(value_col.size() - offsets.back());
-                    error += fmt::format(" (during reading value of key \"{}\")", pair.first);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (during reading value of key \"{}\")", pair.first);
                     return false;
                 }
             }
@@ -2405,19 +2421,13 @@ public:
     ObjectJSONNode(
         const DataTypeObject::TypedPathsMap & typed_paths_types_,
         UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
-        const std::unordered_set<String> & paths_to_skip_, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
-        const Strings & path_regexps_to_skip_,
+        const DataTypeObject::PathsToSkipPtr & paths_to_skip_,
         const DataTypePtr & type_of_nested_objects)
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
-        , paths_to_skip(paths_to_skip_.begin(), paths_to_skip_.end())
+        , paths_to_skip(paths_to_skip_)
         , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
     {
-        sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
-        std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
-        for (const auto & regexp : path_regexps_to_skip_)
-            path_regexps_to_skip.emplace_back(regexp);
-
         all_typed_paths_have_trivial_defaults = std::all_of(
             typed_paths_types_.begin(), typed_paths_types_.end(),
             [](const auto & pair) { return pair.second->isDefaultInsertTrivial(); });
@@ -2461,7 +2471,7 @@ public:
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
         /// One reused buffer accumulates the current path as the traversal descends and pops as it returns.
         String current_path;
-        if (!traverseAndInsert(column_object, element, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
+        if (!traverseAndInsert(column_object, element, current_path, 0, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
         {
             /// If there was an error, restore previous state.
             SerializationObject::restoreColumnObject(column_object, prev_size);
@@ -2504,7 +2514,8 @@ public:
                 value_buf.finalize();
                 if (!inserted)
                 {
-                    error += fmt::format(" (while reading path {})", path);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (while reading path {})", path);
                     SerializationObject::restoreColumnObject(column_object, prev_size);
                     return false;
                 }
@@ -2543,6 +2554,7 @@ private:
         ColumnObject & column_object,
         const typename JSONParser::Element & element,
         String & current_path,
+        size_t key_start,
         const JSONExtractInsertSettings & insert_settings,
         const FormatSettings & format_settings,
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
@@ -2550,7 +2562,8 @@ private:
         String & error,
         bool is_root,
         size_t depth,
-        bool skip_typed_path_check = false) const
+        bool skip_typed_path_check = false,
+        bool inside_skipped_object = false) const
     {
         /// Object nesting depth is bounded only by the input; the limit also keeps the memory spent
         /// on paths, which every level appends to, from growing quadratically with the depth.
@@ -2562,7 +2575,11 @@ private:
             return false;
         }
 
-        if (shouldSkipPath(current_path, insert_settings))
+        /// Typed paths are never skipped, so a skipped object is still traversed for the typed paths inside it.
+        /// The paths under a typed path still inherit the skip state of its ancestors.
+        const bool skipped = inside_skipped_object || shouldSkipPath(current_path, key_start, insert_settings);
+        if (skipped && !typed_path_nodes.contains(current_path)
+            && !(element.isObject() && hasTypedPathWithPrefix(current_path.empty() ? current_path : current_path + ".")))
             return true;
 
         if (element.isObject() && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
@@ -2576,7 +2593,8 @@ private:
                 for (auto [key, value] : element.getObject())
                 {
                     size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
-                    bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1);
+                    size_t child_key_start = is_root ? 0 : parent_size + 1;
+                    bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, false, skipped);
                     current_path.resize(parent_size);
                     if (!ok)
                         return false;
@@ -2676,7 +2694,8 @@ private:
                     && typed_path_nodes.contains(current_path)
                     && !canParseObjectValue(typed_paths_types.at(current_path));
 
-                bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed);
+                size_t child_key_start = is_root ? 0 : parent_size + 1;
+                bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed, skipped);
                 current_path.resize(parent_size);
                 if (!ok)
                     return false;
@@ -2703,7 +2722,8 @@ private:
             {
                 if (!insert_settings.skip_invalid_typed_paths)
                 {
-                    error += fmt::format(" (while reading path {})", current_path);
+                    if (insert_settings.build_error_messages)
+                        error += fmt::format(" (while reading path {})", current_path);
                     return false;
                 }
                 /// Otherwise skip this field and continue
@@ -2733,7 +2753,8 @@ private:
             }
             else if (!insertIntoDynamicPath(*dynamic_it->second, element, insert_settings, format_settings, error))
             {
-                error += fmt::format(" (while reading path {})", current_path);
+                if (insert_settings.build_error_messages)
+                    error += fmt::format(" (while reading path {})", current_path);
                 return false;
             }
         }
@@ -2742,7 +2763,8 @@ private:
         {
             if (!insertIntoDynamicPath(*dynamic_column, element, insert_settings, format_settings, error))
             {
-                error += fmt::format(" (while reading path {})", current_path);
+                if (insert_settings.build_error_messages)
+                    error += fmt::format(" (while reading path {})", current_path);
                 return false;
             }
         }
@@ -2782,33 +2804,11 @@ private:
         return path;
     }
 
-    [[nodiscard]] bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings) const
+    [[nodiscard]] bool shouldSkipPath(const String & path, size_t key_start, const JSONExtractInsertSettings & insert_settings) const
     {
-        if (paths_to_skip.contains(path))
-            return true;
-
-        if (!sorted_paths_to_skip.empty())
-        {
-            auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-            if (it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it) + "."))
-                return true;
-        }
-
-        for (const auto & regexp : path_regexps_to_skip)
-        {
-            if (insert_settings.use_partial_match_to_skip_paths_by_regexp)
-            {
-                if (re2::RE2::PartialMatch(path, regexp))
-                    return true;
-            }
-            else
-            {
-                if (re2::RE2::FullMatch(path, regexp))
-                    return true;
-            }
-        }
-
-        return false;
+        /// The parser descends into objects one by one and checks each of them, so only the current key is left,
+        /// which is several objects deep if it contains dots.
+        return paths_to_skip->shouldSkipKey(path, key_start, insert_settings.use_partial_match_to_skip_paths_by_regexp);
     }
 
     /// The fast-path logic for simple types (Bool, Int64, UInt64, Float64, String)
@@ -3077,9 +3077,7 @@ private:
     DataTypeObject::TypedPathsMap typed_paths_types;
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
     bool all_typed_paths_have_trivial_defaults = true;
-    UnorderedSetWithMemoryTracking<String> paths_to_skip;
-    VectorWithMemoryTracking<String> sorted_paths_to_skip;
-    ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
+    DataTypeObject::PathsToSkipPtr paths_to_skip;
     std::unique_ptr<DynamicNode<JSONParser>> dynamic_node;
 
     /// Reused per-inferred-type machinery for serializing non-scalar values into shared data.
@@ -3332,7 +3330,6 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                         typed_paths,
                         std::move(typed_path_nodes),
                         object_type.getPathsToSkip(),
-                        object_type.getPathRegexpsToSkip(),
                         object_type.getTypeOfNestedObjects());
             }
         }
@@ -3353,13 +3350,13 @@ template std::unique_ptr<JSONExtractTreeNode<SimdJSONParser>> buildJSONExtractTr
 #if USE_RAPIDJSON
 template bool jsonElementToString<RapidJSONParser>(const RapidJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<RapidJSONParser>> buildJSONExtractTree<RapidJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
-template bool tryGetNumericValueFromJSONElement<RapidJSONParser, Float64>(Float64 & value, const RapidJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<RapidJSONParser, Float64>(Float64 & value, const RapidJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
 #else
 template bool jsonElementToString<DummyJSONParser>(const DummyJSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth);
 template std::unique_ptr<JSONExtractTreeNode<DummyJSONParser>> buildJSONExtractTree<DummyJSONParser>(const DataTypePtr & type, const char * source_for_exception_message);
-template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Float64>(Float64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
-template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Int64>(Int64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
-template bool tryGetNumericValueFromJSONElement<DummyJSONParser, UInt64>(UInt64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Float64>(Float64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
+template bool tryGetNumericValueFromJSONElement<DummyJSONParser, Int64>(Int64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
+template bool tryGetNumericValueFromJSONElement<DummyJSONParser, UInt64>(UInt64 & value, const DummyJSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
 #endif
 
 }

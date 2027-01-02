@@ -37,6 +37,7 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return function_name; }
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName &) const override { return true; }
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

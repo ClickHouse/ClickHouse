@@ -803,13 +803,15 @@ void ColumnSparse::getPermutationImpl(IColumn::PermutationSortDirection directio
                 if (offset_it.getCurrentRow() == _size)
                     break;
 
-                res[row++] = offset_it.getCurrentRow();
+                res[row] = offset_it.getCurrentRow();
+                ++row;
                 ++offset_it;
             }
         }
         else
         {
-            res[row++] = offsets_data[perm[i] - 1];
+            res[row] = offsets_data[perm[i] - 1];
+            ++row;
         }
     }
 
