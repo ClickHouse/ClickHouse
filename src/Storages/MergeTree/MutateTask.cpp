@@ -2470,11 +2470,11 @@ static NameToNameVector collectFilesForRenames(
     NameSet surviving_index_owned_files;
     {
         const auto & index_factory = MergeTreeIndexFactory::instance();
-        const auto & data_settings = *source_part->storage.getSettings();
+        const auto data_settings = source_part->storage.getSettings();
 
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
         {
-            auto surviving_index = index_factory.get(metadata_snapshot, index, data_settings);
+            auto surviving_index = index_factory.get(metadata_snapshot, index, *data_settings);
             const String index_file_name = surviving_index->getFileName();
 
             for (const auto & substream : surviving_index->getSubstreams())
