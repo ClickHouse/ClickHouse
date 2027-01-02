@@ -90,17 +90,6 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
     ReplacementLookup && replacement_lookup,
     bool single_output_condition_node);
 
-bool isNotReadySet(const IColumn & column)
-{
-    const auto * column_const = typeid_cast<const ColumnConst *>(&column);
-    const auto * column_set = column_const ? typeid_cast<const ColumnSet *>(&column_const->getDataColumn()) : nullptr;
-    if (!column_set)
-        return false;
-
-    auto future_set = column_set->getData();
-    return !future_set || !future_set->get();
-}
-
 std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::NodeRawConstPtrs & children)
 {
     size_t num_arguments = children.size();
@@ -121,10 +110,14 @@ std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::N
         /// unset, so the `column_const == nullptr` branch below catches them.
         if (const auto * column_const = typeid_cast<const ColumnConst *>(argument.column.get()))
         {
-            /// A ColumnSet with an unready set should not be constant-folded,
-            /// because the set will be built later during execution.
-            if (isNotReadySet(*column_const))
-                all_const = false;
+            if (const auto * column_set = typeid_cast<const ColumnSet *>(&column_const->getDataColumn()))
+            {
+                /// A ColumnSet with an unready set should not be constant-folded,
+                /// because the set will be built later during execution.
+                auto future_set = column_set->getData();
+                if (!future_set || !future_set->get())
+                    all_const = false;
+            }
 
             /// Not every function is implemented correctly for size-0 constant arguments
             /// (e.g. `moduloOrNull`). Resize to size 1 here so each function sees a
@@ -2415,9 +2408,7 @@ ActionsDAG ActionsDAG::foldActionsByProjection(
                             /// Use the projection node's type for the INPUT since the actual data
                             /// comes from the projection and has projection types. Using the query
                             /// node's type would create a mismatch between the header and the data.
-                            /// For example, removeTrivialWrappers may strip materialize() from the
-                            /// query, causing a match with a projection column that has different
-                            /// LowCardinality wrapping.
+                            /// The types can differ, for example in the LowCardinality wrapping.
                             mapped_input = &dag.addInput(input_name, rename->result_type);
                             if (folded_inputs)
                                 folded_inputs->emplace(mapped_input, rename);
@@ -3070,73 +3061,6 @@ const ActionsDAG::Node & ActionsDAG::materializeNode(const Node & node, bool mat
 {
     const auto & func = materializeNodeWithoutRename(node, materialize_sparse);
     return addAlias(func, node.result_name);
-}
-
-void ActionsDAG::removeTrivialWrappers()
-{
-    /// An unused function was never executed for a header, so it may throw below.
-    removeUnusedActions();
-
-    UnorderedSetWithMemoryTracking<const Node *> trivial_wrappers;
-    NodeRawConstPtrs materialize_nodes;
-    NodeRawConstPtrs materialize_arguments;
-    for (const auto & node : nodes)
-    {
-        if (node.type != ActionType::FUNCTION || node.children.size() != 1)
-            continue;
-
-        const auto name = node.function_base->getName();
-        if (name == "identity")
-            trivial_wrappers.insert(&node);
-        else if (name == "materialize")
-        {
-            materialize_nodes.push_back(&node);
-            materialize_arguments.push_back(node.children[0]);
-        }
-    }
-
-    /// A function of a full column can return a constant, e.g. `length` of a `FixedString`, or `IN` when its set is empty.
-    /// The result of `IN` is unknown until its set is built.
-    if (!materialize_nodes.empty())
-    {
-        IntermediateExecutionResult node_to_column;
-        for (const auto & node : nodes)
-        {
-            if (node.column && isNotReadySet(*node.column))
-                node_to_column[&node] = {nullptr, node.result_type, node.result_name};
-            else if (node.column)
-                node_to_column[&node] = {node.column->cloneResized(0), node.result_type, node.result_name};
-            else if (node.type == ActionType::INPUT)
-                node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
-        }
-
-        const auto argument_columns = evaluatePartialResult(node_to_column, materialize_arguments, /* input_rows_count= */ 0);
-        for (size_t i = 0; i < materialize_nodes.size(); ++i)
-            if (const auto & column = argument_columns[i].column; column && !isColumnConst(*column))
-                trivial_wrappers.insert(materialize_nodes[i]);
-    }
-
-    auto is_trivial_wrapper = [&](const Node * node) { return trivial_wrappers.contains(node); };
-
-    for (auto & node : nodes)
-        for (auto & child : node.children)
-            while (is_trivial_wrapper(child))
-                child = child->children[0];
-
-    for (auto *& output : outputs)
-    {
-        if (is_trivial_wrapper(output))
-        {
-            auto original_name = output->result_name;
-            while (is_trivial_wrapper(output))
-                output = output->children[0];
-
-            if (output->result_name != original_name)
-                output = &addAlias(*output, original_name);
-        }
-    }
-
-    removeUnusedActions();
 }
 
 /// Whether the constants `lhs` and `rhs` of the same type are the same value. When `tryIsSameValue` does not know, e.g. for a

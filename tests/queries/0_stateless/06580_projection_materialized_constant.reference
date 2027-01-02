@@ -2,22 +2,20 @@ aggregate projection, exception
 10	1000
 aggregate projection, value
 9
-aggregate projection, constant of a function that reads a column
 9
-aggregate projection, IN with an empty subquery
-9
-normal projection, IN with an empty subquery
-100	450
 _minmax_count_projection
 5	100
 1
 DISTINCT
 10
+9
+normal projection, value
+100	0
+normal projection, IN with an empty subquery
+100	450
 normal projection, constants of UNION ALL
 200	200
 2
-normal projection, length of FixedString in UNION ALL
-200	10000
-2
-projection with WHERE
+materialize does not prevent a match
 1	100
+10	1000

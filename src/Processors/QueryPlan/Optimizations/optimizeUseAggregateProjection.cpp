@@ -356,8 +356,13 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
 {
     auto proj_index = buildDAGIndex(*info.before_aggregation);
 
+    /// A constant column of `UNION ALL`, and every column of a view in some versions, is wrapped in `materialize`.
     MatchedTrees::Matches matches = matchTrees(
-        info.before_aggregation->getOutputs(), *query.dag, false /* check_monotonicity */, max_set_size_for_match);
+        info.before_aggregation->getOutputs(),
+        *query.dag,
+        false /* check_monotonicity */,
+        max_set_size_for_match,
+        true /* skip_trivial_wrappers */);
     auto matched_aggregates = matchAggregateFunctions(info, aggregates, matches, query_index, proj_index);
     if (!matched_aggregates)
         return {};
@@ -1799,9 +1804,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
     else
     {
         /// For DISTINCT, handle potential type mismatches between the projection
-        /// output and the expected types. This can happen when removeTrivialWrappers
-        /// strips materialize/identity from the query DAG, causing the query to match
-        /// a projection whose column types differ in LowCardinality wrapping.
+        /// output and the expected types, for example in the LowCardinality wrapping.
         const auto & expected_header = node.step->getOutputHeader();
         if (blocksHaveEqualStructure(*projection_header, *expected_header))
         {
