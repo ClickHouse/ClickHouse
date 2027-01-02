@@ -2,6 +2,7 @@
 
 #include <Core/Streaming/QuerySnapshots/QuerySnapshot.h>
 
+#include <functional>
 #include <memory>
 
 namespace DB
@@ -18,6 +19,9 @@ public:
 
     /// The last committed snapshot, null when there is none.
     virtual QuerySnapshotPtr getLastCommittedSnapshot() = 0;
+
+    /// Calls the callback once a snapshot is committed: right away if one already is, otherwise from `commitSnapshot`.
+    virtual void notifyOnCommit(std::function<void()> callback) = 0;
 };
 
 using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;

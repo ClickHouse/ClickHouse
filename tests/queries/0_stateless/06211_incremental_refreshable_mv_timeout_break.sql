@@ -1,7 +1,7 @@
 -- Tags: atomic-database
--- A refresh of an incremental refreshable materialized view fails when a time limit with
--- `timeout_overflow_mode = 'break'` stops the query before the read of the source comes to its end:
--- the view has no position to continue from.
+-- An incremental refreshable materialized view cannot have `timeout_overflow_mode = 'break'`: a time limit would stop
+-- the query with a partial result, and the rows of the source that were not read would never be appended. It is
+-- rejected on creation.
 
 CREATE TABLE src (x UInt64)
 ENGINE = MergeTree ORDER BY x
@@ -17,9 +17,5 @@ CREATE TABLE tgt (x UInt64) ENGINE = MergeTree ORDER BY x;
 CREATE MATERIALIZED VIEW mv
     REFRESH EVERY 10 YEAR SETTINGS refresh_retries = 0 APPEND INCREMENTAL
     TO tgt EMPTY
-    AS SELECT x FROM src SETTINGS max_execution_time = 0.000001, timeout_overflow_mode = 'break';
+    AS SELECT x FROM src SETTINGS max_execution_time = 0.000001, timeout_overflow_mode = 'break'; -- { serverError NOT_IMPLEMENTED }
 
-INSERT INTO src VALUES (1);
-
-SYSTEM REFRESH VIEW mv;
-SYSTEM WAIT VIEW mv; -- { serverError REFRESH_FAILED }

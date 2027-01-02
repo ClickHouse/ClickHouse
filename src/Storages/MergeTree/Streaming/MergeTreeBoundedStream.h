@@ -11,6 +11,7 @@
 
 #include <Processors/IProcessor.h>
 
+#include <atomic>
 #include <optional>
 
 namespace DB
@@ -22,6 +23,9 @@ namespace DB
 class MergeTreeBoundedStream final : public IProcessor
 {
     Status handleRunningPipeline();
+    Status handleStoppedRead();
+    void surfaceFinalCursor();
+    bool needsFinalCursor() const;
 
 public:
     MergeTreeBoundedStream(
@@ -60,6 +64,9 @@ private:
     ReadState read_state;
     ReadBudget read_budget;
     ReadManager read_manager;
+    /// Whether the cursor of the read was given to the snapshot of the query, see `surfaceFinalCursor`. Also read by
+    /// `onUpdatePorts`, which the executor may call while another thread prepares this processor.
+    std::atomic<bool> final_cursor_surfaced = false;
 
     /// Reconfiguration
     std::optional<ReadRound> round;
