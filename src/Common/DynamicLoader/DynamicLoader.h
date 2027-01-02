@@ -88,6 +88,7 @@ public:
     void * getSymbol(LoadedLibrary * library, const std::string & name);
 
     /// Convenience wrapper that casts the result of getSymbol to a function/object pointer type.
+    /// Call a function obtained this way with `callLoadedFunction`: a plain indirect call traps in a CFI build.
     template <typename Pointer>
     Pointer getSymbol(LoadedLibrary * library, const std::string & name)
     {

@@ -280,11 +280,11 @@ namespace
         auto resolver = reinterpret_cast<ResolverFunction>(resolver_address);
         uint64_t hardware_capabilities = ::getauxval(AT_HWCAP);
         const IndirectFunctionArgument argument{sizeof(IndirectFunctionArgument), hardware_capabilities, ::getauxval(AT_HWCAP2)};
-        return resolver(hardware_capabilities | INDIRECT_FUNCTION_ARGUMENT_FLAG, &argument);
+        return callLoadedFunction(resolver, hardware_capabilities | INDIRECT_FUNCTION_ARGUMENT_FLAG, &argument);
 #else
         using ResolverFunction = void * (*)(uint64_t hardware_capabilities, void * unused);
         auto resolver = reinterpret_cast<ResolverFunction>(resolver_address);
-        return resolver(::getauxval(AT_HWCAP), nullptr);
+        return callLoadedFunction(resolver, ::getauxval(AT_HWCAP), nullptr);
 #endif
     }
 
@@ -1460,11 +1460,11 @@ void LoadedLibrary::runInitializers(const std::function<bool(uint64_t)> & is_cod
         char ** argv = arguments.argv.data();
 
         if (init_function != nullptr)
-            init_function(argc, argv, environ);
+            callLoadedFunction(init_function, argc, argv, environ);
 
         for (Initializer function : init_array)
             if (function != nullptr)
-                function(argc, argv, environ);
+                callLoadedFunction(function, argc, argv, environ);
     }
 
     /// Set only now: an object whose initializers did not complete must not have its finalizers run.
@@ -1486,7 +1486,7 @@ void LoadedLibrary::runFinalizers()
     {
         try
         {
-            function();
+            callLoadedFunction(function);
         }
         catch (...)
         {

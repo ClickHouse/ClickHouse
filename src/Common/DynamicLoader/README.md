@@ -35,9 +35,12 @@ loader.addSearchPath("/path/to/plugins");
 
 LoadedLibrary * library = loader.open("/path/to/plugins/libexample.so");
 auto function = loader.getSymbol<int (*)(int, int)>(library, "example_add");
-int result = function(2, 3);
+int result = callLoadedFunction(function, 2, 3);
 loader.close(library);
 ```
+
+Call functions of a loaded object through `callLoadedFunction`. A plain indirect call is checked by Clang CFI
+(`cfi-icall`) in a CFI build, and it traps, because code mapped at run time is not in the type tables of the host.
 
 To satisfy a symbol the library imports but that lives in the host (for example a shim for a runtime facility the
 library expects), register it before opening:

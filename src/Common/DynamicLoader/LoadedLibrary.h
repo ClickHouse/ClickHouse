@@ -2,16 +2,32 @@
 
 #include <Common/DynamicLoader/ElfTypes.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <base/sanitizer_defs.h>
 
 #include <cstddef>
 #include <functional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 
 namespace DB::DynamicLinker
 {
+
+/** Call a function of a loaded object: an initializer, a finalizer, an IFUNC resolver, or a function pointer
+  * returned by `DynamicLoader::getSymbol`. Every call into loaded code must go through it.
+  * Clang CFI (`cfi-icall`) checks an indirect call against the type tables of the statically linked host, and code
+  * mapped at run time is never in them, so a checked call traps. UBSan's `-fsanitize=function` reads a type
+  * signature right before the entry, which loaded code does not have (and may be the start of a mapping).
+  * The checks are disabled only for this call: the loader has validated that the address is executable code
+  * of a loaded object, and the caller is responsible for the function type, as with `dlsym`.
+  */
+template <typename F, typename... Args>
+NO_SANITIZE_UNDEFINED __attribute__((no_sanitize("cfi-icall"))) inline decltype(auto) callLoadedFunction(F function, Args &&... args)
+{
+    return function(std::forward<Args>(args)...);
+}
 
 /// A version constraint attached to an imported symbol, e.g. it wants "memcpy" specifically at version "GLIBC_2.14".
 struct VersionRequirement
