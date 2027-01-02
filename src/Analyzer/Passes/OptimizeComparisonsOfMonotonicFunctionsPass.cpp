@@ -84,6 +84,11 @@ bool canThrow(const QueryTreeNodePtr & node)
             if (!function_node->isOrdinaryCall())
                 return true;
 
+            /// The right side of IN can be a table expression without a scalar result type.
+            for (const auto & argument : function_node->getArguments().getNodes())
+                if (isTableExpressionNodeType(argument->getNodeType()))
+                    return true;
+
             if (function_node->getFunctionOrThrow()->canThrow(getArgumentTypes(*function_node)))
                 return true;
         }
