@@ -7,29 +7,23 @@
 
 #include <Common/CacheBase.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/SipHash.h>
-#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 
 #include <base/sleep.h>
 
-#include <Core/Settings.h>
-
 #include <Formats/FormatSettings.h>
+#include <Formats/SchemaRegistryRequest.h>
 
 #include <IO/HTTPCommon.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 
 #include <Processors/Formats/Impl/AvroRowInputFormat.h>
-
-#include <QueryPipeline/ExecutionSpeedLimits.h>
 
 #include <Compiler.hh>
 #include <ValidSchema.hh>
@@ -45,7 +39,6 @@
 #include <IO/WriteHelpers.h>
 #include <Poco/URI.h>
 
-
 namespace CurrentMetrics
 {
     extern const Metric AvroSchemaCacheBytes;
@@ -56,12 +49,6 @@ namespace CurrentMetrics
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsSeconds max_execution_time;
-    extern const SettingsOverflowMode timeout_overflow_mode;
-}
 
 namespace ErrorCodes
 {
@@ -85,14 +72,6 @@ ConfluentSchemaRegistry::ConfluentSchemaRegistry(const std::string & base_url_, 
 namespace
 {
 
-ConnectionTimeouts buildTimeouts(const FormatSettings::AvroSchemaRegistryTimeouts & timeouts)
-{
-    return ConnectionTimeouts()
-        .withConnectionTimeout(timeouts.connection_timeout)
-        .withSendTimeout(timeouts.send_timeout)
-        .withReceiveTimeout(timeouts.receive_timeout);
-}
-
 /// Decide whether a `DB::Exception` thrown while talking to the registry should
 /// be retried. We only retry on transport-level errors; schema/protocol errors
 /// stay fatal so a misconfigured user does not wait through every retry.
@@ -111,25 +90,6 @@ bool isRetryableException(const Exception & e)
             || (static_cast<int>(status) >= 500 && static_cast<int>(status) < 600);
     }
     return false;
-}
-
-/// Throws on `KILL QUERY` and at `max_execution_time` in the `throw` overflow mode. Without a query, as for the
-/// external data of an HTTP request, which is read before the query starts, the time counts from this call.
-std::function<void()> makeTimeLimitCheck()
-{
-    auto query_context = CurrentThread::tryGetQueryContext();
-    if (!query_context)
-        return {};
-    if (auto query_status = query_context->getProcessListElementSafe())
-        return [query_status] { std::ignore = query_status->checkTimeLimit(); };
-
-    const auto & settings = query_context->getSettingsRef();
-    ExecutionSpeedLimits limits;
-    limits.max_execution_time = settings[Setting::max_execution_time];
-    if (limits.max_execution_time.totalMicroseconds() == 0)
-        return {};
-    const OverflowMode overflow_mode = settings[Setting::timeout_overflow_mode];
-    return [limits, overflow_mode, watch = Stopwatch()] { std::ignore = limits.checkTimeLimit(watch.elapsed(), overflow_mode); };
 }
 
 /// Sleeps in short steps, so that `KILL QUERY` and an expired `max_execution_time` interrupt the backoff.
@@ -161,7 +121,7 @@ auto runWithRetry(
     /// Cap each individual sleep (including the first) at `max_backoff_ms`.
     UInt64 backoff_ms = std::min<UInt64>(std::max<UInt64>(retry.initial_backoff_ms, 1), max_backoff_ms);
     UInt64 attempt = 0;
-    const auto check = makeTimeLimitCheck();
+    const auto check = makeSchemaRegistryTimeLimitCheck();
     while (true)
     {
         try
@@ -187,7 +147,7 @@ auto runWithRetry(
 
 avro::ValidSchema ConfluentSchemaRegistry::getSchema(
     uint32_t id,
-    const FormatSettings::AvroSchemaRegistryTimeouts & timeouts,
+    const FormatSettings::SchemaRegistryTimeouts & timeouts,
     const FormatSettings::AvroSchemaRegistryRetryConfig & retry)
 {
     auto [schema, loaded] = schema_cache.getOrSet(
@@ -224,7 +184,7 @@ void ConfluentSchemaRegistry::applyAuth(const Poco::URI & url, Poco::Net::HTTPRe
 
 avro::ValidSchema ConfluentSchemaRegistry::fetchSchema(
     uint32_t id,
-    const FormatSettings::AvroSchemaRegistryTimeouts & timeouts,
+    const FormatSettings::SchemaRegistryTimeouts & timeouts,
     const FormatSettings::AvroSchemaRegistryRetryConfig & retry)
 {
     auto do_fetch = [&](const std::function<void()> & check) -> avro::ValidSchema
@@ -239,7 +199,7 @@ avro::ValidSchema ConfluentSchemaRegistry::fetchSchema(
                 maskPresignedURLParameters(masked_url);
                 LOG_TRACE(getLogger("ConfluentSchemaRegistry"), "Fetching schema id = {} from url {}", id, masked_url);
 
-                auto connection_timeouts = buildTimeouts(timeouts);
+                auto connection_timeouts = getSchemaRegistryTimeouts(timeouts);
 
                 Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, url.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
                 request.setHost(url);
@@ -299,7 +259,7 @@ avro::ValidSchema ConfluentSchemaRegistry::fetchSchema(
 uint32_t ConfluentSchemaRegistry::registerSchema(
     const std::string & subject,
     const avro::ValidSchema & schema,
-    const FormatSettings::AvroSchemaRegistryTimeouts & timeouts,
+    const FormatSettings::SchemaRegistryTimeouts & timeouts,
     const FormatSettings::AvroSchemaRegistryRetryConfig & retry)
 {
     std::string schema_json = schema.toJson(false);
@@ -334,7 +294,7 @@ uint32_t ConfluentSchemaRegistry::registerSchema(
                 request_path += "/subjects/" + encoded_subject + "/versions";
                 LOG_TRACE(getLogger("ConfluentSchemaRegistry"), "Registering schema under subject '{}' at path {}", subject, request_path);
 
-                auto connection_timeouts = buildTimeouts(timeouts);
+                auto connection_timeouts = getSchemaRegistryTimeouts(timeouts);
 
                 Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, request_path, Poco::Net::HTTPRequest::HTTP_1_1);
                 request.setContentType("application/vnd.schemaregistry.v1+json");

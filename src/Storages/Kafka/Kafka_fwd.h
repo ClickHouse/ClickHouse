@@ -1,6 +1,7 @@
 #pragma once
 #include <Core/Types.h>
 #include <Core/Field.h>
+#include <Core/SettingsSecrets.h>
 #include <Common/HiddenSecret.h>
 #include <optional>
 
@@ -19,6 +20,10 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
     return
     {
         {"kafka_sasl_password", DB::hideSecretValue},
+        {"format_protobuf_schema_registry_url", [](const DB::Field & field)
+         {
+             return DB::CoreSettings::renderSecretSettingValue("format_protobuf_schema_registry_url", field);
+         }},
     };
 }
 

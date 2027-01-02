@@ -40,6 +40,15 @@ public:
         bool oneof_presence_,
         const String & google_protos_path);
 
+    ProtobufRowInputFormat(
+        ReadBuffer & in_,
+        SharedHeader header_,
+        const Params & params_,
+        ProtobufSchemas::DescriptorHolder descriptor_,
+        bool with_length_delimiter_,
+        bool flatten_google_wrappers_,
+        bool oneof_presence_);
+
     String getName() const override { return "ProtobufRowInputFormat"; }
 
     void setReadBuffer(ReadBuffer & in_) override;
@@ -73,10 +82,9 @@ public:
     NamesAndTypesList readSchema() override;
 
 private:
-    const FormatSchemaInfo schema_info;
+    const ProtobufSchemas::DescriptorHolder descriptor;
     bool skip_unsupported_fields;
     bool oneof_presence;
-    String google_protos_path;
 };
 
 }
