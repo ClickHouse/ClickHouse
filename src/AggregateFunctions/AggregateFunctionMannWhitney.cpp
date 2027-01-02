@@ -43,8 +43,8 @@ struct MannWhitneyData : public StatisticalSample<Float64, Float64>
         Greater
     };
 
-    /// The behaviour equals to the similar function from scipy.
-    /// https://github.com/scipy/scipy/blob/ab9e9f17e0b7b2d618c4d4d8402cd4c0c200d6c0/scipy/stats/stats.py#L6978
+    /// Normal approximation with tie correction (the asymptotic method in SciPy):
+    /// https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.mannwhitneyu.html
     std::pair<Float64, Float64> getResult(Alternative alternative, bool continuity_correction)
     {
         ConcatenatedSamples both(this->x, this->y);
@@ -74,7 +74,7 @@ struct MannWhitneyData : public StatisticalSample<Float64, Float64>
 
         Float64 u = 0;
         if (alternative == Alternative::TwoSided)
-            /// There is no difference which u_i to take as u, because z will be differ only in sign and we take std::abs() from it.
+            /// Use the upper tail corresponding to the larger U for the two-sided test.
             u = std::max(u1, u2);
         else if (alternative == Alternative::Less)
             u = u1;
@@ -91,17 +91,13 @@ struct MannWhitneyData : public StatisticalSample<Float64, Float64>
         if (unlikely(!std::isfinite(z)))
             return {std::numeric_limits<Float64>::quiet_NaN(), std::numeric_limits<Float64>::quiet_NaN()};
 
-        if (alternative == Alternative::TwoSided)
-            z = std::abs(z);
-
+        /// For two-sided tests we selected the larger U before the continuity correction.
+        /// Applying abs after the correction would decrease the p-value when U is exactly at the mean.
         auto standard_normal_distribution = boost::math::normal_distribution<Float64>();
-        auto cdf = boost::math::cdf(standard_normal_distribution, z);
+        /// Evaluate the upper tail directly to retain small representable probabilities.
+        auto tail = boost::math::cdf(boost::math::complement(standard_normal_distribution, z));
 
-        Float64 p_value = 0;
-        if (alternative == Alternative::TwoSided)
-            p_value = 2 - 2 * cdf;
-        else
-            p_value = 1 - cdf;
+        Float64 p_value = alternative == Alternative::TwoSided ? 2 * tail : tail;
 
         return {u2, p_value};
     }
