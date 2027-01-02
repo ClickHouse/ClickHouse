@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, long
 # Tag no-fasttest: Iceberg needs Avro.
+# Tag long: six Iceberg tables over local, S3 and Azure storage with 18 queries each take up to ~3 minutes in sanitizer builds.
 
 # The column statistics an INSERT writes into the manifest prune data files by min/max. Four
 # INSERTs write one data file each; a filter matching one file's values prunes the other three.
@@ -44,7 +45,7 @@ run()
     done
 
     local results
-    mapfile -t results < <(${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg 1 --query "
+    mapfile -t results < <(${CLICKHOUSE_CLIENT} --session_timezone UTC --allow_insert_into_iceberg 1 --query "
         DROP TABLE IF EXISTS ${table};
         CREATE TABLE ${table} (tag Int32, date Date32, ts DateTime, name String, number Int64)
             ENGINE = ${engine} SETTINGS iceberg_format_version = ${format_version};

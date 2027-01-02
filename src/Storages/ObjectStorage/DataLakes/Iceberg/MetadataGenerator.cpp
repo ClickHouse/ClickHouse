@@ -623,6 +623,14 @@ void MetadataGenerator::generateModifyColumnMetadata(const String & column_name,
         if (current_field->getValue<String>(Iceberg::f_name) == column_name)
         {
             const auto old_field_type = current_field->get(Iceberg::f_type);
+
+            /// Tables written before `DateTime` and `DateTime64` were declared as `timestamptz` have
+            /// `timestamp` columns, and `timestamp` cannot be promoted to `timestamptz`. Keep the existing
+            /// type, so that a `MODIFY COLUMN` that only changes nullability still works on such tables.
+            if (old_field_type.isString() && new_type.first.isString() && old_field_type.extract<String>() == Iceberg::f_timestamp
+                && new_type.first.extract<String>() == Iceberg::f_timestamptz)
+                new_type.first = old_field_type;
+
             if (!checkValidSchemaEvolution(old_field_type, new_type.first))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg spec doesn't allow schema evolution to type {}", type->getPrettyName());
 

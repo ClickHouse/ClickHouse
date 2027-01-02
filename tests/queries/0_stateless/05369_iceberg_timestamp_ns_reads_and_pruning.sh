@@ -2,7 +2,7 @@
 # Nanosecond timestamps (Iceberg v3 `timestamp_ns` / `timestamptz_ns`) in tables written by Java Iceberg
 # (`data_iceberg/timestamp_ns`, see `generate.py` there): values keep every nanosecond, and partition
 # pruning, min/max pruning and Parquet filter pushdown never change a result. Also covers ClickHouse
-# INSERTs into such tables and the documented mapping of `DateTime64(P)` to microsecond `timestamp`.
+# INSERTs into such tables and the documented mapping of `DateTime64(P)` to microsecond `timestamptz`.
 #
 # Tags: no-fasttest, long
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
@@ -96,9 +96,9 @@ for table in unpartitioned bucket identity; do
     $CH --query "DROP TABLE ${table}"
 done
 
-# The declared precision is replaced: the table itself becomes DateTime64(6), digits below a microsecond are
+# The declared precision is replaced: the table itself becomes DateTime64(6, 'UTC'), digits below a microsecond are
 # dropped on INSERT, and bounds are written in microseconds.
-echo "DateTime64 columns created by ClickHouse are stored as microsecond timestamp"
+echo "DateTime64 columns created by ClickHouse are stored as microsecond timestamptz"
 for precision in 9 3; do
     TABLE="t_${precision}"
     $CH --query "
