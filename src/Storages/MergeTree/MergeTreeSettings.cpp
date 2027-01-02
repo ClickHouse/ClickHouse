@@ -3538,19 +3538,8 @@ void MergeTreeSettingsImpl::loadFromQuery(
         storage_def.set(storage_def.settings, settings_ast);
     }
 
-    addImmutableSettingsIfAbsent(storage_def.settings->changes);
-}
-
-void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & changes) const
-{
-#define ADD_IF_ABSENT(NAME)                                                                                   \
-    if (std::find_if(changes.begin(), changes.end(),                                                          \
-                  [](const SettingChange & c) { return c.name == #NAME; })                                    \
-            == changes.end())                                                                                 \
-        changes.push_back(SettingChange{#NAME, (*this)[MergeTreeSetting::NAME].value});
-
-    APPLY_FOR_IMMUTABLE_MERGE_TREE_SETTINGS(ADD_IF_ABSENT)
-#undef ADD_IF_ABSENT
+    SettingsChanges & changes = storage_def.settings->changes;
+    addImmutableSettingsIfAbsent(changes);
 
     /// `leader_election` decides who owns the table's shared data: a node that loads the same table with
     /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`. So the definition of
@@ -3578,6 +3567,18 @@ void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & chang
 
         changes.push_back(SettingChange{"leader_election", Field(true)});
     }
+}
+
+void MergeTreeSettingsImpl::addImmutableSettingsIfAbsent(SettingsChanges & changes) const
+{
+#define ADD_IF_ABSENT(NAME)                                                                                   \
+    if (std::find_if(changes.begin(), changes.end(),                                                          \
+                  [](const SettingChange & c) { return c.name == #NAME; })                                    \
+            == changes.end())                                                                                 \
+        changes.push_back(SettingChange{#NAME, (*this)[MergeTreeSetting::NAME].value});
+
+    APPLY_FOR_IMMUTABLE_MERGE_TREE_SETTINGS(ADD_IF_ABSENT)
+#undef ADD_IF_ABSENT
 }
 
 void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool background_pool_auto_lowered) const
