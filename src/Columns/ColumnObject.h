@@ -354,6 +354,8 @@ public:
         };
 
         SortedPathsIterator(const ColumnObject & column_object_, size_t row_, bool skip_typed_nulls_ = false);
+        /// Only the paths that start with `prefix_`, which must outlive the iterator.
+        SortedPathsIterator(const ColumnObject & column_object_, size_t row_, bool skip_typed_nulls_, std::string_view prefix_);
 
         void next();
         bool end();
@@ -400,6 +402,7 @@ public:
         PathType current_path_type{};
         size_t row;
         bool skip_typed_nulls;
+        std::string_view prefix;
     };
 
 private:

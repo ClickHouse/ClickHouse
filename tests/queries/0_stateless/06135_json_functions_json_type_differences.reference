@@ -1,0 +1,34 @@
+-- 1. A key with a dot is a path of keys
+1	0	1
+1	0	b	b
+1	0	1	1
+-- with json_type_escape_dots_in_keys = 1 a key with a dot is one key
+1	1	2	['a.b','a']
+-- 2. Deeper than 1024 levels
+1	0	1	0
+-- 6.1 Integral Float64 of 2^53 and more, integral Float32 of 2^24 and more: the stored value
+9223372036854775808	9223372036854776000	9223372036854775808	9223372036854776000
+1099511627776	1099511600000
+-- 6.2 Integral Float64 above the 64-bit range, below 1e21: a Double
+Double	String	100000000000000000000	"100000000000000000000"
+-- 6.3 Integers above the 64-bit range with RapidJSON: the digits
+170141183460469231731687303715884105727	0	String	Double
+String	Double	String	Double	String	Double	"123456789012345678901234567890"	1.2345678901234566e29
+String	String	String	String	"123456789012345678901234567890"	"123456789012345678901234567890"
+-- 6.4 Doubles with RapidJSON: the stored value
+123456789.12345679	123456789.1234568
+-- output_format_float_precision: the stored value
+1	1	1.23
+1	1	1.23456	1.23
+-- Keys are in the order of the paths, as in the document
+['a!','a-c','a']	['a!','a-c','a']	{"a!":3,"a-c":2,"a":{"x":1}}
+-- A value and a sub-object with the same key: the value is the first member
+1	2	0	2	{"a":1,"a":{"b":2}}	{"a":1,"a":{"b":2}}
+-- A typed path is always present, and the root is an object
+1	{"n":null,"t":0}	Object	2
+0	{"t":0}
+-- The calls of https://github.com/ClickHouse/ClickHouse/issues/134171
+3	Object	['a','d','s']	1	x
+['b']	['1','2','3']	[1,2,3]	a	1	x
+[('a','{"b":1}'),('d','[1,2,3]'),('s','"x"')]	{"b":1}	(1)
+-- JSONExtractLeafValues and JSONExtractLeafPathsAndValues do not accept JSON
