@@ -3862,6 +3862,25 @@ JoinTreeQueryPlan buildQueryPlanForCrossJoinNode(
     return left_join_tree_query_plan;
 }
 
+/// Returns the node below the expressions and filters on the top, nullptr if one of them depends on more than the row it is computed for.
+QueryPlan::Node * skipExpressionsOfDirectJoin(QueryPlan::Node * node)
+{
+    while (true)
+    {
+        const ActionsDAG * actions = nullptr;
+        if (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
+            actions = &expression_step->getExpression();
+        else if (const auto * filter_step = typeid_cast<const FilterStep *>(node->step.get()))
+            actions = &filter_step->getExpression();
+
+        if (!actions)
+            return node;
+        if (actions->hasArrayJoin() || actions->hasNonDeterministicOrStatefulFunctions())
+            return nullptr;
+        node = node->children.front();
+    }
+}
+
 void tryMakeDirectJoinWithMergeTree(const JoinOperator & join_operator,
     QueryPlan & right_query_plan,
     PreparedJoinStorage & prepared_join,
@@ -3887,21 +3906,22 @@ void tryMakeDirectJoinWithMergeTree(const JoinOperator & join_operator,
     if (predicate_type != JoinConditionOperator::Equals)
         return;
 
-    /// Check that right plan is ReadFromMergeTree with ExpressionStep/FilterStep on the top
-    auto * root_node = right_query_plan.getRootNode();
-    if (!root_node || !root_node->step)
+    /// Check that right plan is ReadFromMergeTree with ExpressionStep/FilterStep on the top.
+    /// There are several of them for an `ALIAS` column or a subquery.
+    if (!right_query_plan.isInitialized())
         return;
-    const auto * expr_step = root_node->step.get();
-    if (!typeid_cast<const ExpressionStep *>(expr_step) && !typeid_cast<const FilterStep *>(expr_step))
-        return;
-    if (root_node->children.size() != 1 || !root_node->children.front())
+    const auto * read_node = skipExpressionsOfDirectJoin(right_query_plan.getRootNode());
+    if (!read_node || read_node == right_query_plan.getRootNode())
         return;
 
-    const auto * children_step = root_node->children.front()->step.get();
     /// Only steps that support clone(), because the lookup plan below is cloned per lookup batch.
-    bool is_allowed_storage = typeid_cast<const ReadFromMergeTree *>(children_step)
-                           || typeid_cast<const ReadNothingStep *>(children_step);
+    bool is_allowed_storage = typeid_cast<const ReadFromMergeTree *>(read_node->step.get())
+                           || typeid_cast<const ReadNothingStep *>(read_node->step.get());
     if (!is_allowed_storage)
+        return;
+
+    /// Keys without a match get default values, which a constant column cannot hold.
+    if (std::ranges::any_of(*right_query_plan.getCurrentHeader(), [](const auto & column) { return column.column && isColumnConst(*column.column); }))
         return;
 
     if (lhs.fromRight() && rhs.fromLeft())
@@ -3910,8 +3930,8 @@ void tryMakeDirectJoinWithMergeTree(const JoinOperator & join_operator,
         return;
 
     auto lookup_plan = right_query_plan.clone();
-    auto & lookup_read_step = lookup_plan.getRootNode()->children.front()->step;
-    if (auto * lookup_reading_step = typeid_cast<ReadFromMergeTree *>(lookup_read_step.get()))
+    auto * lookup_read_node = skipExpressionsOfDirectJoin(lookup_plan.getRootNode());
+    if (auto * lookup_reading_step = typeid_cast<ReadFromMergeTree *>(lookup_read_node->step.get()))
     {
         /// We need to analyze index again with new condition
         lookup_reading_step->setAnalyzedResult(nullptr);

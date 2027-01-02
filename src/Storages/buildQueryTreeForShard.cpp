@@ -30,6 +30,7 @@
 #include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/Utils.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -65,6 +66,7 @@ namespace Setting
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsDistributedProductMode distributed_product_mode;
     extern const SettingsUInt64 interactive_delay;
+    extern const SettingsBool join_use_nulls;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsUInt64 min_external_table_block_size_rows;
@@ -229,6 +231,133 @@ void inlineAliasColumnsImpl(QueryTreeNodePtr & node)
     for (auto & child : query_node->getChildren())
         if (child && child != query_node->getProjectionNode())
             inlineAliasColumnsInExpression(child);
+}
+
+/// Tables that an outer JOIN fills with default values or NULLs for the rows without a match, with their places in the join tree.
+using PaddedTables = UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr *>;
+
+void collectPaddedTables(QueryTreeNodePtr & join_tree_node, bool is_padded, bool join_use_nulls, PaddedTables & padded_tables)
+{
+    if (auto * join_node = join_tree_node->as<JoinNode>())
+    {
+        /// A SEMI JOIN returns only rows with a match, but with `join_use_nulls` it changes the column types too.
+        const auto kind = join_node->getKind();
+        const bool pads = join_use_nulls || join_node->getStrictness() != JoinStrictness::Semi;
+        collectPaddedTables(join_node->getLeftTableExpressionNode(), is_padded || (pads && isRightOrFull(kind)), join_use_nulls, padded_tables);
+        collectPaddedTables(join_node->getRightTableExpressionNode(), is_padded || (pads && isLeftOrFull(kind)), join_use_nulls, padded_tables);
+    }
+    else if (auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
+    {
+        for (auto & table_expression : cross_join_node->getTableExpressions())
+            collectPaddedTables(table_expression, is_padded, join_use_nulls, padded_tables);
+    }
+    else if (auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
+        collectPaddedTables(array_join_node->getTableExpressionNode(), is_padded, join_use_nulls, padded_tables);
+    else if (is_padded && (join_tree_node->as<TableNode>() || join_tree_node->as<TableFunctionNode>()))
+        padded_tables.emplace(join_tree_node.get(), &join_tree_node);
+}
+
+PaddedTables collectPaddedTables(QueryNode & query_node)
+{
+    PaddedTables padded_tables;
+    const bool join_use_nulls = query_node.getContext()->getSettingsRef()[Setting::join_use_nulls];
+    collectPaddedTables(query_node.getJoinTreeNode(), /*is_padded=*/ false, join_use_nulls, padded_tables);
+    return padded_tables;
+}
+
+/// An `ALIAS` column that has to be computed below the JOIN. A constant body is a constant of the whole query instead.
+bool isAliasColumnOfPaddedTable(const QueryTreeNodePtr & node, const PaddedTables & padded_tables)
+{
+    const auto * column_node = node->as<ColumnNode>();
+    return column_node && column_node->hasExpression() && !column_node->getExpression()->as<ConstantNode>()
+        && padded_tables.contains(column_node->getColumnSourceOrNull().get());
+}
+
+/// Replace `... LEFT JOIN t` with `... LEFT JOIN (SELECT id, price + 1 AS a FROM t)` if the query uses the `ALIAS` column `a`.
+/// Returns true if a table was replaced. The new subqueries have no aliases.
+bool computeAliasColumnsBelowOuterJoin(QueryNode & query_node, const QueryTreeNodePtr & query_tree)
+{
+    const auto padded_tables = collectPaddedTables(query_node);
+    if (padded_tables.empty())
+        return false;
+
+    /// `PREWHERE` is evaluated below the JOIN. Without columns it belongs to the leftmost table, see `collectTableExpressionData`.
+    auto prewhere = std::exchange(query_node.getPrewhere(), nullptr);
+    auto prewhere_table_expression = getPrewhereTableExpression(prewhere);
+    if (prewhere && !prewhere_table_expression)
+        prewhere_table_expression = extractTableExpressions(query_node.getJoinTreeNodeTyped()).front();
+
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodes> source_to_columns;
+    traverseQueryTree(
+        query_tree,
+        [&](const QueryTreeNodePtr & parent, const QueryTreeNodePtr &) { return !isAliasColumnOfPaddedTable(parent, padded_tables); },
+        [&](const QueryTreeNodePtr & node)
+        {
+            const auto * column_node = node->as<ColumnNode>();
+            if (column_node && (!column_node->hasExpression() || isAliasColumnOfPaddedTable(node, padded_tables)))
+                source_to_columns[column_node->getColumnSourceOrNull().get()].push_back(node);
+        });
+
+    const auto get_column_options = GetColumnsOptions(GetColumnsOptions::All)
+        .withSubcolumns()
+        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+
+    bool is_replaced = false;
+    for (const auto & [table, join_tree_slot] : padded_tables)
+    {
+        const auto & column_nodes = source_to_columns[table];
+        if (std::ranges::none_of(column_nodes, [](const QueryTreeNodePtr & node) { return node->as<ColumnNode &>().hasExpression(); }))
+            continue;
+
+        auto table_expression = static_pointer_cast<ITableExpressionNode>(*join_tree_slot);
+        const auto * table_node = table_expression->as<TableNode>();
+        const auto & storage_snapshot
+            = table_node ? table_node->getStorageSnapshot() : table_expression->as<TableFunctionNode &>().getStorageSnapshot();
+
+        NamesAndTypes columns;
+        UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> name_to_alias_body;
+        for (const auto & node : column_nodes)
+        {
+            const auto & column_node = node->as<ColumnNode &>();
+            auto [it, inserted] = name_to_alias_body.emplace(column_node.getColumnName(), column_node.getExpression());
+            if (!inserted)
+                continue;
+
+            /// Above the JOIN the type can be `Nullable` or the common type of a `USING` key, and the body is wrapped in a cast to it.
+            auto column = storage_snapshot->tryGetColumn(get_column_options, column_node.getColumnName()).value_or(column_node.getColumn());
+            if (auto & alias_body = it->second)
+            {
+                const auto * cast = alias_body->as<FunctionNode>();
+                while (cast && cast->getFunctionName() == "_CAST" && !alias_body->getResultType()->equals(*column.type))
+                {
+                    alias_body = cast->getArguments().getNodes().front();
+                    cast = alias_body->as<FunctionNode>();
+                }
+                column.type = alias_body->getResultType();
+                /// A column in the body can be the same node as a column outside of it, which is changed below.
+                alias_body = alias_body->clone();
+            }
+            columns.push_back(std::move(column));
+        }
+
+        auto subquery = buildSubqueryToReadColumnsFromTableExpression(columns, table_expression, query_node.getContext());
+        auto & subquery_node = subquery->as<QueryNode &>();
+        for (auto & node : subquery_node.getProjection().getNodes())
+            node->as<ColumnNode &>().setExpression(name_to_alias_body.at(node->as<ColumnNode &>().getColumnName()));
+        if (prewhere && prewhere_table_expression == table_expression)
+            subquery_node.getPrewhere() = std::exchange(prewhere, nullptr)->clone();
+
+        for (const auto & node : column_nodes)
+        {
+            node->as<ColumnNode &>().setColumnSource(subquery);
+            node->as<ColumnNode &>().setExpression(nullptr);
+        }
+        *join_tree_slot = std::move(subquery);
+        is_replaced = true;
+    }
+
+    query_node.getPrewhere() = std::move(prewhere);
+    return is_replaced;
 }
 
 /// Visitor that collect column source to columns mapping from query and all subqueries
@@ -844,6 +973,9 @@ QueryTreeNodePtr getSubqueryFromTableExpression(
                 }
             }
 
+            if (current->as<QueryNode>() || current->as<UnionNode>())
+                continue;
+
             for (const auto & child : current->getChildren())
                 if (child)
                     nodes_to_visit.push_back(child);
@@ -1005,6 +1137,17 @@ void rejectUnshippableJoinUsingKeys(const QueryTreeNodePtr & root)
 
 void inlineAliasColumns(QueryTreeNodePtr & query_tree_to_modify)
 {
+    ContextPtr context;
+    traverseQueryTree(query_tree_to_modify, Everything{}, NoOp{}, [&](const QueryTreeNodePtr & node)
+    {
+        if (auto * query_node = node->as<QueryNode>(); query_node && computeAliasColumnsBelowOuterJoin(*query_node, node))
+            context = query_node->getContext();
+    });
+
+    /// The subqueries of `GLOBAL IN` and `GLOBAL JOIN` are planned with the aliases that the tree has at that point.
+    if (context)
+        createUniqueAliasesIfNecessary(query_tree_to_modify, context);
+
     inlineAliasColumnsImpl(query_tree_to_modify);
 }
 
@@ -1326,12 +1469,17 @@ void rewriteJoinToGlobalJoin(QueryTreeNodePtr query_tree_to_modify, ContextPtr c
 namespace
 {
 
-String actionNameAfterAliasInlining(const QueryTreeNodePtr & node, const PlannerContext & planner_context)
+String actionNameAfterAliasInlining(const QueryTreeNodePtr & node, const PlannerContext & planner_context, const PaddedTables & padded_tables)
 {
     /// The action name computed afterwards then matches the name the shard's ActionsDAG assigns
     /// (the shard works on the inlined query tree). Action names come from the column identifier or the
     /// expression rather than the SQL alias, so inlining without aliasing is what this needs.
     auto node_clone = node->clone();
+    traverseQueryTree(node_clone, Everything{}, [&](const QueryTreeNodePtr & child)
+    {
+        if (isAliasColumnOfPaddedTable(child, padded_tables))
+            child->as<ColumnNode &>().setExpression(nullptr);
+    });
     inlineAliasColumnsInExpression(node_clone);
 
     /// `buildQueryTreeForShard` performs one more naming-relevant rewrite after inlining ALIAS columns:
@@ -1354,8 +1502,10 @@ String actionNameAfterAliasInlining(const QueryTreeNodePtr & node, const Planner
 class CollectAliasNameTranslationVisitor : public InDepthQueryTreeVisitor<CollectAliasNameTranslationVisitor>
 {
 public:
-    CollectAliasNameTranslationVisitor(const PlannerContext & planner_context_, std::unordered_map<String, String> & translation_)
+    CollectAliasNameTranslationVisitor(
+        const PlannerContext & planner_context_, const PaddedTables & padded_tables_, std::unordered_map<String, String> & translation_)
         : planner_context(planner_context_)
+        , padded_tables(padded_tables_)
         , translation(translation_)
     {
     }
@@ -1370,7 +1520,7 @@ public:
         if (translation.contains(identifier_name))
             return;
 
-        translation.emplace(std::move(identifier_name), actionNameAfterAliasInlining(node, planner_context));
+        translation.emplace(std::move(identifier_name), actionNameAfterAliasInlining(node, planner_context, padded_tables));
     }
 
     static bool needChildVisit(const QueryTreeNodePtr & /*parent*/, const QueryTreeNodePtr & child)
@@ -1385,6 +1535,7 @@ public:
 
 private:
     const PlannerContext & planner_context;
+    const PaddedTables & padded_tables;
     std::unordered_map<String, String> & translation;
 };
 
@@ -1395,15 +1546,18 @@ class CollectInlinedAliasExpressionsVisitor : public InDepthQueryTreeVisitor<Col
 {
 public:
     CollectInlinedAliasExpressionsVisitor(
-        const PlannerContext & planner_context_, std::unordered_map<String, QueryTreeNodePtr> & alias_expressions_)
+        const PlannerContext & planner_context_,
+        const PaddedTables & padded_tables_,
+        std::unordered_map<String, QueryTreeNodePtr> & alias_expressions_)
         : planner_context(planner_context_)
+        , padded_tables(padded_tables_)
         , alias_expressions(alias_expressions_)
     {
     }
 
     void visitImpl(QueryTreeNodePtr & node)
     {
-        if (node->getNodeType() != QueryTreeNodeType::COLUMN)
+        if (node->getNodeType() != QueryTreeNodeType::COLUMN || isAliasColumnOfPaddedTable(node, padded_tables))
             return;
 
         auto inlined = getInlineableAliasColumnExpression(node);
@@ -1427,6 +1581,7 @@ public:
 
 private:
     const PlannerContext & planner_context;
+    const PaddedTables & padded_tables;
     std::unordered_map<String, QueryTreeNodePtr> & alias_expressions;
 };
 
@@ -1542,10 +1697,14 @@ std::optional<ActionsDAG> buildShardCollapseFanOut(
     std::unordered_set<String> genuine_qualifier_tails;
     {
         QueryTreeNodePtr query_tree_for_visit = query_tree;
-        CollectAliasNameTranslationVisitor visitor(*planner_context, identifier_to_inlined_name);
+        PaddedTables padded_tables;
+        if (auto * query_node = query_tree->as<QueryNode>())
+            padded_tables = collectPaddedTables(*query_node);
+
+        CollectAliasNameTranslationVisitor visitor(*planner_context, padded_tables, identifier_to_inlined_name);
         visitor.visit(query_tree_for_visit);
 
-        CollectInlinedAliasExpressionsVisitor alias_visitor(*planner_context, identifier_to_alias_expression);
+        CollectInlinedAliasExpressionsVisitor alias_visitor(*planner_context, padded_tables, identifier_to_alias_expression);
         alias_visitor.visit(query_tree_for_visit);
 
         CollectGenuineQualifierTailsVisitor tails_visitor(*planner_context, genuine_qualifier_tails);

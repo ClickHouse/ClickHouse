@@ -43,6 +43,7 @@ bool shippingQueryMaterializesSubqueries(const QueryTreeNodePtr & query_tree, co
   * Must be applied to any query tree that is about to be shipped, before `buildQueryTreeForShard`: that function rebuilds
   * a shipped table expression from column names and types only, which drops an `ALIAS` column's resolved expression and
   * leaves the remote side asking storage for a column it does not have (`NO_SUCH_COLUMN_IN_TABLE`).
+  * A table that an outer JOIN fills for rows without a match becomes a subquery that computes its `ALIAS` columns.
   */
 void inlineAliasColumns(QueryTreeNodePtr & query_tree_to_modify);
 
