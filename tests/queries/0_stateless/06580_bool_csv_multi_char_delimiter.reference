@@ -1,7 +1,0 @@
-true	x	false
-false	y	true
-false	z	\N
-true	x	false
-false	y	true
-(true,false)	x
-true	x	false

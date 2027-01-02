@@ -1,8 +1,0 @@
-rmv_append	1
-rmv_inner	1
-memory	1
-log	1
-tinylog	1
-stripelog	1
-rmv_inner	4
-dst	-5

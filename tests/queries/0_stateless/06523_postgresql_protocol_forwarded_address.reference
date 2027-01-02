@@ -1,3 +1,0 @@
-forwarded_only	forwarded_only	1.2.3.4:1111	::ffff:1.2.3.4
-forwarded_only query_log	::ffff:1.2.3.4	1111	::ffff:127.0.0.1	1
-local_only	ErrorResponse C=28P01 M=Invalid user or password

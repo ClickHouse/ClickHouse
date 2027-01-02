@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <base/defines.h>
 #include <base/types.h>
 #include <Common/NaNUtils.h>
@@ -77,7 +78,16 @@ struct FloatCompareHelper
             return isnan_a ? nan_direction_hint : -nan_direction_hint;
         }
 
-        return (T(0) < (a - b)) - ((a - b) < T(0));
+        // Compare by bit pattern so that -0.0 and 0.0 (which compare equal via
+        // IEEE 754 ==) are distinguished. This keeps compare() consistent with
+        // tryIsSameValue() in src/DataTypes/Utils.cpp, which compares floats by
+        // their bit pattern. Without this, UNION ALL of -0. and 0. incorrectly
+        // folds them into one value (#146901).
+        using Bits = std::conditional_t<sizeof(T) == 8, UInt64, std::conditional_t<sizeof(T) == 4, UInt32, UInt16>>;
+        static_assert(sizeof(Bits) == sizeof(T));
+        const Bits a_bits = std::bit_cast<Bits>(a);
+        const Bits b_bits = std::bit_cast<Bits>(b);
+        return (a_bits > b_bits) ? 1 : ((a_bits < b_bits) ? -1 : 0);
     }
 };
 

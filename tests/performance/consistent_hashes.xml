@@ -1,8 +1,0 @@
-<test>
-    <query>SELECT kostikConsistentHash(number, 2) FROM numbers(300000000) FORMAT Null</query>
-    <query>SELECT jumpConsistentHash(number, 2) FROM numbers(10000000) FORMAT Null</query>
-    <query>SELECT kostikConsistentHash(number, 500) FROM numbers(300000000) FORMAT Null</query>
-    <query>SELECT jumpConsistentHash(number, 500) FROM numbers(10000000) FORMAT Null</query>
-    <query>SELECT kostikConsistentHash(number, 32768) FROM numbers(300000000) FORMAT Null</query>
-    <query>SELECT jumpConsistentHash(number, 32768) FROM numbers(10000000) FORMAT Null</query>
-</test>

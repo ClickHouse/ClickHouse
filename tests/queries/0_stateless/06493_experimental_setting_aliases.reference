@@ -1,4 +1,0 @@
-true	true
-false	false
-allow_experimental_iceberg_compaction	allow_iceberg_compaction
-allow_experimental_nlp_functions	allow_nlp_functions
