@@ -518,7 +518,13 @@ int main(int/* argc*/, char* argv[])
 
         /// size 1 of lock file indicates that another decompressor has found active executable
         if (lock_info.st_size == 1)
+        {
             execv(self, argv);  // NOLINT(clang-analyzer-optin.taint.GenericTaint)
+
+            /// This part of code will be reached only if error happened
+            perror("execv");
+            return 1;
+        }
 
         printf("No target executable - decompression only was performed.\n"); // NOLINT(modernize-use-std-print)
         return 0;
@@ -548,6 +554,13 @@ int main(int/* argc*/, char* argv[])
 
     if (0 != close(input_fd))
         perror("close");
+
+#if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
+    /// write one byte to the lock to tell the waiting copies to execute the new file;
+    /// before the replacement, because a copy that finds a new file and an empty lock executes nothing
+    if (has_exec)
+        write(lock, "1", 1);
+#endif
 
     if (unlink(self))
     {
@@ -597,11 +610,6 @@ int main(int/* argc*/, char* argv[])
 
         if (has_exec)
         {
-#if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
-            /// write one byte to the lock in case other copies of compressed are running to indicate that
-            /// execution should be performed
-            write(lock, "1", 1);
-#endif
             execv(self, argv); // NOLINT(clang-analyzer-optin.taint.GenericTaint)
 
             /// This part of code will be reached only if error happened

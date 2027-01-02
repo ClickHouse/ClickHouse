@@ -1425,7 +1425,7 @@ def main():
                         # Two first launches at once: one of them unpacks the
                         # binary, the other one waits and then runs it.
                         f"cp -- {stripped_binary} {smoke_binary}",
-                        f"{smoke_binary} --version & {smoke_binary} --version && wait $!",
+                        f'test "$( ({smoke_binary} --version & {smoke_binary} --version; wait) | grep -c version )" = 2',
                         f"rm -rf -- {smoke_dir}",
                     ],
                 )
