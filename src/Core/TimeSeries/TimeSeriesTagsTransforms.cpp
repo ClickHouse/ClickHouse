@@ -458,10 +458,11 @@ void ReplaceTag::parseReplacementPattern(std::string_view replacement_)
 
         bool brace = (pos + 1 < replacement_.length()) && (replacement_[pos + 1] == '{');
         size_t name_start = pos + 1 + (brace ? 1 : 0);
-        size_t name_end = name_start;
-        while ((name_end < replacement_.length())
-               && (std::isalnum(static_cast<unsigned char>(replacement_[name_end])) || replacement_[name_end] == '_'))
-            ++name_end;
+        /// Go's regexp.ExpandString takes the longest run of Unicode letters, decimal digits and underscores.
+        static const re2::RE2 name_pattern(R"([\p{L}\p{Nd}_]+)");
+        auto remaining = replacement_.substr(name_start);
+        re2::RE2::Consume(&remaining, name_pattern);
+        size_t name_end = replacement_.size() - remaining.size();
 
         /// `$` with no name, or `${...` without a closing `}` — treat the `$` as literal.
         if ((name_end == name_start) || (brace && (name_end >= replacement_.length() || replacement_[name_end] != '}')))
