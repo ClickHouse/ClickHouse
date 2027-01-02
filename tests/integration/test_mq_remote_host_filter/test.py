@@ -137,7 +137,7 @@ def test_kafka(started_cluster, broker_list, expected_error, message_part):
     check(
         f"""
         CREATE TABLE kafka_filtered (key UInt64, value UInt64)
-        ENGINE = Kafka
+        ENGINE = Kafka1
         SETTINGS kafka_broker_list = '{broker_list}',
                  kafka_topic_list = 'topic',
                  kafka_group_name = 'group',
@@ -161,7 +161,7 @@ def test_kafka_config_override_is_validated(started_cluster):
     node_kafka_override.query(
         """
         CREATE TABLE kafka_override (key UInt64, value UInt64)
-        ENGINE = Kafka
+        ENGINE = Kafka1
         SETTINGS kafka_broker_list = 'localhost:19092',
                  kafka_topic_list = 'topic',
                  kafka_group_name = 'group',

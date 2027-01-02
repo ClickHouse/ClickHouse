@@ -99,7 +99,7 @@ def bad_messages_parsing_mode(
             DROP TABLE IF EXISTS kafka;
 
             CREATE TABLE kafka (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{topic_name}',
                          kafka_group_name = '{topic_name}',
@@ -137,7 +137,7 @@ message Message {
             DROP TABLE IF EXISTS kafka;
 
             CREATE TABLE kafka (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{topic_name}',
                          kafka_group_name = '{topic_name}',
@@ -179,7 +179,7 @@ struct Message
             DROP TABLE IF EXISTS kafka;
 
             CREATE TABLE kafka (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{topic_name}',
                          kafka_group_name = 'CapnProto',
@@ -240,7 +240,7 @@ def test_bad_messages_parsing_exception(kafka_cluster, max_retries=20):
             DROP TABLE IF EXISTS kafka;
 
             CREATE TABLE kafka_{format_name} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{format_name}_parsing_exc',
                          kafka_group_name = '{format_name}_parsing_exc',
@@ -293,7 +293,7 @@ def test_bad_messages_to_mv(kafka_cluster, max_retries=20):
         DROP TABLE IF EXISTS kafka1;
 
         CREATE TABLE kafka1 (key UInt64, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = 'tomv',
                      kafka_group_name = 'tomv',

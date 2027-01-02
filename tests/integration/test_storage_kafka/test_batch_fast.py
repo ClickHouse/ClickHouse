@@ -192,7 +192,7 @@ kafka_topic_old	old_t
 
     instance.query(f"""
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka('{{kafka_broker}}:19092', '{{kafka_topic_old}}', '{{kafka_group_name_old}}', '{{kafka_format_json_each_row}}', '\\n')
+            ENGINE = Kafka1('{{kafka_broker}}:19092', '{{kafka_topic_old}}', '{{kafka_group_name_old}}', '{{kafka_format_json_each_row}}', '\\n')
             SETTINGS kafka_commit_on_select = 1;
     """)
 
@@ -222,7 +222,7 @@ def test_kafka_settings_new_syntax(kafka_cluster):
 
     instance.query(f"""
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = '{{kafka_broker}}:19092',
                      kafka_topic_list = '{{kafka_topic_new}}',
                      kafka_group_name = '{{kafka_group_name_new}}',
@@ -265,7 +265,7 @@ def test_kafka_settings_predefined_macros(kafka_cluster):
 
     instance.query(f"""
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = '{{kafka_broker}}:19092',
                      kafka_topic_list = '{{database}}_{{table}}_topic',
                      kafka_group_name = '{{database}}_{{table}}_group',
@@ -445,7 +445,7 @@ def test_kafka_consumer_hang(kafka_cluster):
         DROP TABLE IF EXISTS test.{kafka_table}_consumer;
 
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic_name}',
                      kafka_group_name = '{topic_name}',
@@ -570,7 +570,7 @@ def test_kafka_read_consumers_in_parallel(kafka_cluster):
         DROP TABLE IF EXISTS test.{kafka_table}_consumer;
 
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic_name}',
                      kafka_group_name = '{topic_name}',
@@ -922,7 +922,7 @@ def test_kafka_consumers_with_assignment_after_rebalance(kafka_cluster):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{topic_name}',
                          kafka_group_name = '{topic_name}',

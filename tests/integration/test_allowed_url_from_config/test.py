@@ -863,7 +863,7 @@ def test_kafka_oidc_token_endpoint_host_filter(start_cluster):
             f"`kafka.sasl_oauthbearer_token_endpoint_url` = '{url}'"
         )
         return node1.query_and_get_answer_with_error(
-            "CREATE TABLE kafka_oidc (x UInt64) ENGINE = Kafka(kafka_oidc)"
+            "CREATE TABLE kafka_oidc (x UInt64) ENGINE = Kafka1(kafka_oidc)"
         )[1]
 
     try:

@@ -381,7 +381,7 @@ def test_format_schema_source_query_is_refused_in_kafka_consumer(started_cluster
     with k.kafka_topic(k.get_admin_client(started_cluster), topic):
         instance.query(
             f"""
-            CREATE TABLE test.kafka (s String) ENGINE = Kafka
+            CREATE TABLE test.kafka (s String) ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic}',
                      kafka_group_name = '{topic}',

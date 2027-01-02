@@ -74,7 +74,7 @@ create_topic
     for i in $(seq 6 10); do echo "{\"key\": $i}"; done
 } | timeout 30 rpk topic produce "$KAFKA_TOPIC" --brokers "$KAFKA_BROKER" > /dev/null 2>&1
 
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${name}_dst (source String, key UInt64) ENGINE = MergeTree ORDER BY (source, key);
 
     CREATE NAMED COLLECTION ${name}_brokers AS
@@ -85,7 +85,7 @@ $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
         \`kafka.auto_offset_reset\` = 'earliest';
 
     CREATE TABLE ${name}_brokers (key UInt64)
-    ENGINE = Kafka(${name}_brokers)
+    ENGINE = Kafka1(${name}_brokers)
     SETTINGS kafka_skip_broken_messages = 10;
 
     CREATE NAMED COLLECTION ${name}_keeper AS
@@ -109,7 +109,7 @@ $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
         \`kafka.auto_offset_reset\` = 'earliest';
 
     CREATE TABLE ${name}_agg (key AggregateFunction(sum, UInt64))
-    ENGINE = Kafka(${name}_agg)
+    ENGINE = Kafka1(${name}_agg)
     SETTINGS kafka_skip_broken_messages = 10;
 
     CREATE MATERIALIZED VIEW ${name}_brokers_mv TO ${name}_dst AS SELECT 'brokers' AS source, key FROM ${name}_brokers;

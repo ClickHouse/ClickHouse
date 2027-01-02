@@ -37,7 +37,7 @@ function run_case()
 EOF
     local out
     out=$(${CLICKHOUSE_LOCAL} --config-file "${work_dir}/config.xml" -m -q "
-CREATE TABLE t (s String) ENGINE = Kafka SETTINGS kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'x',
+CREATE TABLE t (s String) ENGINE = Kafka1 SETTINGS kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'x',
     kafka_group_name = 'g', kafka_format = 'LineAsString'$2;
 $3" 2>&1)
     local refused=0 built=0

@@ -121,7 +121,7 @@ fi
 
 produce_ids 1 3
 
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_kafka (id UInt64)
     ENGINE = Kafka
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',

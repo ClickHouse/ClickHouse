@@ -46,7 +46,7 @@ rpk topic create $KAFKA_TOPIC -p 1 --brokers $KAFKA_BROKER > /dev/null 2>&1 && e
 # Create Kafka table with kafka_skip_broken_messages enabled
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_kafka (id UInt64, value String)
-    ENGINE = Kafka
+    ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',
              kafka_topic_list = '$KAFKA_TOPIC',
              kafka_group_name = '$KAFKA_GROUP',

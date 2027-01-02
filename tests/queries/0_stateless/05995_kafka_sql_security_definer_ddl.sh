@@ -92,7 +92,7 @@ $CLICKHOUSE_CLIENT -q "SELECT position(create_table_query, 'SQL SECURITY INVOKER
 $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def2" && echo "dropped"
 
 echo "-- offsets in Keeper"
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE k2 (x String) ENGINE = Kafka
     SETTINGS $kafka_settings,
              kafka_keeper_path = '/clickhouse/${CLICKHOUSE_DATABASE}/${CLICKHOUSE_TEST_UNIQUE_NAME}',
@@ -118,7 +118,7 @@ $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def5" && echo "dropped"
 # The definer of an ephemeral user is stored as a copy, which is removed when no table uses it any more.
 $CLICKHOUSE_CLIENT -q "CREATE USER ${u}_eph IN memory"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k3 (x String) ENGINE = Kafka SETTINGS $kafka_settings DEFINER = ${u}_eph SQL SECURITY DEFINER"
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE k4 (x String) ENGINE = Kafka
     SETTINGS $kafka_settings,
              kafka_keeper_path = '/clickhouse/${CLICKHOUSE_DATABASE}/${CLICKHOUSE_TEST_UNIQUE_NAME}_k4',
@@ -184,12 +184,13 @@ expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKH
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc11 (x String) ENGINE = Kafka(${nc}_file) SETTINGS $source"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc11 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
 # clickhouse-local applies command-line settings to its global context, which the consumer inherits.
+# It has no Keeper, which `Kafka2` requires.
 local_nc="CREATE NAMED COLLECTION nc AS kafka_group_name = 'g', format_schema = 'SELECT 1', kafka_broker_list = '127.0.0.1:9092' OVERRIDABLE;"
-expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL -q "$local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source SQL SECURITY DEFINER"
+expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL -q "$local_nc CREATE TABLE k (x String) ENGINE = Kafka1(nc) SETTINGS $source SQL SECURITY DEFINER"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL --format_schema_source query -q "
-    $local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source SQL SECURITY DEFINER"
+    $local_nc CREATE TABLE k (x String) ENGINE = Kafka1(nc) SETTINGS $source SQL SECURITY DEFINER"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_LOCAL --format_schema_source query -q "
-    $local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SETTINGS $source; ALTER TABLE k MODIFY SQL SECURITY DEFINER"
+    $local_nc CREATE TABLE k (x String) ENGINE = Kafka1(nc) SETTINGS $source; ALTER TABLE k MODIFY SQL SECURITY DEFINER"
 
 echo "-- the source or the format from the named collection"
 $CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION ${nc}_src AS $source, kafka_group_name = 'g'"

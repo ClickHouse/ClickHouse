@@ -1,4 +1,4 @@
-#include <Storages/Kafka/KafkaConsumer.h>
+#include <Storages/Kafka/KafkaConsumer1.h>
 
 #include <algorithm>
 #include <Formats/FormatSettings.h>
@@ -101,7 +101,7 @@ String formatOffsets(const std::vector<Kafka::TopicPartitionOffset> & offsets)
 }
 
 
-KafkaConsumer::KafkaConsumer(
+KafkaConsumer1::KafkaConsumer1(
     LoggerPtr log_,
     size_t max_batch_size,
     size_t poll_timeout_,
@@ -121,7 +121,7 @@ KafkaConsumer::KafkaConsumer(
 {
 }
 
-void KafkaConsumer::createConsumer(
+void KafkaConsumer1::createConsumer(
     Kafka::ClientConfig client_config,
     Kafka::GroupConsumerConfig group_config,
     std::chrono::milliseconds statistics_interval_,
@@ -163,7 +163,7 @@ void KafkaConsumer::createConsumer(
     callback_link = std::move(link);
 }
 
-void KafkaConsumer::onAssigned(const std::vector<Kafka::TopicPartition> & topic_partitions)
+void KafkaConsumer1::onAssigned(const std::vector<Kafka::TopicPartition> & topic_partitions)
 {
     CurrentMetrics::add(CurrentMetrics::KafkaAssignedPartitions, topic_partitions.size());
     ProfileEvents::increment(ProfileEvents::KafkaRebalanceAssignments);
@@ -183,7 +183,7 @@ void KafkaConsumer::onAssigned(const std::vector<Kafka::TopicPartition> & topic_
     num_rebalance_assignments++;
 }
 
-void KafkaConsumer::onRevoked(const std::vector<Kafka::TopicPartition> & topic_partitions)
+void KafkaConsumer1::onRevoked(const std::vector<Kafka::TopicPartition> & topic_partitions)
 {
     ProfileEvents::increment(ProfileEvents::KafkaRebalanceRevocations);
 
@@ -212,7 +212,7 @@ void KafkaConsumer::onRevoked(const std::vector<Kafka::TopicPartition> & topic_p
     num_rebalance_revocations++;
 }
 
-void KafkaConsumer::onError(const Kafka::Exception & e)
+void KafkaConsumer1::onError(const Kafka::Exception & e)
 {
     /// The client has already logged the error, and it tries again by itself: the error is counted and shown
     /// in `system.kafka_consumers`, and it does not change what the poll that reported it is for the block.
@@ -221,7 +221,7 @@ void KafkaConsumer::onError(const Kafka::Exception & e)
     setExceptionInfo(e.message(), /* with_stacktrace = */ false);
 }
 
-void KafkaConsumer::detachCallbacks()
+void KafkaConsumer1::detachCallbacks()
 {
     if (!callback_link)
         return;
@@ -232,7 +232,7 @@ void KafkaConsumer::detachCallbacks()
     callback_link.reset();
 }
 
-KafkaConsumer::GroupConsumerPtr KafkaConsumer::moveConsumer()
+KafkaConsumer1::GroupConsumerPtr KafkaConsumer1::moveConsumer()
 {
     /// The group consumer revokes the assignment when it is closed, but it does not reach this object anymore.
     detachCallbacks();
@@ -250,7 +250,7 @@ KafkaConsumer::GroupConsumerPtr KafkaConsumer::moveConsumer()
     return std::exchange(consumer, nullptr);
 }
 
-KafkaConsumer::~KafkaConsumer()
+KafkaConsumer1::~KafkaConsumer1()
 {
     if (!consumer)
         return;
@@ -270,7 +270,7 @@ KafkaConsumer::~KafkaConsumer()
 }
 
 
-void KafkaConsumer::commit()
+void KafkaConsumer1::commit()
 {
     for (const auto & position : consumer->getPositions())
     {
@@ -342,7 +342,7 @@ void KafkaConsumer::commit()
     offsets_stored = 0;
 }
 
-void KafkaConsumer::subscribe(const std::atomic<bool> & reading_cancelled)
+void KafkaConsumer1::subscribe(const std::atomic<bool> & reading_cancelled)
 {
     cleanUnprocessed();
 
@@ -383,7 +383,7 @@ void KafkaConsumer::subscribe(const std::atomic<bool> & reading_cancelled)
     doPoll(reading_cancelled);
 }
 
-void KafkaConsumer::cleanUnprocessed()
+void KafkaConsumer1::cleanUnprocessed()
 {
     messages.clear();
     current = messages.end();
@@ -393,9 +393,9 @@ void KafkaConsumer::cleanUnprocessed()
 
 /// Sole owner of the decrements for `KafkaAssignedPartitions` and `KafkaConsumersWithAssignment`.
 /// Every path that drops an assignment reaches it - the revocation callback, `moveConsumer` and
-/// `KafkaConsumer`'s destructor - so a caller that also decrements on its own makes the gauge drift
+/// `KafkaConsumer1`'s destructor - so a caller that also decrements on its own makes the gauge drift
 /// by one per rebalance until it passes zero.
-void KafkaConsumer::cleanAssignment()
+void KafkaConsumer1::cleanAssignment()
 {
     if (assignment.has_value())
     {
@@ -406,7 +406,7 @@ void KafkaConsumer::cleanAssignment()
     }
 }
 
-void KafkaConsumer::markDirty()
+void KafkaConsumer1::markDirty()
 {
     LOG_TRACE(log, "Marking consumer as dirty after failure, so it will rejoin consumer group on the next usage.");
 
@@ -416,7 +416,7 @@ void KafkaConsumer::markDirty()
     current_subscription_valid = false;
 }
 
-void KafkaConsumer::resetToLastCommitted(const char * msg)
+void KafkaConsumer1::resetToLastCommitted(const char * msg)
 {
     if (!assignment.has_value() || assignment->empty())
     {
@@ -429,7 +429,7 @@ void KafkaConsumer::resetToLastCommitted(const char * msg)
     LOG_TRACE(log, "{} Returned to committed position: {}", msg, formatPartitions(*assignment));
 }
 
-void KafkaConsumer::rewindToLastCommitted()
+void KafkaConsumer1::rewindToLastCommitted()
 {
     cleanUnprocessed();
 
@@ -477,7 +477,7 @@ void KafkaConsumer::rewindToLastCommitted()
 }
 
 
-void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
+void KafkaConsumer1::doPoll(const std::atomic<bool> & reading_cancelled)
 {
     chassert(current == messages.end());
 
@@ -503,7 +503,7 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
             /// the offsets, the fetches), and each of them waits for its broker as long as the timeouts of the
             /// client allow, which is much longer than the timeout of the poll when a broker takes connections
             /// and does not answer. When the table is being stopped, all of them end at once: the one that
-            /// stops the table waits for this thread, see `StorageKafka::shutdown`. It is the same when
+            /// stops the table waits for this thread, see `StorageKafka1::shutdown`. It is the same when
             /// the one who reads is cancelled: `KILL QUERY` waits for this thread too.
             /// It is only for the poll: a commit of the offsets of a block that is already written is not
             /// interrupted.
@@ -614,7 +614,7 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
 
 /// Consumes a single message from the buffered polled batch
 /// does the poll if needed
-ReadBufferPtr KafkaConsumer::consume(const std::atomic<bool> & reading_cancelled)
+ReadBufferPtr KafkaConsumer1::consume(const std::atomic<bool> & reading_cancelled)
 {
     resetIfStopped();
 
@@ -632,7 +632,7 @@ ReadBufferPtr KafkaConsumer::consume(const std::atomic<bool> & reading_cancelled
     return stalled_status == NOT_STALLED ? getNextMessage() : nullptr;
 }
 
-ReadBufferPtr KafkaConsumer::getNextMessage()
+ReadBufferPtr KafkaConsumer1::getNextMessage()
 {
     while (current != messages.end())
     {
@@ -648,7 +648,7 @@ ReadBufferPtr KafkaConsumer::getNextMessage()
 }
 
 
-void KafkaConsumer::resetIfStopped()
+void KafkaConsumer1::resetIfStopped()
 {
     // we can react on stop only during fetching data
     // after block is formed (i.e. during copying data to MV / committing)  we ignore stop attempts
@@ -660,7 +660,7 @@ void KafkaConsumer::resetIfStopped()
 }
 
 
-void KafkaConsumer::storeLastReadMessageOffset()
+void KafkaConsumer1::storeLastReadMessageOffset()
 {
     if (!isStalled())
     {
@@ -671,12 +671,12 @@ void KafkaConsumer::storeLastReadMessageOffset()
     }
 }
 
-void KafkaConsumer::trackCurrentBlockStart(const Kafka::ConsumedRecord & message)
+void KafkaConsumer1::trackCurrentBlockStart(const Kafka::ConsumedRecord & message)
 {
     block_start_offsets.try_emplace(Kafka::TopicPartition{*message.topic, message.partition}, message.record.offset);
 }
 
-void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
+void KafkaConsumer1::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
     /// `DB::Exception` masks credentials in its message, but the text can be of another exception
@@ -694,7 +694,7 @@ void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktr
     exceptions_buffer.push_back({std::move(enriched_text), timeInSeconds(std::chrono::system_clock::now())});
 }
 
-std::string KafkaConsumer::getMemberId() const
+std::string KafkaConsumer1::getMemberId() const
 {
     if (!consumer)
         return "";
@@ -705,7 +705,7 @@ std::string KafkaConsumer::getMemberId() const
 /// The statistics have the structure of the statistics of librdkafka (the subset that makes sense
 /// for this client), because this is what the column `rdkafka_stat` of `system.kafka_consumers` had,
 /// and what the tools that read it expect.
-void KafkaConsumer::updateStatistics()
+void KafkaConsumer1::updateStatistics()
 {
     if (statistics_interval == 0ms)
         return;
@@ -799,9 +799,9 @@ void KafkaConsumer::updateStatistics()
     statistics_updated_at = now;
 }
 
-KafkaConsumer::Stat KafkaConsumer::getStat() const
+KafkaConsumer1::Stat KafkaConsumer1::getStat() const
 {
-    KafkaConsumer::Stat::Assignments assignments;
+    KafkaConsumer1::Stat::Assignments assignments;
 
     if (consumer)
     {

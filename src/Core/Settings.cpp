@@ -8523,11 +8523,11 @@ Has no effect: hash joins do not preallocate their hash tables from collected st
     DECLARE(Bool, kafka_disable_num_consumers_limit, false, R"(
 Disable limit on kafka_num_consumers that depends on the number of available CPU cores.
 )", 0) \
-    DECLARE_WITH_ALIAS(Bool, allow_kafka_offsets_storage_in_keeper, false, R"(
-Allow storing Kafka related offsets in ClickHouse Keeper. When enabled, a ClickHouse Keeper path and replica name can be specified to the Kafka table engine. As a result instead of the regular Kafka engine, a new type of storage engine will be used that stores the committed offsets primarily in ClickHouse Keeper
-)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_kafka_offsets_storage_in_keeper, \
-        {"26.9", false, false, "Added an alias for setting `allow_experimental_kafka_offsets_storage_in_keeper`."}, \
-        {"24.8", false, false, "Allow the usage of experimental Kafka storage engine that stores the committed offsets in ClickHouse Keeper. At the time the setting was named `allow_experimental_kafka_offsets_storage_in_keeper`, which is now an alias of it."}) \
+    DECLARE(UInt64, default_kafka_implementation, 2, R"(
+Selects the table engine saved by `CREATE TABLE ... ENGINE = Kafka`. Use `1` for `Kafka1` or `2` for `Kafka2`.
+Explicit engine names and existing tables are unaffected.
+)", 0, \
+        {"27.1", 1, 2, "New Kafka tables use Kafka2 by default."}) \
     DECLARE(Bool, enable_software_prefetch_in_aggregation, true, R"(
 Enables software prefetching of hash table cells during `GROUP BY`. Prefetching hides memory latency when the aggregation hash table does not fit into the CPU cache, so it is used only once the hash table grows beyond the size of the L2 cache.
 )", 0) \
@@ -13463,6 +13463,10 @@ grouping lanes on the device as there are readers, up to eight.
         {"26.11", false, false, "Added an alias for setting `allow_experimental_prql_dialect`."}, \
         {"25.1", true, false, "A new setting"}) \
     MAKE_OBSOLETE(M, String, function_implementation, "") \
+    ALIAS(Bool, allow_kafka_offsets_storage_in_keeper, true, "Obsolete setting, does nothing.", SettingsTierType::OBSOLETE, allow_experimental_kafka_offsets_storage_in_keeper, \
+        {"27.1", false, true, "Kafka2 is generally available. This setting is obsolete."}, \
+        {"26.9", false, false, "Added an alias for setting `allow_experimental_kafka_offsets_storage_in_keeper`."}, \
+        {"24.8", false, false, "Allow the usage of experimental Kafka storage engine that stores the committed offsets in ClickHouse Keeper. At the time the setting was named `allow_experimental_kafka_offsets_storage_in_keeper`, which is now an alias of it."}) \
     MAKE_OBSOLETE(M, Bool, allow_experimental_query_deduplication, false, \
         {"26.6", false, false, "The setting is obsolete, the feature has been removed."}) \
     MAKE_OBSOLETE(M, Bool, query_condition_cache_store_conditions_as_plaintext, false, \

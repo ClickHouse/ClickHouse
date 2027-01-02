@@ -108,7 +108,7 @@ create_reader()
 {
     local reader=$1 properties=$2
 
-    $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+    $CLICKHOUSE_CLIENT -q "
         CREATE NAMED COLLECTION ${name}_${reader} AS
             kafka_broker_list = '$KAFKA_BROKER',
             kafka_topic_list = '$KAFKA_TOPIC',

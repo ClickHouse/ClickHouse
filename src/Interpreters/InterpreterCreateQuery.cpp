@@ -178,6 +178,7 @@ namespace Setting
     extern const SettingsSQLSecurityType default_streaming_table_sql_security;
     extern const SettingsSQLSecurityType default_normal_view_sql_security;
     extern const SettingsDefaultTableEngine default_table_engine;
+    extern const SettingsUInt64 default_kafka_implementation;
     extern const SettingsDefaultTableEngine default_temporary_table_engine;
     extern const SettingsString default_view_definer;
     extern const SettingsBool flatten_nested;
@@ -1280,6 +1281,17 @@ bool isOnlyReplicatedEngineAllowed(LoadingStrictnessLevel mode, const DatabasePt
                     "are allowed in a Replicated database");
 }
 
+/// `Kafka1` and `Kafka2` are the implementations of `Kafka`, which is stored as one of them (`default_kafka_implementation`).
+/// So `TABLE ENGINE ON Kafka` allows both, as before they had names of their own, including where the stored name is
+/// checked: the inner table of a materialized view, `ON CLUSTER`, the other replicas of a `Replicated` database.
+/// The grant on the name of an implementation allows only that implementation, and not the name `Kafka`.
+String getTableEngineNameForAccessCheck(const String & engine_name, const ContextPtr & context)
+{
+    if ((engine_name == "Kafka1" || engine_name == "Kafka2") && context->getAccess()->isGranted(AccessType::TABLE_ENGINE, "Kafka"))
+        return "Kafka";
+    return engine_name;
+}
+
 /// `TABLE ENGINE ON <name>` cannot be granted for an unregistered name, so it is reported as unknown if that is the first missing grant.
 void throwIfEngineIsUnknownAndNotGranted(
     const String & engine_name, bool is_database_engine, const AccessRightsElements & required_before, const ContextPtr & context)
@@ -1512,6 +1524,35 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
 
+    /// Persist the choice before sending the definition to other replicas. Old metadata must
+    /// retain its original meaning, including when supplied by a full ATTACH statement.
+    /// The engines of hidden inner tables, e.g. `CREATE MATERIALIZED VIEW ... ENGINE = Kafka`, are kept in
+    /// `create.targets`. The inner tables are created by internal queries, which are `SECONDARY_CREATE` on
+    /// the other replicas of a `Replicated` database, so the choice is applied here to the definitions they
+    /// are created from.
+    /// Internal queries are skipped: they replay stored definitions, e.g. a refreshable materialized view
+    /// recreates its target table from the target's metadata, and must not change the implementation of
+    /// an existing table. The inner tables of a new view are already resolved in the query of the view.
+    if (mode == LoadingStrictnessLevel::CREATE && !internal)
+    {
+        auto resolve_kafka_implementation = [&](ASTStorage * storage)
+        {
+            if (!storage || !storage->engine || storage->engine->name != "Kafka")
+                return;
+            const auto implementation = getContext()->getSettingsRef()[Setting::default_kafka_implementation].value;
+            if (implementation != 1 && implementation != 2)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_kafka_implementation must be 1 or 2, got {}", implementation);
+            storage->engine->name = implementation == 1 ? "Kafka1" : "Kafka2";
+        };
+
+        resolve_kafka_implementation(create.storage);
+        if (create.targets)
+        {
+            for (auto * inner_engine : create.targets->getInnerEngines())
+                resolve_kafka_implementation(inner_engine);
+        }
+    }
+
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
     /// marks a `TimeSeries` table inherited by `AS`.
@@ -1529,7 +1570,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             create.storage->engine->name, /*is_database_engine=*/ false, /*required_before=*/ {}, getContext());
         if (create.isTemporary() && create.storage->engine->name != "Memory")
             getContext()->checkAccess(AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE);
-        getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        getContext()->checkAccess(AccessType::TABLE_ENGINE, getTableEngineNameForAccessCheck(create.storage->engine->name, getContext()));
     }
 
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
@@ -2800,7 +2841,7 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
     create.set(create.storage, storage);
     create.is_create_empty = false;
 
-    getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+    getContext()->checkAccess(AccessType::TABLE_ENGINE, getTableEngineNameForAccessCheck(create.storage->engine->name, getContext()));
 }
 
 void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const DatabasePtr & database) const
@@ -5281,7 +5322,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
             required_before.emplace_back(AccessType::CLUSTER);
         throwIfEngineIsUnknownAndNotGranted(
             create.storage->engine->name, /*is_database_engine=*/ !create.table, required_before, getContext());
-        required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        required_access.emplace_back(
+            AccessType::TABLE_ENGINE, getTableEngineNameForAccessCheck(create.storage->engine->name, getContext()));
     }
 
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.

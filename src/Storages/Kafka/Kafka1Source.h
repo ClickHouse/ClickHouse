@@ -3,8 +3,8 @@
 #include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 
-#include <Storages/Kafka/StorageKafka.h>
-#include <Storages/Kafka/KafkaConsumer.h>
+#include <Storages/Kafka/StorageKafka1.h>
+#include <Storages/Kafka/KafkaConsumer1.h>
 #include <Common/Stopwatch.h>
 
 #include <optional>
@@ -18,11 +18,11 @@ namespace Poco
 namespace DB
 {
 
-class KafkaSource final : public ISource
+class Kafka1Source final : public ISource
 {
 public:
-    KafkaSource(
-        StorageKafka & storage_,
+    Kafka1Source(
+        StorageKafka1 & storage_,
         const StorageSnapshotPtr & storage_snapshot_,
         const ContextPtr & context_,
         const Names & columns,
@@ -31,7 +31,7 @@ public:
         bool commit_in_suffix = false,
         std::optional<UInt64> cancel_epoch_ = {},
         std::optional<FormatSettings> format_settings_ = {});
-    ~KafkaSource() override;
+    ~Kafka1Source() override;
 
     String getName() const override { return storage.getName(); }
 
@@ -43,14 +43,14 @@ public:
     void setTimeLimit(Poco::Timespan max_execution_time_) { max_execution_time = max_execution_time_; }
 
 private:
-    StorageKafka & storage;
+    StorageKafka1 & storage;
     StorageSnapshotPtr storage_snapshot;
     ContextPtr context;
     Names column_names;
     LoggerPtr log;
     UInt64 max_block_size;
 
-    KafkaConsumerPtr consumer;
+    KafkaConsumer1Ptr consumer;
     bool broken = true;
     bool is_finished = false;
     bool commit_in_suffix;

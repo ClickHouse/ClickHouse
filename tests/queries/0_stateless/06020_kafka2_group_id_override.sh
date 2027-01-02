@@ -157,7 +157,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 wait_for_group_offset "$EFFECTIVE_GROUP" 3
 
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${name} AS
         kafka_broker_list = '$KAFKA_BROKER',
         kafka_topic_list = '$KAFKA_TOPIC',

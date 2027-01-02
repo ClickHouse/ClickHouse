@@ -3,7 +3,7 @@
 # Tag no-fasttest -- requires Kafka
 
 # Stateless tests for AWS MSK IAM auth setting validation.
-# These run against CLICKHOUSE_LOCAL (no real Kafka needed): the BAD_ARGUMENTS
+# These run against CLICKHOUSE_LOCAL (no real Kafka and no Keeper, hence `Kafka1`): the BAD_ARGUMENTS
 # exceptions fire inside popConsumer() before any network I/O.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -17,7 +17,7 @@ set -o pipefail
 # ---------------------------------------------------------------------------
 $CLICKHOUSE_LOCAL -nm -q "
 CREATE TABLE t (v String)
-ENGINE = Kafka
+ENGINE = Kafka1
 SETTINGS
     kafka_broker_list    = 'localhost:9092',
     kafka_topic_list     = 'test',
@@ -33,7 +33,7 @@ SELECT * FROM t LIMIT 1 SETTINGS stream_like_engine_allow_direct_select = 1;
 # ---------------------------------------------------------------------------
 $CLICKHOUSE_LOCAL -nm -q "
 CREATE TABLE t (v String)
-ENGINE = Kafka
+ENGINE = Kafka1
 SETTINGS
     kafka_broker_list      = 'localhost:9092',
     kafka_topic_list       = 'test',
@@ -52,7 +52,7 @@ SELECT * FROM t LIMIT 1 SETTINGS stream_like_engine_allow_direct_select = 1;
 # ---------------------------------------------------------------------------
 $CLICKHOUSE_LOCAL -nm -q "
 CREATE TABLE t (v String)
-ENGINE = Kafka
+ENGINE = Kafka1
 SETTINGS
     kafka_broker_list      = 'b-1.cluster.kafka.us-gov-west-1.amazonaws.com:9098',
     kafka_topic_list       = 'test',
@@ -70,7 +70,7 @@ SELECT * FROM t LIMIT 1 SETTINGS stream_like_engine_allow_direct_select = 1;
 # ---------------------------------------------------------------------------
 $CLICKHOUSE_LOCAL -nm -q "
 CREATE TABLE t (v String)
-ENGINE = Kafka
+ENGINE = Kafka1
 SETTINGS
     kafka_broker_list      = 'b-1.cluster.kafka.us-east-1.amazonaws.com:9098',
     kafka_topic_list       = 'test',
@@ -87,7 +87,7 @@ SELECT * FROM t LIMIT 1 SETTINGS stream_like_engine_allow_direct_select = 1;
 # ---------------------------------------------------------------------------
 $CLICKHOUSE_LOCAL -nm -q "
 CREATE TABLE t (v String)
-ENGINE = Kafka
+ENGINE = Kafka1
 SETTINGS
     kafka_broker_list      = 'localhost:9092',
     kafka_topic_list       = 'test',

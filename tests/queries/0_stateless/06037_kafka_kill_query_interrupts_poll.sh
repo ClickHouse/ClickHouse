@@ -101,14 +101,16 @@ for engine in $ENGINES; do
     query_id="${name}_${engine}"
     create_topic "$topic"
 
+    table_engine=Kafka1
     keeper_settings=""
     if [ "$engine" = "kafka2" ]; then
+        table_engine=Kafka2
         keeper_settings=", kafka_keeper_path = '/clickhouse/test/${name}', kafka_replica_name = '{replica}'"
     fi
 
-    $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+    $CLICKHOUSE_CLIENT -q "
         CREATE TABLE ${table} (id UInt64)
-        ENGINE = Kafka
+        ENGINE = $table_engine
         SETTINGS kafka_broker_list = '$KAFKA_BROKER',
                  kafka_topic_list = '$topic',
                  kafka_group_name = '${table}_group',

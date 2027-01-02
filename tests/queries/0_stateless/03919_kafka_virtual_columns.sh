@@ -42,7 +42,7 @@ done | timeout 30 rpk topic produce $KAFKA_TOPIC --brokers $KAFKA_BROKER -f '%k:
 # Create Kafka engine table
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_kafka (id UInt64, data String)
-    ENGINE = Kafka
+    ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',
              kafka_topic_list = '$KAFKA_TOPIC',
              kafka_group_name = '$KAFKA_GROUP',

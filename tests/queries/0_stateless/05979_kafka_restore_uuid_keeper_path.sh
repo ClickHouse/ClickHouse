@@ -12,7 +12,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 trap '${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS src; DROP TABLE IF EXISTS restored"' EXIT
 uuid=$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")
 ${CLICKHOUSE_CLIENT} --send_logs_level=error --database_replicated_allow_explicit_uuid 1 -m -q "
-SET allow_kafka_offsets_storage_in_keeper = 1;
 ATTACH TABLE src UUID '${uuid}' (id UInt64) ENGINE = Kafka
 SETTINGS kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 'topic', kafka_group_name = 'group',
     kafka_format = 'JSONEachRow', kafka_keeper_path = '/clickhouse/${CLICKHOUSE_TEST_UNIQUE_NAME}/{uuid}', kafka_replica_name = 'r1';

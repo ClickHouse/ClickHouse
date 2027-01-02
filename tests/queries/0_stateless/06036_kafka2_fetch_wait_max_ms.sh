@@ -93,7 +93,7 @@ produce_one
 started=$SECONDS
 
 # Every message is a block, so the message gets to the destination as soon as it is fetched.
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${name}_collection AS
         kafka_broker_list = '$KAFKA_BROKER',
         kafka_topic_list = '$KAFKA_TOPIC',

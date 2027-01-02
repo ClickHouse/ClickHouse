@@ -31,7 +31,7 @@ class ReadFromStorageKafka2;
 /// Implements a Kafka queue table engine that can be used as a persistent queue / buffer,
 /// or as a basic building block for creating pipelines with a continuous insertion / ETL.
 ///
-/// It is similar to the already existing StorageKafka, it instead of storing the offsets
+/// It is similar to the already existing StorageKafka1, it instead of storing the offsets
 /// in Kafka, its main source of information about offsets is Keeper. On top of the
 /// offsets, it also stores the number of messages (intent size) it tried to insert from
 /// each topic. By storing the intent sizes it is possible to retry the same batch of
@@ -76,7 +76,7 @@ public:
 
     ~StorageKafka2() override;
 
-    std::string getName() const override { return Kafka::TABLE_ENGINE_NAME; }
+    std::string getName() const override { return "Kafka2"; }
 
     bool isMessageQueue() const override { return true; }
 

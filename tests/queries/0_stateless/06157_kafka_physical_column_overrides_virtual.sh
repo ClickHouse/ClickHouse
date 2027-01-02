@@ -71,8 +71,11 @@ done | timeout 30 rpk topic produce "$KAFKA_TOPIC" --brokers "$KAFKA_BROKER" > /
 create_table()
 {
     local table=$1 settings=$2
+    # The tables that keep the offsets in the brokers are `Kafka1`: `Kafka` is `Kafka2` by default.
+    local engine=Kafka
+    [[ $table == brokers_* ]] && engine=Kafka1
 
-    $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+    $CLICKHOUSE_CLIENT -q "
         CREATE NAMED COLLECTION ${name}_${table} AS
             kafka_broker_list = '$KAFKA_BROKER',
             kafka_topic_list = '$KAFKA_TOPIC',
@@ -81,7 +84,7 @@ create_table()
             \`kafka.auto_offset_reset\` = 'earliest';
 
         CREATE TABLE ${name}_${table} (k UInt64, _offset String)
-        ENGINE = Kafka(${name}_${table})
+        ENGINE = ${engine}(${name}_${table})
         SETTINGS $settings;
     "
 }

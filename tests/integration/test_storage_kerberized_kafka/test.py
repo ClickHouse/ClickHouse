@@ -93,7 +93,7 @@ def test_kafka_json_as_string(kafka_cluster):
     instance.query(
         """
         CREATE TABLE test.kafka (field String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kerberized_kafka1:19092',
                      kafka_topic_list = 'kafka_json_as_string',
                      kafka_commit_on_select = 1,
@@ -135,7 +135,7 @@ def test_kafka_json_as_string_request_new_ticket_after_expiration(kafka_cluster)
     instance.query(
         """
         CREATE TABLE test.kafka (field String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kerberized_kafka1:19092',
                      kafka_topic_list = 'kafka_json_as_string_after_expiration',
                      kafka_commit_on_select = 1,
@@ -166,7 +166,7 @@ def test_kafka_json_as_string_no_kdc(kafka_cluster):
     instance.query(
         """
         CREATE TABLE test.kafka_no_kdc_warm_up (field String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kerberized_kafka1:19092',
                      kafka_topic_list = 'kafka_json_as_string_no_kdc_warm_up',
                      kafka_group_name = 'kafka_json_as_string_no_kdc_warm_up',
@@ -211,7 +211,7 @@ def test_kafka_json_as_string_no_kdc(kafka_cluster):
         instance.query(
             """
             CREATE TABLE test.kafka_no_kdc (field String)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kerberized_kafka1:19092',
                          kafka_topic_list = 'kafka_json_as_string_no_kdc',
                          kafka_group_name = 'kafka_json_as_string_no_kdc',
@@ -247,7 +247,7 @@ def test_kafka_config_from_named_collection(kafka_cluster):
     instance.query(
         """
         CREATE TABLE test.kafka (field String)
-            ENGINE = Kafka(kafka_config);
+            ENGINE = Kafka1(kafka_config);
         """
     )
 

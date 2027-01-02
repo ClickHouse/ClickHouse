@@ -493,6 +493,8 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"PaimonS3", "REMOTE TABLE"},
     {"JDBC", "REMOTE TABLE"},
     {"Kafka", "REMOTE TABLE"},
+    {"Kafka1", "REMOTE TABLE"},
+    {"Kafka2", "REMOTE TABLE"},
     {"MaterializedPostgreSQL", "REMOTE TABLE"},
     {"MongoDB", "REMOTE TABLE"},
     {"MSSQL", "REMOTE TABLE"},
