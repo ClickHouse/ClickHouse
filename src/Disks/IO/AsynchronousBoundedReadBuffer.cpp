@@ -132,8 +132,10 @@ std::future<IAsynchronousReader::Result> AsynchronousBoundedReadBuffer::readAsyn
         chassert(data == nullptr);
     else
         chassert(data != nullptr);
+    auto descriptor = std::make_shared<RemoteFSFileDescriptor>(*impl, async_read_counters);
+    last_prefetch_info.descriptor = descriptor;
     IAsynchronousReader::Request request;
-    request.descriptor = std::make_shared<RemoteFSFileDescriptor>(*impl, async_read_counters);
+    request.descriptor = std::move(descriptor);
     request.buf = data;
     request.size = size;
     request.offset = file_offset_of_buffer_end;
@@ -457,9 +459,9 @@ AsynchronousBoundedReadBuffer::~AsynchronousBoundedReadBuffer()
     }
     catch (...)
     {
-        /// A killed query's prefetch fails with the query's own cancellation, which the query reports itself.
-        const bool query_killed = CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled();
-        tryLogCurrentException(log, "", query_killed ? LogsLevel::debug : LogsLevel::error);
+        /// The query or merge that started the prefetch reports its own cancellation, and it may not be the one that destroys the buffer.
+        const bool cancelled = last_prefetch_info.descriptor && last_prefetch_info.descriptor->isCancelledByOwner();
+        tryLogCurrentException(log, "", cancelled ? LogsLevel::debug : LogsLevel::error);
     }
 }
 

@@ -42,10 +42,15 @@ public:
 
     [[nodiscard]] std::shared_ptr<AsyncReadCounters> getReadCounters() const { return async_read_counters; }
 
+    /// Whether the read failed with the cancellation of the query or merge that submitted it. Valid once the read has finished.
+    [[nodiscard]] bool isCancelledByOwner() const { return cancelled_by_owner; }
+    void setCancelledByOwner() { cancelled_by_owner = true; }
+
 private:
     /// Reader is used for reading only by RemoteFSFileDescriptor.
     SeekableReadBuffer & reader;
     std::shared_ptr<AsyncReadCounters> async_read_counters;
+    bool cancelled_by_owner = false;
 };
 
 }

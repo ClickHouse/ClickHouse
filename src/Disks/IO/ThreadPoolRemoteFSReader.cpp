@@ -66,6 +66,21 @@ namespace
 
         std::shared_ptr<AsyncReadCounters> counters;
     };
+
+    /// Whether the current exception is the cancellation of the query or merge that this thread is attached to.
+    bool isCurrentExceptionCancellation()
+    {
+        const int code = getCurrentExceptionCode();
+        try
+        {
+            CurrentThread::checkIfNotCancelled();
+        }
+        catch (...)
+        {
+            return getCurrentExceptionCode() == code;
+        }
+        return false;
+    }
 }
 
 ThreadPoolRemoteFSReader::ThreadPoolRemoteFSReader(size_t pool_size, size_t queue_size_)
@@ -113,7 +128,20 @@ std::future<IAsynchronousReader::Result> ThreadPoolRemoteFSReader::submit(Reques
 
     ProfileEventTimeIncrement<Microseconds> elapsed(ProfileEvents::ThreadpoolReaderSubmit);
     return scheduleFromThreadPoolUnsafe<Result>(
-        [request, this]() -> Result { return execute(request, /*seek_performed=*/true); }, *pool, ThreadName::REMOTE_FS_READ_THREAD_POOL, request.priority);
+        [request, fd, this]() -> Result
+        {
+            try
+            {
+                return execute(request, /*seek_performed=*/true);
+            }
+            catch (...)
+            {
+                if (isCurrentExceptionCancellation())
+                    fd->setCancelledByOwner();
+                throw;
+            }
+        },
+        *pool, ThreadName::REMOTE_FS_READ_THREAD_POOL, request.priority);
 }
 
 IAsynchronousReader::Result ThreadPoolRemoteFSReader::execute(Request request)

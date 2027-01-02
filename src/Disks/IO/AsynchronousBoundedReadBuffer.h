@@ -18,6 +18,7 @@ namespace DB
 struct AsyncReadCounters;
 using AsyncReadCountersPtr = std::shared_ptr<AsyncReadCounters>;
 class ReadBufferFromRemoteFSGather;
+class RemoteFSFileDescriptor;
 
 class AsynchronousBoundedReadBuffer : public ReadBufferFromFileBase, public IReadBufferMetadataProvider
 {
@@ -120,6 +121,7 @@ private:
     {
         std::chrono::system_clock::time_point submit_time;
         Priority priority;
+        std::shared_ptr<const RemoteFSFileDescriptor> descriptor;
     };
     mutable LastPrefetchInfo last_prefetch_info;
 
