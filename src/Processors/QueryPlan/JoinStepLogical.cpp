@@ -49,6 +49,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/IKeyValueEntity.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/InequalityJoinStep.h>
@@ -905,6 +906,7 @@ struct JoinPlanningContext
     UnorderedMapWithMemoryTracking<String, ColumnStats> left_column_stats;
     UnorderedMapWithMemoryTracking<String, ColumnStats> right_column_stats;
     bool is_prebuilt_hash_join{};
+    bool is_lookup_only_storage{};
 };
 
 /// The comparison functions compare `FixedString` with `String` as if the shorter value were padded with zero bytes,
@@ -1046,6 +1048,11 @@ static void predicateOperandsToCommonType(
     if (!left_node.getType()->equals(*common_type))
         left_node = JoinActionRef::transform({left_node}, cast_transform);
 
+    /// A `FixedString` equals every `String` that differs from it only in trailing zero bytes,
+    /// so a lookup by one exact key cannot find all the matches.
+    const bool trim_right_key = !cast_to_subtype && !planning_context.is_lookup_only_storage
+        && hasAlignedStringVsFixedStringElement(right_type, left_type);
+
     if (planning_context.is_prebuilt_hash_join)
     {
         /// A `Join` table engine keeps the key declared by its storage. Under the subtype fallback
@@ -1055,7 +1062,7 @@ static void predicateOperandsToCommonType(
         if (!cast_to_subtype && !right_type->equals(*removeNullableOrLowCardinalityNullable(common_type)))
             right_node = JoinActionRef::transform({right_node}, cast_transform);
     }
-    else if (planning_context.is_storage_join
+    else if (planning_context.is_storage_join && !trim_right_key
         && (!cast_to_subtype || removeNullable(recursiveRemoveLowCardinality(right_type))->equals(*removeNullable(common_type))))
     {
         /// A direct dictionary lookup accepts its declared key type for an ordinary promotion or
@@ -1067,7 +1074,7 @@ static void predicateOperandsToCommonType(
     }
     else
     {
-        if (!cast_to_subtype && hasAlignedStringVsFixedStringElement(right_type, left_type))
+        if (trim_right_key)
             right_node = JoinActionRef::transform({right_node}, trim_transform(left_type));
         if (!right_node.getType()->equals(*common_type))
             right_node = JoinActionRef::transform({right_node}, cast_transform);
@@ -2770,6 +2777,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     JoinPlanningContext planning_context;
     planning_context.is_storage_join = bool(prepared_join_storage);
     planning_context.is_prebuilt_hash_join = bool(prepared_join_storage.storage_join);
+    planning_context.is_lookup_only_storage
+        = prepared_join_storage.storage_key_value && !prepared_join_storage.storage_key_value->supportsFullRead();
     for (const auto * node : actions_after_join)
     {
         if (node->type == ActionsDAG::ActionType::ALIAS)

@@ -36,8 +36,11 @@ The `direct` algorithm is used when all of the following conditions are met:
 - The JOIN is an `INNER` JOIN with `ALL` strictness, or a `LEFT` JOIN with `ALL`, `ANY`, `SEMI`, or `ANTI` strictness. For `MergeTree` tables, `ANY` strictness is not supported.
 - The `ON` clause contains exactly one equality condition between one column of each side and no other conditions.
 - The right-hand column is the single-column key of the storage, and its type matches the key type, ignoring `Nullable` and `LowCardinality`.
+- Since version 27.1, the condition does not compare a `FixedString` column with a `String` key. They are equal up to trailing zero bytes, and a lookup finds only one exact value. To look up the exact value, convert the left-hand key to `String`.
 
 If any condition is not met, ClickHouse tries the next algorithm in `join_algorithm`.
+
+The condition about `FixedString` does not apply to dictionaries with a cache layout, `complex_key_direct`, or `naive_bayes`. Reading them as a table can return other rows than a lookup. A JOIN with a cache or `complex_key_direct` dictionary compares the exact `String` value, so a key that ends in a zero byte is not matched. For `complex_key_direct`, set `join_algorithm = 'hash'` to match such keys if the source can be read in full.
 
 **Memory and spilling.** The query does not build a data structure for the right-hand side. The memory that holds a dictionary is accounted to the dictionary, not to the query, and is reported in the `bytes_allocated` column of [`system.dictionaries`](/reference/system-tables/dictionaries). The algorithm does not spill to disk.
 

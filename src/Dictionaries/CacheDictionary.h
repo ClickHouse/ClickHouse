@@ -144,6 +144,8 @@ public:
 
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
+    bool supportsFullRead() const override { return false; }
+
     std::exception_ptr getLastException() const override;
 
     void shutdown() const override;
