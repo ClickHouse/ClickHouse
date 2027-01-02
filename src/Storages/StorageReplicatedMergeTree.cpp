@@ -28,6 +28,7 @@
 #include <Common/saturatedDuration.h>
 #include <Common/thread_local_rng.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ThreadStatus.h>
 
@@ -2617,12 +2618,29 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
     }
 }
 
-MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFoundValidPart(const LogEntry & entry, PartsTemporaryRename & rename_parts) const
+MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFoundValidPart(
+    const LogEntry & entry, PartsTemporaryRename & rename_parts, bool exact_part_name) const
 {
     if (format_version != MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
         return {};
 
-    auto detached_parts = getDetachedParts();
+    auto detached_parts = getDetachedParts(exact_part_name ? std::optional<String>{entry.new_part_name} : std::nullopt);
+
+    auto candidate_cache_key = [](const DetachedPartInfo & detached_part_info)
+    {
+        return fmt::format("{}/{}", detached_part_info.disk->getName(), detached_part_info.dir_name);
+    };
+
+    if (!exact_part_name)
+    {
+        /// The full listing tells which cached directories are gone (attached or dropped).
+        UnorderedSetWithMemoryTracking<String> listed_candidates;
+        for (const auto & detached_part_info : detached_parts)
+            listed_candidates.insert(candidate_cache_key(detached_part_info));
+
+        std::lock_guard lock(detached_candidates_checksums_mutex);
+        std::erase_if(detached_candidates_checksums, [&](const auto & candidate) { return !listed_candidates.contains(candidate.first); });
+    }
 
     const MergeTreePartInfo actual_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
     auto partition_id = actual_part_info.getPartitionId();
@@ -2638,24 +2656,43 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
 
     std::erase_if(detached_parts, [&](const DetachedPartInfo & detached_part_info)
     {
-        const auto volume = std::make_shared<SingleDiskVolume>("volume_" + detached_part_info.dir_name, detached_part_info.disk);
-        auto part = getDataPartBuilder(entry.new_part_name, volume, pathToGenericString(fs::path(DETACHED_DIR_NAME) / detached_part_info.dir_name), getReadSettings(), PartDirIntent::OpenExisting)
-                    .withPartFormatFromDisk()
-                    .build();
+        const String cache_key = candidate_cache_key(detached_part_info);
+        /// The directory of the exact name is read anyway, as it may have been staged again under the same name.
+        if (!exact_part_name)
+        {
+            std::lock_guard lock(detached_candidates_checksums_mutex);
+            auto it = detached_candidates_checksums.find(cache_key);
+            if (it != detached_candidates_checksums.end() && it->second != entry.part_checksum)
+                return true;
+        }
 
+        MutableDataPartPtr part;
         try
         {
+            /// Opening the part already reads from it (e.g. the index of a packed part), so a damaged
+            /// candidate must be excluded here as well, to let the entry fall back to a fetch.
+            const auto volume = std::make_shared<SingleDiskVolume>("volume_" + detached_part_info.dir_name, detached_part_info.disk);
+            part = getDataPartBuilder(entry.new_part_name, volume, pathToGenericString(fs::path(DETACHED_DIR_NAME) / detached_part_info.dir_name), getReadSettings(), PartDirIntent::OpenExisting)
+                       .withPartFormatFromDisk()
+                       .build();
+
             Expect404ResponseScope scope; // 404 is not an error
             part->loadChecksums(true);
         }
         catch (...)
         {
             tryLogCurrentException(log,
-                fmt::format("data race is possible when reading checksums.txt from detached part or part does not have a file checksums.txt, part {} is ignored", detached_part_info.dir_name));
+                fmt::format("data race is possible when reading checksums.txt from detached part or the part cannot be opened, part {} is ignored", detached_part_info.dir_name));
             return true;
         }
 
-        return entry.part_checksum != part->checksums.getTotalChecksumHex();
+        String candidate_checksum = part->checksums.getTotalChecksumHex();
+        const bool matches = entry.part_checksum == candidate_checksum;
+        {
+            std::lock_guard lock(detached_candidates_checksums_mutex);
+            detached_candidates_checksums.insert_or_assign(cache_key, std::move(candidate_checksum));
+        }
+        return !matches;
     });
 
     if (detached_parts.empty())
@@ -2689,9 +2726,24 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
             .withPartFormatFromDisk()
             .build();
 
+        /// A replica-local entry (queued by `cloneReplica` for a fresh or restored replica) asks for the part
+        /// registered in Keeper under this very name. A candidate stored under that name with matching checksums
+        /// is that part, so it keeps its `_block_number` and `_block_offset`: patch parts of lightweight updates
+        /// address rows by them. Other entries (`ALTER TABLE ATTACH`, moves between shards) give the part
+        /// a new identity, so these columns are invalidated, as on the replica which created the entry.
+        const bool keeps_registered_identity = isReplicaLocalAttachEntry(entry) && detached_part_info.dir_name == entry.new_part_name;
+
         try
         {
-            loadPartAndFixMetadataImpl(part, getContext());
+            loadPartAndFixMetadataImpl(part, getContext(), /* invalidate_system_columns= */ !keeps_registered_identity);
+            bool is_broken_projection = false;
+            checkDataPart(
+                part, /* require_checksums= */ true, is_broken_projection,
+                []
+                {
+                    return false;
+                },
+                /* throw_on_broken_projection= */ true);
         }
         catch (...)
         {
@@ -2699,6 +2751,15 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
 
             if (isRetryableException(std::current_exception()))
             {
+                if (keeps_registered_identity)
+                {
+                    /// The candidate is the very part registered in Keeper and does not look broken:
+                    /// move it back and fail the entry, so it is retried later instead of replacing
+                    /// the local copy by a fetch of the whole part from another replica.
+                    LOG_INFO(log, "Unable to load part {} because of a transient error, will retry the entry later", detached_part_info.dir_name);
+                    rename_parts.rollBackAll();
+                    throw;
+                }
                 tryLogCurrentException(log, fmt::format("unable to load part {}, however it does not look as broken, ignore it", detached_part_info.dir_name));
             }
             else
@@ -2746,6 +2807,12 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
     }
 
     return {};
+}
+
+bool StorageReplicatedMergeTree::isReplicaLocalAttachEntry(const LogEntry & entry)
+{
+    /// Entries of `ALTER TABLE ATTACH` have `source_replica`, entries of moves between shards have `log_entry_id`.
+    return entry.type == LogEntry::ATTACH_PART && entry.source_replica.empty() && entry.log_entry_id.empty();
 }
 
 bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
@@ -2824,18 +2891,36 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
         ProfileEventsScope profile_events_scope;
 
         PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-        if (MutableDataPartPtr part = attachPartHelperFoundValidPart(entry, renamed_parts))
+        /// Prefer the required name without scanning every detached directory during bootstrap.
+        auto part = attachPartHelperFoundValidPart(entry, renamed_parts, /* exact_part_name= */ true);
+        /// Existing `ATTACH_PART` entries can refer to a renamed candidate, including old
+        /// Keeper-restoration entries with an empty `source_replica`.
+        if (!part)
+            part = attachPartHelperFoundValidPart(entry, renamed_parts);
+
+        if (part)
         {
             LOG_TRACE(log, "Found valid local part for {}, preparing the transaction", part->name);
 
             Transaction transaction(*this, NO_TRANSACTION_RAW);
 
             part->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
-            /// The table size limits are not checked when executing a replication log entry:
-            /// the data has been already accepted by another replica.
-            renameTempPartAndReplace(part, transaction, /*rename_in_transaction=*/ true, /*check_table_size_limits=*/ false);
-            transaction.renameParts();
-            checkPartChecksumsAndCommit(transaction, part, /*hardlinked_files*/ {}, /*replace_zero_copy_lock*/ true);
+            try
+            {
+                /// The table size limits are not checked when executing a replication log entry:
+                /// the data has been already accepted by another replica.
+                renameTempPartAndReplace(part, transaction, /*rename_in_transaction=*/ true, /*check_table_size_limits=*/ false);
+                transaction.renameParts();
+                checkPartChecksumsAndCommit(transaction, part, /*hardlinked_files*/ {}, /*replace_zero_copy_lock*/ true);
+            }
+            catch (...)
+            {
+                /// Keep the backup candidate on a failed commit instead of scheduling it for deletion.
+                transaction.rollbackPartsToTemporaryState();
+                if (part->getDataPartStorage().getParentDirectory() != DETACHED_DIR_NAME)
+                    part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / renamed_parts.old_and_new_names.front().new_dir), false);
+                throw;
+            }
 
             chassert(renamed_parts.renamed && renamed_parts.old_and_new_names.size() == 1);
             renamed_parts.old_and_new_names.front().old_dir.clear();
@@ -2846,6 +2931,11 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
 
             return true;
         }
+
+        /// A replica-local entry is queued instead of `GET_PART`, so the fallback fetch obeys the same policy.
+        String postpone_reason;
+        if (isReplicaLocalAttachEntry(entry) && queue.isFetchPostponedByMinPartLevel(entry, postpone_reason))
+            throw Exception(ErrorCodes::ABORTED, "Didn't find valid local part for {}. {}", entry.new_part_name, postpone_reason);
 
         LOG_TRACE(log, "Didn't find valid local part for {} ({}), will fetch it from other replica",
             entry.new_part_name,
@@ -3848,7 +3938,8 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(const LogEntry & entr
 }
 
 
-void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coordination::Stat source_is_lost_stat, zkutil::ZooKeeperPtr & zookeeper)
+void StorageReplicatedMergeTree::cloneReplica(
+    const String & source_replica, Coordination::Stat source_is_lost_stat, zkutil::ZooKeeperPtr & zookeeper, bool is_new_replica)
 {
     String source_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas", source_replica);
 
@@ -4145,7 +4236,7 @@ void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coo
 
         LogEntry log_entry;
 
-        if (are_restoring_replica)
+        if (are_restoring_replica || is_new_replica)
         {
             LOG_DEBUG(log, "Obtaining checksum for path {}", name);
 
@@ -4157,17 +4248,24 @@ void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coo
 
             const String part_path = zkutil::joinZooKeeperPath(source_path, "parts", name);
 
-            const String part_znode = zookeeper->get(part_path);
+            String part_znode;
+            if (zookeeper->tryGet(part_path, part_znode))
+            {
+                if (!part_znode.empty())
+                    desired_checksums = ReplicatedMergeTreePartHeader::fromString(part_znode).getChecksums();
+                else
+                {
+                    String desired_checksums_str = zookeeper->get(zkutil::joinZooKeeperPath(part_path, "checksums"));
+                    desired_checksums = MinimalisticDataPartChecksums::deserializeFrom(desired_checksums_str);
+                }
 
-            if (!part_znode.empty())
-                desired_checksums = ReplicatedMergeTreePartHeader::fromString(part_znode).getChecksums();
+                log_entry.part_checksum = getHexUIntUppercase(desired_checksums.hash_of_all_files);
+            }
             else
             {
-                String desired_checksums_str = zookeeper->get(zkutil::joinZooKeeperPath(part_path, "checksums"));
-                desired_checksums = MinimalisticDataPartChecksums::deserializeFrom(desired_checksums_str);
+                /// A pending `GET_PART` may have been merged away; fetch a covering part instead.
+                log_entry.type = LogEntry::GET_PART;
             }
-
-            log_entry.part_checksum = getHexUIntUppercase(desired_checksums.hash_of_all_files);
         }
         else
         {
@@ -4423,7 +4521,7 @@ void StorageReplicatedMergeTree::cloneReplicaIfNeeded(zkutil::ZooKeeperPtr zooke
     queue.clear();
 
     /// Will do repair from the selected replica.
-    cloneReplica(source_replica, source_is_lost_stat, zookeeper);
+    cloneReplica(source_replica, source_is_lost_stat, zookeeper, is_new_replica);
     /// If repair fails to whatever reason, the exception is thrown, is_lost will remain "1" and the replica will be repaired later.
 
     /// If replica is repaired successfully, we remove is_lost flag.

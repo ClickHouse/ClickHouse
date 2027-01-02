@@ -277,6 +277,10 @@ private:
         bool merges_delayed_after_startup,
         std::unique_lock<SharedMutex> & state_lock) const;
 
+    /// Whether `replicated_fetches_min_part_level` (with its timeout) forbids downloading the part of `entry`
+    /// from another replica now. Sets `out_postpone_reason` when it does.
+    bool isFetchPostponedByMinPartLevel(const LogEntry & entry, String & out_postpone_reason) const;
+
     /// Return the version (block number) of the last mutation that we don't need to apply to the part
     /// with getDataVersion() == data_version. (Either this mutation was already applied or the part
     /// was created after the mutation).

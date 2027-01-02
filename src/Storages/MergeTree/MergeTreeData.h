@@ -1034,8 +1034,8 @@ public:
     /// Makes sense only for ordinary MergeTree engines because for them block numbering doesn't depend on partition.
     std::optional<Int64> getMinPartDataVersion() const;
 
-    /// Returns all detached parts
-    DetachedPartsInfo getDetachedParts() const;
+    /// Returns detached parts, or only directories matching `exact_part_name` when it is set.
+    DetachedPartsInfo getDetachedParts(const std::optional<String> & exact_part_name = std::nullopt) const;
 
     static void validateDetachedPartName(const String & name);
 
@@ -2089,7 +2089,9 @@ private:
     mutable IndexSize primary_index_size;
 
 protected:
-    void loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr local_context) const;
+    /// `invalidate_system_columns` is false only when the part keeps its original identity, so its stored
+    /// `_block_number` and `_block_offset` stay valid.
+    void loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr local_context, bool invalidate_system_columns = true) const;
 
     void unregisterFromMergeSelection(const MergeTreeSettingsPtr & settings);
 

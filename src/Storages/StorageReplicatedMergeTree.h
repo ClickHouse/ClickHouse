@@ -34,6 +34,7 @@
 #include <Common/EventNotifier.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/Throttler.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/randomSeed.h>
@@ -78,7 +79,8 @@ namespace DB
   *  and then executes them (queueTask).
   * Despite the name of the "queue", execution can be reordered, if necessary (shouldExecuteLogEntry, executeLogEntry).
   * In addition, the records in the queue can be generated independently (not from the log), in the following cases:
-  * - when creating a new replica, actions are put on GET from other replicas (createReplica);
+  * - when creating a new replica, `ATTACH_PART` tasks reuse original detached names, or `GET_PART`
+  *   tasks fetch a covering part when an exact checksum is unavailable (`cloneReplica`);
   * - if the part is corrupt (removePartAndEnqueueFetch) or absent during the check
   *   (at start - checkParts, while running - searchForMissingPart), actions are put on GET from other replicas;
   *
@@ -691,7 +693,21 @@ private:
 
     /// Lookup the part for the entry in the detached/ folder.
     /// returns nullptr if the part is corrupt or missing.
-    MutableDataPartPtr attachPartHelperFoundValidPart(const LogEntry& entry, PartsTemporaryRename & rename_parts) const;
+    MutableDataPartPtr attachPartHelperFoundValidPart(
+        const LogEntry & entry, PartsTemporaryRename & rename_parts, bool exact_part_name = false) const;
+
+    /// Whether `entry` is an `ATTACH_PART` queued by this replica itself (by `cloneReplica`) for a part registered
+    /// in Keeper under the same name, rather than one from the shared log which gives the part a new identity.
+    static bool isReplicaLocalAttachEntry(const LogEntry & entry);
+
+    /// Total checksums of detached directories read by `attachPartHelperFoundValidPart`, keyed by disk and directory
+    /// name. During bootstrap of a replica every missing part scans all detached directories, so without this cache
+    /// the checksums of every unneeded candidate would be read again for every missing part. Only the absence
+    /// of a match is taken from the cache: a candidate with matching checksums is always read and checked again.
+    /// Directories which are no longer in `detached` are removed from the cache on every scan. If a directory is
+    /// rewritten in place between two scans, its stale entry can only make the part be fetched instead of attached.
+    mutable std::mutex detached_candidates_checksums_mutex;
+    mutable UnorderedMapWithMemoryTracking<String, String> detached_candidates_checksums TSA_GUARDED_BY(detached_candidates_checksums_mutex);
 
     void executeDropRange(const LogEntry & entry);
 
@@ -722,7 +738,8 @@ private:
     /** Clone data from another replica.
       * If replica can not be cloned throw Exception.
       */
-    void cloneReplica(const String & source_replica, Coordination::Stat source_is_lost_stat, zkutil::ZooKeeperPtr & zookeeper);
+    void cloneReplica(
+        const String & source_replica, Coordination::Stat source_is_lost_stat, zkutil::ZooKeeperPtr & zookeeper, bool is_new_replica);
 
     /// Repairs metadata of staled replica. Called from cloneReplica(...)
     void cloneMetadataIfNeeded(const String & source_replica, const String & source_path, zkutil::ZooKeeperPtr & zookeeper);

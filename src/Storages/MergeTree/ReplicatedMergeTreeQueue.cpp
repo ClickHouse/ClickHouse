@@ -440,7 +440,7 @@ bool ReplicatedMergeTreeQueue::havePendingPatchPartsForMutation(
 
     for (const auto & fetch_entry : queue)
     {
-        if (fetch_entry->type != LogEntry::GET_PART)
+        if (fetch_entry->type != LogEntry::GET_PART && fetch_entry->type != LogEntry::ATTACH_PART)
             continue;
 
         auto fetch_part_info = MergeTreePartInfo::fromPartName(fetch_entry->new_part_name, format_version);
@@ -1774,6 +1774,52 @@ UInt64 ReplicatedMergeTreeQueue::getPostponeTimeMsForEntry(const LogEntry & entr
     return ((current_time_ms >= next_min_allowed_time_ms) ? 0ull : next_min_allowed_time_ms - current_time_ms);
 }
 
+bool ReplicatedMergeTreeQueue::isFetchPostponedByMinPartLevel(const LogEntry & entry, String & out_postpone_reason) const
+{
+    if (entry.new_part_name.empty())
+        return false;
+
+    const auto settings = storage.getSettings();
+    const auto min_level = (*settings)[MergeTreeSetting::replicated_fetches_min_part_level];
+    if (min_level == 0)
+        return false;
+
+    const auto part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
+    if (part_info.level >= min_level)
+        return false;
+
+    const auto timeout_sec = (*settings)[MergeTreeSetting::replicated_fetches_min_part_level_timeout_seconds];
+
+    /// timeout_sec == 0 means permanent block (no timeout override)
+    if (timeout_sec == 0)
+    {
+        out_postpone_reason = fmt::format(
+            "Not fetching part {} because its level {} is below replicated_fetches_min_part_level {}",
+            entry.new_part_name, part_info.level, static_cast<UInt64>(min_level));
+        return true;
+    }
+
+    /// timeout_sec > 0: block until timeout expires, then allow fetch.
+    /// If create_time is unknown (0), be safe and allow the fetch immediately.
+    if (entry.create_time > 0)
+    {
+        const auto elapsed = std::max(time(nullptr) - entry.create_time, static_cast<time_t>(0));
+
+        if (elapsed < static_cast<time_t>(timeout_sec))
+        {
+            auto remaining = static_cast<time_t>(timeout_sec) - elapsed;
+            out_postpone_reason = fmt::format(
+                "Not fetching part {} because its level {} is below replicated_fetches_min_part_level {}"
+                " ({} seconds remaining until force fetch)",
+                entry.new_part_name, part_info.level, static_cast<UInt64>(min_level), remaining);
+            return true;
+        }
+    }
+
+    /// timeout expired (or create_time unknown) — allow fetch
+    return false;
+}
+
 bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
     const LogEntry & entry,
     String & out_postpone_reason,
@@ -1835,47 +1881,8 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
         return false;
     }
 
-    if (entry.type == LogEntry::GET_PART
-        && !entry.new_part_name.empty())
-    {
-        const auto settings = data.getSettings();
-        const auto min_level = (*settings)[MergeTreeSetting::replicated_fetches_min_part_level];
-        if (min_level > 0)
-        {
-            const auto part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
-            if (part_info.level < min_level)
-            {
-                const auto timeout_sec = (*settings)[MergeTreeSetting::replicated_fetches_min_part_level_timeout_seconds];
-
-                /// timeout_sec == 0 means permanent block (no timeout override)
-                if (timeout_sec == 0)
-                {
-                    out_postpone_reason = fmt::format(
-                        "Not fetching part {} because its level {} is below replicated_fetches_min_part_level {}",
-                        entry.new_part_name, part_info.level, static_cast<UInt64>(min_level));
-                    return false;
-                }
-
-                /// timeout_sec > 0: block until timeout expires, then fall through to allow fetch.
-                /// If create_time is unknown (0), be safe and allow the fetch immediately.
-                if (entry.create_time > 0)
-                {
-                    const auto elapsed = std::max(time(nullptr) - entry.create_time, static_cast<time_t>(0));
-
-                    if (elapsed < static_cast<time_t>(timeout_sec))
-                    {
-                        auto remaining = static_cast<time_t>(timeout_sec) - elapsed;
-                        out_postpone_reason = fmt::format(
-                            "Not fetching part {} because its level {} is below replicated_fetches_min_part_level {}"
-                            " ({} seconds remaining until force fetch)",
-                            entry.new_part_name, part_info.level, static_cast<UInt64>(min_level), remaining);
-                        return false;
-                    }
-                }
-                /// timeout expired (or create_time unknown) — fall through and allow fetch
-            }
-        }
-    }
+    if (entry.type == LogEntry::GET_PART && isFetchPostponedByMinPartLevel(entry, out_postpone_reason))
+        return false;
 
     if (entry.type == LogEntry::MERGE_PARTS || entry.type == LogEntry::MUTATE_PART)
     {

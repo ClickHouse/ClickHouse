@@ -12052,7 +12052,7 @@ bool MergeTreeData::checkPartCanBeRemoved(const String & part_name)
     return checkPartCanBeRemoved(MergeTreePartInfo::fromPartName(part_name, format_version));
 }
 
-void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr /* local_context */) const
+void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr /* local_context */, bool invalidate_system_columns) const
 {
     /// Do not overwrite metadata version from the table:
     /// the part may have been detached before schema changes (e.g. RENAME COLUMN),
@@ -12062,7 +12062,8 @@ void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr
     /// If the part has no metadata_version.txt (very old parts), the fallback in
     /// loadColumnsChecksumsIndexes will use the table's current version with a special flag.
 
-    IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*part->getDataPartStoragePtr(), "", IMergeTreeDataPart::getSystemColumnsToInvalidate(part->info), getContext()->getWriteSettings());
+    if (invalidate_system_columns)
+        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*part->getDataPartStoragePtr(), "", IMergeTreeDataPart::getSystemColumnsToInvalidate(part->info), getContext()->getWriteSettings());
     part->loadColumnsChecksumsIndexes(false, true);
     part->modification_time = part->getDataPartStorage().getLastModified().epochTime();
     part->removeDeleteOnDestroyMarker();
@@ -14743,7 +14744,7 @@ MergeTreeData::ProjectionPartsVector MergeTreeData::getAllProjectionPartsVector(
     return res;
 }
 
-DetachedPartsInfo MergeTreeData::getDetachedParts() const
+DetachedPartsInfo MergeTreeData::getDetachedParts(const std::optional<String> & exact_part_name) const
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::getDetachedParts");
     DetachedPartsInfo res;
@@ -14759,7 +14760,12 @@ DetachedPartsInfo MergeTreeData::getDetachedParts() const
         String detached_path = pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME);
 
         /// Note: we don't care about TOCTOU issue here.
-        if (disk->existsDirectory(detached_path))
+        if (exact_part_name)
+        {
+            if (disk->existsDirectory(pathToGenericString(fs::path(detached_path) / *exact_part_name)))
+                res.push_back(DetachedPartInfo::parseDetachedPartName(disk, *exact_part_name, format_version));
+        }
+        else if (disk->existsDirectory(detached_path))
         {
             for (auto it = disk->iterateDirectory(detached_path); it->isValid(); it->next())
             {
