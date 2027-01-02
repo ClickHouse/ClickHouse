@@ -88,7 +88,26 @@ void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerializ
     if (is_json[field_number])
     {
         constexpr size_t indent = 0;
-        if (format_settings.pretty.display_control_characters)
+        if (color && format_settings.pretty.highlight_json)
+        {
+            String serialized_value;
+            {
+                WriteBufferFromString buf(serialized_value);
+                if (format_settings.pretty.display_control_characters)
+                {
+                    /// JSON escapes the C0 controls, but not the C1 controls and the bytes that are not UTF-8.
+                    /// Sanitize first, then highlight, so that our own color codes are not touched.
+                    WriteBufferSanitizingTerminalOutput sanitizing_buf(buf);
+                    serialization.serializeTextJSONPretty(column, row_num, sanitizing_buf, format_settings, indent);
+                    sanitizing_buf.finalize();
+                }
+                else
+                    serialization.serializeTextJSONPretty(column, row_num, buf, format_settings, indent);
+            }
+            serialized_value = highlightJSON(serialized_value);
+            out.write(serialized_value.data(), serialized_value.size());
+        }
+        else if (format_settings.pretty.display_control_characters)
         {
             /// JSON escapes the C0 controls, but not the C1 controls and the bytes that are not UTF-8.
             WriteBufferSanitizingTerminalOutput buf(out);
