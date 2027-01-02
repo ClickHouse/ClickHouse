@@ -293,7 +293,7 @@ void UncommittedState::markDirectoryExplicit(const std::string & path)
     tx_snapshot->markDirectoryExplicit(path);
 }
 
-std::optional<DirectoryRemoteInfo> UncommittedState::getDirectoryRemoteInfo(const std::string & path) const
+std::shared_ptr<const DirectoryRemoteInfo> UncommittedState::getDirectoryRemoteInfo(const std::string & path) const
 {
     return tx_snapshot->getDirectoryRemoteInfo(path);
 }

@@ -72,6 +72,7 @@
 #include <IO/S3/deleteFileFromS3.h>
 #include <Common/Exception.h>
 #include <IO/S3/PocoHTTPClient.h>
+#include <IO/S3/getObjectInfo.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/S3Settings.h>
 #include <IO/S3RequestSettings.h>
@@ -2926,8 +2927,7 @@ ReadAccounting readAccountingSince(const ReadAccounting & before)
 
 DB::ReadBufferFromS3 makeReadBuffer(
     std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri, size_t file_size, const String & expected_etag,
-    const String & version_id = "",
-    const DB::ReadBufferFromS3::S3CredentialsRefreshCallback & credentials_refresh_callback = [] { return nullptr; })
+    const String & version_id = "")
 {
     DB::ReadSettings read_settings;
     DB::S3::S3RequestSettings request_settings;
@@ -2944,7 +2944,6 @@ DB::ReadBufferFromS3 makeReadBuffer(
         /* read_until_position= */ 0,
         /* restricted_seek= */ false,
         /* file_size= */ std::optional<size_t>(file_size),
-        credentials_refresh_callback,
         /* blob_storage_log= */ {},
         /* expected_etag= */ expected_etag);
 }
@@ -3113,49 +3112,6 @@ TEST(IOTestAwsS3Client, ReadErrorAfterTheLastRetryIsCountedAsFailedOnce)
 
     const auto delta = readAccountingSince(before);
     EXPECT_EQ(delta.errors, 3);
-    EXPECT_EQ(delta.failed, 1);
-}
-
-static std::unique_ptr<const DB::S3::Client> throwingCredentialsRefresh()
-{
-    throw DB::Exception(DB::ErrorCodes::S3_ERROR, "scripted credentials refresh failure");
-}
-
-TEST(IOTestAwsS3Client, ReadErrorWithFailedCredentialsRefreshIsCountedAsFailed)
-{
-    const std::string body(128, 'x');
-    ScriptedStatusServer server(body, "AccessDenied", Poco::Net::HTTPResponse::HTTP_FORBIDDEN, /* failures= */ 1000);
-    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
-    auto client = createTestS3Client(uri);
-    ASSERT_TRUE(client);
-
-    const auto before = readAccountingNow();
-    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "", /* version_id= */ "", throwingCredentialsRefresh);
-
-    String content;
-    EXPECT_THROW(DB::readStringUntilEOF(content, read_buffer), DB::Exception);
-
-    const auto delta = readAccountingSince(before);
-    EXPECT_EQ(delta.errors, 1);
-    EXPECT_EQ(delta.failed, 1);
-}
-
-TEST(IOTestAwsS3Client, ReadBigAtWithFailedCredentialsRefreshIsCountedAsFailed)
-{
-    const std::string body(128, 'x');
-    ScriptedStatusServer server(body, "AccessDenied", Poco::Net::HTTPResponse::HTTP_FORBIDDEN, /* failures= */ 1000);
-    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
-    auto client = createTestS3Client(uri);
-    ASSERT_TRUE(client);
-
-    const auto before = readAccountingNow();
-    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "", /* version_id= */ "", throwingCredentialsRefresh);
-
-    std::string content(body.size(), '\0');
-    EXPECT_THROW(read_buffer.readBigAt(content.data(), content.size(), 0, nullptr), DB::Exception);
-
-    const auto delta = readAccountingSince(before);
-    EXPECT_EQ(delta.errors, 1);
     EXPECT_EQ(delta.failed, 1);
 }
 
@@ -3833,6 +3789,317 @@ TEST(IOTestAwsS3Client, ExpiredTokenRefreshesCredentialsAndRetriesInFiber)
     EXPECT_GE(get_requests, 2);
     /// The cached credentials were still valid, so only the invalidation after `ExpiredToken` makes the fiber call STS.
     EXPECT_EQ(sts.requests, sts_requests_before + 1);
+}
+
+namespace
+{
+
+/// Gives new credentials with a function.
+class TestCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    explicit TestCredentialsSource(std::function<std::optional<DB::StorageCredentials>()> fetch_) : fetch_function(std::move(fetch_)) {}
+    std::optional<DB::StorageCredentials> fetch() override { return fetch_function(); }
+
+private:
+    std::function<std::optional<DB::StorageCredentials>()> fetch_function;
+};
+
+DB::StorageCredentialsProviderPtr createStorageCredentialsProvider(
+    DB::StorageCredentials initial, std::function<std::optional<DB::StorageCredentials>()> fetch)
+{
+    return std::make_shared<DB::StorageCredentialsProvider>(std::move(initial), std::make_shared<TestCredentialsSource>(std::move(fetch)));
+}
+
+DB::StorageCredentials createKeys(const std::string & prefix)
+{
+    return {DB::AWSKeys{prefix + "_access_key", DB::SecretString(prefix + "_secret_key"), DB::SecretString(prefix + "_session_token")}};
+}
+
+/// An S3 server that answers `error_code` to every request, unless its `Authorization` header starts with `valid_authorization`.
+/// An answer to `HEAD` has no body, so the client gets only the status.
+struct RefreshableCredentialsTest
+{
+    RefreshableCredentialsTest(
+        std::string error_code, Poco::Net::HTTPResponse::HTTPStatus error_status, std::string valid_authorization)
+        : http([this, error_code, error_status, valid_authorization](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+        {
+            ++requests;
+            std::string body;
+            DB::readStringUntilEOF(body, *request.getStream());
+            if (request.get("Authorization", "").starts_with(valid_authorization))
+            {
+                accepted_body = body;
+                sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
+                return;
+            }
+            response.setContentType("application/xml");
+            const bool is_head = request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD;
+            sendHTTPBody(response, error_status, is_head ? "" :
+                R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)" + error_code + "</Code><Message>Rejected</Message></Error>");
+        })
+        , uri(http.getUrl() + "/IOTestAwsS3ClientRefreshableCredentials/test.txt")
+    {
+    }
+
+    DB::StorageCredentialsProviderPtr createKeysProvider()
+    {
+        return createStorageCredentialsProvider(createKeys("first"), [this]
+        {
+            ++fetches;
+            return createKeys("refreshed");
+        });
+    }
+
+    std::shared_ptr<const DB::S3::Client> createClient(DB::S3::CredentialsConfiguration credentials_configuration) const
+    {
+        auto client_configuration = createFiberTestClientConfiguration("eu-west-1");
+        client_configuration.endpointOverride = uri.endpoint;
+        return DB::S3::ClientFactory::instance().create(
+            client_configuration,
+            DB::S3::ClientSettings{.use_virtual_addressing = uri.is_virtual_hosted_style},
+            /* access_key_id = */ "",
+            /* secret_access_key = */ "",
+            /* server_side_encryption_customer_key_base64 = */ "",
+            {},
+            {},
+            std::move(credentials_configuration));
+    }
+
+    std::atomic<size_t> requests = 0;
+    std::atomic<size_t> fetches = 0;
+    std::string accepted_body;
+    FunctionHTTPServer http;
+    DB::S3::URI uri;
+};
+
+using HTTPStatus = Poco::Net::HTTPResponse::HTTPStatus;
+
+constexpr auto REFRESHED_KEY = "AWS4-HMAC-SHA256 Credential=refreshed_access_key/";
+constexpr auto UNKNOWN_KEY = "AWS4-HMAC-SHA256 Credential=unknown_access_key/";
+
+}
+
+/// The client gets new credentials from the provider and repeats the request with them: reads, writes (with the same body) and `HEAD`.
+TEST(IOTestAwsS3Client, RejectedCredentialsAreRefreshed)
+{
+    initializeFiberSchedulerForTests();
+    const std::vector<std::pair<std::string, HTTPStatus>> errors{
+        {"ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST},
+        {"AccessDenied", HTTPStatus::HTTP_FORBIDDEN},
+        {"InvalidAccessKeyId", HTTPStatus::HTTP_FORBIDDEN},
+        {"SignatureDoesNotMatch", HTTPStatus::HTTP_FORBIDDEN}};
+    const std::string body = "the body of the object";
+
+    for (const auto & [error_code, status] : errors)
+    {
+        SCOPED_TRACE(error_code);
+        RefreshableCredentialsTest test(error_code, status, REFRESHED_KEY);
+
+        auto client = test.createClient({.credentials_provider = test.createKeysProvider()});
+        EXPECT_NO_THROW(doReadRequest(client, test.uri));
+        EXPECT_EQ(test.fetches, 1);
+        EXPECT_EQ(test.requests, 2);
+        /// The refreshed credentials stay in use.
+        EXPECT_NO_THROW(doReadRequest(client, test.uri));
+        EXPECT_EQ(test.fetches, 1);
+        EXPECT_EQ(test.requests, 3);
+
+        client = test.createClient({.credentials_provider = test.createKeysProvider()});
+        EXPECT_NO_THROW(DB::S3::getObjectInfo(*client, test.uri.bucket, test.uri.key));
+        EXPECT_EQ(test.fetches, 2);
+
+        client = test.createClient({.credentials_provider = test.createKeysProvider()});
+        EXPECT_EQ(Silk::runBlocking([&]
+        {
+            DB::S3::S3RequestSettings request_settings;
+            request_settings[DB::S3RequestSetting::max_unexpected_write_error_retries] = 1;
+            DB::WriteBufferFromS3 write_buffer(client, test.uri.bucket, test.uri.key, DB::DBMS_DEFAULT_BUFFER_SIZE, request_settings, {});
+            write_buffer.write(body.data(), body.size());
+            write_buffer.finalize();
+            return 0;
+        }), 0);
+        EXPECT_EQ(test.fetches, 3);
+        EXPECT_EQ(test.accepted_body, body);
+    }
+}
+
+/// New credentials do not help: the request is repeated once. An object that does not exist is not a reason to refresh.
+TEST(IOTestAwsS3Client, RejectedCredentialsAreRefreshedOncePerRequest)
+{
+    initializeFiberSchedulerForTests();
+
+    RefreshableCredentialsTest denied("AccessDenied", HTTPStatus::HTTP_FORBIDDEN, UNKNOWN_KEY);
+    auto client = denied.createClient({.credentials_provider = denied.createKeysProvider()});
+    EXPECT_THROW(doReadRequest(client, denied.uri), DB::S3Exception);
+    EXPECT_EQ(denied.fetches, 1);
+    EXPECT_EQ(denied.requests, 2);
+    EXPECT_THROW(DB::S3::getObjectInfo(*client, denied.uri.bucket, denied.uri.key), DB::S3Exception);
+    EXPECT_EQ(denied.fetches, 2);
+    EXPECT_EQ(denied.requests, 4);
+
+    RefreshableCredentialsTest missing("NoSuchKey", HTTPStatus::HTTP_NOT_FOUND, UNKNOWN_KEY);
+    client = missing.createClient({.credentials_provider = missing.createKeysProvider()});
+    EXPECT_FALSE(DB::S3::objectExists(*client, missing.uri.bucket, missing.uri.key));
+    EXPECT_EQ(missing.fetches, 0);
+    EXPECT_EQ(missing.requests, 1);
+}
+
+/// The source has no new credentials: the current ones stay in use, and the error of S3 is reported.
+TEST(IOTestAwsS3Client, RejectedCredentialsStayIfSourceHasNoNewOnes)
+{
+    initializeFiberSchedulerForTests();
+    RefreshableCredentialsTest test("ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, REFRESHED_KEY);
+    auto client = test.createClient({.credentials_provider = createStorageCredentialsProvider(createKeys("first"), [] { return std::nullopt; })});
+    EXPECT_THROW(doReadRequest(client, test.uri), DB::S3Exception);
+    EXPECT_EQ(client->getCredentials().GetAWSAccessKeyId(), "first_access_key");
+    /// There is nothing to repeat the request with.
+    EXPECT_EQ(test.requests, 1);
+}
+
+/// Requests that were made with the same credentials refresh them once, even if S3 rejects some of them after the refresh.
+TEST(IOTestAwsS3Client, LateRejectionDoesNotRefreshCredentialsAgain)
+{
+    size_t fetches = 0;
+    auto provider = createStorageCredentialsProvider(createKeys("first"), [&]
+    {
+        ++fetches;
+        return createKeys("refreshed");
+    });
+
+    const auto generation = provider->getGeneration();
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_EQ(fetches, 1);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get().value).access_key_id, "refreshed_access_key");
+
+    EXPECT_TRUE(provider->refreshRejected(provider->getGeneration()));
+    EXPECT_EQ(fetches, 2);
+}
+
+/// A refresh can take long, so the current credentials stay available during it.
+TEST(IOTestAwsS3Client, CredentialsAreAvailableDuringRefresh)
+{
+    DB::StorageCredentialsProviderPtr provider;
+    std::string access_key_id_during_refresh;
+    UInt64 generation_during_refresh = 0;
+    provider = createStorageCredentialsProvider(createKeys("first"), [&]
+    {
+        access_key_id_during_refresh = std::get<DB::AWSKeys>(provider->get().value).access_key_id;
+        generation_during_refresh = provider->getGeneration();
+        return createKeys("refreshed");
+    });
+
+    const auto generation = provider->getGeneration();
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_EQ(access_key_id_during_refresh, "first_access_key");
+    EXPECT_EQ(generation_during_refresh, generation);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get().value).access_key_id, "refreshed_access_key");
+}
+
+/// A client is built for one kind of credentials, so the source cannot change it.
+TEST(IOTestAwsS3Client, SourceCannotChangeTypeOfCredentials)
+{
+    auto provider = createStorageCredentialsProvider(createKeys("first"), [] { return DB::StorageCredentials{DB::BearerToken{DB::SecretString("token")}}; });
+    EXPECT_THROW((void)provider->refreshRejected(provider->getGeneration()), DB::Exception);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get().value).access_key_id, "first_access_key");
+}
+
+/// The token of GCS is in the `Authorization` header, and the requests are not signed.
+TEST(IOTestAwsS3Client, RejectedGCSTokenIsRefreshed)
+{
+    initializeFiberSchedulerForTests();
+    RefreshableCredentialsTest test("AuthenticationRequired", HTTPStatus::HTTP_UNAUTHORIZED, "Bearer refreshed_token");
+    auto create_client = [&]
+    {
+        auto provider = createStorageCredentialsProvider(DB::StorageCredentials{DB::BearerToken{DB::SecretString("first_token")}}, [&]
+        {
+            ++test.fetches;
+            return DB::StorageCredentials{DB::BearerToken{DB::SecretString("refreshed_token")}};
+        });
+        return test.createClient({.no_sign_request = true, .credentials_provider = provider});
+    };
+
+    auto client = create_client();
+    EXPECT_NO_THROW(doReadRequest(client, test.uri));
+    EXPECT_NO_THROW(doWriteRequest(client, test.uri));
+    EXPECT_EQ(test.fetches, 1);
+
+    EXPECT_NO_THROW(DB::S3::getObjectInfo(*create_client(), test.uri.bucket, test.uri.key));
+    EXPECT_EQ(test.fetches, 2);
+}
+
+/// With `role_arn`, the provider gives the credentials that sign the `AssumeRole` request, so they are refreshed too.
+TEST(IOTestAwsS3Client, RejectedRoleCredentialsRefreshBaseCredentials)
+{
+    initializeFiberSchedulerForTests();
+    FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    {
+        const bool refreshed = getCredentialString(request).starts_with("Credential=refreshed_access_key/");
+        std::optional<StsRequestInfo> request_info;
+        MockStsRequestHandler(request_info, refreshed ? "refreshed_role_access_key" : "first_role_access_key", "role_secret_key")
+            .handleRequest(request, response, ProfileEvents::end());
+    });
+
+    RefreshableCredentialsTest test(
+        "ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, "AWS4-HMAC-SHA256 Credential=refreshed_role_access_key/");
+    auto client = test.createClient({
+        .role_arn = "arn::role/refreshable_base_role",
+        .sts_endpoint_override = sts.getUrl(),
+        .credentials_provider = test.createKeysProvider()});
+    EXPECT_NO_THROW(doReadRequest(client, test.uri));
+    EXPECT_EQ(test.fetches, 1);
+    EXPECT_EQ(test.requests, 2);
+}
+
+/// STS rejects the base credentials A, for example catalog keys that expired before the role session, and accepts the
+/// refreshed base credentials B. The request runs in a fiber, where a failed `AssumeRole` fails it before S3 is asked.
+TEST(IOTestAwsS3Client, RejectedBaseCredentialsAreRefreshedForAssumeRole)
+{
+    initializeFiberSchedulerForTests();
+    const std::vector<std::pair<std::string, HTTPStatus>> errors{
+        {"ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST},
+        {"InvalidClientTokenId", HTTPStatus::HTTP_FORBIDDEN}};
+
+    for (const auto & [error_code, status] : errors)
+    {
+        SCOPED_TRACE(error_code);
+        std::atomic<size_t> sts_requests = 0;
+        FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+        {
+            ++sts_requests;
+            if (getCredentialString(request).starts_with("Credential=refreshed_access_key/"))
+            {
+                std::optional<StsRequestInfo> request_info;
+                MockStsRequestHandler(request_info, "rejected_base_role_access_key", "role_secret_key")
+                    .handleRequest(request, response, ProfileEvents::end());
+                return;
+            }
+            std::string body;
+            DB::readStringUntilEOF(body, *request.getStream());
+            response.setContentType("text/xml");
+            sendHTTPBody(response, status,
+                R"(<ErrorResponse><Error><Type>Sender</Type><Code>)" + error_code
+                    + R"(</Code><Message>Rejected</Message></Error><RequestId>1</RequestId></ErrorResponse>)");
+        });
+
+        RefreshableCredentialsTest test(
+            "ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, "AWS4-HMAC-SHA256 Credential=rejected_base_role_access_key/");
+        auto client = test.createClient({
+            .role_arn = "arn::role/rejected_base_role",
+            .sts_endpoint_override = sts.getUrl(),
+            .credentials_provider = test.createKeysProvider()});
+
+        EXPECT_NO_THROW(EXPECT_EQ(Silk::runBlocking([&]
+        {
+            doReadRequest(client, test.uri);
+            return 0;
+        }), 0));
+        EXPECT_EQ(test.fetches, 1);
+        EXPECT_EQ(sts_requests, 2);
+        /// S3 did not reject the role credentials.
+        EXPECT_EQ(test.requests, 1);
+    }
 }
 
 /// Concurrent fibers that need assumed role credentials wait for one `AssumeRole` refresh, which the STS endpoint holds

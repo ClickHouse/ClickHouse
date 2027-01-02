@@ -37,7 +37,7 @@ public:
     void recordMovedFile(const std::string & path_from, const std::string & path_to, bool keeps_blob);
     void markDirectoryExplicit(const std::string & path);
 
-    [[nodiscard]] std::optional<DirectoryRemoteInfo> getDirectoryRemoteInfo(const std::string & path) const;
+    [[nodiscard]] std::shared_ptr<const DirectoryRemoteInfo> getDirectoryRemoteInfo(const std::string & path) const;
     [[nodiscard]] bool existsFileOrDirectory(const std::string & path) const;
     [[nodiscard]] const FsSnapshot & getSnapshot() const { return *tx_snapshot; }
     [[nodiscard]] std::shared_ptr<Preconditions> getTxPreconditions() const;

@@ -2271,6 +2271,49 @@ TEST_F(MetadataPlainRewritableDiskTest, CreateDirectoryFromVirtualNode)
         }));
 }
 
+TEST_F(MetadataPlainRewritableDiskTest, CreateDirectoryOverVirtualDirectory)
+{
+    const std::string test = "CreateDirectoryOverVirtualDirectory";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("A/B/C");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// `A` and `A/B` exist only as the parents of `A/B/C`, without a `prefix.path` of their own.
+    EXPECT_TRUE(metadata->existsDirectory("A"));
+    EXPECT_TRUE(metadata->existsDirectory("A/B"));
+    EXPECT_EQ(allObjects(object_storage, test).size(), 1);
+
+    const auto create_directories = [&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectory("A");
+        tx->commit(DB::NoCommitOptions{});
+
+        tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("A/B");
+        tx->commit(DB::NoCommitOptions{});
+    };
+
+    create_directories();
+    const auto objects = allObjects(object_storage, test);
+    EXPECT_EQ(
+        sorted(objects | std::views::values | std::ranges::to<std::vector<std::string>>()),
+        (std::vector<std::string>{"A/", "A/B/", "A/B/C/"}));
+
+    /// Now the directories have their own `prefix.path`, so creating them again changes nothing.
+    create_directories();
+    EXPECT_EQ(allObjects(object_storage, test), objects);
+
+    metadata = restartMetadataStorage(test);
+    create_directories();
+    EXPECT_EQ(allObjects(object_storage, test), objects);
+}
+
 TEST_F(MetadataPlainRewritableDiskTest, MoveAndHardLinkIntoVirtualDirectory)
 {
     for (const bool enabled : {true, false})

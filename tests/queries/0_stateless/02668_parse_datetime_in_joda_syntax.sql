@@ -250,6 +250,10 @@ select parseDateTimeInJodaSyntax('2024-10-09 10:30:10-0812'); -- { serverError C
 -- timezone and timezone offset
 select parseDateTimeInJodaSyntax('2024-10-09 10:30:10-0812', 'yyyy-MM-dd HH:mm:ssZ') = toDateTime64('2024-10-09 18:42:10', 6);
 select parseDateTimeInJodaSyntax('2024-10-09 10:30:10-08123', 'yyyy-MM-dd HH:mm:ssZZZ'); -- {serverError CANNOT_PARSE_DATETIME}
+select parseDateTimeInJodaSyntax('2024-10-09 10:30:10+0100', 'yyyy-MM-dd HH:mm:ssZZZ') = toDateTime('2024-10-09 09:30:10');
+select parseDateTimeInJodaSyntax('2024-10-09 10:30:10-0130', 'yyyy-MM-dd HH:mm:ssZZZ') = toDateTime('2024-10-09 12:00:10');
+select parseDateTimeInJodaSyntax('2024-10-09 10:30:10+0530', 'yyyy-MM-dd HH:mm:ssZZZZ') = toDateTime('2024-10-09 05:00:10');
+select parseDateTimeInJodaSyntaxOrNull('2024-10-09 10:30:10+0200', 'yyyy-MM-dd HH:mm:ssZZZ') = toDateTime('2024-10-09 08:30:10');
 select parseDateTimeInJodaSyntax('2024-10-09 10:30:10EST', 'yyyy-MM-dd HH:mm:ssz') = toDateTime64('2024-10-09 15:30:10', 6);
 select parseDateTimeInJodaSyntax('2024-10-09 10:30:10EST', 'yyyy-MM-dd HH:mm:sszzz') = toDateTime64('2024-10-09 15:30:10', 6);
 -- incorrect timezone offset and timezone
@@ -278,6 +282,7 @@ select parseDateTime64InJodaSyntax('2021-01-04 23:12:34.331', 'yyyy-MM-dd HH:mm:
 select parseDateTime64InJodaSyntax('2024-10-09 10:30:10-0812'); -- { serverError CANNOT_PARSE_DATETIME }
 select parseDateTime64InJodaSyntax('2024-10-09 10:30:10.123456-0812', 'yyyy-MM-dd HH:mm:ss.SSSSSSZ') = toDateTime64('2024-10-09 18:42:10.123456', 6);
 select parseDateTime64InJodaSyntax('2024-10-09 10:30:10.123456-08123', 'yyyy-MM-dd HH:mm:ss.SSSSSSZZZ'); -- {serverError CANNOT_PARSE_DATETIME}
+select parseDateTime64InJodaSyntax('2024-10-09 10:30:10.123456+0100', 'yyyy-MM-dd HH:mm:ss.SSSSSSZZZ') = toDateTime64('2024-10-09 09:30:10.123456', 6);
 select parseDateTime64InJodaSyntax('2024-10-09 10:30:10.123456EST', 'yyyy-MM-dd HH:mm:ss.SSSSSSz') = toDateTime64('2024-10-09 15:30:10.123456', 6);
 select parseDateTime64InJodaSyntax('2024-10-09 10:30:10.123456EST', 'yyyy-MM-dd HH:mm:ss.SSSSSSzzz') = toDateTime64('2024-10-09 15:30:10.123456', 6);
 select parseDateTime64InJodaSyntax('2024-11-05-0800 01:02:03.123456', 'yyyy-MM-ddZ HH:mm:ss.SSSSSS') = toDateTime64('2024-11-05 09:02:03.123456', 6);
