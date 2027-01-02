@@ -136,3 +136,19 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(a, b), 0)) FR
 WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(a, b), 0)) FROM (SELECT toDecimal128(number, 3) AS a, toDecimal128(number, 5) AS b FROM numbers(3)))
 WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0, decimal_check_overflow = 0;
+
+-- Only skip short-circuit evaluation if the entire native range fits after rescaling.
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, greatest(a, 0), 0)) FROM (SELECT toDecimal128(number, 2) AS a, number AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(b, a), 0)) FROM (SELECT toDecimal128(number, 19) AS a, toInt64(number) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, greatest(a, b), 0)) FROM (SELECT toDecimal128(number, 19) AS a, number AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(a, b), 0)) FROM (SELECT toDecimal128(number, 3) AS a, toDecimal64(number, 1) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, greatest(a, b), 0)) FROM (SELECT toDecimal128(number, 2) AS a, toUInt128(number) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, least(b, a), 0)) FROM (SELECT toDecimal128(number, 2) AS a, toInt256(number) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT sum(if(a > 1, greatest(a, b), 0)) FROM (SELECT toDecimal256(number, 2) AS a, toUInt128(number) AS b FROM numbers(3)))
+WHERE explain LIKE '%sumIf%' SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
