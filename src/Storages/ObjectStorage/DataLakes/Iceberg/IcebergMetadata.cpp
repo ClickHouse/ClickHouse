@@ -987,7 +987,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             {
                 if (remove_objects)
                     object_storage->removeObjectIfExists(StoredObject(storage_manifest_list_name));
-                persistent_components.invalidateMetadataCache();
+                persistent_components.invalidateMetadataCache(*object_storage);
             }
             catch (...)
             {
@@ -1053,7 +1053,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
         }
 
         /// Later queries must see the empty snapshot.
-        persistent_components.invalidateMetadataCache();
+        persistent_components.invalidateMetadataCache(*object_storage);
         return;
     }
 
@@ -1242,7 +1242,7 @@ Pipe IcebergMetadata::alterPartition(
     }
 
     alterPartitionDropImpl(command, context, std::move(catalog), std::move(storage_id));
-    persistent_components.invalidateMetadataCache();
+    persistent_components.invalidateMetadataCache(*object_storage);
     return {};
 }
 
@@ -1381,6 +1381,10 @@ void IcebergMetadata::createInitial(
                 throw Exception(
                     ErrorCodes::TABLE_ALREADY_EXISTS, "Iceberg table with path {} already exists", configuration_ptr->getPathForRead().path);
         }
+
+        /// A metadata file cached for this directory belongs to a deleted table.
+        if (auto cache = local_context->getIcebergMetadataFilesCache())
+            cache->removeLatestMetadataVersions(getTableDirectoryKey(*object_storage, configuration_ptr->getPathForRead().path));
     }
 
     String location_path = configuration_ptr->getRawPath().path;
