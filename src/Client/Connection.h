@@ -331,6 +331,8 @@ private:
     CompressionCodecPtr compression_codec;
     /// The `allow_experimental_codecs_in_received_data` setting of the last query, for the data received from the server.
     bool allow_gated_codecs_in_received_data = false;
+    /// The `session_timezone` setting of the last query. The server creates the types of the external tables with it.
+    String sent_session_timezone;
 
     /** If not nullptr, used to limit network traffic.
       * Only traffic for transferring blocks is accounted. Other packets don't.

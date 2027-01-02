@@ -333,11 +333,12 @@ private:
     void killQueryIfStoppedByClient(QueryState & state);
     void processQuery(std::shared_ptr<QueryState> & state);
     bool processData(QueryState & state, bool scalar) TSA_REQUIRES(callback_mutex);
+    void readExternalTableTimeZones(QueryState & state, const String & table_name, Block & block) TSA_REQUIRES(callback_mutex);
     void processClusterNameAndSalt();
 
     void readTemporaryTables(QueryState & state) TSA_REQUIRES(callback_mutex);
     void skipData(QueryState & state) TSA_REQUIRES(callback_mutex);
-    bool skipDataPacket(QueryState & state) TSA_REQUIRES(callback_mutex);
+    bool skipDataPacket(QueryState & state, bool scalar) TSA_REQUIRES(callback_mutex);
 
     /// Reject the obsolete IgnoredPartUUIDs packet (allow_experimental_query_deduplication was removed).
     [[noreturn]] void processObsoleteIgnoredPartUUIDs();

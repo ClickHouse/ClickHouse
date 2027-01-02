@@ -24,6 +24,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/Utils.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
@@ -1466,7 +1467,7 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExe
             {
                 bool empty_block = false;
                 if (state.skipping_data)
-                    empty_block = !skipDataPacket(state);
+                    empty_block = !skipDataPacket(state, packet_type == Protocol::Client::Scalar);
                 else
                     empty_block = !processData(state, packet_type == Protocol::Client::Scalar);
                 if (empty_block)
@@ -3147,6 +3148,22 @@ void TCPHandler::receiveDataflowStatistics(QueryState & state)
         ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsReceived);
 }
 
+void TCPHandler::readExternalTableTimeZones(QueryState & state, const String & table_name, Block & block)
+{
+    if (table_name.empty() || client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_EXTERNAL_TABLE_TIME_ZONES)
+        return;
+
+    /// `clickhouse-client` sends the time zones of its external tables too, but its default is not the one of the server.
+    const bool is_secondary_query = state.query_context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+    for (auto & column : block)
+    {
+        VectorWithMemoryTracking<String> time_zones;
+        readVectorBinary(time_zones, *in, DEFAULT_MAX_STRING_SIZE, DBMS_MAX_HELLO_STRING_SIZE);
+        if (is_secondary_query && !time_zones.empty())
+            column.type = setReceivedImplicitTimeZones(column.type, time_zones);
+    }
+}
+
 bool TCPHandler::processData(QueryState & state, bool scalar)
 {
     initBlockInput(state);
@@ -3157,6 +3174,8 @@ bool TCPHandler::processData(QueryState & state, bool scalar)
 
     /// Read one block from the network and write it down
     Block block = state.block_in->read();
+    if (!scalar)
+        readExternalTableTimeZones(state, temporary_id.table_name, block);
     state.at_packet_boundary = true;
 
     if (block.empty())
@@ -3226,7 +3245,7 @@ bool TCPHandler::processData(QueryState & state, bool scalar)
 }
 
 
-bool TCPHandler::skipDataPacket(QueryState & state)
+bool TCPHandler::skipDataPacket(QueryState & state, bool scalar)
 {
     /// The client keeps sending the data of a query that has already failed. The block is
     /// deserialized only to find where the packet ends, so that the rest of the data can be
@@ -3252,10 +3271,11 @@ bool TCPHandler::skipDataPacket(QueryState & state)
         client_tcp_protocol_version,
         getNativeWireFormatSettings(state.query_context),
         ISerialization::KindSet{ISerialization::Kind::DEFAULT});
-    bool has_rows = !skip_block_in.read().empty();
-
+    Block block = skip_block_in.read();
+    if (!scalar)
+        readExternalTableTimeZones(state, skip_external_table_name, block);
     state.at_packet_boundary = true;
-    return has_rows;
+    return !block.empty();
 }
 
 

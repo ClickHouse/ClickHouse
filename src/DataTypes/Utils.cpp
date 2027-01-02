@@ -3,6 +3,8 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -18,6 +20,7 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatSettings.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnArray.h>
@@ -33,6 +36,7 @@
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 #include <Functions/castTypeToEither.h>
@@ -42,6 +46,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
 
 namespace
 {
@@ -525,22 +534,49 @@ std::optional<bool> isSameAggregateState(const ColumnAggregateFunction & lhs, si
 namespace
 {
 
+const DateLUTImpl * tryGetImplicitTimeZone(const IDataType & type)
+{
+    const TimezoneMixin * time_zone = nullptr;
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&type))
+        time_zone = date_time;
+    else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&type))
+        time_zone = date_time64;
+
+    return time_zone && !time_zone->hasExplicitTimeZone() ? &time_zone->getTimeZone() : nullptr;
+}
+
 /// The time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, in the order of the type tree.
 std::vector<std::string_view> getImplicitTimeZones(const IDataType & type)
 {
     std::vector<std::string_view> result;
     forEachInTypeTree(type, [&](const IDataType & element)
     {
-        const TimezoneMixin * time_zone = nullptr;
-        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&element))
-            time_zone = date_time;
-        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&element))
-            time_zone = date_time64;
-
-        if (time_zone && !time_zone->hasExplicitTimeZone())
-            result.push_back(time_zone->getTimeZone().getTimeZone());
+        if (const auto * time_zone = tryGetImplicitTimeZone(element))
+            result.push_back(time_zone->getTimeZone());
     });
     return result;
+}
+
+/// The types whose time zones `getImplicitTimeZonesToSend` returns, in the same order.
+void collectImplicitTimeZoneTypes(const IDataType & type, VectorWithMemoryTracking<const IDataType *> & result)
+{
+    forEachInTypeTree(type, [&](const IDataType & element)
+    {
+        if (tryGetImplicitTimeZone(element))
+            result.push_back(&element);
+
+        if (const auto * aggregate_function = typeid_cast<const DataTypeAggregateFunction *>(&element))
+        {
+            for (const auto & argument_type : aggregate_function->getArgumentsDataTypes())
+                collectImplicitTimeZoneTypes(*argument_type, result);
+        }
+
+        if (const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(element.getCustomName()))
+        {
+            for (const auto & argument_type : simple->getArgumentsDataTypes())
+                collectImplicitTimeZoneTypes(*argument_type, result);
+        }
+    });
 }
 
 }
@@ -558,6 +594,84 @@ bool hasImplicitTimeZoneOtherThan(const IDataType & type, std::string_view time_
 bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs)
 {
     return isSameType(lhs, rhs) && haveSameImplicitTimeZones(lhs, rhs);
+}
+
+VectorWithMemoryTracking<std::string_view> getImplicitTimeZonesToSend(const IDataType & type, std::string_view default_time_zone)
+{
+    VectorWithMemoryTracking<const IDataType *> types;
+    collectImplicitTimeZoneTypes(type, types);
+    if (types.empty())
+        return {};
+
+    VectorWithMemoryTracking<std::string_view> result;
+    result.reserve(types.size());
+    for (const auto * element : types)
+    {
+        const std::string_view time_zone = tryGetImplicitTimeZone(*element)->getTimeZone();
+        result.push_back(time_zone == default_time_zone ? std::string_view{} : time_zone);
+    }
+    return result;
+}
+
+DataTypePtr setReceivedImplicitTimeZones(const DataTypePtr & type, const VectorWithMemoryTracking<String> & time_zones)
+{
+    VectorWithMemoryTracking<const IDataType *> types;
+    collectImplicitTimeZoneTypes(*type, types);
+    if (types.size() != time_zones.size())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Received {} time zones for the type {}, but it has {} DateTime and DateTime64 types without an explicit time zone",
+            time_zones.size(), type->getName(), types.size());
+
+    UnorderedMapWithMemoryTracking<const IDataType *, const DateLUTImpl *> received;
+    for (size_t i = 0; i < types.size(); ++i)
+        if (!time_zones[i].empty())
+            received.emplace(types[i], &DateLUT::instance(time_zones[i]));
+
+    if (received.empty())
+        return type;
+
+    TypeTreeRewriteFn rewrite;
+    auto rewrite_nested = [&](const DataTypePtr & nested) { return rewriteTypeTree(nested, rewrite, CustomizationPolicy::Keep); };
+    rewrite = [&](const DataTypePtr & element) -> DataTypePtr
+    {
+        DataTypePtr result = element;
+        if (auto it = received.find(element.get()); it != received.end())
+        {
+            const TimezoneMixin time_zone(*it->second);
+            if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(element.get()))
+                result = make_intrusive<DataTypeDateTime64>(date_time64->getScale(), time_zone);
+            else
+                result = make_intrusive<DataTypeDateTime>(time_zone);
+        }
+        else if (const auto * aggregate_function = typeid_cast<const DataTypeAggregateFunction *>(element.get()))
+        {
+            const DataTypes argument_types = aggregate_function->getArgumentsDataTypes();
+            DataTypes new_argument_types;
+            new_argument_types.reserve(argument_types.size());
+            for (const auto & argument_type : argument_types)
+                new_argument_types.push_back(rewrite_nested(argument_type));
+
+            if (new_argument_types != argument_types)
+            {
+                AggregateFunctionProperties properties;
+                auto function = AggregateFunctionFactory::instance().get(
+                    aggregate_function->getFunctionName(), NullsAction::EMPTY, new_argument_types, aggregate_function->getParameters(), properties);
+                result = make_intrusive<DataTypeAggregateFunction>(
+                    function, new_argument_types, aggregate_function->getParameters(), aggregate_function->getVersionIfExplicit());
+            }
+        }
+
+        if (result != element && element->hasCustomName())
+        {
+            auto customization = element->getCustomName()->rederiveFor(result, rewrite_nested);
+            if (!customization)
+                return element;
+            result->setCustomization(std::move(customization));
+        }
+        return result;
+    };
+    return rewrite_nested(type);
 }
 
 namespace
