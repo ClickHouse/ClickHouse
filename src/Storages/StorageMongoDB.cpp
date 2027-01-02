@@ -915,7 +915,8 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
 
                 if (const auto & column = sort_node->getExpression()->as<ColumnNode>())
                 {
-                    sorted_by_mongodb &= isComparedByMongoDB(context, *column) && !isDecimal(removeNullable(column->getResultType()));
+                    const auto & type = removeNullable(column->getResultType());
+                    sorted_by_mongodb &= isComparedByMongoDB(context, *column) && !isDecimal(type) && !isArray(type);
                     sort.addInt32(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1);
                 }
                 else
@@ -927,7 +928,8 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
 
         if (!sorted_by_mongodb)
         {
-            /// MongoDB orders the stored values, not the values that are read, so its first rows may be other ones.
+            /// Decimal conversion can change the order. MongoDB sorts arrays by their minimum or maximum
+            /// element, while ClickHouse compares them lexicographically. Apply the limit after the local sort.
             options.limit = 0;
         }
         else if (!sort.empty())

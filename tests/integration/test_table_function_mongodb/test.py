@@ -553,6 +553,28 @@ def test_datetime_condition(started_cluster):
     datetime_mongo_table.drop()
 
 
+def test_order_by_array_with_limit(started_cluster):
+    client = get_mongo_connection(started_cluster, with_credentials=False)
+    collection = client["test_order_by_array"]["arrays"]
+    collection.drop()
+    # The smallest and largest array elements both give a different first row from lexicographic order.
+    collection.insert_many(
+        [
+            {"id": 1, "k": 0, "a": [2, 0]},
+            {"id": 2, "k": 0, "a": [1, 9]},
+            {"id": 3, "k": 0, "a": [1, 10]},
+        ]
+    )
+
+    node = started_cluster.instances["node"]
+    table = "mongodb('mongo_no_cred:27017', 'test_order_by_array', 'arrays', '', '', structure='id Int32, k Int32, a Array(Int32)')"
+    assert node.query(f"SELECT id FROM {table} ORDER BY a LIMIT 1") == "2\n"
+    assert node.query(f"SELECT id FROM {table} ORDER BY a DESC LIMIT 1") == "1\n"
+    assert node.query(f"SELECT id FROM {table} ORDER BY k, a LIMIT 1") == "2\n"
+    assert node.query(f"SELECT id FROM {table} ORDER BY a LIMIT 1 OFFSET 1") == "3\n"
+    collection.drop()
+
+
 def test_limit(started_cluster):
     mongo_connection = get_mongo_connection(started_cluster, with_credentials=False)
     db = mongo_connection["test_limit"]
