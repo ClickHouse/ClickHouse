@@ -9778,6 +9778,16 @@ void MergeTreeData::checkSettingsChange(
     ContextPtr local_context,
     bool disk_setting_changed) const
 {
+    /// A repeated setting takes effect with its last value, so only that one is compared.
+    auto keep_last_values = [](const SettingsChanges & changes)
+    {
+        SettingsChanges result;
+        result.setSettings(changes);
+        return result;
+    };
+    current_changes = keep_last_values(current_changes);
+    new_changes = keep_last_values(new_changes);
+
     MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
 
