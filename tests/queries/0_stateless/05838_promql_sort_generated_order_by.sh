@@ -30,7 +30,7 @@ function order_by()
 
     # The logged query takes several lines and ends where the next log message starts, with `[`.
     # The ORDER BY of the outermost SELECT is the last one in the query. Each of its keys is printed on its own line.
-    $client --enable_time_series_table 1 --query "SELECT * FROM prometheusQuery(ts, '${promql}', 3000) FORMAT Null" 2>&1 \
+    $client --enable_time_series_table 1 --query "SELECT * FROM prometheusQuery(ts, '${promql}', time = 3000) FORMAT Null" 2>&1 \
         | awk '/Will execute query/ { in_query = 1; next } in_query && /^\[/ { exit } in_query { print }' \
         | tr -s '\n ' ' ' \
         | sed -E 's/.*(ORDER BY )/\1/; s/ +$//; s/ (ASC|DESC), / \1,\n    /g'

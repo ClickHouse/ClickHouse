@@ -15,7 +15,6 @@ unchecked in the log, unless they return 404 or 410.
 """
 
 import ipaddress
-import json
 import re
 import socket
 import sys
@@ -177,21 +176,38 @@ def split_lines(text):
     return [line.removesuffix("\r") for line in text.split("\n")]
 
 
+def _diff_path(target):
+    """The repo-relative path from a `+++ b/<path>` diff header, undoing git's C-style
+    quoting of a path with special characters, e.g. `"b/docs/caf\\303\\251.mdx"`."""
+    if len(target) >= 2 and target[0] == '"' and target[-1] == '"':
+        try:
+            target = (
+                target[1:-1]
+                .encode("latin-1", "backslashreplace")
+                .decode("unicode_escape")
+                .encode("latin-1")
+                .decode("utf-8")
+            )
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            target = target[1:-1]
+    return target[2:] if target[:2] in ("a/", "b/") else None
+
+
 def added_lines_from_unified_diff(text):
-    """Yield (path, line) for every added line of a `git diff` output."""
+    """Yield (path, line) for every added line of a `git diff` output. Tracks hunk
+    boundaries so a `+++ b/<path>` file header is not confused with an added line whose
+    content begins with `++ ` (which appears as `+++ ` inside a hunk)."""
     path = None
+    in_hunk = False
     for line in split_lines(text):
-        if line.startswith("+++ "):
-            target = line[4:]
-            path = target[2:] if target.startswith("b/") else None
-        elif line.startswith("+") and path is not None:
-            yield path, line[1:]
-
-
-def added_lines_from_patch(path, patch):
-    """Yield (path, line) for every added line of a per-file patch from the GitHub API."""
-    for line in split_lines(patch):
-        if line.startswith("+"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+            path = None
+        elif line.startswith("@@ "):
+            in_hunk = True
+        elif not in_hunk and line.startswith("+++ "):
+            path = _diff_path(line[4:])
+        elif in_hunk and line.startswith("+") and path is not None:
             yield path, line[1:]
 
 
@@ -319,28 +335,30 @@ def report(broken):
     )
 
 
-def check_pr(repo_name, pr_number):
-    """Check the links added by the PR. Returns "" on success or an error message."""
+def check_pr():
+    """Check the links added by the PR. Returns "" on success or an error message.
 
-    from ci.praktika.gh import GH
+    Reads the diff the Config workflow published, from the public bucket anonymously, so
+    this check needs no `gh`/token (nor AWS secrets) inside the container that runs fork
+    PR code. Every PR workflow that runs this job must publish the diff
+    (`ext={"enable_change_diff": True}`)."""
 
-    out = GH.get_output_with_retries(
-        f"gh api repos/{repo_name}/pulls/{pr_number}/files --paginate "
-        "--jq '.[] | {filename, patch} | @json'",
-        verbose=True,
-        strict=True,
-    )
-    added_lines = []
-    for line in split_lines(out):
-        if not line.strip():
-            continue
-        entry = json.loads(line)
-        if entry.get("patch") is None:
-            # GitHub omits the patch of binary files and of very large diffs.
-            print(f"No patch for {entry['filename']}, its links are not checked")
-            continue
-        added_lines.extend(added_lines_from_patch(entry["filename"], entry["patch"]))
-    urls = collect_urls(added_lines)
+    from ci.praktika.info import Info
+
+    info = Info()
+    change_diff = info.get_change_diff(anonymous=True)
+    if change_diff is None:
+        if info.is_local_run:
+            # No published diff locally; `main()` (reads a diff from stdin) covers that.
+            print("No change diff available (local run); skipping the added-links check")
+            return ""
+        # The workflow must publish the diff; a missing object means the added links
+        # cannot be checked, so fail instead of silently passing.
+        return (
+            "The PR change diff was not published, so the added links were not checked. "
+            "The workflow must set ext={'enable_change_diff': True}."
+        )
+    urls = collect_urls(added_lines_from_unified_diff(change_diff.get("diff") or ""))
     print(f"Checking {len(urls)} added links")
     return report(check_urls(urls))
 

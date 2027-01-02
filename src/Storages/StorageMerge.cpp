@@ -3,6 +3,7 @@
 #include <functional>
 #include <iterator>
 #include <span>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -123,6 +124,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool distributed_aggregation_memory_efficient;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
@@ -158,10 +160,18 @@ extern const int PARAMETER_OUT_OF_BOUND;
 extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
+extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
 {
+
+/// Names no table: the walks also reach source tables that the user cannot see.
+[[noreturn]] void throwMergeTableCycle()
+{
+    throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+        "A Merge table reads from itself through its source tables, for example through two Merge tables that match each other");
+}
 
 bool queryHasOrderBy(const SelectQueryInfo & query_info)
 {
@@ -415,6 +425,12 @@ StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate)
 {
+    /// One set per predicate type, i.e. per kind of walk: only the same walk on the same table is endless.
+    static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
+    if (ignore_self && !tables_in_walk.insert(ignore_self).second)
+        throwMergeTableCycle();
+    SCOPE_EXIT({ if (ignore_self) tables_in_walk.erase(ignore_self); });
+
     auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context);
 
     for (auto & iterator : database_table_iterators)
@@ -582,10 +598,18 @@ namespace
 /// table resolves to a subcolumn has only the pair of that resolution: next to a `JSON` column `a` and a `Tuple`
 /// column `a.x`, `a.x.y` is the element `y` of `a.x`, never the path `x.y` of `a` - also in a child that has `a`
 /// but not `a.x`.
+/// Whether `columns` has a readable column `column_name`. `EPHEMERAL` columns are not readable, so a name of one means
+/// the subcolumn of the same name, if any.
+bool hasReadableColumn(const ColumnsDescription & columns, const String & column_name)
+{
+    const auto * column = columns.tryGet(column_name);
+    return column && column->default_desc.kind != ColumnDefaultKind::Ephemeral;
+}
+
 std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const String & column_name, const ColumnsDescription & merge_columns)
 {
     std::vector<std::pair<String, String>> pairs;
-    if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name); merge_column && merge_column->isSubcolumn())
+    if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name); merge_column && merge_column->isSubcolumn())
     {
         pairs.emplace_back(merge_column->getNameInStorage(), merge_column->getSubcolumnName());
         return pairs;
@@ -608,12 +632,13 @@ std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const Str
 bool childResolvesSubcolumnToAnotherColumn(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
-    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    /// `EPHEMERAL` columns are not readable, so a name of one means the subcolumn of the same name, if any.
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
     if (!merge_column)
         return false;
 
     String child_name_in_storage;
-    if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+    if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name))
     {
         if (!child_column->isSubcolumn())
             return false;
@@ -629,7 +654,7 @@ bool childResolvesSubcolumnToAnotherColumn(
     }
 
     if (!merge_column->isSubcolumn())
-        return merge_columns.has(child_name_in_storage);
+        return hasReadableColumn(merge_columns, child_name_in_storage);
 
     return child_name_in_storage != merge_column->getNameInStorage();
 }
@@ -642,7 +667,7 @@ bool childResolvesSubcolumnToAnotherColumn(
 std::optional<String> getChildAliasColumnOwningSubcolumn(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
-    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
     if (!merge_column || !merge_column->isSubcolumn())
         return {};
 
@@ -671,12 +696,12 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
 {
     /// A column of that exact name wins over any subcolumn of the same name - `Merge` resolves the
     /// name that way itself - so such a name is genuinely missing from the child and gets a default.
-    if (merge_columns.has(column_name))
+    if (hasReadableColumn(merge_columns, column_name))
         return {};
 
     for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(column_name, merge_columns))
     {
-        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
+        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, name_in_storage);
         if (merge_column && merge_column->type->tryGetSubcolumnType(subcolumn_name) && child_columns.has(name_in_storage))
             return name_in_storage;
     }
@@ -996,6 +1021,11 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// And for this we need to return FetchColumns.
     if (const auto * select = query_info.query->as<ASTSelectQuery>(); select && (hasJoin(*select) || hasArrayJoin(*select)))
         return QueryProcessingStage::FetchColumns;
+
+    static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
+    if (!tables_in_walk.insert(this).second)
+        throwMergeTableCycle();
+    SCOPE_EXIT({ tables_in_walk.erase(this); });
 
     auto stage_in_source_tables = QueryProcessingStage::FetchColumns;
 
@@ -1623,6 +1653,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             modified_context->forkDistributedPlanLocalObject();
             /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
+            if (modified_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                modified_context->setSetting("enable_case_insensitive_syntax", false);
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
             /// replicas. The setting is cleared in the context as well, because the
             /// parallel-replicas conversion re-checks `canUseParallelReplicasOnInitiator` against
@@ -2246,7 +2278,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             if (auto column_to_read = getColumnToReadInsteadOfSubcolumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
             {
                 auto child_column = storage_snapshot_->tryGetColumn(get_column_options, *column_to_read);
-                auto merge_root_column = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, *column_to_read);
+                auto merge_root_column = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, *column_to_read);
                 if (child_column && merge_root_column)
                 {
                     auto column_node = std::make_shared<ColumnNode>(*child_column, modified_query_info.table_expression);
@@ -2592,8 +2624,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         throw Exception(
             ErrorCodes::ILLEGAL_PREWHERE,
             "Row policy filter for {} cannot be applied by {}, because the table processes the query remotely. "
-            "Define the policy on the underlying tables instead; note that such a policy is not applied to reads "
-            "shipped with `serialize_query_plan = 1`",
+            "Define the policy on the underlying tables instead",
             storage->getStorageID().getNameForLogs(),
             storage_merge->getStorageID().getNameForLogs());
 
@@ -3471,7 +3502,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
             const String * merge_name
                 = outer_table_expression_data ? outer_table_expression_data->getColumnNameOrNull(required_column.name) : nullptr;
             const String & required_name = merge_name ? *merge_name : required_column.name;
-            if (merge_columns.has(required_name))
+            if (hasReadableColumn(merge_columns, required_name))
                 continue;
 
             for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(required_name, merge_columns))
@@ -3483,7 +3514,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 if (!child_header.has(parent_name))
                     continue;
 
-                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
+                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, name_in_storage);
                 if (!merge_column || !merge_column->type->tryGetSubcolumnType(subcolumn_name))
                     continue;
 
@@ -3619,9 +3650,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         for (const auto & column : header)
         {
             NameAndTypePair column_to_fill(column.name, column.type);
-            if (!current_header.has(column.name) && !merge_columns.has(column.name))
+            if (!current_header.has(column.name) && !hasReadableColumn(merge_columns, column.name))
             {
-                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column.name);
+                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns(), column.name);
                 if (merge_column && merge_column->isSubcolumn() && !current_header.has(merge_column->getNameInStorage())
                     && isSubcolumnOfDefaultValue(*merge_column))
                 {
@@ -3645,7 +3676,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
         if (has_subcolumns_of_missing_columns)
         {
             auto extract_subcolumns_dag = createSubcolumnsExtractionActions(
-                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context, &merge_columns);
+                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context, &merge_columns,
+                /*with_ephemeral=*/ false);
             adding_missing_defaults_dag = ActionsDAG::merge(std::move(adding_missing_defaults_dag), std::move(extract_subcolumns_dag));
         }
 
@@ -3675,7 +3707,8 @@ bool ReadFromMerge::canReadInOrder(const InputOrderInfo & order_info_, bool allo
         if (child_plan.plan.staysDistributed())
             return false;
 
-        const auto table_metadata = std::get<StoragePtr>(*table_it++)->getInMemoryMetadataPtr(context, false);
+        const auto table_metadata = std::get<StoragePtr>(*table_it)->getInMemoryMetadataPtr(context, false);
+        ++table_it;
         auto can_read = [&](ReadFromMergeTree & read_from_merge_tree)
         {
             if (order_info_.direction != 1 && !read_from_merge_tree.canReadInReverseOrder())
@@ -4150,6 +4183,7 @@ void registerStorageMerge(StorageFactory & factory)
     SecretArgumentsSpec{},
     {
         .supports_schema_inference = true,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
     },
     Documentation{

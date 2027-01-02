@@ -149,11 +149,6 @@ class Issue:
             "job_pattern": r"Job pattern:\s*([^\n]*)",
         }
 
-        # The copied test output is not a source of fields
-        body = re.split(
-            r"^Test output", body, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE
-        )[0]
-
         for field_name, pattern in patterns.items():
             match = re.search(pattern, body, re.IGNORECASE)
             if match:
@@ -323,8 +318,11 @@ class Issue:
             if any(not result.has_label(flag) for flag in self.failure_flags):
                 return False
 
+        # Check test_pattern (SQL `LIKE` with `%`) against result.name
         if not self.matches_like_pattern(self.test_pattern, result.name):
             return False
+
+        # Check job_pattern (SQL `LIKE` with `%`) against top level result name
         if not self.matches_like_pattern(self.job_pattern, top_level_result_name):
             return False
 
@@ -407,6 +405,19 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
     active_test_issues: List[Issue] = field(default_factory=list)
     updated_at: float = 0.0
 
+    def add_issues(self, issues: List[Issue]) -> int:
+        """
+        Append the missing issues and return their count. By URL: issue numbers repeat across repositories.
+        """
+        existing_urls = {issue.url for issue in self.active_test_issues}
+        added = 0
+        for issue in issues:
+            if issue.url not in existing_urls:
+                self.active_test_issues.append(issue)
+                existing_urls.add(issue.url)
+                added += 1
+        return added
+
     @classmethod
     def file_name_static(cls, name):
         return f"/tmp/{Utils.normalize_string(name)}.json"
@@ -432,19 +443,6 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
             if issue.validate(verbose=verbose):
                 res.append(issue)
         return res
-
-    def add_issues(self, issues: List[Issue]) -> int:
-        """
-        Append the missing issues and return their count. By URL: issue numbers repeat across repositories.
-        """
-        existing_urls = {issue.url for issue in self.active_test_issues}
-        added = 0
-        for issue in issues:
-            if issue.url not in existing_urls:
-                self.active_test_issues.append(issue)
-                existing_urls.add(issue.url)
-                added += 1
-        return added
 
     @classmethod
     def from_gh(cls, verbose=True, repo=""):
@@ -480,7 +478,13 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
         closed_testing_processed = cls.process_issue(
             closed_testing_issues, verbose=verbose
         )
-        added_closed_testing = catalog.add_issues(closed_testing_processed)
+        added_closed_testing = 0
+        existing_issue_numbers = {issue.number for issue in catalog.active_test_issues}
+        for issue in closed_testing_processed:
+            if issue.number not in existing_issue_numbers:
+                catalog.active_test_issues.append(issue)
+                existing_issue_numbers.add(issue.number)
+                added_closed_testing += 1
         if verbose:
             print(
                 f"Added {added_closed_testing} closed testing issues (total: {len(catalog.active_test_issues)})"
@@ -563,6 +567,7 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
                 if catalog is None:
                     catalog = upstream
                 else:
+                    # Dedup by URL: issue numbers repeat across repositories.
                     added = catalog.add_issues(upstream.active_test_issues)
                     print(
                         f"  Merged {added} issues from upstream catalog "

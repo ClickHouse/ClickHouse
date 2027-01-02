@@ -38,6 +38,18 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     if (split_actions.first.trivial())
         return 0;
 
+    /// ARRAY JOIN returns the columns of its input in their order, so the part below it reads the columns that
+    /// the whole expression read, and the part above it reads what the part below returns.
+    const auto & array_join_input_header = *array_join_step->getInputHeaders().front();
+    const auto & array_join_output_header = *array_join_step->getOutputHeader();
+    if (!std::ranges::equal(array_join_input_header, array_join_output_header, {}, &ColumnWithTypeAndName::name, &ColumnWithTypeAndName::name))
+        return 0;
+
+    const auto & bound_expression = expression_step ? expression_step->getBoundExpression() : filter_step->getBoundExpression();
+    auto parts = tryBindSplit(bound_expression, array_join_input_header, std::move(split_actions));
+    if (!parts)
+        return 0;
+
     /// Add new expression step before ARRAY JOIN.
     /// Expression/Filter -> ArrayJoin -> Something
     auto & node = nodes.emplace_back();
@@ -46,17 +58,18 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// Expression/Filter -> ArrayJoin -> node -> Something
 
     node.step = std::make_unique<ExpressionStep>(node.children.at(0)->step->getOutputHeader(),
-                                                 std::move(split_actions.first));
+                                                 std::move(parts->first));
     node.step->setStepDescription(*parent);
     array_join_step->updateInputHeader(node.step->getOutputHeader());
 
     QueryPlanStepPtr new_step;
     if (expression_step)
-        new_step = std::make_unique<ExpressionStep>(array_join_step->getOutputHeader(), std::move(split_actions.second));
+        new_step = std::make_unique<ExpressionStep>(array_join_step->getOutputHeader(), std::move(parts->second));
     else
     {
-        auto new_filter_step = std::make_unique<FilterStep>(array_join_step->getOutputHeader(), std::move(split_actions.second),
-                                                            filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+        /// The outputs of the part above are the outputs of the whole expression.
+        auto new_filter_step = std::make_unique<FilterStep>(array_join_step->getOutputHeader(), std::move(parts->second),
+                                                            filter_step->getFilterOutput(), filter_step->removesFilterColumn());
         new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
         new_step = std::move(new_filter_step);
     }

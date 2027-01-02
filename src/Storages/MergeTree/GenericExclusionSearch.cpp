@@ -52,6 +52,13 @@ void splitRange(MarkRange range, size_t coarse_index_granularity, Consume && con
     consume(MarkRange(range.begin, end));
 }
 
+bool isStopRequested(const GenericExclusionSearchSettings & search_settings, GenericExclusionSearchResult & result)
+{
+    if (search_settings.stop_requested && *search_settings.stop_requested)
+        result.stopped = true;
+    return result.stopped;
+}
+
 /// The classic exhaustive algorithm. The stack holds the mark ranges that still have to be
 /// analyzed, disjoint and ordered so that the leftmost one is on top (at the back). Each iteration
 /// pops the leftmost range and asks the check callback about it. A range where no row can match the
@@ -73,6 +80,12 @@ void searchUnlimited(
             MarkRange range = ranges_stack.back();
             ranges_stack.pop_back();
 
+            if (isStopRequested(search_settings, result))
+            {
+                appendWithMaxGap(result.ranges, range, search_settings.min_marks_for_seek);
+                continue;
+            }
+
             ++result.num_steps;
 
             BoolMask mask = check_in_range(range);
@@ -81,7 +94,8 @@ void searchUnlimited(
                 continue;
 
             bool exact = !mask.can_be_false;
-            if (exact || range.end == range.begin + 1 || (search_settings.stop_at_first_match && !result.ranges.empty()))
+            if (exact || range.end == range.begin + 1 || (search_settings.stop_at_first_match && !result.ranges.empty())
+                || isStopRequested(search_settings, result))
             {
                 appendWithMaxGap(result.ranges, range, search_settings.min_marks_for_seek);
 
@@ -135,6 +149,12 @@ void searchLimited(
         MarkRange range = queue.top();
         queue.pop();
 
+        if (isStopRequested(search_settings, result))
+        {
+            accepted.push_back(range);
+            continue;
+        }
+
         ++result.num_steps;
 
         BoolMask mask = check_in_range(range);
@@ -151,7 +171,7 @@ void searchLimited(
             continue;
         }
 
-        if (search_settings.stop_at_first_match && !accepted.empty())
+        if ((search_settings.stop_at_first_match && !accepted.empty()) || isStopRequested(search_settings, result))
         {
             accepted.push_back(range);
             continue;

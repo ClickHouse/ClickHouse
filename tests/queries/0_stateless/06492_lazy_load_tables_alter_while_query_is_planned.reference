@@ -1,0 +1,6 @@
+not loaded	4
+modify_string	String	old	1
+modify_number	UInt8	6	1
+rename_column	String	old	1
+drop_column	String	old	1
+ordinary	String	old	1

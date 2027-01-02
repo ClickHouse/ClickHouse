@@ -457,6 +457,9 @@ public:
         /// Contains virtual columns from original block required for applying patch parts.
         Block columns_for_patches;
 
+        /// Row offsets of the rows read by this step, for applying patch parts when a column of the table hides `_part_offset`.
+        ColumnPtr part_offsets_for_patches;
+
         /// Contains columns with data versions for each column updated by patch parts.
         Block patch_versions_block;
 
@@ -551,13 +554,17 @@ public:
     const Block & getSampleBlock() const { return result_sample_block; }
     const Block & getReadSampleBlock() const { return read_sample_block; }
 
-    void executePrewhereActionsAndFilterColumns(ReadResult & result, const Block & previous_header, bool keep_additional_columns) const;
+    /// `actions_failed` is set while the step's actions run, so it stays set if they throw.
+    void executePrewhereActionsAndFilterColumns(
+        ReadResult & result, const Block & previous_header, bool keep_additional_columns, bool & actions_failed) const;
 
     IMergeTreeReader * getReader() const { return merge_tree_reader; }
     const PrewhereExprStep * getPrewhereInfo() const { return prewhere_info; }
 
     static void filterColumns(Columns & columns, const FilterWithCachedCount & filter);
     static void filterBlock(Block & block, const FilterWithCachedCount & filter);
+
+    void setNeedPartOffsetsForPatches() { need_part_offsets_for_patches = true; }
 
 private:
     void fillVirtualColumns(Columns & columns, ReadResult & result);
@@ -583,6 +590,8 @@ private:
     std::optional<size_t> block_offset_position;
     std::optional<size_t> part_granule_offset_position;
     std::optional<size_t> distance_position;
+    bool table_has_part_offset_column = false;
+    bool need_part_offsets_for_patches = false;
     Block result_sample_block;  /// Block with columns that are returned by this step.
 
     FilterWithCachedCount part_offsets_filter_for_vector_search;
