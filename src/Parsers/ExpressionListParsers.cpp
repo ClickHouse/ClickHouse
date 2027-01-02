@@ -1034,8 +1034,10 @@ struct ParserExpressionImpl
 /// Used by ExpressionLayer to distinguish trailing commas from column lists.
 static bool fromTokenIsColumnName(IParser::Pos test_pos, Expected test_expected)
 {
-    if (!test_pos.isValid() || test_pos->type == TokenType::Semicolon)
-        return false;
+    /// If the query or subquery ends right after FROM then it was a name of a column
+    if (!test_pos.isValid() || test_pos->type == TokenType::Semicolon || test_pos->type == TokenType::PipeOperator
+        || test_pos->type == TokenType::ClosingRoundBracket)
+        return true;
 
     /// Comma after FROM → FROM is a column name (e.g. `SELECT from, FROM t`)
     if (test_pos->type == TokenType::Comma)
