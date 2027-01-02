@@ -107,6 +107,10 @@ struct AggregationSettings
 
     bool use_aggregation_memory_tracker = true;
 
+    /// If enabled, aggregation is performed, finalized and flushed for every block separately, without merging.
+    /// See `Aggregator::Params::group_by_each_block_no_merge`, which turns it off without keys.
+    bool group_by_each_block_no_merge = false;
+
     /// The resources of the server that executes the aggregation. They are not serialized: the reader of a plan takes its own.
     /// Zero threads mean the `max_threads` of that server.
     size_t max_threads = 0;

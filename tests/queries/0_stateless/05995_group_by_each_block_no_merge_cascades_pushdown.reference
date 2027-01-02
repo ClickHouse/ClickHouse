@@ -1,0 +1,6 @@
+-- without the setting, the partial aggregation is pushed below the join
+1
+-- with the setting, the aggregation stays above the join
+0
+-- the result with the setting
+1000	10

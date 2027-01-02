@@ -153,6 +153,10 @@ public:
         AggregationSettings settings;
         AggregationMethods methods;
 
+        /// If enabled, aggregation is performed, finalized and flushed for every block separately, without merging.
+        /// It is `settings.group_by_each_block_no_merge` for an aggregation with keys (see the constructor).
+        bool group_by_each_block_no_merge = false;
+
         /// A partial aggregation whose settings disable two-level aggregation: another server merges the partial results
         /// by bucket number and may number buckets differently, so a memory scheduler does not spill a single-level table.
         bool spill_keeps_single_level = false;
@@ -686,6 +690,7 @@ private:
     friend class ConvertingAggregatedToChunksByPartitionMergingSource;
     friend class ConvertingAggregatedToChunksWithMergingSourceForFixedHashMap;
     friend class AggregatingInOrderTransform;
+    friend class AggregatingTransform;
 
     /// Positions of aggregation key columns in the header.
     const ColumnNumbers keys_positions;

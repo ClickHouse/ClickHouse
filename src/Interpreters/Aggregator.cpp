@@ -116,6 +116,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char aggregator_merge_collect_states_throw[];
+    extern const char aggregator_convert_two_level_schedule_throw[];
     extern const char aggregator_convert_queued_states_throw[];
     extern const char aggregator_convert_insert_results_throw[];
 }
@@ -476,7 +477,26 @@ Aggregator::Params::Params(
     , only_merge(only_merge_)
     , settings(settings_)
     , methods(methods_)
+    /// The streaming per-block flush only makes sense for a real `GROUP BY`: with several groups, flushing a block's
+    /// groups before the next block avoids merging them. Aggregation without keys (`SELECT count() FROM ...`) has a
+    /// single group, so per-block flushing would just split one result into several partial rows and, on empty input,
+    /// would drop the single empty-aggregation row that such queries must always return. Restrict the mode to queries
+    /// that actually have grouping keys; without keys the aggregation behaves exactly as if the setting were off.
+    , group_by_each_block_no_merge(settings.group_by_each_block_no_merge && keys_size != 0)
 {
+    if (group_by_each_block_no_merge)
+    {
+        /// In the streaming mode the aggregation state is finalized and flushed for every block separately, so only a
+        /// single block is ever held in memory and external (on-disk) aggregation is both pointless and incorrect:
+        /// spilled data from different blocks would be merged together at the end, violating the per-block flush
+        /// contract. Disable it.
+        settings.max_bytes_before_external_group_by = 0;
+        /// The adaptive aggregator can defer records into a shared session backlog that is only drained during the
+        /// bucket-parallel merge. The streaming mode never merges, so those deferred records would never be
+        /// aggregated at all. The two are mutually exclusive; the streaming mode wins.
+        settings.enable_adaptive_aggregator = false;
+    }
+
     if (states_header.columns() != keys_size + aggregates_size)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "An aggregation with {} keys and {} aggregates cannot return the columns {}",
@@ -502,6 +522,10 @@ Aggregator::Params Aggregator::Params::forGroupingSet(const VectorWithMemoryTrac
     for (size_t i = 0; i < aggregates_size; ++i)
         result.states_header.insert(states_header.getByPosition(keys_size + i));
     result.keys_size = result.keys.size();
+    /// Reapply the `keys_size != 0` invariant of the constructor: `GROUP BY GROUPING SETS ((k), ())` produces a `()`
+    /// set with no keys. Keyless aggregation has a single group, so the per-block flush must stay disabled there;
+    /// otherwise the empty set would emit one grand-total row per block instead of the single merged row.
+    result.group_by_each_block_no_merge = result.group_by_each_block_no_merge && result.keys_size != 0;
     return result;
 }
 
@@ -6034,6 +6058,10 @@ Aggregator::AggregatedChunks Aggregator::prepareChunksAndFillTwoLevelImpl(Aggreg
     {
         for (size_t thread_id = 0; thread_id < max_threads - 1; ++thread_id)
         {
+            fiu_do_on(FailPoints::aggregator_convert_two_level_schedule_throw,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while scheduling the conversion of a two-level table");
+            });
             /// Passing converter as a reference is fine, it will outlive runner. Also it's arguments will outlive it too
             /// Even if it didn't we capture all exceptions and wait for all tasks, so all of them will be deleted before arguments
             /// will be destroyed
@@ -6043,6 +6071,9 @@ Aggregator::AggregatedChunks Aggregator::prepareChunksAndFillTwoLevelImpl(Aggreg
     }
     catch (...) // Ok: wait for parallel tasks to finish before rethrowing
     {
+        /// Rethrow the original exception if no task failed: it may come from the scheduling itself (e.g.
+        /// `CANNOT_SCHEDULE_TASK`) or from the synchronous `converter`. Returning normally would silently lose
+        /// the buckets that were not converted.
         runner.waitForAllToFinishAndRethrowFirstError();
         /// The exception may come from the synchronous conversion or from scheduling, with no task having failed.
         throw;

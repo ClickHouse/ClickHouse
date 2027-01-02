@@ -125,6 +125,7 @@ namespace Setting
     extern const SettingsUInt64 group_by_two_level_threshold;
     extern const SettingsUInt64 group_by_two_level_threshold_bytes;
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_each_block_no_merge;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 parallel_replicas_min_number_of_rows_per_replica;
     extern const SettingsBool query_plan_enable_multithreading_after_window_functions;
@@ -446,6 +447,13 @@ AggregationSettings getAggregationSettings(
     /// abandons the cutoff, and after the freeze a table already rebuilt to the kept keys still
     /// spills and is re-seeded with them (see `Aggregator::Params::SharedKeptKeysControl`), so a
     /// query that needs to spill keeps spilling exactly as without the optimization.
+    /// `group_by_each_block_no_merge` is set here instead of in the generic `getAggregationSettings`: it applies only to
+    /// the `GROUP BY` of the query itself, not to the other aggregations built from the settings of the query.
+    /// It is off for an aggregation without keys, which has a single group: a rewrite can copy these settings into an
+    /// aggregation with generated keys (the decorrelation of a subquery), and the mode must stay off there.
+    aggregation_settings.group_by_each_block_no_merge = query_context->getSettingsRef()[Setting::group_by_each_block_no_merge]
+        && !aggregation_analysis_result.aggregation_keys.empty();
+
     if (trivial_group_by_limit)
     {
         aggregation_settings.max_rows_to_group_by = *trivial_group_by_limit;
@@ -532,6 +540,11 @@ void applyTopKPushdownToPartialAggregation(
     const Names keys = aggregating_step.getKeyNames();
     if (aggregating_step.isGroupingSets() || aggregating_step.getDescription().overflow_row
         || aggregating_step.getSettings().max_rows_to_group_by > 0 || keys.empty())
+        return;
+
+    /// See the matching gate in `tryOptimizeGroupByTopK`: the per-block streaming flush is incompatible
+    /// with a top-K heap over the whole aggregation.
+    if (aggregating_step.groupByEachBlockNoMerge())
         return;
 
     if (aggregating_step.inOrder())
@@ -899,6 +912,15 @@ void addAggregationStep(QueryPlan & query_plan,
         group_by_sort_description = getSortDescriptionFromNames(aggregation_analysis_result.aggregation_keys);
         sort_description_for_merging = group_by_sort_description;
     }
+
+    /// The per-block streaming flush pushes the chunks produced by `Aggregator::convertToChunks` directly,
+    /// bypassing the bucket-ordering protocol that `GroupingAggregatedTransform` relies on for the
+    /// memory-efficient distributed merge and for memory-bound merging.
+    if (settings[Setting::group_by_each_block_no_merge] && !aggregation_analysis_result.aggregation_keys.empty()
+        && query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Setting `group_by_each_block_no_merge` is not supported with bucket-ordered aggregation results");
 
     const size_t effective_max_threads = getEffectiveMaxThreads(*planner_context->getQueryContext());
     auto merge_threads = effective_max_threads;

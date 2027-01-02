@@ -91,6 +91,11 @@ public:
     [[nodiscard]] Names getKeyNames() const { return description.getKeyNames(); }
     [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return description.getAggregateDescriptions(); }
     [[nodiscard]] bool isFinal() const { return description.final; }
+    /// The step flushes the groups of every block separately. Like `Aggregator::Params`, it is off without keys.
+    [[nodiscard]] bool groupByEachBlockNoMerge() const
+    {
+        return aggregation_settings.group_by_each_block_no_merge && !description.keys.empty();
+    }
 
     /// The parameters of the `Aggregator`, for the execution of the step.
     [[nodiscard]] Aggregator::Params makeAggregatorParams() const { return DB::makeAggregatorParams(description, aggregation_settings, hints); }
