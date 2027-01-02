@@ -38,6 +38,7 @@
 #include <Processors/Transforms/MemoryBoundMerging.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Common/CurrentThread.h>
 #include <Common/JSONBuilder.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
@@ -1897,6 +1898,16 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         group_by_two_level_threshold_bytes = 0;
     }
 
+    /// Prefer the temporary data scope of the query context: it accounts for the per-query and
+    /// per-user limits (`max_temporary_data_on_disk_size_for_query` and `_for_user`), which the
+    /// server-global scope does not. Fall back to the global scope when the deserialization
+    /// context is not a query context (e.g. when a skipped plan packet is deserialized).
+    TemporaryDataOnDiskScopePtr tmp_data_scope;
+    if (ctx.context)
+        tmp_data_scope = ctx.context->getTempDataOnDisk();
+    if (!tmp_data_scope)
+        tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk();
+
     AggregationDescription description(
         ctx.input_headers.front(),
         keys,
@@ -1939,7 +1950,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         .adaptive_aggregator_disable_thaw = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         .adaptive_aggregator_combine_rows = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
         .use_aggregation_memory_tracker = ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
-        .tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk(),
+        .tmp_data_scope = std::move(tmp_data_scope),
     };
 
     return std::make_unique<AggregatingStep>(
