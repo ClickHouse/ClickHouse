@@ -2,6 +2,8 @@
 -- no-parallel-replicas: the aggregate projection optimization is declined under parallel
 -- reading, so the EXPLAIN projection-selection assertions below would not hold.
 
+-- Set `optimize_use_projections` on each enclosing aggregate. A setting on the inner
+-- `SELECT DISTINCT` alone does not control projection selection for the combined plan.
 -- Every result is asserted as equal to the optimize_use_projections = 0 result, so the assertion is
 -- the value set, not an ordering that SELECT DISTINCT ... ORDER BY <column outside the DISTINCT list>
 -- leaves ambiguous. Each shape that must keep using the projection also asserts its selection, so a
@@ -28,34 +30,34 @@ INSERT INTO t_distinct_proj SELECT number, number % 3 FROM numbers(10);
 
 -- ORDER BY a column the DISTINCT output does not carry.
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v) SETTINGS optimize_use_projections = 0);
 
 -- Same, with a filter.
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj WHERE v > 2 ORDER BY v SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj WHERE v > 2 ORDER BY v SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj WHERE v > 2 ORDER BY v) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj WHERE v > 2 ORDER BY v) SETTINGS optimize_use_projections = 0);
 
 -- ORDER BY a column the projection cannot produce: the projection must be declined, not fail.
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY w SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY w SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY w) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY w) SETTINGS optimize_use_projections = 0);
 
 -- Repeated name in the DISTINCT list: the header carries it twice and is matched by position.
 SELECT
-    (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj ORDER BY v SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj ORDER BY v SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj ORDER BY v) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj ORDER BY v) SETTINGS optimize_use_projections = 0);
 
 -- Shapes where the header already equalled the DISTINCT list.
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY v SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY v SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY v) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v AS x FROM t_distinct_proj ORDER BY v) SETTINGS optimize_use_projections = 0);
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v * 2 SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v * 2 SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v * 2) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj ORDER BY v * 2) SETTINGS optimize_use_projections = 0);
 SELECT
-    (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray((a, b))) FROM (SELECT DISTINCT v * 2 AS a, v * 2 AS b FROM t_distinct_proj) SETTINGS optimize_use_projections = 0);
 
 -- The projection is still selected where it can produce the whole header, and declined where it cannot.
 SELECT count() > 0 FROM (EXPLAIN SELECT DISTINCT v * 2 FROM t_distinct_proj ORDER BY v SETTINGS optimize_use_projections = 1) WHERE explain ILIKE '%ReadFromMergeTree (p)%';
@@ -79,8 +81,8 @@ ENGINE = MergeTree ORDER BY v;
 INSERT INTO t_distinct_proj_two_keys SELECT number, number % 3 FROM numbers(10);
 
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj_two_keys ORDER BY w SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj_two_keys ORDER BY w SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj_two_keys ORDER BY w) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT v * 2 AS x FROM t_distinct_proj_two_keys ORDER BY w) SETTINGS optimize_use_projections = 0);
 
 SELECT count() > 0 FROM (EXPLAIN SELECT DISTINCT v * 2 FROM t_distinct_proj_two_keys ORDER BY w SETTINGS optimize_use_projections = 1) WHERE explain ILIKE '%ReadFromMergeTree (p)%';
 
@@ -99,8 +101,8 @@ ALTER TABLE t_distinct_proj_partial ADD PROJECTION p (SELECT a, count() GROUP BY
 INSERT INTO t_distinct_proj_partial SELECT number FROM numbers(5, 5);
 
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT a * 2 AS x FROM t_distinct_proj_partial ORDER BY a SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT a * 2 AS x FROM t_distinct_proj_partial ORDER BY a SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT a * 2 AS x FROM t_distinct_proj_partial ORDER BY a) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT a * 2 AS x FROM t_distinct_proj_partial ORDER BY a) SETTINGS optimize_use_projections = 0);
 
 SELECT countIf(explain ILIKE '%ReadFromMergeTree (p)%') > 0
    AND countIf(explain ILIKE '%ReadFromMergeTree (%t_distinct_proj_partial)%') > 0
@@ -121,8 +123,8 @@ ENGINE = MergeTree ORDER BY s;
 INSERT INTO t_distinct_proj_lc SELECT toString(number) FROM numbers(5);
 
 SELECT
-    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT concat(s, 'x') AS x FROM t_distinct_proj_lc ORDER BY s SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT concat(s, 'x') AS x FROM t_distinct_proj_lc ORDER BY s SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT concat(s, 'x') AS x FROM t_distinct_proj_lc ORDER BY s) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(x)) FROM (SELECT DISTINCT concat(s, 'x') AS x FROM t_distinct_proj_lc ORDER BY s) SETTINGS optimize_use_projections = 0);
 
 SELECT count() > 0 FROM (EXPLAIN SELECT DISTINCT concat(s, 'x') FROM t_distinct_proj_lc ORDER BY s SETTINGS optimize_use_projections = 1) WHERE explain ILIKE '%ReadFromMergeTree (p)%';
 
@@ -143,11 +145,11 @@ INSERT INTO t_distinct_proj_nullable SELECT number FROM numbers(5);
 INSERT INTO t_distinct_proj_nullable VALUES (NULL);
 
 SELECT
-    (SELECT arraySort(groupArray(tuple(isNull(x), x))) FROM (SELECT DISTINCT n * 2 AS x FROM t_distinct_proj_nullable ORDER BY n SETTINGS optimize_use_projections = 1))
-  = (SELECT arraySort(groupArray(tuple(isNull(x), x))) FROM (SELECT DISTINCT n * 2 AS x FROM t_distinct_proj_nullable ORDER BY n SETTINGS optimize_use_projections = 0));
+    (SELECT arraySort(groupArray(tuple(isNull(x), x))) FROM (SELECT DISTINCT n * 2 AS x FROM t_distinct_proj_nullable ORDER BY n) SETTINGS optimize_use_projections = 1)
+  = (SELECT arraySort(groupArray(tuple(isNull(x), x))) FROM (SELECT DISTINCT n * 2 AS x FROM t_distinct_proj_nullable ORDER BY n) SETTINGS optimize_use_projections = 0);
 
 -- The NULL row survives the comparison: 5 values plus the NULL.
-SELECT length(arraySort(groupArray(tuple(isNull(x), x)))) FROM (SELECT DISTINCT n * 2 AS x FROM t_distinct_proj_nullable ORDER BY n SETTINGS optimize_use_projections = 1);
+SELECT length(arraySort(groupArray(tuple(isNull(x), x)))) FROM (SELECT DISTINCT n * 2 AS x FROM t_distinct_proj_nullable ORDER BY n) SETTINGS optimize_use_projections = 1;
 
 SELECT count() > 0 FROM (EXPLAIN SELECT DISTINCT n * 2 FROM t_distinct_proj_nullable ORDER BY n SETTINGS optimize_use_projections = 1) WHERE explain ILIKE '%ReadFromMergeTree (p)%';
 
