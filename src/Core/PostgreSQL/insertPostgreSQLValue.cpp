@@ -23,6 +23,7 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/assert_cast.h>
 #include <pqxx/pqxx>
+#include <charconv>
 
 
 namespace DB
@@ -38,6 +39,34 @@ namespace ErrorCodes
 void insertDefaultPostgreSQLValue(IColumn & column, const IColumn & sample_column)
 {
     column.insertFrom(sample_column, 0);
+}
+
+
+/// PostgreSQL prepends all dimensions when any lower bound differs from one, e.g. `[0:1][-1:0]={{1,2},{3,4}}`.
+/// ClickHouse arrays preserve element order but have no lower-bound metadata.
+static std::string_view skipArrayBounds(std::string_view value)
+{
+    if (!value.starts_with('['))
+        return value;
+
+    const auto * pos = value.data();
+    const auto * end = pos + value.size();
+    while (pos != end && *pos == '[')
+    {
+        ++pos;
+        for (char delimiter : {':', ']'})
+        {
+            Int32 bound;
+            const auto [next, error] = std::from_chars(pos, end, bound);
+            if (error != std::errc{} || next == end || *next != delimiter)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid PostgreSQL array bounds");
+            pos = next + 1;
+        }
+    }
+
+    if (end - pos < 2 || *pos != '=' || pos[1] != '{')
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected an array after PostgreSQL array bounds");
+    return {pos + 1, end};
 }
 
 
@@ -151,7 +180,7 @@ try
         }
         case ExternalResultDescription::ValueType::vtArray:
         {
-            pqxx::array_parser parser{value};
+            pqxx::array_parser parser{skipArrayBounds(value)};
             std::pair<pqxx::array_parser::juncture, std::string> parsed = parser.get_next();
 
             size_t dimension = 0;

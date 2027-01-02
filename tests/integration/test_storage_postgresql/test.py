@@ -249,6 +249,28 @@ def test_postgres_conversions(started_cluster):
     cursor.execute("DROP TABLE test_array_dimensions")
 
 
+def test_postgres_array_lower_bounds(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_array_lower_bounds")
+    cursor.execute(
+        "CREATE TABLE test_array_lower_bounds (a integer[] NOT NULL, b integer[][] NOT NULL, c text[] NOT NULL)"
+    )
+    try:
+        cursor.execute(
+            """INSERT INTO test_array_lower_bounds VALUES (
+                '[0:2]={7,8,9}',
+                '[-2:-1][3:4]={{1,2},{3,4}}',
+                ARRAY['[0:1]={a,b}', 'plain']
+            )"""
+        )
+        result = node1.query(
+            f"SELECT a, b, c FROM postgresql('postgres1:5432', 'postgres', 'test_array_lower_bounds', 'postgres', '{pg_pass}')"
+        )
+        assert result == "[7,8,9]\t[[1,2],[3,4]]\t['[0:1]={a,b}','plain']\n"
+    finally:
+        cursor.execute("DROP TABLE test_array_lower_bounds")
+
+
 def test_postgres_array_ndim_error_messges(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
 
