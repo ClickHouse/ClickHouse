@@ -806,6 +806,13 @@ namespace
 
 }
 
+static std::atomic<Int64> configured_memory_ceiling{0};
+
+Int64 MemoryWorker::getConfiguredMemoryCeiling()
+{
+    return configured_memory_ceiling.load(std::memory_order_relaxed);
+}
+
 void MemoryWorker::setDynamicHardLimitSettings(Int64 ceiling, double ratio)
 {
     /// Hold the mutex around the whole sequence of "store new settings" and
@@ -826,6 +833,7 @@ void MemoryWorker::setDynamicHardLimitSettings(Int64 ceiling, double ratio)
     /// adjustment is enabled (ceiling becomes >= 0), the new ratio is already visible.
     dynamic_hard_limit_ratio.store(ratio, std::memory_order_relaxed);
     external_hard_limit.store(ceiling, std::memory_order_relaxed);
+    configured_memory_ceiling.store(ceiling, std::memory_order_relaxed);
     /// Bump generation *after* writing values so the worker, which reads the
     /// generation before and after its tick, can detect a reload that happened
     /// in flight and skip applying a stale `setHardLimit`. Release pairs with the

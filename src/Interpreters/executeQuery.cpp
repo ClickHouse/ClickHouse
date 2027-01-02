@@ -3559,6 +3559,8 @@ static BlockIO executeQueryImpl(
             checkASTSizeLimits(*out_ast, settings);
         }
 
+        context->setForegroundSelect(out_ast.get(), internal || flags.background);
+
         /// Put query to process list. But don't put SHOW PROCESSLIST query itself.
         if (!(out_ast && out_ast->as<ASTShowProcesslistQuery>()))
         {

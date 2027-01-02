@@ -20,6 +20,16 @@ public:
     {
         std::optional<Int64> free_memory; /// See `getServerFreeMemory`.
         size_t cpu_share = 0; /// See `ConcurrencyControl::getFairShare`.
+        Int64 configured_memory_ceiling = 0;
+
+        /// On small servers the default budget can rule out a second thread even at idle.
+        /// Keep at most two while at least half the configured ceiling is free. A temporary
+        /// decrease in the dynamic hard limit can reduce free memory but cannot lower this bar.
+        bool canKeepTwoReadThreads(UInt64 default_budget) const
+        {
+            return configured_memory_ceiling > 0 && static_cast<UInt64>(configured_memory_ceiling) / 2 < default_budget
+                && free_memory && *free_memory >= configured_memory_ceiling - configured_memory_ceiling / 2;
+        }
     };
 
     /// The current values.

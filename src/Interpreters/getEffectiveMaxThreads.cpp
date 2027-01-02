@@ -2,6 +2,7 @@
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Common/MemoryWorker.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/logger_useful.h>
@@ -20,7 +21,7 @@ namespace Setting
 
 QueryMaxThreadsSnapshot::Values QueryMaxThreadsSnapshot::take()
 {
-    return {getServerFreeMemory(), ConcurrencyControl::instance().getFairShare()};
+    return {getServerFreeMemory(), ConcurrencyControl::instance().getFairShare(), MemoryWorker::getConfiguredMemoryCeiling()};
 }
 
 const QueryMaxThreadsSnapshot::Values & QueryMaxThreadsSnapshot::get()
@@ -53,7 +54,10 @@ size_t getEffectiveMaxThreads(const Context & context)
     const auto values = getValues(context);
 
     const Settings & settings = context.getSettingsRef();
-    size_t max_threads = getMaxThreadsForFreeMemory(settings[Setting::max_threads], settings[Setting::max_threads_min_free_memory_per_thread], values.free_memory);
+    const auto & budget = settings[Setting::max_threads_min_free_memory_per_thread];
+    size_t max_threads = settings[Setting::max_threads];
+    const bool keep_two = max_threads > 1 && !budget.changed && values.canKeepTwoReadThreads(budget) && context.isForegroundSelect();
+    max_threads = keep_two ? 2 : getMaxThreadsForFreeMemory(max_threads, budget, values.free_memory);
 
     /// An explicitly set `max_threads` is respected as is.
     if (max_threads <= 1 || !settings[Setting::max_threads].is_auto

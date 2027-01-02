@@ -3,6 +3,9 @@
 #include <Core/Field.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
+#include <Parsers/ASTExplainQuery.h>
+#include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/MemoryTracker.h>
 #include <Common/tests/gtest_global_context.h>
@@ -99,4 +102,52 @@ TEST(EffectiveMaxThreads, FreeMemoryIsTakenOncePerQuery)
     independent_query->setSetting("use_concurrency_control_for_max_threads", Field(false));
     independent_query->setSetting("max_threads_min_free_memory_per_thread", Field(UInt64(one_gib)));
     EXPECT_EQ(getEffectiveMaxThreads(*independent_query), 1);
+}
+
+TEST(EffectiveMaxThreads, SmallServerReadBudget)
+{
+    QueryMaxThreadsSnapshot::Values values;
+    values.configured_memory_ceiling = one_gib + one_gib / 2;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+    values.free_memory = values.configured_memory_ceiling / 2;
+    EXPECT_TRUE(values.canKeepTwoReadThreads(one_gib));
+    --*values.free_memory;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+
+    values.free_memory = one_gib;
+    values.configured_memory_ceiling = 2 * one_gib;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+    values.configured_memory_ceiling = 0;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+}
+
+TEST(EffectiveMaxThreads, ForegroundSelectEligibility)
+{
+    auto query = makeQueryContext();
+    auto select = make_intrusive<ASTSelectWithUnionQuery>();
+    query->setForegroundSelect(select.get(), false);
+    EXPECT_TRUE(query->isForegroundSelect());
+
+    ASTExplainQuery explain_select(ASTExplainQuery::QueryPipeline);
+    explain_select.setExplainedQuery(select);
+    query->setForegroundSelect(&explain_select, false);
+    EXPECT_TRUE(query->isForegroundSelect());
+    EXPECT_EQ(explain_select.getQueryKind(), IAST::QueryKind::Explain);
+
+    auto copy = Context::createCopy(query);
+    EXPECT_TRUE(copy->isForegroundSelect());
+    copy->setForegroundSelect(select.get(), true);
+    EXPECT_FALSE(copy->isForegroundSelect());
+    EXPECT_TRUE(query->isForegroundSelect());
+
+    auto insert = make_intrusive<ASTInsertQuery>();
+    insert->select = select;
+    ASTExplainQuery explain_insert(ASTExplainQuery::QueryPipeline);
+    explain_insert.setExplainedQuery(insert);
+    query->setForegroundSelect(&explain_insert, false);
+    EXPECT_FALSE(query->isForegroundSelect());
+
+    query->setForegroundSelect(select.get(), false);
+    query->setBackgroundOperation();
+    EXPECT_FALSE(query->isForegroundSelect());
 }

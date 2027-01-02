@@ -166,6 +166,9 @@ public:
     /// its memory settings. Re-calling it on config reload keeps both values in sync.
     void setDynamicHardLimitSettings(Int64 ceiling, double ratio);
 
+    /// Server-wide ceiling before dynamic adjustment. Zero until the first configuration.
+    static Int64 getConfiguredMemoryCeiling();
+
     ~MemoryWorker();
 private:
     struct MemoryUsage

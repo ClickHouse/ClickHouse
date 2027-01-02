@@ -771,6 +771,7 @@ protected:
     /// The query changes only metadata (see `isMetadataQuery`), so it is exempt from workload scheduling.
     /// Copied to child contexts, so the sub-queries it runs are exempt too.
     bool is_metadata_query = false;
+    bool is_foreground_select = false;
 
     /// Prepared sets that can be shared between different queries. One use case is when is to share prepared sets between
     /// mutation tasks of one mutation executed against different parts of the same table.
@@ -1181,6 +1182,11 @@ public:
     /// Marks the query as a metadata query (see `is_metadata_query`).
     /// Must be called before the workload classifier is first acquired.
     void setMetadataQuery();
+
+    /// Classify the statement being planned without changing the query kind used for accounting.
+    void setForegroundSelect(const IAST * ast, bool internal);
+    bool isForegroundSelect() const { return is_foreground_select && !isBackgroundContext(); }
+
     /// Release the query slot early so the client can reuse it for its next query.
     /// Only the query slot is released, not the memory reservation: pipeline threads still hold raw
     /// pointers to it, so it is released later by `BlockIO::onFinish` after the pipeline is finalized.
