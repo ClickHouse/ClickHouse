@@ -27,6 +27,16 @@
 2
 9
 24
+1
+2
+9
+6
+7
+5
+6
+7
+-- RIGHT JOIN, no rows
+-- FULL JOIN, no rows
 -- one shard, prefer_localhost_replica = 0
 1	10
 2	10
@@ -56,6 +66,18 @@
 2
 9
 24
+1
+2
+9
+6
+7
+5
+6
+7
+-- RIGHT JOIN, no rows
+-- FULL JOIN, no rows
+-- additional_table_filters on a view
+2
 -- distributed_group_by_no_merge = 1
 1	10
 1	10

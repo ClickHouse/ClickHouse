@@ -67,7 +67,6 @@
 #include <Planner/CollectSets.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
-#include <Planner/PlannerJoinTree.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -2028,8 +2027,7 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
     TableExpressionNodePtr replacement_table_expression,
     const ContextPtr & context,
     const Names & required_column_names,
-    bool select_only_required_columns,
-    bool child_can_run_filter)
+    bool select_only_required_columns)
 {
     auto * query_node = query->as<QueryNode>();
     auto join_tree_type = query_node->getJoinTreeNode()->getNodeType();
@@ -2104,12 +2102,6 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
         query_node->getLimitByOffset() = {};
     query_node->getLimitBy().getNodes().clear();
     query_node->setIsLimitByAll(false);
-    /// DISTINCT runs after the aggregation and the window functions cleared above.
-    query_node->setIsDistinct(false);
-    /// The initiator runs the filter again, so the child must not run a function that gives another result each time.
-    if (child_can_run_filter && query_node->hasWhere())
-        filterConjuncts(
-            query_node->getWhere(), [](const QueryTreeNodePtr & node) { return !containsFunctionVolatileInScopeOfQuery(node); }, context);
     /// LIMIT selects rows relative to the ORDER BY cleared just above, so it is stale here.
     query_node->setIsLimitWithTies(false);
     if (query_node->hasLimit())
@@ -2220,16 +2212,13 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         /// also reads this tree (`readRequiresAnalyzedQuery`) but sends no query, so it gets the tree as is.
         const bool select_only_required_columns
             = common_processed_stage == QueryProcessingStage::FetchColumns && storage->isRemote();
-        /// A nested `Distributed` table with one shard answers `FetchColumns` with a later stage, at which its shard runs the filter.
-        const bool child_can_run_filter = select_only_required_columns && !storage->isExternalDatabase();
         modified_query_info.query_tree = replaceTableExpressionAndRemoveJoin(
             modified_query_info.query_tree,
             modified_query_info.table_expression,
             replacement_table_expression,
             modified_context,
             required_column_names,
-            select_only_required_columns,
-            child_can_run_filter);
+            select_only_required_columns);
         modified_query_info.table_expression = replacement_table_expression;
         modified_query_info.planner_context->getOrCreateTableExpressionData(replacement_table_expression);
 
@@ -2474,30 +2463,6 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             {
                 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
                 castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
-            }
-        }
-
-        /// A filter that the child can run must compare in the `Merge` types.
-        if (child_can_run_filter)
-        {
-            const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns();
-            const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
-            MergeColumnTypes types;
-            for (const auto & column_name : required_column_names)
-            {
-                auto child_column = storage_columns.tryGetColumn(options, column_name);
-                auto merge_column = merge_columns.tryGetColumn(options, column_name);
-                if (child_column && merge_column
-                    && !recursiveRemoveLowCardinality(child_column->type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
-                    types.emplace(column_name, std::pair{child_column->type, merge_column->type});
-            }
-            if (!types.empty())
-            {
-                UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
-                if (auto & where = modified_query_info.query_tree->as<QueryNode &>().getWhere())
-                    castColumnsToMergeTypes(where, replacement_table_expression, types, modified_context, casts);
-                /// A filter added to the query text later names the column of the child, without the conversion to the `Merge` type.
-                modified_context->setSetting("allow_push_predicate_ast_for_distributed_subqueries", false);
             }
         }
 
