@@ -1399,7 +1399,9 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
         in_second_is_deterministic = const_node->isDeterministic();
 
     FutureSetPtr set;
-    auto set_key = in_second_argument->getTreeHash({ .ignore_cte = true });
+    auto set_key = subquery_or_table
+        ? planner_context->createPreparedSetKey(in_second_argument)
+        : in_second_argument->getTreeHash({ .ignore_cte = true });
 
     if (!subquery_or_table)
     {

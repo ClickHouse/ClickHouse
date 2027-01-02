@@ -349,3 +349,101 @@ TEST(QueryTreeNode, LocalComparisonOfColumnSources)
             make_tree_with_column_first("r")->getTreeHashLocal(without_aliases));
     }
 }
+
+/// With `hash_table_expression_positions`, `getTreeHash` distinguishes columns referring to
+/// different content-equal table expressions inside the tree even when aliases are ignored or empty.
+TEST(QueryTreeNode, HashTableExpressionPositions)
+{
+    NameAndTypePair column_name_and_type("value", DB::make_intrusive<DataTypeUInt64>());
+
+    auto make_column = [&](const std::shared_ptr<SourceNode> & source)
+    {
+        return std::make_shared<ColumnNode>(column_name_and_type, source);
+    };
+
+    auto make_list = [](QueryTreeNodes nodes)
+    {
+        auto list = std::make_shared<ListNode>();
+        list->getNodes() = std::move(nodes);
+        return list;
+    };
+
+    auto make_source = [](const String & alias)
+    {
+        auto source = std::make_shared<SourceNode>();
+        if (!alias.empty())
+            source->setAlias(alias);
+        return source;
+    };
+
+    const IQueryTreeNode::CompareOptions legacy_no_aliases{
+        .compare_aliases = false,
+        .ignore_cte = true,
+        .hash_table_expression_positions = false,
+    };
+    const IQueryTreeNode::CompareOptions position_aware_no_aliases{
+        .compare_aliases = false,
+        .ignore_cte = true,
+        .hash_table_expression_positions = true,
+    };
+
+    /// Column visited before its table expression in LIFO traversal (last child is popped first).
+    {
+        auto make_tree = [&](size_t source_index, const String & alias_0, const String & alias_1)
+        {
+            std::vector<std::shared_ptr<SourceNode>> sources = {make_source(alias_0), make_source(alias_1)};
+            return make_list({sources[0], sources[1], make_column(sources[source_index])});
+        };
+
+        auto left_tree = make_tree(0, "l", "r");
+        auto right_tree = make_tree(1, "l", "r");
+        auto left_tree_other_aliases = make_tree(0, "a", "b");
+
+        ASSERT_EQ(left_tree->getTreeHash(legacy_no_aliases), right_tree->getTreeHash(legacy_no_aliases));
+        ASSERT_NE(left_tree->getTreeHash(position_aware_no_aliases), right_tree->getTreeHash(position_aware_no_aliases));
+        ASSERT_EQ(left_tree->getTreeHash(position_aware_no_aliases), left_tree_other_aliases->getTreeHash(position_aware_no_aliases));
+    }
+
+    /// Column visited after its table expression in LIFO traversal.
+    {
+        auto make_tree = [&](size_t source_index, const String & alias_0, const String & alias_1)
+        {
+            std::vector<std::shared_ptr<SourceNode>> sources = {make_source(alias_0), make_source(alias_1)};
+            return make_list({make_column(sources[source_index]), sources[0], sources[1]});
+        };
+
+        auto left_tree = make_tree(0, "l", "r");
+        auto right_tree = make_tree(1, "l", "r");
+        auto left_tree_other_aliases = make_tree(0, "a", "b");
+
+        ASSERT_EQ(left_tree->getTreeHash(legacy_no_aliases), right_tree->getTreeHash(legacy_no_aliases));
+        ASSERT_NE(left_tree->getTreeHash(position_aware_no_aliases), right_tree->getTreeHash(position_aware_no_aliases));
+        ASSERT_EQ(left_tree->getTreeHash(position_aware_no_aliases), left_tree_other_aliases->getTreeHash(position_aware_no_aliases));
+    }
+
+    /// Unaliased content-equal table expressions collide even when `compare_aliases = true`.
+    {
+        const IQueryTreeNode::CompareOptions legacy_with_aliases{
+            .compare_aliases = true,
+            .ignore_cte = true,
+            .hash_table_expression_positions = false,
+        };
+        const IQueryTreeNode::CompareOptions position_aware_with_aliases{
+            .compare_aliases = true,
+            .ignore_cte = true,
+            .hash_table_expression_positions = true,
+        };
+
+        auto make_unaliased = [&](size_t source_index)
+        {
+            std::vector<std::shared_ptr<SourceNode>> sources = {make_source(""), make_source("")};
+            return make_list({sources[0], sources[1], make_column(sources[source_index])});
+        };
+
+        auto left_tree = make_unaliased(0);
+        auto right_tree = make_unaliased(1);
+
+        ASSERT_EQ(left_tree->getTreeHash(legacy_with_aliases), right_tree->getTreeHash(legacy_with_aliases));
+        ASSERT_NE(left_tree->getTreeHash(position_aware_with_aliases), right_tree->getTreeHash(position_aware_with_aliases));
+    }
+}

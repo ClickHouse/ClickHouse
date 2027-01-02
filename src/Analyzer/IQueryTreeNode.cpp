@@ -453,6 +453,13 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
       * For each node in tree we update hash state with their content.
       * For weak nodes there is special handling. If we visit weak node first time we update hash state with weak node content and register
       * identifier for this node, for subsequent visits of this weak node we hash weak node identifier instead of content.
+      *
+      * When `hash_table_expression_positions` is set (and column sources are compared by content),
+      * a table expression that is a part of the tree has an identifier too, and the identifier is hashed
+      * at the position of the table expression in the tree. So the hash depends on which of the table
+      * expressions of the tree a column refers to: the hashes of `SELECT l.x FROM t AS l JOIN t AS r`
+      * and `SELECT r.x FROM t AS l JOIN t AS r` are different without comparing aliases, although the
+      * column sources `l` and `r` have the same content.
       */
     size_t & hashed_nodes = getTreeHashWorkCounter();
     const size_t hashed_nodes_before = hashed_nodes;
@@ -504,6 +511,14 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
             }
 
             weak_node_to_identifier.emplace(node_to_process, weak_node_to_identifier.size());
+        }
+        else if (compare_options.hash_table_expression_positions
+            && column_sources_comparison == ColumnSourcesComparison::ByContent
+            && node_to_process->asTableExpression())
+        {
+            /// The identifier is new, or it is from a column that was visited before this table expression.
+            auto node_identifier_it = weak_node_to_identifier.emplace(node_to_process, weak_node_to_identifier.size()).first;
+            hash_state.update(node_identifier_it->second);
         }
 
         hash_state.update(static_cast<size_t>(node_to_process->getNodeType()));

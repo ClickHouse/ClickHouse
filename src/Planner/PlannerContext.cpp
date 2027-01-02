@@ -231,6 +231,50 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
+PreparedSets::Hash PlannerContext::resolveSetSourceHash(
+    const QueryTreeNodePtr & node,
+    bool compare_aliases,
+    SetSourceHashMap & disambiguated_hashes)
+{
+    const IQueryTreeNode::CompareOptions legacy_options{ .compare_aliases = compare_aliases, .ignore_cte = true };
+    const auto legacy_hash = node->getTreeHash(legacy_options);
+
+    const auto node_type = node->getNodeType();
+    if (node_type != QueryTreeNodeType::QUERY && node_type != QueryTreeNodeType::UNION)
+        return legacy_hash;
+
+    auto & bucket = disambiguated_hashes[legacy_hash];
+    for (const auto & entry : bucket)
+    {
+        if (entry.node.get() == node.get() || entry.node->isEqual(*node, legacy_options))
+            return entry.hash;
+    }
+
+    if (bucket.empty())
+    {
+        bucket.push_back({node, legacy_hash});
+        return legacy_hash;
+    }
+
+    /// Another non-equal subquery already claimed `legacy_hash` in this query (for example,
+    /// two `IN` subqueries referencing opposite sides of a self join). Keep the legacy hash
+    /// for the first subquery so all non-colliding queries preserve mixed-version distributed
+    /// header compatibility, and disambiguate colliding subqueries using table-expression positions.
+    const IQueryTreeNode::CompareOptions position_options{
+        .compare_aliases = compare_aliases,
+        .ignore_cte = true,
+        .hash_table_expression_positions = true,
+    };
+    const auto disambiguated_hash = node->getTreeHash(position_options);
+    bucket.push_back({node, disambiguated_hash});
+    return disambiguated_hash;
+}
+
+PreparedSets::Hash PlannerContext::createPreparedSetKey(const QueryTreeNodePtr & set_source_node) const
+{
+    return resolveSetSourceHash(set_source_node, /*compare_aliases=*/ true, prepared_set_source_hashes);
+}
+
 PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const
 {
     /// An initiator holds an Array-typed scalar subquery as a `__getScalar` reference, every other server its value.
@@ -240,8 +284,11 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
             ConstantValue::wrapToColumnConst(scalar_column), set_source_node->getResultType());
 
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
-    const auto set_source_hash = (set_source_value_node ? set_source_value_node : set_source_node)
-                                     ->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
+    /// Non-colliding `IN` subqueries keep the legacy `__set_<hash>` name; only when two non-equal
+    /// subqueries in the same query collide on that hash (e.g. opposite sides of a self join) do we
+    /// disambiguate the colliding one with position-aware table-expression hashing.
+    const auto & hash_node = set_source_value_node ? set_source_value_node : set_source_node;
+    const auto set_source_hash = resolveSetSourceHash(hash_node, /*compare_aliases=*/ false, set_key_source_hashes);
 
     const auto set_source_node_type = set_source_node->getNodeType();
     const bool left_operand_is_cast_to_set_source_type = set_source_node_type == QueryTreeNodeType::QUERY
