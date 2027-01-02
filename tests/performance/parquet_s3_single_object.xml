@@ -23,5 +23,6 @@
 <query>SELECT SearchPhrase, min(URL), count() AS c FROM {src} WHERE URL LIKE '%google%' AND SearchPhrase != '' GROUP BY SearchPhrase ORDER BY c DESC LIMIT 10 FORMAT Null</query>
 <query>SELECT CounterID, avg(length(URL)) AS l FROM {src} WHERE URL != '' GROUP BY CounterID ORDER BY l DESC LIMIT 25 FORMAT Null</query>
 <query>SELECT count() FROM {src} WHERE AdvEngineID != 0 FORMAT Null</query>
+<query>SELECT sum(cityHash64(URL, SearchPhrase)) FROM {src} SETTINGS max_threads = 4 FORMAT Null</query>
 
 </test>

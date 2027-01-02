@@ -3920,9 +3920,9 @@ StorageFileSource::SplitFilePtr ReadFromFile::trySplitSingleFile(
     object_metadata.etag = split_file->file_cache_version;
     std::optional<RelativePathWithMetadata> object_with_metadata(std::in_place, path, std::move(object_metadata));
 
-    static constexpr size_t split_file_buckets_per_stream = 4;
     split_file->buckets = FormatFactory::instance().getSplitter(storage->format_name)->splitForParallelReading(
-        max_num_streams * split_file_buckets_per_stream,
+        max_num_streams,
+        format_filter_info->hasFilter(),
         *read_buf,
         storage->format_settings ? *storage->format_settings : getFormatSettings(context),
         object_with_metadata,

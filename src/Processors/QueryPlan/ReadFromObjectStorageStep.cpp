@@ -117,7 +117,6 @@ struct DeferredObjectSplit : public IObjectIterator
         }
         if (!buckets.empty())
         {
-            /// The splitter orders the buckets from the largest, so the smallest are taken last.
             size_t index = next_bucket.fetch_add(1, std::memory_order_relaxed);
             return index < buckets.size() ? buckets[index] : nullptr;
         }
@@ -735,12 +734,13 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
     if (object.metadata->getContentCacheToken().has_value())
         object_with_metadata.emplace(object);
 
+    const bool has_filter = format_filter_info->hasFilter() || format_filter_info->join_runtime_filter_predicate;
+
     /// Several buckets per source, so that a source that finishes early takes more: the buckets can take very different
     /// times to read. The readers of the next buckets are created ahead and shared by the sources (see
     /// `StorageObjectStorageSource::createReaderAhead`), so a bucket taken ahead goes to the source that is free first.
-    static constexpr size_t buckets_per_source = 4;
     auto object_buckets = FormatFactory::instance().getSplitter(configuration->format)->splitForParallelReading(
-        num_sources * buckets_per_source, *read_buf, format_settings ? *format_settings : getFormatSettings(context),
+        num_sources, has_filter, *read_buf, format_settings ? *format_settings : getFormatSettings(context),
         object_with_metadata, context);
     if (object_buckets.size() < 2)
         return {};
@@ -795,7 +795,7 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
 
     /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
     /// some of their row groups once they are opened.
-    if (rows_to_read_total && !format_filter_info->hasFilter() && !format_filter_info->join_runtime_filter_predicate)
+    if (rows_to_read_total && !has_filter)
         if (const auto rows = getNumRowsOfBuckets(object_buckets))
             rows_to_read_total->setTotal(*rows);
 
