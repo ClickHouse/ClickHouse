@@ -3281,7 +3281,10 @@ KeyCondition::findKeySubexpression(const RPNBuilderTreeNode & node, const BuildI
     /// A partition key stored with `moduloLegacy` can match a predicate written with `modulo`.
     /// Deterministic transforms look up that spelling as well. Monotonic constant transforms
     /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
-    /// for such a match. For negative values, the substitution can filter more partitions than needed.
+    /// for such a match. The two functions differ for some argument types, and there the predicate
+    /// must not be matched.
+    allow_modulo_legacy = allow_modulo_legacy && node.isEveryModuloSameAsModuloLegacy();
+
     if (!info.key_structure)
     {
         String expr_name = findKeyName(info, node.getColumnName());

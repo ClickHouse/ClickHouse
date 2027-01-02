@@ -70,6 +70,9 @@ public:
       */
     [[nodiscard]] std::string getColumnNameWithModuloLegacy() const;
 
+    /// Whether replacing each `modulo` of the expression with `moduloLegacy` keeps its value for all argument values.
+    [[nodiscard]] bool isEveryModuloSameAsModuloLegacy() const;
+
     /// Is node function
     [[nodiscard]] bool isFunction() const;
 

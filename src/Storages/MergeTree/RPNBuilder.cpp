@@ -546,6 +546,116 @@ void appendColumnNameWithoutAlias(
     }
 }
 
+/// Whether `modulo(dividend, divisor)` returns the same value as `moduloLegacy(dividend, divisor)` for every
+/// dividend, judging by the argument types (and the divisor, if it is a constant).
+///
+/// `moduloLegacy` applies the C++ `%` to its arguments and casts the result to the signed type of the divisor's
+/// width if either argument is signed. `modulo` returns the mathematical remainder, whose sign follows the dividend.
+/// With both arguments signed or both unsigned the two agree: `|result| < |divisor|` always fits.
+/// With mixed signs they agree for an unsigned dividend and a positive signed constant divisor: the conversion to unsigned keeps
+/// the divisor, and the remainder is non-negative and below it. Otherwise they agree only if:
+///  * the usual arithmetic conversions of `%` end in a signed type, i.e. the signed operand is wider than the
+///    unsigned one, or both are narrower than `int` (`Int32 % UInt32` converts a negative dividend to unsigned);
+///  * and the remainder fits the signed type of the divisor's width. A non-negative remainder (unsigned dividend)
+///    always does. One of a signed dividend does when the dividend is not wider than the divisor, and
+///    otherwise only when the constant divisor is small enough: `Int32 % 16` is fine, `Int32 % 200` is not
+///    (`-199` does not fit `Int8`), and neither is `Int32 % 129` (`128` does not).
+bool isModuloSameAsModuloLegacy(const ActionsDAG::Node & modulo_node)
+{
+    if (modulo_node.children.size() != 2)
+        return false;
+
+    const auto & divisor_node = *modulo_node.children[1];
+    const auto dividend_type = removeNullable(removeLowCardinality(modulo_node.children[0]->result_type));
+    const auto divisor_type = removeNullable(removeLowCardinality(divisor_node.result_type));
+    const WhichDataType dividend(dividend_type);
+    const WhichDataType divisor(divisor_type);
+
+    auto is_integer = [](const WhichDataType & type) { return type.isInt() || type.isUInt(); };
+    if (!is_integer(dividend) || !is_integer(divisor))
+        return false;
+
+    if (dividend.isInt() == divisor.isInt())
+        return true;
+
+    const ActionsDAG::Node * constant = &divisor_node;
+    while (constant->type == ActionsDAG::ActionType::ALIAS)
+        constant = constant->children.front();
+
+    std::optional<Field> divisor_value;
+    if (constant->type == ActionsDAG::ActionType::COLUMN && constant->column && isColumnConst(*constant->column))
+        divisor_value = (*constant->column)[0];
+
+    if (dividend.isUInt() && divisor_value && divisor_value->getType() == Field::Types::Int64 && divisor_value->safeGet<Int64>() > 0)
+        return true;
+
+    const size_t dividend_size = dividend_type->getSizeOfValueInMemory();
+    const size_t divisor_size = divisor_type->getSizeOfValueInMemory();
+    const size_t signed_size = dividend.isInt() ? dividend_size : divisor_size;
+    const size_t unsigned_size = dividend.isInt() ? divisor_size : dividend_size;
+
+    if (!(signed_size > unsigned_size || (signed_size < 4 && unsigned_size < 4)))
+        return false;
+
+    if (!dividend.isInt())
+        return true;
+
+    if (dividend_size <= divisor_size)
+        return true;
+
+    /// The remainder reaches `divisor - 1` in magnitude, which has to fit the signed type of the divisor's width.
+    if (divisor_size > sizeof(UInt64))
+        return false;
+
+    if (!divisor_value || divisor_value->getType() != Field::Types::UInt64 || divisor_value->safeGet<UInt64>() == 0)
+        return false;
+
+    return divisor_value->safeGet<UInt64>() - 1 <= (UInt64(1) << (8 * divisor_size - 1)) - 1;
+}
+
+/// Whether `modulo` has the result type of `moduloLegacy`: the signed or unsigned integer of the divisor's width.
+/// Expects the arguments that `isModuloSameAsModuloLegacy` accepted.
+bool hasModuloLegacyResultType(const ActionsDAG::Node & modulo_node)
+{
+    const auto dividend_type = removeNullable(removeLowCardinality(modulo_node.children[0]->result_type));
+    const auto divisor_type = removeNullable(removeLowCardinality(modulo_node.children[1]->result_type));
+    const auto result_type = removeNullable(removeLowCardinality(modulo_node.result_type));
+
+    const bool is_signed = WhichDataType(dividend_type).isInt() || WhichDataType(divisor_type).isInt();
+    return WhichDataType(result_type).isInt() == is_signed
+        && result_type->getSizeOfValueInMemory() == divisor_type->getSizeOfValueInMemory();
+}
+
+/// Whether every `modulo` in the expression can be replaced with `moduloLegacy` without changing the value.
+/// A `modulo` that is an argument of a function has to keep its type too: the function may tell `Int8` from `Int16`,
+/// as `hex` does. The names of lambdas are not inspected, so an expression with one is declined.
+bool isModuloReplaceableWithModuloLegacy(const ActionsDAG::Node & node, bool is_argument)
+{
+    switch (node.type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+        case ActionsDAG::ActionType::PLACEHOLDER:
+            return true;
+        case ActionsDAG::ActionType::COLUMN:
+            return !node.column || !typeid_cast<const ColumnFunction *>(&node.column->getDataColumn());
+        case ActionsDAG::ActionType::ALIAS:
+            return isModuloReplaceableWithModuloLegacy(*node.children.front(), is_argument);
+        case ActionsDAG::ActionType::ARRAY_JOIN:
+            return isModuloReplaceableWithModuloLegacy(*node.children.front(), true);
+        case ActionsDAG::ActionType::FUNCTION:
+        {
+            if (typeid_cast<const ExecutableFunctionCapture *>(node.function.get()))
+                return false;
+
+            if (node.function_base->getName() == "modulo"
+                && (!isModuloSameAsModuloLegacy(node) || (is_argument && !hasModuloLegacyResultType(node))))
+                return false;
+
+            return std::ranges::all_of(node.children, [](const auto * child) { return isModuloReplaceableWithModuloLegacy(*child, true); });
+        }
+    }
+}
+
 String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr & context, bool legacy = false)
 {
     WriteBufferFromOwnString out;
@@ -578,6 +688,11 @@ std::string RPNBuilderTreeNode::getColumnName() const
 std::string RPNBuilderTreeNode::getColumnNameWithModuloLegacy() const
 {
     return getColumnNameWithoutAlias(*dag_node, getContext(), true /*legacy*/);
+}
+
+bool RPNBuilderTreeNode::isEveryModuloSameAsModuloLegacy() const
+{
+    return isModuloReplaceableWithModuloLegacy(*dag_node, false);
 }
 
 bool RPNBuilderTreeNode::isFunction() const
