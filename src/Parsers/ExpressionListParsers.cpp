@@ -3238,10 +3238,18 @@ private:
     bool if_permitted;
 };
 
-struct FailedEvalQueryReadings
+struct FailedQueryArgumentReadings
 {
     UnorderedSetWithMemoryTracking<const char *> positions;
 };
+
+/// Creates the set if needed, so that the copies of `expected` made later share it.
+static UnorderedSetWithMemoryTracking<const char *> & getFailedQueryArgumentReadings(Expected & expected)
+{
+    if (!expected.failed_query_argument_readings)
+        expected.failed_query_argument_readings = std::make_shared<FailedQueryArgumentReadings>();
+    return expected.failed_query_argument_readings->positions;
+}
 
 /// Layer for table function `eval`, which accepts either a usual expression argument
 /// or a bare `SELECT` query argument. The query argument is wrapped into a subquery,
@@ -3256,11 +3264,9 @@ public:
             state = 1;
 
             /// The reading as a query depends only on where the argument starts, and a failed one changes neither `pos` nor `expected`.
-            if (!expected.failed_eval_query_readings)
-                expected.failed_eval_query_readings = std::make_shared<FailedEvalQueryReadings>();
-            const auto failed_readings = expected.failed_eval_query_readings;
+            auto & failed_readings = getFailedQueryArgumentReadings(expected);
 
-            if (!failed_readings->positions.contains(pos->begin))
+            if (!failed_readings.contains(pos->begin))
             {
                 ASTPtr query;
                 auto select_pos = pos;
@@ -3284,7 +3290,7 @@ public:
                     finished = true;
                     return true;
                 }
-                failed_readings->positions.insert(pos->begin);
+                failed_readings.insert(pos->begin);
             }
         }
 
@@ -3333,6 +3339,10 @@ public:
         {
             tried_query = true;
 
+            auto & failed_readings = getFailedQueryArgumentReadings(expected);
+            if (failed_readings.contains(pos->begin))
+                return FunctionLayer::parse(pos, expected, action);
+
             /// The query is parsed at `pos` itself, and not at its copy, so that the backtracks of an unsuccessful
             /// attempt are counted against `max_parser_backtracks` when the position is restored.
             const auto begin = pos;
@@ -3344,6 +3354,7 @@ public:
                 case QueryArgument::None:
                 {
                     pos = begin;
+                    failed_readings.insert(pos->begin);
                     break;
                 }
                 case QueryArgument::Operand:
