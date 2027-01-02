@@ -110,6 +110,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
@@ -1639,6 +1640,8 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     select_context->setStreamingCursor(nullptr);
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
+    if (select_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        select_context->setSetting("enable_case_insensitive_syntax", false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
     {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
