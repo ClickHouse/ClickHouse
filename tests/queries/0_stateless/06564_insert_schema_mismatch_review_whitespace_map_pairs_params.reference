@@ -1,0 +1,18 @@
+-- CSV: leading space before Bool / Array
+inserted
+explanation missing
+inserted
+explanation missing
+-- CSV: invalid Bool / Array text is still explained
+explanation present
+explanation present
+-- JSONEachRow: map pairs inferred as a heterogeneous Tuple
+inserted
+explanation missing
+-- JSONEachRow: invalid pairs are still explained
+explanation present
+explanation present
+-- Values: typed query parameters converted to the column type
+1
+explanation missing
+explanation missing

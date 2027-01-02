@@ -92,14 +92,47 @@ NamesAndTypesList JSONRowSchemaReader::readSchema()
         /// Try to parse metadata, if failed, try to parse data as JSONEachRow format
         NamesAndTypesList names_and_types;
         if (JSONUtils::checkAndSkipObjectStart(*peekable_buf) && JSONUtils::tryReadMetadata(*peekable_buf, names_and_types, format_settings.json))
+        {
+            /// `JSONRowInputFormat::readPrefix` uses the metadata only when it is followed by a `data`
+            /// array; otherwise it rewinds and parses the whole object as `JSONEachRow`, ignoring the
+            /// metadata. Inference keeps returning the metadata in that case. Whether the parser
+            /// follows it is checked only on demand (see `isMetadataIgnoredByParser`): the check reads
+            /// the data past the metadata, which the plain schema inference must not pay for.
+            read_metadata_from_input = true;
+            metadata_may_be_ignored_by_parser = true;
             return names_and_types;
+        }
 
         peekable_buf->rollbackToCheckpoint(true);
         return JSONEachRowSchemaReader::readSchema();
     }
 
     JSONUtils::skipObjectStart(*peekable_buf);
+    read_metadata_from_input = true;
     return JSONUtils::readMetadata(*peekable_buf, format_settings.json);
+}
+
+bool JSONRowSchemaReader::isMetadataIgnoredByParser() const
+{
+    if (!metadata_may_be_ignored_by_parser)
+        return false;
+    if (!metadata_ignored_by_parser)
+    {
+        /// `readSchema` left the buffer right after the metadata.
+        bool data_follows_metadata = false;
+        try
+        {
+            data_follows_metadata = JSONUtils::checkAndSkipComma(*peekable_buf)
+                && JSONUtils::skipUntilFieldInObject(*peekable_buf, "data", format_settings.json)
+                && JSONUtils::checkAndSkipArrayStart(*peekable_buf);
+        }
+        catch (...) // NOLINT(bugprone-empty-catch)
+        {
+            /// Ok: the parser itself fails on such input, so the diagnostic is irrelevant there.
+        }
+        metadata_ignored_by_parser = !data_follows_metadata;
+    }
+    return *metadata_ignored_by_parser;
 }
 
 void registerInputFormatJSON(FormatFactory & factory);

@@ -1,0 +1,6 @@
+-- the first row fails on a fractional number, the text is only in the unread second row
+explanation missing
+explanation missing
+-- control: the failing row itself has the text
+explanation present
+explanation present

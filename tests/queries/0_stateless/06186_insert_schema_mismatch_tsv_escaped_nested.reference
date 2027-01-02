@@ -1,0 +1,9 @@
+-- a valid escaped Array / Map field is not blamed
+explanation missing
+explanation missing
+explanation missing
+-- a value that is not an array is still explained
+explanation present
+-- the same rows with a valid number are parsed
+['\\']	1	1
+['a\'b']	3	2

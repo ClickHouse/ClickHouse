@@ -1131,6 +1131,43 @@ public:
         schema_reader->transformTypesFromDifferentFilesIfNeeded(type, new_type);
     }
 
+    /// The properties of the format are the properties of the wrapped reader.
+    [[nodiscard]] bool hasExactTypesFromData() const override { return schema_reader->hasExactTypesFromData(); }
+    [[nodiscard]] bool validatesDeclaredTypesByName() const override { return schema_reader->validatesDeclaredTypesByName(); }
+    [[nodiscard]] UnorderedMapWithMemoryTracking<String, String> getDeclaredTypeNames() const override { return schema_reader->getDeclaredTypeNames(); }
+    [[nodiscard]] bool schemaDescribesParsedData() const override { return schema_reader->schemaDescribesParsedData(); }
+    [[nodiscard]] bool allowVariableNumberOfColumns() const override { return schema_reader->allowVariableNumberOfColumns(); }
+    [[nodiscard]] bool allowsFewerColumnsThanExpected() const override { return schema_reader->allowsFewerColumnsThanExpected(); }
+    [[nodiscard]] bool readsTypedJSONValueTokens() const override { return schema_reader->readsTypedJSONValueTokens(); }
+    [[nodiscard]] bool readsStringValuesAsWholeText() const override { return schema_reader->readsStringValuesAsWholeText(); }
+    [[nodiscard]] bool readsQuotedStringsIntoNestedColumnsAsWholeText() const override { return schema_reader->readsQuotedStringsIntoNestedColumnsAsWholeText(); }
+    [[nodiscard]] bool importsNestedJSONObjects() const override { return schema_reader->importsNestedJSONObjects(); }
+    [[nodiscard]] bool readsAnyValueIntoStringColumn() const override { return schema_reader->readsAnyValueIntoStringColumn(); }
+    [[nodiscard]] bool readsQuotedTextValues() const override { return schema_reader->readsQuotedTextValues(); }
+    [[nodiscard]] bool mapsColumnsByName() const override { return schema_reader->mapsColumnsByName(); }
+    [[nodiscard]] bool honorsColumnNameMatchingMode() const override { return schema_reader->honorsColumnNameMatchingMode(); }
+    [[nodiscard]] bool usesCaseInsensitiveColumnMatching() const override { return schema_reader->usesCaseInsensitiveColumnMatching(); }
+    [[nodiscard]] NumericValueIntoIPv4Column readsNumericValueIntoIPv4Column() const override { return schema_reader->readsNumericValueIntoIPv4Column(); }
+    [[nodiscard]] bool castsStringSourceColumns() const override { return schema_reader->castsStringSourceColumns(); }
+    [[nodiscard]] bool readsNumericValueIntoBoolColumn() const override { return schema_reader->readsNumericValueIntoBoolColumn(); }
+    [[nodiscard]] BoolValueIntoNumericColumn readsBoolValueIntoNumericColumn() const override { return schema_reader->readsBoolValueIntoNumericColumn(); }
+    [[nodiscard]] bool storesTypedNumericValues() const override { return schema_reader->storesTypedNumericValues(); }
+    [[nodiscard]] bool readsLogicalDateTimeValuesAsNumbers() const override { return schema_reader->readsLogicalDateTimeValuesAsNumbers(); }
+    [[nodiscard]] bool readsLogicalDateTimeValuesIntoAnyIntegerOrDecimal() const override { return schema_reader->readsLogicalDateTimeValuesIntoAnyIntegerOrDecimal(); }
+    [[nodiscard]] bool alwaysSkipsUnknownFields() const override { return schema_reader->alwaysSkipsUnknownFields(); }
+    [[nodiscard]] bool allowsMissingNamedColumns() const override { return schema_reader->allowsMissingNamedColumns(); }
+    [[nodiscard]] bool readRowsAheadToDetectHeaderAndFoundNone() const override { return schema_reader->readRowsAheadToDetectHeaderAndFoundNone(); }
+    [[nodiscard]] bool validatesSchemaAsMetadataByExactName() const override { return schema_reader->validatesSchemaAsMetadataByExactName(); }
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return schema_reader->needSchemaInferenceHintsApplied(); }
+    [[nodiscard]] bool headerDetectionAgreesWithParser(const Names & expected_names) const override
+    {
+        return schema_reader->headerDetectionAgreesWithParser(expected_names);
+    }
+
+    void setColumnMapper(const ColumnMapperPtr & column_mapper) override { schema_reader->setColumnMapper(column_mapper); }
+
+    [[nodiscard]] const ISchemaReader & getUnderlyingSchemaReader() const override { return schema_reader->getUnderlyingSchemaReader(); }
+
 private:
     std::unique_ptr<UTFConvertingReadBuffer> owned_buf;
     SchemaReaderPtr schema_reader;
