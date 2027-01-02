@@ -523,8 +523,7 @@ void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, cons
 void ExternalQueryBuilder::composeInWithTuplesOrNulls(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows,
                                                       LoadKeysMethod method, WriteBuffer & out) const
 {
-    /// `IN` does not match NULL, so a key with NULL is matched by `IN` on its other columns and `IS NULL`.
-    /// Rows with NULL in the same columns share one `IN`: a condition per row would exceed `max_ast_elements`.
+    /// `IN` does not match NULL. Rows with NULL in the same columns share one `IN` to stay within `max_ast_elements`.
     MapWithMemoryTracking<VectorWithMemoryTracking<size_t>, VectorWithMemoryTracking<size_t>> rows_by_non_null_keys;
     VectorWithMemoryTracking<size_t> non_null_keys;
     bool has_null = false;
