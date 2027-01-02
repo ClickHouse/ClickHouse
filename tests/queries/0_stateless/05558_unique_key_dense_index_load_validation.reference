@@ -7,6 +7,8 @@ missing column detached	1
 duplicate key rows	0
 duplicate key detached	1
 readonly load fails 1
+second replica rows	2
+second replica detached	0
 repeated key merge fails 1
 damaged data block rows	1000
 stale index rows	2
