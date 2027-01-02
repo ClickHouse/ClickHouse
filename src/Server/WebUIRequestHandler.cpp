@@ -36,7 +36,7 @@ static void replaceExternalAsset(std::string & html, const re2::RE2 & pattern, s
 
 /// The headers and the status of a response with a page or a file of the Web UI.
 static void prepareResponse(HTTPServerRequest & request, HTTPServerResponse & response,
-                            const std::unordered_map<String, String> & http_response_headers_override)
+                            const HTTPResponseHeaders & http_response_headers_override)
 {
     applyHTTPResponseHeaders(response, http_response_headers_override);
     if (response.getContentType().empty())
@@ -56,7 +56,7 @@ static void sendBody(HTTPServerRequest & request, HTTPServerResponse & response,
 }
 
 static void handle(HTTPServerRequest & request, HTTPServerResponse & response, std::string_view html,
-                   const std::unordered_map<String, String> & http_response_headers_override = {})
+                   const HTTPResponseHeaders & http_response_headers_override = {})
 {
     prepareResponse(request, response, http_response_headers_override);
     sendBody(request, response, html);
@@ -68,7 +68,7 @@ static void handle(HTTPServerRequest & request, HTTPServerResponse & response, s
 /// so the compressed file is sent as is: it is smaller than what the compression on the fly gives, and it costs nothing.
 /// Otherwise, the file is decompressed, and `responseWriteBuffer` compresses it with a method that the client accepts, if any.
 static void handle(HTTPServerRequest & request, HTTPServerResponse & response, const EmbeddedResource & resource,
-                   const std::unordered_map<String, String> & http_response_headers_override = {})
+                   const HTTPResponseHeaders & http_response_headers_override = {})
 {
     prepareResponse(request, response, http_response_headers_override);
 
@@ -102,7 +102,7 @@ static void handleEmbeddedResource(
     HTTPServerRequest & request,
     HTTPServerResponse & response,
     const EmbeddedResource & resource,
-    const std::unordered_map<String, String> & http_response_headers_override)
+    const HTTPResponseHeaders & http_response_headers_override)
 {
     response.setContentType(std::string(resource.mime_type));
     handle(request, response, resource, http_response_headers_override);

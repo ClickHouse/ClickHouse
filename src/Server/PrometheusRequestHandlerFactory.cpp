@@ -299,7 +299,7 @@ namespace
         const AsynchronousMetrics & async_metrics,
         const PrometheusRequestHandlerConfig & config,
         bool for_keeper,
-        std::unordered_map<String, String> headers = {})
+        HTTPResponseHeaders headers = {})
     {
         if (!canBeHandled(config, for_keeper))
             return nullptr;
@@ -373,7 +373,7 @@ HTTPRequestHandlerFactoryPtr createPrometheusHandlerFactoryForHTTPRule(
     const Poco::Util::AbstractConfiguration & config,
     const String & config_prefix,
     const AsynchronousMetrics & asynchronous_metrics,
-    std::unordered_map<String, String> & common_headers,
+    HTTPResponseHeaders & common_headers,
     const std::optional<String> & default_session_user)
 {
     auto headers = parseHTTPResponseHeadersWithCommons(config, config_prefix, common_headers);

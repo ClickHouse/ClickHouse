@@ -3,6 +3,7 @@
 #include <Core/Defines.h>
 #include <Interpreters/Context_fwd.h>
 #include <Server/HTTP/HTTPRequestHandler.h>
+#include <Server/HTTPResponseHeaderWriter.h>
 #include <Server/PrometheusRequestHandlerConfig.h>
 #include <Common/OpenTelemetryTraceContext.h>
 
@@ -24,7 +25,7 @@ public:
         const PrometheusRequestHandlerConfig & config_,
         const AsynchronousMetrics & async_metrics_,
         std::shared_ptr<PrometheusMetricsWriter> metrics_writer_,
-        std::unordered_map<String, String> response_headers_ = {});
+        HTTPResponseHeaders response_headers_ = {});
     ~PrometheusRequestHandler() override;
 
     void handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event & write_event_) override;
@@ -76,7 +77,7 @@ private:
     size_t http_response_buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
     ProfileEvents::Event write_event;
     bool send_stacktrace = false;
-    std::unordered_map<String, String> response_headers;
+    HTTPResponseHeaders response_headers;
 };
 
 }
