@@ -8,6 +8,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -113,14 +114,17 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     }
 }
 
-/// `ARRAY JOIN` and other storages can return different rows for different columns, `INTERPOLATE` needs its column
+/// `ARRAY JOIN` and other storages can return different rows for different columns, see
+/// `IStorage::returnsSameRowsForAnyColumns`, `INTERPOLATE` needs its column
 bool canReplaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
 {
     const auto sources = extractTableExpressions(static_pointer_cast<ITableExpressionNode>(query_or_union_node), /*add_array_join=*/ true, /*recursive=*/ true);
     return std::ranges::all_of(sources, [](const auto & source)
     {
         if (const auto * table_node = source->template as<TableNode>())
-            return table_node->getStorage()->isMergeTree();
+            return table_node->getStorage()->returnsSameRowsForAnyColumns();
+        if (const auto * table_function_node = source->template as<TableFunctionNode>())
+            return table_function_node->getStorage()->returnsSameRowsForAnyColumns();
         if (const auto * query_node = source->template as<QueryNode>())
             return !query_node->hasInterpolate();
         return source->getNodeType() == QueryTreeNodeType::UNION;

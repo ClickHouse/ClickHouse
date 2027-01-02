@@ -27,6 +27,7 @@ public:
     std::string getName() const override { return "Alias"; }
 
     bool isMergeTree() const override;
+    bool returnsSameRowsForAnyColumns() const override;
 
     /// Answers for the target, as `isMergeTree` and `isRemote` do.
     bool producesMergeableState(const ContextPtr & query_context) const override;

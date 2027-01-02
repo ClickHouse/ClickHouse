@@ -71,6 +71,7 @@ public:
 
     bool supportsParallelInsert() const override { return true; }
     bool supportsSubcolumns() const override { return true; }
+    bool returnsSameRowsForAnyColumns() const override { return true; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
     bool supportsPinnedSnapshot() const override { return true; }
 
