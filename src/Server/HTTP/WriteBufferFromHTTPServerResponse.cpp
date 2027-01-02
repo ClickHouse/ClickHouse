@@ -31,6 +31,7 @@ namespace ErrorCodes
 {
     extern const int CANNOT_WRITE_AFTER_END_OF_BUFFER;
     extern const int CANNOT_WRITE_TO_SOCKET;
+    extern const int NETWORK_ERROR;
     extern const int REQUIRED_PASSWORD;
     extern const int ABORTED;
 }
@@ -94,6 +95,9 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
 {
     if (headers_finished_sending)
         return;
+
+    if (progress_failed)
+        throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot send the response, because sending the progress headers has failed");
 
     if (!headers_started_sending)
     {
@@ -197,7 +201,9 @@ void WriteBufferFromHTTPServerResponse::onProgress(const Progress & progress, Co
         }
         catch (...)
         {
-            cancel();
+            /// Another thread may be writing the body to this buffer, so only that thread can cancel it.
+            progress_failed = true;
+            response.setKeepAlive(false);
             throw;
         }
     }
@@ -236,7 +242,10 @@ void WriteBufferFromHTTPServerResponse::cancelImpl() noexcept
 {
     // we have to close connection when it has been canceled
     // client is waiting final empty chunk in the chunk encoding, chient has to receive EOF instead it ASAP
-    response.setKeepAlive(false);
+    {
+        std::lock_guard lock(mutex);
+        response.setKeepAlive(false);
+    }
     HTTPWriteBuffer::cancelImpl();
 }
 

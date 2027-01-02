@@ -92,7 +92,7 @@ private:
     void writeExceptionCode();
 
     /// This method finish headers with \r\n, allowing to start to send body.
-    void finishSendHeaders();
+    void finishSendHeaders() TSA_REQUIRES(mutex);
 
     void nextImpl() override;
 
@@ -116,6 +116,9 @@ private:
     std::string exception_tag;
 
     std::mutex mutex;    /// progress callback could be called from different threads.
+
+    /// The headers are sent only partly, so the response can't be sent.
+    bool progress_failed TSA_GUARDED_BY(mutex) = false;
 };
 
 }
