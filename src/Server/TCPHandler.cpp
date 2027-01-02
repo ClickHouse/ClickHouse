@@ -2820,10 +2820,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
     /// Per query settings are also passed via TCP.
     /// We need to check them before applying due to they can violate the settings constraints.
-    Settings passed_settings;
+    SettingsChanges settings_changes;
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS)
     {
-        passed_settings.read(*in);
+        settings_changes = Settings::readChanges(*in);
     }
     else
     {
@@ -2969,8 +2969,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     client_info.connection_parallel_replicas_protocol_version = client_parallel_replicas_protocol_version;
     client_info.is_from_introspection_port = is_from_introspection_port;
 
-    state->run_query_in_background = passed_settings[Setting::run_query_in_background].changed
-        ? passed_settings[Setting::run_query_in_background].value
+    const Field * run_query_in_background = settings_changes.tryGet("run_query_in_background");
+    state->run_query_in_background = run_query_in_background
+        ? static_cast<bool>(run_query_in_background->safeGet<bool>())
         : session->sessionOrGlobalContext()->getSettingsRef()[Setting::run_query_in_background].value;
 
     state->query_context = state->run_query_in_background
@@ -3024,13 +3025,16 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// the *previous* query's kind on this connection (and `NO_QUERY` for the first one).
     query_kind = state->query_context->getClientInfo().query_kind;
 
+    SecondaryQueryInitiatorSettings initiator_settings;
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+        initiator_settings = SecondaryQueryInitiatorSettings(settings_changes);
+
     if (state->stage == QueryProcessingStage::WithMergeableState
         && VersionNumber(client_info.connection_client_version_major, client_info.connection_client_version_minor, client_info.connection_client_version_patch)
             < VersionNumber(25, 10, 0)
     )
-        passed_settings.set("optimize_const_name_size", -1);
+        settings_changes.setSetting("optimize_const_name_size", Int64(-1));
 
-    auto settings_changes = passed_settings.changes();
     if (query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
     {
         /// Throw an exception if the passed settings violate the constraints.
@@ -3052,7 +3056,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// constraints allow rather than the initiator's: any client may mark its query as secondary, so taking
     /// the passed value would let a user get around its own constraints.
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-        && aggregationMethodSettingsDifferFromInitiator(passed_settings, state->query_context->getSettingsRef()))
+        && aggregationMethodSettingsDifferFromInitiator(initiator_settings, state->query_context->getSettingsRef()))
     {
         LOG_DEBUG(
             log, "The settings constraints changed an aggregation method setting of the initiator, so two-level aggregation is disabled");
@@ -3064,8 +3068,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// explicit mode of the user would look like a default (see `explicitGroupByOverflowModeIsLost`). Mark it as
     /// changed again. The value stays the same, so this does not get around the constraints.
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-        && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
-        state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
+        && explicitGroupByOverflowModeIsLost(initiator_settings, state->query_context->getSettingsRef()))
+        state->query_context->setSetting(
+            "group_by_overflow_mode", state->query_context->getSettingsRef().get("group_by_overflow_mode"));
 
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins

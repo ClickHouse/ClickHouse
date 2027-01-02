@@ -14745,6 +14745,11 @@ size_t Settings::read(ReadBuffer & in, bool skip_invalid_values, Strings * unkno
     return impl->read(in, skip_invalid_values, unknown_names);
 }
 
+SettingsChanges Settings::readChanges(ReadBuffer & in)
+{
+    return SettingsImpl::readChanges(in);
+}
+
 void Settings::writeEmpty(WriteBuffer & out)
 {
     BaseSettingsHelpers::writeString("", out);
