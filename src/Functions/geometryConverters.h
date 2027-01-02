@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <array>
 #include <optional>
@@ -132,6 +133,10 @@ public:
         return Geo::GeometryView{dimension, std::span<const Geo::Part>(parts.data(), parts.size()), kind};
     }
 
+    /// The work of visiting the row of the last `get`, in `CancellationBudget` units: its points, rings and polygons
+    /// (an empty ring or polygon has no points but is still visited).
+    [[nodiscard]] size_t units() const { return converted_units; }
+
 private:
     GeometryKind kind;
     Geo::Dimension dimension;
@@ -147,11 +152,28 @@ private:
 
     /// The row that `points` and `parts` hold now.
     size_t converted_row = static_cast<size_t>(-1);
+    size_t converted_units = 0;
     Geo::Vector<Geo::Point> points;
     Geo::Vector<Geo::Part> parts;
 
     void convert(size_t row);
 };
+
+/// Calls `f` with the geometries of every row, observing cancellation in proportion to the work of the rows.
+template <typename F>
+void forEachGeometryPair(ColumnGeometries & first, ColumnGeometries & second, size_t rows, const String & function_name, F && f)
+{
+    const std::function<void()> check_cancellation = makeCancellationCheck(function_name);
+    CancellationBudget budget(check_cancellation);
+
+    for (size_t row = 0; row < rows; ++row)
+    {
+        const Geo::GeometryView left = first.get(row);
+        const Geo::GeometryView right = second.get(row);
+        budget.chargeUnits(1 + first.units() + second.units());
+        f(left, right);
+    }
+}
 
 /** The geometry collections of the rows of a column of the type `GeometryCollection`.
   * The members of all rows are numbered in a row: the members of a row are a range of these numbers.
