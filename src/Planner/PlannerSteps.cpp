@@ -282,6 +282,9 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
     SelectQueryOptions dummy_query_options;
     dummy_query_options.is_subquery = select_query_options.is_subquery;
     dummy_query_options.subquery_depth = select_query_options.subquery_depth;
+    /// A caller of FetchColumns runs WHERE itself, maybe after a JOIN or a type conversion: a table must not skip data by it.
+    if (select_query_options.to_stage == QueryProcessingStage::FetchColumns)
+        dummy_query_options.to_stage = QueryProcessingStage::FetchColumns;
     Planner planner(updated_query_tree, dummy_query_options);
     planner.buildQueryPlanIfNeeded();
 

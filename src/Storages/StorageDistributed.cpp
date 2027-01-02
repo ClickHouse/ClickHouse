@@ -831,6 +831,11 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
 {
     if (settings[Setting::distributed_group_by_no_merge])
     {
+        /// The caller of a nested read finishes the query itself: it needs column identifiers
+        /// and aggregate function states, whatever this setting says.
+        if (to_stage <= QueryProcessingStage::WithMergeableState)
+            return QueryProcessingStage::WithMergeableState;
+
         if (settings[Setting::distributed_group_by_no_merge] == DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION)
         {
             if (settings[Setting::distributed_push_down_limit])
@@ -844,10 +849,6 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
         /// Each shard processes to Complete, so report at least Complete. Use max with
         /// to_stage so a caller asking for a higher stage (WithMergeableStateAfterAggregation
         /// or WithMergeableStateAfterAggregationAndLimit) is not silently downgraded.
-        /// If a caller asks for a lower stage (e.g. StorageMerge passing WithMergeableState
-        /// for a multi-table merge), `read()` still honors `processed_stage` and sends the
-        /// right query to shards; StorageMerge caps its own advertised stage so this
-        /// Complete does not leak into outer headers.
         return std::max(to_stage, QueryProcessingStage::Complete);
     }
 
@@ -873,7 +874,10 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
         /// (which are greater the Complete stage)
         /// we cannot return Complete (will break aliases and similar),
         /// relevant for Distributed over Distributed
-        return std::max(to_stage, QueryProcessingStage::Complete);
+        ///
+        /// A nested read can also ask for FetchColumns. It expects column identifiers,
+        /// and Complete returns projection names.
+        return std::max(to_stage, QueryProcessingStage::WithMergeableState);
     }
 
     std::optional<QueryProcessingStage::Enum> optimized_stage = getOptimizedQueryProcessingStageAnalyzer(query_info, settings);

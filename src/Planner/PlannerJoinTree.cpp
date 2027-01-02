@@ -2704,10 +2704,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// fallback. The common `serialize_query_plan = 1` case still benefits: the outer query
                 /// is planned on the initiator with `build_logical_plan = false`, and only the inner
                 /// body (no view) is later lowered to a logical plan on the shard.
+                ///
+                /// Also skip at `FetchColumns`: the caller runs the rest of the query itself.
                 const auto * view = (is_single_table_expression
                                      && settings[Setting::optimize_trivial_view_pushdown_to_distributed]
                                      && !settings[Setting::distributed_group_by_no_merge]
                                      && !select_query_options.build_logical_plan
+                                     && select_query_options.to_stage != QueryProcessingStage::FetchColumns
                                      && !is_prewhere_on_view)
                     ? typeid_cast<const StorageView *>(storage.get())
                     : nullptr;
@@ -3133,6 +3136,18 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             "the query remotely, so the filter cannot be applied. Define the policy on the underlying "
                             "tables instead",
                             storage->getStorageID().getNameForLogs());
+
+                    /// A caller that asks for FetchColumns runs the filter and DISTINCT itself.
+                    /// A storage that answers a later stage must not run them first.
+                    if (select_query_options.to_stage == QueryProcessingStage::FetchColumns && till_stage > QueryProcessingStage::FetchColumns)
+                    {
+                        const auto & read_table_expression = table_expression_query_info.table_expression;
+                        auto query_tree = table_expression_query_info.query_tree->cloneAndReplace(read_table_expression, read_table_expression);
+                        auto & query_node_to_read = query_tree->as<QueryNode &>();
+                        query_node_to_read.getWhere() = {};
+                        query_node_to_read.setIsDistinct(false);
+                        table_expression_query_info.query_tree = std::move(query_tree);
+                    }
                 }
 
                 if (select_query_options.build_logical_plan)
