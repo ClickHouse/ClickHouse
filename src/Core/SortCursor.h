@@ -1130,10 +1130,13 @@ class SortQueueVariants
 public:
     SortQueueVariants() = default;
 
-    SortQueueVariants(const DataTypes & sort_description_types, const PositionalSortDescription & sort_description);
+    SortQueueVariants(
+        const DataTypes & sort_description_types,
+        const PositionalSortDescription & sort_description,
+        bool has_replicated_sort_columns = false);
 
-    SortQueueVariants(const Block & header, const PositionalSortDescription & sort_description)
-        : SortQueueVariants(extractSortDescriptionTypesFromHeader(header, sort_description), sort_description)
+    SortQueueVariants(const Block & header, const PositionalSortDescription & sort_description, bool has_replicated_sort_columns = false)
+        : SortQueueVariants(extractSortDescriptionTypesFromHeader(header, sort_description), sort_description, has_replicated_sort_columns)
     {
     }
 

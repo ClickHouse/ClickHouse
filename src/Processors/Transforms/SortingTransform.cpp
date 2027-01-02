@@ -9,6 +9,9 @@
 
 #include <Columns/ColumnFixedSizeHelper.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/assert_cast.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
 #include <Common/CurrentThread.h>
@@ -43,6 +46,55 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
         memcpy(to, from, bytes);
 }
 
+/// Computes the exact (or fixed-width) materialized byte size of a `ColumnReplicated`.
+/// Used only for low-row-ratio replicated sort columns and exact expanded-size accounting so
+/// skewed joins with repeated wide values stay replicated instead of spiking memory.
+size_t computeReplicatedMaterializedBytes(const ColumnReplicated & replicated)
+{
+    const size_t num_rows = replicated.size();
+    const IColumn & nested = *replicated.getNestedColumn();
+    if (num_rows == 0 || nested.empty())
+        return 0;
+
+    if (nested.valuesHaveFixedSize())
+        return num_rows * nested.sizeOfValueIfFixed();
+
+    const IColumn & indexes_col = *replicated.getIndexesColumn();
+    const auto * nested_str = typeid_cast<const ColumnString *>(&nested);
+
+    auto sum_bytes = [&]<typename IndexColumn>(const IndexColumn & typed_indexes)
+    {
+        const auto & data = typed_indexes.getData();
+        size_t total = 0;
+        if (nested_str)
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                total += nested_str->byteSizeAt(data[row]);
+        }
+        else
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                total += nested.byteSizeAt(data[row]);
+        }
+        return total;
+    };
+
+    if (const auto * idx8 = typeid_cast<const ColumnUInt8 *>(&indexes_col))
+        return sum_bytes(*idx8);
+    if (const auto * idx16 = typeid_cast<const ColumnUInt16 *>(&indexes_col))
+        return sum_bytes(*idx16);
+    if (const auto * idx32 = typeid_cast<const ColumnUInt32 *>(&indexes_col))
+        return sum_bytes(*idx32);
+    if (const auto * idx64 = typeid_cast<const ColumnUInt64 *>(&indexes_col))
+        return sum_bytes(*idx64);
+
+    const ColumnIndex & indexes = replicated.getIndexes();
+    size_t total = 0;
+    for (size_t row = 0; row < num_rows; ++row)
+        total += nested.byteSizeAt(indexes.getIndexAt(row));
+    return total;
+}
+
 }
 
 MergeSorter::MergeSorter(
@@ -53,51 +105,218 @@ MergeSorter::MergeSorter(
     , limit(limit_)
     , mode(mode_)
     , group_limit(group_limit_)
-    , queue_variants(*header, description)
 {
     chassert(group_limit > 0);
     Chunks nonempty_chunks;
-    size_t chunks_size = chunks.size();
+    nonempty_chunks.reserve(chunks.size());
 
-    for (size_t chunk_index = 0; chunk_index < chunks_size; ++chunk_index)
+    sort_column_positions.reserve(description.size());
+    for (const auto & column_desc : description)
+        sort_column_positions.push_back(column_desc.column_number);
+
+    VectorWithMemoryTracking<UInt8> replicated_sort_columns(description.size(), 0);
+    VectorWithMemoryTracking<size_t> replicated_rows_total(description.size(), 0);
+    VectorWithMemoryTracking<size_t> replicated_nested_rows_total(description.size(), 0);
+
+    for (auto & chunk : chunks)
     {
         /// Materializing the sparse, constant and replicated keys below is O(rows) per chunk,
         /// and the constructor is called on the whole accumulated heap of a re-merge, so poll
         /// once per chunk.
         CurrentThread::checkIfNotCancelled();
 
-        auto & chunk = chunks[chunk_index];
         if (chunk.getNumRows() == 0)
             continue;
 
-        /// Materialize sparse columns to avoid searching their offsets during comparisons.
+        /// Skip sparse columns for now, because we don't have a good way to handle them in MergeSorter.
         convertToFullIfSparse(chunk);
-
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
 
-        size_t num_rows = chunk.getNumRows();
+        const size_t num_rows = chunk.getNumRows();
         total_input_rows += num_rows;
-        auto columns = chunk.detachColumns();
-        /// Sort cursors compare materialized keys; replicated payloads retain their representation.
-        for (const auto & column_desc : description)
+        const auto & chunk_columns = chunk.getColumns();
+        for (size_t i = 0; i < sort_column_positions.size(); ++i)
         {
-            size_t column_number = column_desc.column_number;
-            columns[column_number] = columns[column_number]->convertToFullColumnIfReplicated();
+            const IColumn & col = *chunk_columns[sort_column_positions[i]];
+            replicated_rows_total[i] += num_rows;
+            if (col.isReplicated())
+            {
+                replicated_sort_columns[i] = 1;
+                replicated_nested_rows_total[i] += assert_cast<const ColumnReplicated &>(col).getNestedColumn()->size();
+            }
+            else
+            {
+                replicated_nested_rows_total[i] += num_rows;
+            }
         }
-        chunk.setColumns(std::move(columns), num_rows);
-
-        cursors.emplace_back(chunk.getColumns(), chunk.getNumRows(), description, chunk_index);
 
         nonempty_chunks.emplace_back(std::move(chunk));
     }
 
+    /// Only keep a sort column replicated when it achieves at least 2x row deduplication, OR when
+    /// a low-row-ratio replicated column still expands bytes by more than 1.5x (e.g. skewed joins
+    /// that repeat wide strings many times among mostly unrepeated short strings).
+    VectorWithMemoryTracking<UInt8> materialize_low_ratio_columns(description.size(), 0);
+    VectorWithMemoryTracking<UInt8> use_exact_expanded_bytes(description.size(), 0);
+    bool has_low_ratio_replicated = false;
+    for (size_t i = 0; i < sort_column_positions.size(); ++i)
+    {
+        if (!replicated_sort_columns[i])
+            continue;
+        if (replicated_rows_total[i] >= 2 * replicated_nested_rows_total[i])
+        {
+            has_replicated_sort_column = true;
+            continue;
+        }
+
+        size_t compact_bytes = 0;
+        size_t materialized_bytes = 0;
+        for (const auto & chunk : nonempty_chunks)
+        {
+            const IColumn & col = *chunk.getColumns()[sort_column_positions[i]];
+            if (!col.isReplicated())
+                continue;
+            const auto & replicated = assert_cast<const ColumnReplicated &>(col);
+            compact_bytes += replicated.byteSize();
+            materialized_bytes += computeReplicatedMaterializedBytes(replicated);
+        }
+
+        if (materialized_bytes <= compact_bytes || materialized_bytes - compact_bytes <= compact_bytes / 2)
+        {
+            replicated_sort_columns[i] = 0;
+            materialize_low_ratio_columns[i] = 1;
+            has_low_ratio_replicated = true;
+        }
+        else
+        {
+            has_replicated_sort_column = true;
+            use_exact_expanded_bytes[i] = 1;
+        }
+    }
+
+    if (has_low_ratio_replicated)
+    {
+        for (auto & chunk : nonempty_chunks)
+        {
+            const auto & chunk_columns = chunk.getColumns();
+            bool needs_materialize = false;
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (materialize_low_ratio_columns[i] && chunk_columns[sort_column_positions[i]]->isReplicated())
+                {
+                    needs_materialize = true;
+                    break;
+                }
+            }
+            if (!needs_materialize)
+                continue;
+            const size_t num_rows = chunk.getNumRows();
+            auto columns = chunk.detachColumns();
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (materialize_low_ratio_columns[i])
+                    columns[sort_column_positions[i]] = columns[sort_column_positions[i]]->convertToFullColumnIfReplicated();
+            }
+            chunk.setColumns(std::move(columns), num_rows);
+        }
+    }
+
+    PositionalSortDescription effective_description = description;
+    if (has_replicated_sort_column)
+    {
+        /// JIT sort description operates on raw contiguous buffers and does not support `ColumnReplicated`.
+        effective_description.compiled_sort_description = nullptr;
+        effective_description.compiled_sort_description_holder.reset();
+        for (auto & chunk : nonempty_chunks)
+        {
+            const auto & chunk_columns = chunk.getColumns();
+            bool needs_wrap = false;
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (replicated_sort_columns[i] && !chunk_columns[sort_column_positions[i]]->isReplicated())
+                {
+                    needs_wrap = true;
+                    break;
+                }
+            }
+            if (!needs_wrap)
+                continue;
+
+            const size_t num_rows = chunk.getNumRows();
+            auto columns = chunk.detachColumns();
+            /// If a sort column is replicated in any chunk, wrap non-replicated counterparts so
+            /// `compareAt` always dispatches through `ColumnReplicated`.
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (replicated_sort_columns[i] && !columns[sort_column_positions[i]]->isReplicated())
+                    columns[sort_column_positions[i]] = ColumnReplicated::create(columns[sort_column_positions[i]]);
+            }
+            chunk.setColumns(std::move(columns), num_rows);
+        }
+    }
+
     chunks.swap(nonempty_chunks);
+    cursors.reserve(chunks.size());
+    for (size_t chunk_index = 0; chunk_index < chunks.size(); ++chunk_index)
+        cursors.emplace_back(chunks[chunk_index].getColumns(), chunks[chunk_index].getNumRows(), effective_description, chunk_index);
+
+    queue_variants = SortQueueVariants(*header, effective_description, has_replicated_sort_column);
 
     for (const auto & chunk : chunks)
     {
         input_rows += chunk.getNumRows();
-        input_bytes += chunk.allocatedBytes();
+        size_t chunk_bytes = chunk.allocatedBytes();
+        if (has_replicated_sort_column)
+        {
+            const auto & chunk_columns = chunk.getColumns();
+            /// Replicated sort columns are materialized on output in `read()`, so include their expanded
+            /// size here to keep byte-sized output and external-merge blocks within `prefer_external_sort_block_bytes`.
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (!replicated_sort_columns[i])
+                    continue;
+                const size_t pos = sort_column_positions[i];
+                bool already_counted = false;
+                for (size_t j = 0; j < i; ++j)
+                {
+                    if (replicated_sort_columns[j] && sort_column_positions[j] == pos)
+                    {
+                        already_counted = true;
+                        break;
+                    }
+                }
+                if (already_counted)
+                    continue;
+
+                const IColumn & col = *chunk_columns[pos];
+                if (!col.isReplicated())
+                    continue;
+
+                const auto & replicated = assert_cast<const ColumnReplicated &>(col);
+                size_t expanded_bytes = 0;
+                if (use_exact_expanded_bytes[i])
+                {
+                    expanded_bytes = computeReplicatedMaterializedBytes(replicated);
+                }
+                else
+                {
+                    const auto & nested = replicated.getNestedColumn();
+                    const size_t nested_size = nested->size();
+                    const size_t num_rows = col.size();
+                    if (nested_size)
+                    {
+                        const size_t nested_bytes = nested->byteSize();
+                        expanded_bytes = (nested_bytes / nested_size) * num_rows + ((nested_bytes % nested_size) * num_rows) / nested_size;
+                    }
+                }
+
+                const size_t current_bytes = col.allocatedBytes();
+                if (expanded_bytes > current_bytes)
+                    chunk_bytes += expanded_bytes - current_bytes;
+            }
+        }
+        input_bytes += chunk_bytes;
     }
 
     if (preferred_block_bytes && input_rows)
@@ -184,6 +403,7 @@ Chunk MergeSorter::read()
     {
         auto res = std::move(chunks[0]);
         chunks.clear();
+        materializeSortColumns(res);
         return res;
     }
 
@@ -197,7 +417,35 @@ Chunk MergeSorter::read()
         return mergeBatchImpl<Mode::PreserveRows>(queue);
     });
 
+    materializeSortColumns(result);
     return result;
+}
+
+void MergeSorter::materializeSortColumns(Chunk & chunk) const
+{
+    /// Downstream consumers (`AggregatingInOrderTransform`, `LimitTransform` ties comparison)
+    /// require non-replicated sort key columns in emitted chunks. Payload columns stay replicated.
+    if (!has_replicated_sort_column || !chunk.hasRows())
+        return;
+
+    const auto & existing_columns = chunk.getColumns();
+    bool needs_materialize = false;
+    for (size_t pos : sort_column_positions)
+    {
+        if (existing_columns[pos]->isReplicated())
+        {
+            needs_materialize = true;
+            break;
+        }
+    }
+    if (!needs_materialize)
+        return;
+
+    size_t num_rows = chunk.getNumRows();
+    auto columns = chunk.detachColumns();
+    for (size_t pos : sort_column_positions)
+        columns[pos] = columns[pos]->convertToFullColumnIfReplicated();
+    chunk.setColumns(std::move(columns), num_rows);
 }
 
 
