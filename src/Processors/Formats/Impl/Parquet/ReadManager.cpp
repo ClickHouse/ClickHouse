@@ -178,7 +178,13 @@ void ReadManager::init(
     MemoryUsageDiff diff(ReadStage::NotStarted);
     if (reader.row_groups_ordered_by_top_k)
     {
-        top_k_admission.min_outstanding = SharedResourcesExt::getLimitsPerReader(*parser_shared_resources, 1.).parsing_threads;
+        /// With a cached sort column, several row groups can pass the filter before sorting sets a threshold.
+        /// Start with this reader's best row group so the column index can skip pages in subsequent groups.
+        /// `admitTopKRowGroups` increases parallelism as more groups are read.
+        const auto & sort_column = reader.row_groups.front().columns.at(*reader.top_k_primitive_idx);
+        top_k_admission.min_outstanding = reader.top_k_page_skip && sort_column.served_from_cache && sort_column.use_column_index
+            ? 1
+            : SharedResourcesExt::getLimitsPerReader(*parser_shared_resources, 1.).parsing_threads;
         admitTopKRowGroups(diff);
     }
     else
