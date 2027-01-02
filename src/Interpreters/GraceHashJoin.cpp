@@ -435,6 +435,11 @@ GraceHashJoin::GraceHashJoin(
             "configured (the ratio is ignored without them). Leaving join_algorithm at its default lets ClickHouse "
             "pick an algorithm that fits the settings you have");
 
+    /// A `SpillingHashJoin` that switches to this join hands over its budget with its share of the query budget.
+    if (!spill_budget->isUnlimited() && !spill_budget->getQueryShare())
+        if (auto query_share = JoinSpillBudgetShare::tryCreate(*parameters, spill_budget->getOwnLimit()))
+            spill_budget->setQueryShare(std::move(query_share));
+
     initBuckets();
 }
 
@@ -1108,6 +1113,9 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
 
 void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_streams)
 {
+    /// The build fills the first bucket, the others are loaded back from disk.
+    if (bucket_index != 0)
+        spill_budget->stopQueryShare();
     /// The empty tables of the new join count against the spill budget, so release the old join first.
     hash_join.reset();
     hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), parallel_streams);

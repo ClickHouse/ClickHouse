@@ -2728,6 +2728,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
     parameters.settings = join_settings;
     parameters.join_use_nulls = logical_lookup && logical_lookup->useNulls();
     parameters.max_bytes_before_external_join = join_settings.getEffectiveMaxBytesBeforeExternalJoin();
+    parameters.max_bytes_in_query_before_external_join
+        = JoinSettings::getMaxBytesBeforeExternalJoin(0, join_settings.max_bytes_ratio_before_external_join);
+    parameters.query_spill_budget = optimization_settings.query_join_spill_budget;
     parameters.tmp_data = Context::getGlobalContextInstance()->getTempDataOnDisk();
 
     PreparedJoinStorage prepared_join_storage;

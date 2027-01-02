@@ -61,6 +61,7 @@ SpillingHashJoin::SpillingHashJoin(
     , spill_budget(std::make_shared<JoinSpillBudget>(parameters->max_bytes_before_external_join))
 {
     chassert(!spill_budget->isUnlimited() && tmp_data);
+    spill_budget->setQueryShare(JoinSpillBudgetShare::tryCreate(*parameters, parameters->max_bytes_before_external_join));
     hash_join = HashJoin::create(
         parameters, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_,
         {.owner = HashJoinBuildPolicy::Owner::Spilling, .budget = spill_budget});
@@ -138,6 +139,12 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
         hash_join->layoutForShard(num_streams),
         HashJoinStatsCollectingParams{},
         any_take_last_row);
+    /// The join is counted once in the spill budget of the query, and each shard keeps its part of the share of the join.
+    if (const auto & query_share = spill_budget->getQueryShare())
+        shard_join->spill_budget->setQueryShare(std::make_shared<JoinSpillBudgetShare>(
+            query_share, num_streams, total_streams, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams)));
+    else
+        shard_join->spill_budget->setQueryShare(nullptr);
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();
@@ -354,10 +361,15 @@ void SpillingHashJoin::switchToExternalJoinLocked(JoinBuildContext context, bool
         /// leave the state `COLLECTING` without the maps.
         switch_failure = std::current_exception();
         state.store(State::FAILED, std::memory_order_release);
+        if (const auto & query_share = spill_budget->getQueryShare())
+            query_share->leave();
         throw;
     }
 
     state.store(State::EXTERNAL_JOIN, std::memory_order_release);
+    /// `MergeJoin` holds nothing that it could spill.
+    if (const auto & query_share = spill_budget->getQueryShare(); query_share && keep_left_block_order)
+        query_share->leave();
     QueryExecutionCounters::addUsedJoinAlgorithm(externalAlgorithm());
 }
 

@@ -538,6 +538,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     if (from->canUseParallelReplicasOnFollower())
         distributed_group_by_top_k = from->getSettingsRef()[Setting::distributed_group_by_top_k];
     distributed_plan_local_object = from->getDistributedPlanLocalObject();
+    query_join_spill_budget = from->getQueryJoinSpillBudget();
     if (from->hasQueryContext())
         distributed_plan_query_context = from->getQueryContext();
     max_parallel_replicas = from->getSettingsRef()[Setting::max_parallel_replicas];

@@ -12296,7 +12296,9 @@ The ratio of available memory that is allowed for `JOIN`. A hash join spills the
 
 For example, if set to `0.6`, `JOIN` will allow using `60%` of the available memory (under the query's `max_memory_usage` and the server/user/merges limits) for the right-side hash table at the beginning of the execution; after that, it starts spilling to disk. The userspace page cache above `page_cache_min_size` counts as available memory. Since version 27.1, the columns cache counts as available memory too, except for the dictionaries of `LowCardinality` columns.
 
-If both `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join` are set, the smaller resulting threshold is used. If the ratio is `0`, only the absolute setting applies.
+The same amount is also the budget of the whole query. Once the memory of the query reaches it, the budget is divided equally among the hash joins of the query that can spill. A join that is still building its hash table and holds more than its share then does what it does at its own threshold: it spills, or first switches its hash table to the Robin Hood mode if `enable_robin_hood_hash_under_memory_pressure` allows it and that is enough. With one such join nothing changes.
+
+If both `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join` are set, the smaller resulting threshold is used, and a join whose `max_bytes_before_external_join` is below its share of the query budget is held to that setting alone. If the ratio is `0`, only the absolute setting applies.
 
 Has effect for every hash-based `join_algorithm`, including `grace_hash`, provided a temporary data path is configured.
 )", 0, \
