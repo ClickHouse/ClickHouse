@@ -655,7 +655,7 @@ private:
                                              Coordination::Requests & ops, size_t & num_check_ops);
 
     /// Accepts a PreActive part, atomically checks its checksums with ones on other replicas and commit the part
-    DataPartsVector checkPartChecksumsAndCommit(Transaction & transaction, const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files = {}, bool replace_zero_copy_lock=false);
+    DataPartsVector checkPartChecksumsAndCommit(Transaction & transaction, const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files = {}, bool replace_zero_copy_lock=false, bool check_failed_quorum=false);
 
     bool partIsAssignedToBackgroundOperation(const DataPartPtr & part) const override;
 
@@ -831,6 +831,10 @@ private:
 
     /// With the quorum being tracked, add a replica to the quorum for the part.
     void updateQuorum(const String & part_name, bool is_parallel);
+
+    /// Marks the pending non-parallel quorum insert (node quorum/status) as failed if drop_range contains its part
+    /// and no other active replica has the part. This replica must have removed its parts in drop_range already.
+    void failPendingQuorumInRange(const MergeTreePartInfo & drop_range);
 
     /// Deletes info from quorum/last_part node for the partition of drop_range if drop_range contains the part stored there.
     void cleanLastPartNode(const MergeTreePartInfo & drop_range);
