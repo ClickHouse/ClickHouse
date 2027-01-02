@@ -17,6 +17,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/JSONUtils.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Common/checkStackSize.h>
@@ -703,6 +704,7 @@ void GeoJSONRowInputFormat::resetParser()
     IRowInputFormat::resetParser();
     first_row = true;
     done = false;
+    single_feature = false;
     /// `StreamingFormatExecutor` reuses one parser across buffers (Kafka/FileLog/NATS/RabbitMQ/async
     /// insert). The top-level `type` is validated per document, so the flag must be cleared too;
     /// otherwise a later buffer missing the top-level `type` would inherit a stale `true` and skip
@@ -710,28 +712,29 @@ void GeoJSONRowInputFormat::resetParser()
     top_level_type_validated = false;
 }
 
-void GeoJSONRowInputFormat::validateTopLevelTypeMember(ReadBuffer & buf)
+bool GeoJSONRowInputFormat::readTopLevelType(ReadBuffer & buf)
 {
     /// A second top-level `type` member, whether before or after the `features` array, is a duplicate.
     if (top_level_type_validated)
         throw Exception(ErrorCodes::INCORRECT_DATA, "GeoJSON: duplicate top-level 'type' member");
     String type;
     readJSONString(type, buf, format_settings.json);
+    if (type == "Feature")
+        return false;
     if (type != "FeatureCollection")
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
-            "GeoJSON: the top-level 'type' member must be 'FeatureCollection', but got '{}'", type);
+            "GeoJSON: the top-level 'type' member must be 'Feature' or 'FeatureCollection', but got '{}'", type);
     top_level_type_validated = true;
+    return true;
 }
 
-void GeoJSONRowInputFormat::readPrefix()
+bool GeoJSONRowInputFormat::readCollectionPrefix(PeekableReadBuffer & buf)
 {
-    auto & buf = getReadBuffer();
+    buf.setCheckpoint();
     JSONUtils::skipObjectStart(buf);
 
-    /// Scan the top-level object up to the `features` array. The `type` member must be
-    /// `FeatureCollection`; it is validated here if it precedes `features`, otherwise `readSuffix`
-    /// validates it among the remaining members. Any other member is strictly skipped.
+    /// Stop at the features array even if type comes later, so a collection is never buffered in full.
     bool found_features = false;
     bool first = true;
     while (!JSONUtils::checkAndSkipObjectEnd(buf))
@@ -741,9 +744,18 @@ void GeoJSONRowInputFormat::readPrefix()
         first = false;
         String key = JSONUtils::readFieldName(buf, format_settings.json);
         if (key == "type")
-            validateTopLevelTypeMember(buf);
+        {
+            if (!readTopLevelType(buf))
+            {
+                buf.rollbackToCheckpoint(true);
+                return false;
+            }
+            buf.dropCheckpoint();
+        }
         else if (key == "features")
         {
+            if (!top_level_type_validated)
+                buf.dropCheckpoint();
             found_features = true;
             break;
         }
@@ -754,11 +766,11 @@ void GeoJSONRowInputFormat::readPrefix()
     if (!found_features)
         throw Exception(ErrorCodes::INCORRECT_DATA, "GeoJSON: 'features' array not found in FeatureCollection");
     JSONUtils::skipArrayStart(buf);
+    return true;
 }
 
-void GeoJSONRowInputFormat::readSuffix()
+void GeoJSONRowInputFormat::readCollectionSuffix(ReadBuffer & buf)
 {
-    auto & buf = getReadBuffer();
     /// We are positioned right after the `features` array. Strictly skip any remaining members
     /// of the top-level FeatureCollection object (validating commas between members and rejecting
     /// malformed JSON even under ignored fields, e.g. a trailing `bbox` `{"a":1 "b":2}`) up to and
@@ -769,7 +781,10 @@ void GeoJSONRowInputFormat::readSuffix()
         JSONUtils::skipComma(buf);
         String key = JSONUtils::readFieldName(buf, format_settings.json);
         if (key == "type")
-            validateTopLevelTypeMember(buf);
+        {
+            if (!readTopLevelType(buf))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "GeoJSON: a Feature cannot contain 'features'");
+        }
         else if (key == "features")
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -783,8 +798,15 @@ void GeoJSONRowInputFormat::readSuffix()
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "GeoJSON: the top-level 'type' member 'FeatureCollection' is missing");
+}
 
-    /// Reject trailing data after the top-level FeatureCollection object instead of ignoring it.
+void GeoJSONRowInputFormat::readSuffix()
+{
+    auto & buf = getReadBuffer();
+    if (!single_feature)
+        readCollectionSuffix(buf);
+
+    /// Reject trailing data after the top-level object.
     /// We tolerate a single statement terminator so that the document can be supplied as inline
     /// `INSERT ... FORMAT GeoJSON {...};` data, where the read buffer legitimately ends with the
     /// trailing `;`. This mirrors `JSONEachRowRowInputFormat::readSuffix`: consume at most one `;`,
@@ -800,7 +822,7 @@ void GeoJSONRowInputFormat::readSuffix()
     if (!buf.eof())
         throw Exception(
             ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED,
-            "GeoJSON: unexpected trailing data after the top-level FeatureCollection object");
+            "GeoJSON: unexpected trailing data after the top-level object");
 }
 
 bool GeoJSONRowInputFormat::readRow(MutableColumns & columns, RowReadExtension & ext)
@@ -809,6 +831,19 @@ bool GeoJSONRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &
         return false;
 
     auto & buf = getReadBuffer();
+
+    if (first_row)
+    {
+        /// A Feature can have geometry and properties before type. Replay its prefix through
+        /// the same reader as a collection member, including when it spans input buffers.
+        PeekableReadBuffer prefix(buf);
+        if (!readCollectionPrefix(prefix))
+        {
+            single_feature = true;
+            done = true;
+            return readFeature(prefix, columns, ext);
+        }
+    }
 
     if (JSONUtils::checkAndSkipArrayEnd(buf))
     {
@@ -821,7 +856,11 @@ bool GeoJSONRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &
         JSONUtils::skipComma(buf);
 
     first_row = false;
+    return readFeature(buf, columns, ext);
+}
 
+bool GeoJSONRowInputFormat::readFeature(ReadBuffer & buf, MutableColumns & columns, RowReadExtension & ext)
+{
     bool has_type = false;
     bool has_id = false;
     bool has_geometry = false;
@@ -843,6 +882,8 @@ bool GeoJSONRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &
             has_type = true;
             return true;
         }
+        if (single_feature && key == "features")
+            throw Exception(ErrorCodes::INCORRECT_DATA, "GeoJSON: a Feature cannot contain 'features'");
         if (key == "id")
         {
             if (has_id)
@@ -861,7 +902,7 @@ bool GeoJSONRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &
         {
             if (has_geometry)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "GeoJSON: duplicate 'geometry' field in a feature");
-            readGeometry(geometry_col_idx.has_value() ? columns[*geometry_col_idx].get() : nullptr);
+            readGeometry(buf, geometry_col_idx.has_value() ? columns[*geometry_col_idx].get() : nullptr);
             has_geometry = true;
             return true;
         }
@@ -905,10 +946,8 @@ bool GeoJSONRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &
     return true;
 }
 
-void GeoJSONRowInputFormat::readGeometry(IColumn * col)
+void GeoJSONRowInputFormat::readGeometry(ReadBuffer & buf, IColumn * col)
 {
-    auto & buf = getReadBuffer();
-
     if (!JSONUtils::checkAndSkipObjectStart(buf))
     {
         /// A null geometry is valid at the top level of a Feature.
@@ -1043,11 +1082,11 @@ void registerInputFormatGeoJSON(FormatFactory & factory)
 
 ## Description {#description}
 
-[GeoJSON](https://geojson.org/) data is exchanged as a single [`FeatureCollection`](https://datatracker.ietf.org/doc/html/rfc7946#section-3.3) document, which ClickHouse maps to three columns — `id`, `geometry`, and `properties` — one set per `Feature`. [Reading](#reading-data) a document produces one row per feature; [writing](#writing-data) produces one feature per row.
+ClickHouse reads a [GeoJSON](https://geojson.org/) document containing a single `Feature` or a `FeatureCollection`. It writes a `FeatureCollection`.
 
 ## Reading data {#reading-data}
 
-Reading a `FeatureCollection` produces one row per feature with the following fixed schema:
+A single `Feature` produces one row. A `FeatureCollection` produces one row per feature with the same schema:
 
 | Column       | Type     | Description                                                                                 |
 |--------------|----------|---------------------------------------------------------------------------------------------|
@@ -1057,7 +1096,7 @@ Reading a `FeatureCollection` produces one row per feature with the following fi
 
 Each geometry is stored in ClickHouse's `Geometry` type (a `Variant`). All GeoJSON geometry types are supported: `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, and `GeometryCollection`. A `GeometryCollection` is stored in the `GeometryCollection` alternative of `Geometry`: an array of its members in the order of the document. A collection nested in another collection is not stored as such: its members are put in its place. The `geometry` column is `NULL` when a feature's geometry is an explicit JSON `null`.
 
-The document's structure is validated: the top-level `type` must be `FeatureCollection` and every element of `features` must have `type` `Feature`. By default, coordinates must satisfy the GeoJSON shape invariants — a `LineString` (and each line of a `MultiLineString`) must have at least two points, and a `Polygon` ring (and each ring of a `MultiPolygon`) must be closed and have at least four points (see [Geometry validation](#geometry-validation)). Malformed documents are rejected rather than silently loaded.
+The document's structure is validated: the top-level `type` must be `Feature` or `FeatureCollection` and every element of `features` must have `type` `Feature`. By default, coordinates must satisfy the GeoJSON shape invariants — a `LineString` (and each line of a `MultiLineString`) must have at least two points, and a `Polygon` ring (and each ring of a `MultiPolygon`) must be closed and have at least four points (see [Geometry validation](#geometry-validation)). Malformed documents are rejected rather than silently loaded.
 
 Key ordering is flexible: the top-level `type` may appear before or after the `features` array, and within a geometry object `coordinates` may appear before or after `type`.
 

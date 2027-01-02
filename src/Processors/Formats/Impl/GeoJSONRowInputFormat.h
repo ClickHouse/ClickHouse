@@ -11,8 +11,9 @@ namespace DB
 {
 
 class FormatFactory;
+class PeekableReadBuffer;
 
-/// Reads a GeoJSON FeatureCollection, yielding one row per feature.
+/// Reads a GeoJSON Feature or FeatureCollection, yielding one row per feature.
 /// The output schema is: id String, geometry Geometry, properties JSON.
 class GeoJSONRowInputFormat final : public IRowInputFormat
 {
@@ -27,20 +28,23 @@ public:
     void resetParser() override;
 
 protected:
-    void readPrefix() override;
     void readSuffix() override;
 
 private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
+    bool readCollectionPrefix(PeekableReadBuffer & buf);
+    void readCollectionSuffix(ReadBuffer & buf);
+    bool readFeature(ReadBuffer & buf, MutableColumns & columns, RowReadExtension & ext);
     /// Read and validate a Feature's `geometry` member. When `col` is null the geometry is only
     /// validated (and nothing is inserted), so a `geometry` that is not a requested output column is
     /// still checked for structural validity instead of being skipped as generic JSON.
-    void readGeometry(IColumn * col);
-    void validateTopLevelTypeMember(ReadBuffer & buf);
+    void readGeometry(ReadBuffer & buf, IColumn * col);
+    bool readTopLevelType(ReadBuffer & buf);
 
     const FormatSettings format_settings;
     bool first_row = true;
     bool done = false;
+    bool single_feature = false;
     /// Whether the required top-level `type` member was seen and validated as `FeatureCollection`.
     bool top_level_type_validated = false;
 

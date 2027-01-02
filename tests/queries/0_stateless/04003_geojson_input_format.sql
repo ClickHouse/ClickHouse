@@ -1,5 +1,20 @@
 -- Tests for the GeoJSON input format.
 
+-- A standalone Feature uses the same columns and validation as a collection member.
+SELECT id, geometry, JSONExtractString(properties, 'name')
+FROM format('GeoJSON', '{"type":"Feature","id":7,"geometry":{"type":"Point","coordinates":[13,52]},"properties":{"name":"Berlin"}}');
+
+-- Members before type must be preserved, including when only id is requested.
+SELECT id
+FROM format('GeoJSON', 'id String', '{"id":"late","geometry":null,"properties":{},"type":"Feature"};');
+
+SELECT isNull(id), variantType(geometry)
+FROM format('GeoJSON', '{"geometry":null,"properties":null,"type":"Feature"}');
+
+SELECT id FROM format('GeoJSON', 'id String', '{"type":"Feature","id":"bad","properties":{}}'); -- { serverError INCORRECT_DATA }
+SELECT id FROM format('GeoJSON', '{"type":"Feature","geometry":null,"properties":{},"type":"Feature"}'); -- { serverError INCORRECT_DATA }
+SELECT id FROM format('GeoJSON', '{"type":"Feature","geometry":null,"properties":{}} {}'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+
 -- Basic FeatureCollection with a Point geometry.
 SELECT id, geometry, JSONExtractString(properties, 'name') AS name
 FROM format('GeoJSON', '{
@@ -231,7 +246,7 @@ FROM format('GeoJSON', '{
     ]
 }');
 
--- The top-level 'type' must be 'FeatureCollection': a wrong value is rejected.
+-- A Feature cannot contain a features array.
 SELECT count()
 FROM format('GeoJSON', '{"type":"Feature","features":[]}'); -- { serverError INCORRECT_DATA }
 
