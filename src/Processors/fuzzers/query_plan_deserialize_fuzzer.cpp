@@ -55,8 +55,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         query_context->makeQueryContext();
 
         ReadBufferFromMemory in(data, size);
-        auto plan_and_sets = QueryPlan::deserialize(
-            in, query_context, getBinaryTypeDecodingComplexityLimit(query_context), /* skip_data */ false, /* external_data */ true);
+        auto plan_and_sets = QueryPlan::deserialize(in, query_context, getBinaryTypeDecodingComplexityLimit(query_context));
         std::ignore = QueryPlan::makeSets(std::move(plan_and_sets), query_context);
     }
     catch (...) // NOLINT(bugprone-empty-catch)
