@@ -1,0 +1,40 @@
+skip index
+1
+1
+2
+0
+1
+1
+2
+0
+primary key
+1
+1
+1
+1
+partition
+1
+1
+1
+1
+map
+1
+1
+1
+1
+string constant
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+key expression adds a NULL
+1
+1
+key expression removes the NULL
+1

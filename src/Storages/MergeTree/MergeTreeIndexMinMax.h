@@ -98,6 +98,7 @@ private:
     mutable ExpressionActionsPtr minmax_actions;
     size_t min_granules_for_bulk_filtering = 0;
     DataTypes index_data_types;
+    VectorWithMemoryTracking<size_t> columns_may_hide_value_above_max;
     KeyCondition condition;
 };
 
