@@ -13,6 +13,8 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -238,8 +240,14 @@ void ASTDictionarySettings::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing or empty 'changes' in `DictionarySettings` during AST JSON deserialization");
 }
 
+bool ASTDictionarySettings::hasSecretParts() const
+{
+    return std::any_of(
+        changes.begin(), changes.end(), [](const auto & change) { return renderSecretChangeValue(change).has_value(); });
+}
+
 void ASTDictionarySettings::formatImpl(WriteBuffer & ostr,
-                                       const FormatSettings &,
+                                       const FormatSettings & settings,
                                        FormatState &,
                                        FormatStateStacked) const
 {
@@ -251,7 +259,9 @@ void ASTDictionarySettings::formatImpl(WriteBuffer & ostr,
             ostr << ", ";
 
         formatSettingName(it->name, ostr);
-        ostr << " = " << formatSettingValue(it->value);
+        ostr << " = ";
+        if (!formatHiddenChangeValue(*it, settings, ostr))
+            ostr << formatSettingValue(it->value);
     }
     ostr << ")";
 }

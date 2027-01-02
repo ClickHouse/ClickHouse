@@ -40,6 +40,27 @@ std::optional<String> renderSecretChangeValue(const SettingChange & change)
 }
 
 
+bool formatHiddenChangeValue(const SettingChange & change, const IAST::FormatSettings & format, WriteBuffer & ostr)
+{
+    if (format.show_secrets)
+        return false;
+
+    const auto masked = renderSecretChangeValue(change);
+    if (!masked)
+        return false;
+
+    ostr << *masked;
+    if (format.hidden_secrets && *masked == HIDDEN_SECRET_LITERAL)
+        format.hidden_secrets->add(change.value);
+    else if (format.hidden_secrets)
+    {
+        format.hidden_secrets->add(formatSettingValue(change.value), *masked);
+        format.hidden_secrets->addParameters(change.value);
+    }
+    return true;
+}
+
+
 NameToNameMap ASTSetQuery::getQueryParametersMap() const
 {
     NameToNameMap result;
@@ -120,23 +141,9 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
         if (change.shorthand && change.value == Field(true))
             continue;
 
-        std::optional<String> masked;
-        if (!format.show_secrets)
-            masked = renderSecretChangeValue(change);
-
-        if (masked)
-        {
-            ostr << " = " << *masked;
-            if (format.hidden_secrets && *masked == HIDDEN_SECRET_LITERAL)
-                format.hidden_secrets->add(change.value);
-            else if (format.hidden_secrets)
-            {
-                format.hidden_secrets->add(formatSettingValue(change.value), *masked);
-                format.hidden_secrets->addParameters(change.value);
-            }
-        }
-        else
-            ostr << " = " << formatSettingValue(change.value);
+        ostr << " = ";
+        if (!formatHiddenChangeValue(change, format, ostr))
+            ostr << formatSettingValue(change.value);
     }
 
     for (const auto & setting_name : default_settings)

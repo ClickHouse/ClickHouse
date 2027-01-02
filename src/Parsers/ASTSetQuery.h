@@ -15,6 +15,9 @@ constexpr char QUERY_PARAMETER_NAME_PREFIX[] = "param_";
 /// The SQL text hiding the value of a secret setting change, or `nullopt` when it carries no secret.
 std::optional<String> renderSecretChangeValue(const SettingChange & change);
 
+/// Prints the text hiding the value of a secret setting change. Returns false, printing nothing, when there is nothing to hide.
+bool formatHiddenChangeValue(const SettingChange & change, const IAST::FormatSettings & format, WriteBuffer & ostr);
+
 /** SET query
   */
 class ASTSetQuery : public IAST

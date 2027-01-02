@@ -924,6 +924,17 @@ def test_create_dictionary():
         f"LIFETIME(MIN 0 MAX 10) LAYOUT(FLAT())"
     )
 
+    # The only secret is in SETTINGS.
+    node.query(
+        f"CREATE DICTIONARY dict4 (n int DEFAULT 0) PRIMARY KEY n "
+        f"SOURCE(CLICKHOUSE(TABLE 'test')) LIFETIME(MIN 0 MAX 10) LAYOUT(FLAT()) "
+        f"SETTINGS(s3_base = 'user:{password}@host')"
+    )
+
+    # The definition is read back from the metadata file, which keeps the value.
+    node.query("DETACH DICTIONARY dict4")
+    node.query("ATTACH DICTIONARY dict4")
+
     for toggle, secret in enumerate(["[HIDDEN]", password]):
         assert (
             node.query(f"SHOW CREATE TABLE dict1 {show_secrets}={toggle}")
@@ -938,6 +949,12 @@ def test_create_dictionary():
         assert (
             node.query(f"SHOW CREATE TABLE dict3 {show_secrets}={toggle}")
             == f"CREATE DICTIONARY default.dict3\\n(\\n    `n` int DEFAULT 0\\n)\\nPRIMARY KEY n\\nSOURCE(HTTP(URL \\'http://localhost:8123/dict.tsv\\' FORMAT \\'TabSeparated\\' CREDENTIALS (USER \\'huser\\' PASSWORD \\'{secret}\\')))\\nLIFETIME(MIN 0 MAX 10)\\nLAYOUT(FLAT())\n"
+        )
+
+        s3_base = f"user:{password}@host" if toggle else "[HIDDEN]"
+        assert (
+            node.query(f"SHOW CREATE TABLE dict4 {show_secrets}={toggle}")
+            == f"CREATE DICTIONARY default.dict4\\n(\\n    `n` int DEFAULT 0\\n)\\nPRIMARY KEY n\\nSOURCE(CLICKHOUSE(TABLE \\'test\\'))\\nLIFETIME(MIN 0 MAX 10)\\nLAYOUT(FLAT())\\nSETTINGS(s3_base = \\'{s3_base}\\')\n"
         )
 
         assert (
@@ -964,6 +981,10 @@ def test_create_dictionary():
             "CREATE DICTIONARY dict3 (`n` int DEFAULT 0) PRIMARY KEY n "
             "SOURCE(HTTP(URL 'http://localhost:8123/dict.tsv' FORMAT 'TabSeparated' CREDENTIALS (USER 'huser' PASSWORD '[HIDDEN]'))) "
             "LIFETIME(MIN 0 MAX 10) LAYOUT(FLAT())",
+
+            "CREATE DICTIONARY dict4 (`n` int DEFAULT 0) PRIMARY KEY n "
+            "SOURCE(CLICKHOUSE(TABLE 'test')) "
+            "LIFETIME(MIN 0 MAX 10) LAYOUT(FLAT()) SETTINGS(s3_base = '[HIDDEN]')",
         ],
         must_not_contain=[password],
     )
@@ -971,6 +992,7 @@ def test_create_dictionary():
     node.query("DROP DICTIONARY dict1")
     node.query("DROP DICTIONARY dict2")
     node.query("DROP DICTIONARY dict3")
+    node.query("DROP DICTIONARY dict4")
 
 
 def test_backup_to_s3():

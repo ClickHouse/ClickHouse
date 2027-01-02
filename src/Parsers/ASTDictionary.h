@@ -90,6 +90,9 @@ public:
     String getID(char) const override { return "Dictionary settings"; }
 
     ASTPtr clone() const override;
+
+    bool hasSecretParts() const override;
+
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
