@@ -18,6 +18,7 @@ namespace Setting
     extern const SettingsBool optimize_if_chain_to_multiif;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace
@@ -165,6 +166,7 @@ void IfChainToMultiIfPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr co
         settings[Setting::allow_execute_multiif_columnar],
         settings[Setting::use_variant_as_common_type],
         settings[Setting::allow_lossy_numeric_supertype],
+        settings[Setting::use_variant_as_common_type_for_tuple_elements],
         /*optimize_if_transform_const_strings_to_lowcardinality=*/false);
     IfChainToMultiIfPassVisitor visitor(std::move(multi_if_function_ptr), std::move(context));
     visitor.visit(query_tree_node);

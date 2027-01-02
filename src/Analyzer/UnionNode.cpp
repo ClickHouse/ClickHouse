@@ -49,6 +49,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 UnionNode::UnionNode(
@@ -124,14 +125,18 @@ NamesAndTypes UnionNode::computeProjectionColumns() const
     DataTypes projection_column_types;
     projection_column_types.resize(projections_size);
 
+    const auto & settings = getContext()->getSettingsRef();
     size_t columns_size = query_node_projection.size();
     for (size_t column_index = 0; column_index < columns_size; ++column_index)
     {
         for (size_t projection_index = 0; projection_index < projections_size; ++projection_index)
             projection_column_types[projection_index] = projections[projection_index][column_index].type;
 
-        auto result_type = getContext()->getSettingsRef()[Setting::use_variant_as_common_type]
-            ? getLeastSupertypeOrVariant(projection_column_types)
+        auto result_type = settings[Setting::use_variant_as_common_type]
+            ? getLeastSupertypeOrVariant(
+                  projection_column_types,
+                  /*allow_lossy_numeric=*/ false,
+                  settings[Setting::use_variant_as_common_type_for_tuple_elements])
             : getLeastSupertype(projection_column_types);
         result_columns.emplace_back(projections.front()[column_index].name, std::move(result_type));
     }

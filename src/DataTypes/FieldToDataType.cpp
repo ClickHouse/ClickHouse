@@ -201,6 +201,15 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Decimal512 &, UInt32 sc
 }
 
 template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::getCommonType(const DataTypes & types) const
+{
+    if constexpr (on_error == LeastSupertypeOnError::Variant)
+        return getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, use_variant_as_common_type_for_tuple_elements);
+    else
+        return getLeastSupertype<on_error>(types);
+}
+
+template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Array & x) const
 {
     checkStackSize();
@@ -211,7 +220,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Array & x) const
     for (const Field & elem : x)
         element_types.emplace_back(applyVisitor(*this, elem));
 
-    return make_intrusive<DataTypeArray>(getLeastSupertype<on_error>(element_types));
+    return make_intrusive<DataTypeArray>(getCommonType(element_types));
 }
 
 template <LeastSupertypeOnError on_error>
@@ -246,9 +255,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Map & map) const
         value_types.push_back(applyVisitor(*this, tuple[1]));
     }
 
-    return make_intrusive<DataTypeMap>(
-        getLeastSupertype<on_error>(key_types),
-        getLeastSupertype<on_error>(value_types));
+    return make_intrusive<DataTypeMap>(getCommonType(key_types), getCommonType(value_types));
 }
 
 template <LeastSupertypeOnError on_error>
@@ -268,7 +275,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const NumberLiteral & x) cons
 {
     /// Resolve the NumberLiteral to a concrete Field value, then infer the type from that.
     Field resolved = Field(x).resolveNumberLiteral();
-    return applyVisitor(FieldToDataType<on_error>(), resolved);
+    return applyVisitor(*this, resolved);
 }
 
 template <LeastSupertypeOnError on_error>

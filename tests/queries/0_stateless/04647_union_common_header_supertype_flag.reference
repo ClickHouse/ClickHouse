@@ -41,7 +41,7 @@ control: mixed branches, unflagged first
 Variant(Int64, UInt64)
 3
 control: tuple with flags in both directions
-Variant(Tuple(Int64, Int64), Tuple(UInt64, UInt64))
+Tuple(Int64, Variant(Int64, UInt64))
 conversion steps: primary
 4
 conversion steps: mixed branches, flagged first
