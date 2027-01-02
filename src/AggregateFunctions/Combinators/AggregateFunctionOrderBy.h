@@ -18,6 +18,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 
@@ -56,6 +57,10 @@ struct OrderByArrayNode
     {
         UInt64 size = 0;
         readVarUInt(size, buf);
+        /// The size is read from untrusted data: check it before it is added to the size of the header and allocated.
+        if (size > DEFAULT_MAX_STRING_SIZE)
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE,
+                "Too large size of a value in the state of the OrderBy combinator: {} (maximum: {})", size, DEFAULT_MAX_STRING_SIZE);
         char * place = arena->alignedAlloc(sizeof(OrderByArrayNode) + size, alignof(OrderByArrayNode));
         auto * node = reinterpret_cast<OrderByArrayNode *>(place);
         node->size = size;
@@ -247,9 +252,9 @@ public:
         UInt64 elems = 0;
         readVarUInt(elems, buf);
         auto & value = Base::data(place).value;
-        value.resize_exact(elems, arena);
+        /// The number of values is read from untrusted data, so the memory is not allocated for it in advance.
         for (UInt64 i = 0; i < elems; ++i)
-            value[i] = Node::read(buf, arena);
+            value.push_back(Node::read(buf, arena), arena);
     }
 
     /// Finalization: deinterleave into columns, sort, feed sorted nested-arg columns into nested,
