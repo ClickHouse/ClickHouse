@@ -312,6 +312,7 @@ private:
         String name;       /// "size" in  "size String Alias formatReadableSize(size_bytes)"
         DataTypePtr type;  /// String in "size String Alias formatReadableSize(size_bytes)", or something different came from query
         ASTPtr expression; /// formatReadableSize(size_bytes) in "size String Alias formatReadableSize(size_bytes)"
+        ContextPtr policy_context; /// Set if the row policy of the child reads the column: the context to analyze `expression` in.
     };
 
     using Aliases = std::vector<AliasData>;
@@ -324,7 +325,8 @@ private:
         bool & is_smallest_column_requested,
         Aliases & aliases,
         bool cast_drifted_columns,
-        const NameSet & child_dependency_names) const;
+        const NameSet & child_dependency_names,
+        const ContextPtr & policy_context) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -357,7 +359,10 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
+        [[nodiscard]] ContextPtr getContext() const { return policy_context; }
+
     private:
+        ContextPtr policy_context;
         std::string filter_column_name; // complex filter, may contain logic operations
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;

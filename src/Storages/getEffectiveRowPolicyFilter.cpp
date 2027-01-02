@@ -87,13 +87,12 @@ bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & s
     }
 }
 
-ContextPtr makeContextForRowPolicyFilter(const ContextPtr & context)
+ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context)
 {
-    if (!context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
-        return context;
-
     auto policy_context = Context::createCopy(context);
-    policy_context->setSetting("enable_case_insensitive_syntax", false);
+    policy_context->isolateExternalTables();
+    if (policy_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        policy_context->setSetting("enable_case_insensitive_syntax", false);
     return policy_context;
 }
 

@@ -239,6 +239,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
     new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
     new_context->setIsExplain(context->isExplain());
+    /// A view that a row policy reads is a part of the policy.
+    if (context->areExternalTablesIsolated())
+        new_context->isolateExternalTables();
     if (context->isExplainWhatIf())
         new_context->setExplainWhatIf();
 

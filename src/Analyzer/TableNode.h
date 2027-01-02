@@ -123,6 +123,9 @@ public:
         is_recursive_cte_table = value;
     }
 
+    [[nodiscard]] bool areExternalTablesIsolated() const { return external_tables_isolated; }
+    void setExternalTablesIsolated() { external_tables_isolated = true; }
+
     /// Return true if table node has table expression modifiers, false otherwise
     [[nodiscard]] bool hasTableExpressionModifiers() const
     {
@@ -204,6 +207,8 @@ private:
     MaterializedCTEPtr materialized_cte;
     /// Hash of the substituted inner query if `storage` is a parameterized view, see `isEqualImpl`.
     std::optional<IASTHash> parameterized_view_query_hash;
+    /// Resolved in a row policy context: a view it names can read other tables than the same view in the reader's query.
+    bool external_tables_isolated = false;
 
     static constexpr size_t materialized_cte_subquery_index = 0;
     static constexpr size_t children_size = materialized_cte_subquery_index + 1;
