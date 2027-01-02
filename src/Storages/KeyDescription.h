@@ -58,7 +58,7 @@ public:
     bool use_pre_26_9_modulo = false;
 
     /// ID of this ordering for engines that can change their sorting key, e.g. Iceberg.
-    std::optional<Int32> getSortOrderID() const
+    [[nodiscard]] std::optional<Int32> getSortOrderID() const
     {
         if (has_sort_order_id)
             return sort_order_id;
