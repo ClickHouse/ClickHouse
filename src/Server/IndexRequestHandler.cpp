@@ -38,7 +38,9 @@ void IndexRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerR
     }
     else
     {
-        StaticRequestHandler(server, "Ok.\n", parseHTTPResponseHeaders("text/html; charset=UTF-8")).handleRequest(request, response, write_event);
+        auto headers = http_response_headers_override;
+        headers["Content-Type"] = "text/html; charset=UTF-8";
+        StaticRequestHandler(server, "Ok.\n", headers).handleRequest(request, response, write_event);
     }
 }
 
