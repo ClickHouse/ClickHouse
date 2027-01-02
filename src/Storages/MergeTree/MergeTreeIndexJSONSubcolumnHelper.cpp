@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/RPNBuilder.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
@@ -207,6 +208,23 @@ static ColumnPtr createDefaultColumn(const DataTypePtr & type)
     return column;
 }
 
+/// What a subcolumn of a type that cannot be NULL reads where the JSON path is missing, or nullptr if that is unknown.
+static ColumnPtr createMissingSubcolumn(const String & column_name, const DataTypePtr & type)
+{
+    static constexpr std::string_view null_map_suffix = "`.null";
+
+    const auto hint_pos = column_name.find(".:`");
+    if (!isUInt8(type) || hint_pos == String::npos || !column_name.ends_with(".null"))
+        return createDefaultColumn(type);
+
+    /// The null map of the hinted type itself (`json.a.:`Int64`.null`) reads 1. A name nested deeper can be a null map,
+    /// which reads 1, or a path of a nested `JSON`, which reads 0.
+    if (column_name.find('`', hint_pos + 3) + null_map_suffix.size() != column_name.size())
+        return nullptr;
+
+    return ColumnUInt8::create(1, static_cast<UInt8>(1));
+}
+
 ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node)
 {
     const auto & key_type = key_node.getDAGNode()->getWithoutAlias()->result_type;
@@ -221,10 +239,11 @@ ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node)
             const auto target = function->getArgumentAt(1);
             if (!canContainNull(*source_type))
             {
-                if (!target.isConstant())
+                auto source_column = createMissingSubcolumn(function->getArgumentAt(0).getColumnName(), source_type);
+                if (!source_column || !target.isConstant())
                     return nullptr;
 
-                ColumnsWithTypeAndName arguments{{createDefaultColumn(source_type), source_type, ""}, target.getConstantColumn()};
+                ColumnsWithTypeAndName arguments{{source_column, source_type, ""}, target.getConstantColumn()};
                 try
                 {
                     return function->getDAGNode()->function_base->execute(arguments, key_type, 1, /*dry_run=*/ false)
@@ -240,11 +259,11 @@ ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node)
     }
 
     /// Otherwise the key is the subcolumn, or a `CAST` of a subcolumn that reads NULL: NULL where the key type can hold it,
-    /// else the default of the key type.
+    /// else the default of the key type, or 1 for a null map.
     if (canContainNull(*key_type))
         return key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
 
-    return createDefaultColumn(key_type);
+    return createMissingSubcolumn(key_node.getColumnName(), key_type);
 }
 
 bool isJSONPathFilterSafe(
