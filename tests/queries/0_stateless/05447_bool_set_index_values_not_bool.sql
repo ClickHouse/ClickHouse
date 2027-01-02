@@ -60,6 +60,11 @@ SELECT 'skip subquery', groupArray(b) FROM (SELECT b FROM t_nb_skip WHERE b NOT 
 SELECT 'saf has', groupArray(b) FROM (SELECT b FROM t_saf_skip WHERE NOT has(CAST([2], 'Array(LowCardinality(UInt8))'), b) ORDER BY b) SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT 'saf array has', groupArray(a) FROM (SELECT a FROM t_saf_skip WHERE NOT has(CAST([[2]], 'Array(Array(LowCardinality(UInt8)))'), a) ORDER BY a) SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT 'tonullable literal', groupArray(b) FROM (SELECT b FROM t_bool_key WHERE toNullable(b) NOT IN (2) ORDER BY b);
+-- A `Bool` set element can hold another byte too.
+SELECT 'tonullable bool', groupArray(b) FROM (SELECT b FROM t_bool_key WHERE toNullable(b) NOT IN (SELECT x FROM t_bool_bytes WHERE x = reinterpret(toUInt8(2), 'Bool')) ORDER BY b);
+SELECT 'nb bool', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b NOT IN (SELECT reinterpret(toUInt8(2), 'Bool')) ORDER BY b);
+SELECT 'tonullable bool in', count() FROM t_bool_key WHERE toNullable(b) IN (SELECT reinterpret(toUInt8(2), 'Bool'));
+SELECT 'nb bool has', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE NOT has([reinterpret(toUInt8(2), 'Bool')], b) ORDER BY b) SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT 'tostring literal', groupArray(b) FROM (SELECT b FROM t_bool_tostring WHERE b NOT IN (2) ORDER BY b);
 SELECT 'bytes subquery', count() FROM t_bool_bytes WHERE x IN (SELECT toUInt8(2));
 SELECT 'bytes has', count() FROM t_bool_bytes WHERE has([toUInt8(2)], x);

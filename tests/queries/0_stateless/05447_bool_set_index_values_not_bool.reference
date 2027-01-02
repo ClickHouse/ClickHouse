@@ -16,6 +16,10 @@ skip subquery	[false,true]
 saf has	[false,true]
 saf array has	[[false],[true]]
 tonullable literal	[false,true]
+tonullable bool	[false,true]
+nb bool	[false,true]
+tonullable bool in	0
+nb bool has	[false,true]
 tostring literal	[false,true]
 bytes subquery	16
 bytes has	16
