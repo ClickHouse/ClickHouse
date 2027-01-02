@@ -6,6 +6,7 @@
 # - `CREATE TABLE` without a table engine works in a namespace whose location has no scheme, as OneLake
 #   can report it (`<workspace>/<path>`), and in a namespace with a full `abfss://` location;
 # - `ALTER DATABASE ... MODIFY SETTING` replaces the client credentials of a database that is in use;
+# - `CREATE TABLE` with two fields that have the same full name is refused, and the catalog gets no table;
 # - `DROP TABLE` removes the table from the catalog.
 # A mock stands in for the catalog and for the token service. No query reads or writes table data.
 # `SHOW CREATE TABLE` masks the container of an `abfss://` location, so the test replaces this part.
@@ -143,6 +144,10 @@ for namespace in plain full; do
     ${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.\`${namespace}.t\`"
     ${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE ${DB}.\`${namespace}.t\` FORMAT TSVRaw" | sed -e "s/${DB}/db/" -e "s,abfss://[^@]*@,abfss://CONTAINER@,"
 done
+
+echo "-- two fields with the same full name"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${DB}.\`plain.refused\` (s Tuple(c String), \`s.c\` String)" 2>&1 | grep -m1 -oE "full name '[^']*'.*\((BAD_ARGUMENTS)\)"
+${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.\`plain.refused\`"
 
 echo "-- new client credentials"
 echo "client of the latest catalog request: $(mock_state last_client)"

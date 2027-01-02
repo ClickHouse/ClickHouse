@@ -267,6 +267,8 @@ Poco::JSON::Object::Ptr buildInitialTableMetadata(
     }
 
     const auto field_ids = validateSchema(schema, format_version);
+    if (const auto violation = IcebergSchemaProcessor::findDuplicateFullName(*schema))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid 'schema': {}", *violation);
     schema->set(f_schema_id, 0);
     prepareInitialPartitionSpec(partition_spec, field_ids);
     prepareInitialSortOrder(write_order, field_ids);

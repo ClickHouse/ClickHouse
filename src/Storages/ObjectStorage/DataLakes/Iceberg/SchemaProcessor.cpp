@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -939,6 +940,14 @@ std::optional<String> findStructViolation(
     return {};
 }
 
+/// `schema` is one that `findSchemaViolation` accepts.
+FieldIndex indexFields(const Poco::JSON::Object & schema)
+{
+    FieldIndex index;
+    findStructViolation(schema, std::nullopt, "", index);
+    return index;
+}
+
 /// The rules of `identifier-field-ids`, checked in the order of the Java implementation.
 std::optional<String> findIdentifierViolation(const Poco::JSON::Object & schema, const FieldIndex & index)
 {
@@ -1368,6 +1377,26 @@ std::optional<String> IcebergSchemaProcessor::findSchemaViolation(const Poco::JS
 
     if (is_table_schema)
         return findIdentifierViolation(schema, index);
+    return {};
+}
+
+std::optional<String>
+IcebergSchemaProcessor::findDuplicateFullName(const Poco::JSON::Object & schema, const Poco::JSON::Object * previous_schema)
+{
+    std::map<String, std::vector<Int64>> ids_by_name;
+    for (const auto & [id, field] : indexFields(schema))
+        ids_by_name[field.path].push_back(id);
+
+    const FieldIndex previous_index = previous_schema ? indexFields(*previous_schema) : FieldIndex{};
+    auto had_name_before = [&](Int64 id, const String & name)
+    {
+        const auto it = previous_index.find(id);
+        return it != previous_index.end() && it->second.path == name;
+    };
+
+    for (const auto & [name, ids] : ids_by_name)
+        if (ids.size() > 1 && !std::ranges::all_of(ids, [&](Int64 id) { return had_name_before(id, name); }))
+            return fmt::format("several fields have the full name '{}', give one of them another name", name);
     return {};
 }
 

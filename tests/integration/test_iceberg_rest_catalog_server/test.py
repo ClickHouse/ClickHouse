@@ -1605,6 +1605,8 @@ def test_malformed_create_table(started_cluster):
 
     duplicate_ids = {"type": "struct", "fields": [{"id": 1, "name": "a", "type": "int"}, {"id": 1, "name": "b", "type": "int"}]}
     bad_spec = {"fields": [{"source-id": 9, "field-id": 1000, "name": "p", "transform": "identity"}]}
+    struct_with_c = {"type": "struct", "fields": [{"id": 3, "name": "c", "required": False, "type": "int"}]}
+    duplicate_full_names = {"type": "struct", "fields": [{"id": 1, "name": "s", "required": False, "type": struct_with_c}, {"id": 2, "name": "s.c", "required": False, "type": "int"}]}
     unknown_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": True, "type": "bogus"}]}
     unknown_v3_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": False, "type": "unknown"}]}
     nested_v3_type = {"type": "struct", "fields": [{"id": 1, "name": "x", "required": False, "type": {"type": "list", "element-id": 2, "element-required": False, "element": "variant"}}]}
@@ -1620,6 +1622,7 @@ def test_malformed_create_table(started_cluster):
         {"name": "", "schema": DEFAULT_SCHEMA},
         {"name": "t"},  # no schema
         {"name": "t", "schema": duplicate_ids},
+        {"name": "t", "schema": duplicate_full_names},
         {"name": "t", "schema": unknown_type},
         {"name": "t", "schema": unknown_v3_type},
         {"name": "t", "schema": nested_v3_type},
@@ -2731,6 +2734,7 @@ def test_commit_schema_evolution(started_cluster):
     def assert_schema_rejected(schema, table="events"):
         response = commit_schema(schema, table, expected_code=400)
         assert_error_shape(response, "BadRequestException")
+        return response
 
     # Returns (current-schema-id, ids of all schemas, last-column-id).
     def schema_state():
@@ -2781,6 +2785,12 @@ def test_commit_schema_evolution(started_cluster):
     # Readers use `initial-default` for existing rows, so a default changes values of `name` in rows already written.
     assert_schema_rejected(schema_of(id_column, name_column | {"initial-default": "x"}))
     assert_schema_rejected(schema_of(id_column, name_column | {"write-default": "x"}))
+    # Column `s.c` and field `c` of struct `s` have the same full name.
+    struct_with_c = {"type": "struct", "fields": [{"id": 5, "name": "c", "required": False, "type": "int"}]}
+    struct_column = {"id": 4, "name": "s", "required": False, "type": struct_with_c}
+    dotted_column = {"id": 6, "name": "s.c", "required": False, "type": "int"}
+    response = assert_schema_rejected(schema_of(id_column, name_column, struct_column, dotted_column))
+    assert "several fields have the full name 's.c'" in response.text
 
     # Add list column `tags`. Its elements have field id 5.
     tags_type = {"type": "list", "element-id": 5, "element-required": False, "element": "string"}
@@ -2825,6 +2835,29 @@ def test_commit_schema_evolution(started_cluster):
     # Both tables still use `id`, so the catalog rejects a schema without `id`.
     assert_schema_rejected(schema_of(name_column), "partitioned")
     assert_schema_rejected(schema_of(name_column), "sorted")
+
+    # A table from elsewhere can already have two fields with the same full name. It still accepts other changes.
+    create_table(ns, "same_names", schema_of(struct_column, dotted_column | {"name": "renamed"}))
+    metadata = unregister_table(ns, "same_names").json()["metadata"]
+    metadata["schemas"][0]["fields"][1]["name"] = "s.c"
+    data = json.dumps(metadata).encode()
+    metadata_location = f"{metadata['location']}/metadata/00000-{uuid.uuid4()}.metadata.json"
+    cluster.minio_client.put_object(BUCKET, metadata_key(metadata_location), io.BytesIO(data), len(data))
+    register_table(ns, "same_names", metadata_location)
+    new_column = {"id": 7, "name": "other", "required": False, "type": "int"}
+    commit_schema(schema_of(struct_column, dotted_column, new_column), "same_names")
+    # A new column cannot take the name that `s.c` had.
+    renamed_column = dotted_column | {"name": "renamed"}
+    new_dotted_column = {"id": 8, "name": "s.c", "required": False, "type": "int"}
+    response = assert_schema_rejected(schema_of(struct_column, renamed_column, new_column, new_dotted_column), "same_names")
+    assert "several fields have the full name 's.c'" in response.text
+    # A commit can select an older schema in which the same fields already have this name.
+    commit_table(ns, "same_names", [], [set_current_schema(0)])
+    # After `s.c` got another name, a commit cannot select a schema in which it has the name of the struct field again.
+    commit_schema(schema_of(struct_column, renamed_column), "same_names")
+    response = commit_table(ns, "same_names", [], [set_current_schema(0)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    assert "several fields have the full name 's.c'" in response.text
 
 
 def test_clickhouse_add_column(started_cluster):

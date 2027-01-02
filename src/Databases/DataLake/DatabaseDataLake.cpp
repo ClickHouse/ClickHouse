@@ -1525,6 +1525,7 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
     /// Build JSON for the CreateTable request to the catalog. It includes schema, specs, and properties, but not location.
     auto metadata_object = Iceberg::createEmptyMetadataFile(
         /* path_location */ "", columns, partition_by, order_by, context_, (*storage_settings)[DataLakeStorageSetting::iceberg_format_version]).first;
+    Iceberg::checkFieldNamesOfNewTable(metadata_object);
     Iceberg::setMetadataCompressionCodecProperty(metadata_object, context_);
 
     catalog->createNamespaceIfNotExists(namespace_name);

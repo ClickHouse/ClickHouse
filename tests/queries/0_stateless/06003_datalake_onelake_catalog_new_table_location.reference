@@ -12,6 +12,9 @@ CREATE TABLE db.`full.t`
     `x` String
 )
 ENGINE = Iceberg('abfss://CONTAINER@onelake.dfs.fabric.microsoft.com/lh.Lakehouse/Tables/full/t')
+-- two fields with the same full name
+full name 's.c', give one of them another name. (BAD_ARGUMENTS)
+0
 -- new client credentials
 client of the latest catalog request: client1
 1

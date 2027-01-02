@@ -121,7 +121,9 @@ SELECT * FROM ${TABLE_B}_reopened ORDER BY id;
 field_ids "${TABLE_B_DIR}"
 
 # A top-level column named `a.b` (id 2) and the field `b` of the tuple `a` (id 3) have the same dotted path.
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE_C} (a Tuple(b Int64), \`a.b\` Int64) ENGINE = IcebergLocal('${TABLE_C_DIR}/')"
+# `CREATE` refuses such a schema, so the column gets its name in the metadata file.
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE_C} (a Tuple(b Int64), column_to_rename Int64) ENGINE = IcebergLocal('${TABLE_C_DIR}/')"
+sed -i 's/"column_to_rename"/"a.b"/' "${TABLE_C_DIR}/metadata/v1.metadata.json"
 lower_last_column_id "${TABLE_C_DIR}" 2
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --iceberg_metadata_staleness_ms=0 --multiquery -q "
 CREATE TABLE ${TABLE_C}_reopened ENGINE = IcebergLocal('${TABLE_C_DIR}/');

@@ -1392,6 +1392,7 @@ void IcebergMetadata::createInitial(
 
     auto [metadata_content_object, metadata_content] = createEmptyMetadataFile(
         location_path, *columns, partition_by, order_by, local_context, (*configuration_ptr->getDataLakeSettings())[DataLakeStorageSetting::iceberg_format_version]);
+    Iceberg::checkFieldNamesOfNewTable(metadata_content_object);
     const auto compression_method = setMetadataCompressionCodecProperty(metadata_content_object, local_context);
     if (metadata_content_object->has("properties"))
         metadata_content = stringifyJSON(metadata_content_object, 4);

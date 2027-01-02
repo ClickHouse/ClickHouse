@@ -58,8 +58,13 @@ echo "union branches with the same name"
 ${CLICKHOUSE_LOCAL} --input-format Avro -S 'id Int32, `u.R.x` Int32' --query 'SELECT * FROM table' < "${CURDIR}"/data_avro/union_same_name_record_branches.avro
 
 echo "IcebergLocal"
+# `CREATE` refuses two Iceberg fields with one full name, so the column gets its name in the metadata file.
+${CLICKHOUSE_LOCAL} --query "
+    CREATE TABLE t (id Int32, s Tuple(x Nullable(Int32)), column_to_rename Nullable(Int32)) ENGINE = IcebergLocal('${DIR}/ice/', 'Avro');
+"
+sed -i 's/"column_to_rename"/"s.x"/' "${DIR}/ice/metadata/v1.metadata.json"
 ${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 --async_insert=0 --query "
-    CREATE TABLE t (id Int32, s Tuple(x Nullable(Int32)), \`s.x\` Nullable(Int32)) ENGINE = IcebergLocal('${DIR}/ice/', 'Avro');
+    CREATE TABLE t ENGINE = IcebergLocal('${DIR}/ice/', 'Avro');
     INSERT INTO t VALUES (1, tuple(7), 99);
     SELECT \`s.x\` FROM t;
     SELECT id, \`s.x\` FROM t;

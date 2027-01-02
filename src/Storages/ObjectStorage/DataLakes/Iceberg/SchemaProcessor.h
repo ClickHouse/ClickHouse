@@ -176,6 +176,11 @@ public:
     /// `identifier-field-ids` entry that is not a required primitive field outside lists, maps and optional structs.
     static std::optional<String> findSchemaViolation(const Poco::JSON::Object & schema, bool is_table_schema);
 
+    /// A full name (`s.c` for the field `c` of a struct `s`) that several fields of `schema` have: Iceberg libraries refuse such a schema.
+    /// Only for DDL: tables that already have it stay readable. A name is not reported if all its fields have it in `previous_schema`.
+    static std::optional<String>
+    findDuplicateFullName(const Poco::JSON::Object & schema, const Poco::JSON::Object * previous_schema = nullptr);
+
     /// Throws ICEBERG_SPECIFICATION_VIOLATION for the first invalid schema of a metadata.json: an entry of `schemas`,
     /// or the legacy `schema` when there is no `schemas`.
     static void checkTableSchemas(const Poco::JSON::Object & metadata);
