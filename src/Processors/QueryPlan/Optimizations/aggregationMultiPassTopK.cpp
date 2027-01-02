@@ -15,6 +15,8 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -40,6 +42,21 @@ bool isRowBoundedCount(const PositionalAggregateDescription & aggregate)
     const String name = function.getName();
     return (name == "count" || name == "uniqExact" || name == "uniqExactIf") && aggregate.parameters.empty()
         && WhichDataType(function.getResultType()).isUInt64();
+}
+
+/// The candidate pass finalizes all seeded groups before checking which ones have rows. Each aggregate
+/// must accept an empty state and return a small scalar. A missing key can make `mannWhitneyUTest` throw,
+/// and `groupArray` can fill memory with arrays for all candidates even when the aggregation spills.
+bool isSafeCandidateAggregate(const PositionalAggregateDescription & aggregate)
+{
+    if (isRowBoundedCount(aggregate))
+        return true;
+    const auto & function = *aggregate.function;
+    if (!aggregate.parameters.empty() || !function.getResultType()->isValueRepresentedByNumber())
+        return false;
+    const String name = function.getName();
+    return name == "sum" || name == "avg" || name == "min" || name == "max" || name == "argMin" || name == "argMax"
+        || name == "any" || name == "anyLast" || name == "deltaSum";
 }
 
 /// Whether every evaluation of the expressions gives the same values: a pass evaluates them again over other
@@ -111,6 +128,9 @@ void tryEnableMultiPassTopKAggregation(QueryPlan::Node & node)
     auto & aggregating = top_k->aggregating;
     const auto & description = aggregating.getDescription();
     if (description.only_merge || aggregating.isMergingSkipped() || !isRowBoundedCount(description.aggregates[top_k->rank_index]))
+        return;
+
+    if (!std::ranges::all_of(description.aggregates, isSafeCandidateAggregate))
         return;
 
     /// Every pass reads the input again, so the input must be a read of a `MergeTree` table under expressions and
