@@ -1,0 +1,4 @@
+MergeTree table exists: 1
+MergeTree	1	0
+ReplicatedMergeTree table exists: 1
+ReplicatedMergeTree	1	0

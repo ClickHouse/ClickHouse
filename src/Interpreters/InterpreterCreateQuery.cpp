@@ -4536,6 +4536,15 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// which is what `ast_drop->no_access_check` above is for.
         if (created && !renamed)
         {
+            /// A `Replicated` database retries a failed entry with the same UUID. Until the temporary table is
+            /// finally dropped, its UUID and data directory stay taken, and the retry fails with TABLE_ALREADY_EXISTS.
+            /// A synchronous drop waits for the snapshots of this query, so release them first.
+            if (current_context->getZooKeeperMetadataTransaction())
+            {
+                releaseQueryStorageSnapshots(current_context);
+                ast_drop->sync = true;
+            }
+
             auto drop_context = is_plain_create ? make_internal_context(/*bypass_size_guard=*/true) : make_drop_context(/*bypass_size_guard=*/true);
             try
             {
