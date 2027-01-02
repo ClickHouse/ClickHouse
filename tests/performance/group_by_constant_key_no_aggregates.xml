@@ -1,0 +1,5 @@
+<test>
+    <!-- A constant GROUP BY key next to another key, without aggregate functions. -->
+    <query>SELECT 'web' AS source, number % 1000000 AS k FROM numbers_mt(20000000) GROUP BY source, k FORMAT Null</query>
+    <query>SELECT 'web' AS source, repeat('x', 200) AS s, number % 1000000 AS k FROM numbers_mt(20000000) GROUP BY source, s, k FORMAT Null</query>
+</test>
