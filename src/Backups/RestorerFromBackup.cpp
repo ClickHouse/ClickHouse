@@ -196,7 +196,8 @@ namespace
                     continue;
 
                 const auto type_in_backup = InterpreterCreateQuery::getColumnType(
-                    column_in_backup, /*make_columns_nullable=*/ false, /*pin_current_state_version=*/ false, /*stored_definition=*/ true);
+                    column_in_backup, /*make_columns_nullable=*/ false, /*pin_current_state_version=*/ false,
+                    /*uuid_type_version=*/ 1, /*stored_definition=*/ true);
                 if (!haveSameSimpleAggregateFunctions(type_in_backup, column->type))
                     throw Exception(
                         ErrorCodes::CANNOT_RESTORE_TABLE,
