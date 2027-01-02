@@ -1,0 +1,42 @@
+-- a table with a path
+without the setting	test_file.json	10
+with the setting	test_file.1.json	10
+with the setting	test_file.json	10
+after one more insert	test_file.1.json	10
+after one more insert	test_file.2.json	10
+after one more insert	test_file.json	10
+-- a table without a path
+with the setting	data.1.JSON	10
+with the setting	data.JSON	10
+-- the file table function: gaps and names the writer does not create
+with the setting	f.1.json	10
+with the setting	f.2.json	10
+with the setting	f.5.json	10
+with the setting	f.json	10
+without the setting	f.json	10
+-- the numbered files are read in the order of their numbers
+0
+2
+10
+-- a glob reads only the files it matches, even if it matches a single file
+?	glob0.json	1
+{}	glob0.json	1
+-- TRUNCATE of a table without a path
+after truncate	0
+-- TRUNCATE of a table with a path
+BAD_ARGUMENTS
+after the refused truncate	30
+after truncate without the setting	trunc.1.json	10
+-- TRUNCATE of a table with a path after its files were emptied
+truncate after the reload: OK
+after the second truncate	0
+-- rename_files_after_processing
+no numbered files	10
+NOT_IMPLEMENTED
+processed_q.json
+r.1.json
+r.json
+-- FROM INFILE reads only the file it names
+clickhouse-client	1	1
+clickhouse-local RETURNING
+1	1
