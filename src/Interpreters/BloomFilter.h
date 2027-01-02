@@ -64,6 +64,7 @@ public:
 
     void clear();
 
+    static UInt64 hashWithSeedCityHash(UInt64 hash, UInt64 hash_seed);
     void addHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed);
     [[nodiscard]] bool findHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed) const;
 

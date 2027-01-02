@@ -4076,7 +4076,10 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     query_status->throwIfKilled();
 
                 if (!batch_granules)
+                {
                     batch_granules = index_helper->createIndexBulkGranules();
+                    batch_granules->setCondition(*condition);
+                }
 
                 /// Not zero: a full batch is evaluated right after the read that filled it.
                 const size_t capacity = batch_granules->batchCapacity(max_granules_in_batch);

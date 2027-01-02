@@ -7,6 +7,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/PODArray.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -105,7 +106,9 @@ size_t MergeTreeIndexGranuleBloomFilter::memoryUsageBytes() const
     return sum;
 }
 
-void MergeTreeIndexGranuleBloomFilter::deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version)
+namespace
+{
+size_t readBloomFilterSize(ReadBuffer & istr, MergeTreeIndexVersion version, size_t bits_per_row, size_t & total_rows)
 {
     if (version != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
@@ -126,7 +129,88 @@ void MergeTreeIndexGranuleBloomFilter::deserializeBinary(ReadBuffer & istr, Merg
             bits_per_row);
     }
 
-    size_t bytes_size = bits_size / atom_size;
+    return bits_size / atom_size;
+}
+
+struct BloomFilterBatch final : IMergeTreeIndexBulkGranules
+{
+    BloomFilterBatch(size_t bits_per_row_, size_t hash_functions_) : bits_per_row(bits_per_row_), hash_functions(hash_functions_) {}
+
+    void setCondition(const IMergeTreeIndexCondition & condition) override
+    {
+        hashes.clear();
+        const auto hash = assert_cast<const MergeTreeIndexConditionBloomFilter &>(condition).getEqualityHash();
+        for (size_t i = 0; i < hash_functions; ++i)
+            hashes.push_back(BloomFilter::hashWithSeedCityHash(hash, BloomFilterHash::bf_hash_seed[i]));
+    }
+
+    void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) override
+    {
+        size_t rows;
+        const size_t bytes = readBloomFilterSize(istr, version, bits_per_row, rows);
+        const char * data = istr.position();
+        if (bytes <= istr.available())
+            istr.position() += bytes;
+        else
+        {
+            /// A filter can straddle compressed blocks. Reuse scratch space only for these filters.
+            scratch.resize(bytes);
+            istr.readStrict(scratch.data(), bytes);
+            data = scratch.data();
+        }
+
+        const auto matches_bit = [&](UInt64 value)
+        {
+            const size_t pos = value % (bytes * 8);
+            return static_cast<UInt8>(data[pos / 8]) & (1U << (pos % 8));
+        };
+        if (std::all_of(hashes.begin(), hashes.end(), matches_bit))
+            matches.push_back(granule_num);
+        ++count;
+    }
+
+    size_t numValues() const override { return count; }
+
+    size_t batchCapacity(size_t max_granules) const override
+    {
+        const size_t limit = std::min<size_t>(max_granules, DEFAULT_BLOCK_SIZE);
+        return limit - std::min(limit, count);
+    }
+
+    const size_t bits_per_row;
+    const size_t hash_functions;
+    size_t count = 0;
+    PODArrayWithStackMemory<UInt64, 128> hashes;
+    PODArray<char> scratch;
+    IMergeTreeIndexCondition::FilteredGranules matches;
+};
+}
+
+MergeTreeIndexBulkGranulesPtr MergeTreeIndexBloomFilter::createIndexBulkGranules() const
+{
+    return std::make_shared<BloomFilterBatch>(bits_per_row, hash_functions);
+}
+
+bool MergeTreeIndexConditionBloomFilter::supportsBulkFiltering() const
+{
+    return rpn.size() == 1 && rpn.front().function == RPNElement::FUNCTION_EQUALS && rpn.front().predicate.size() == 1
+        && rpn.front().predicate.front().first == 0 && isColumnConst(*rpn.front().predicate.front().second);
+}
+
+UInt64 MergeTreeIndexConditionBloomFilter::getEqualityHash() const
+{
+    return assert_cast<const ColumnConst &>(*rpn.front().predicate.front().second).getValue<UInt64>();
+}
+
+IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionBloomFilter::getPossibleGranules(
+    const MergeTreeIndexBulkGranulesPtr & granules) const
+{
+    return assert_cast<const BloomFilterBatch &>(*granules).matches;
+}
+
+void MergeTreeIndexGranuleBloomFilter::deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version)
+{
+    const size_t bytes_size = readBloomFilterSize(istr, version, bits_per_row, total_rows);
     size_t read_size = bytes_size;
     for (auto & filter : bloom_filters)
     {

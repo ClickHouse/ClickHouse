@@ -1,0 +1,19 @@
+<test>
+    <create_query>
+        CREATE TABLE bloom_filter_bulk
+        (
+            id UInt64,
+            k UInt64,
+            INDEX bf k TYPE bloom_filter(0.025) GRANULARITY 1
+        )
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS index_granularity = 256, index_granularity_bytes = 0
+    </create_query>
+    <!-- Keep the missing odd key inside the range of the data. -->
+    <fill_query>
+        INSERT INTO bloom_filter_bulk SELECT number, (intHash64(number) % 50000) * 2 FROM numbers(10000000)
+    </fill_query>
+    <query>SELECT count() FROM bloom_filter_bulk WHERE k = 49999 SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 1</query>
+    <query>SELECT count() FROM bloom_filter_bulk WHERE k = 42 SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 1</query>
+    <drop_query>DROP TABLE bloom_filter_bulk</drop_query>
+</test>

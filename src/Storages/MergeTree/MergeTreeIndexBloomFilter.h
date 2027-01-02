@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bit>
+
 #include <Columns/IColumn_fwd.h>
 #include <Common/HashTable/HashSet.h>
 #include <Interpreters/BloomFilter.h>
@@ -93,6 +95,10 @@ public:
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Requires bloom filter index granule.");
     }
 
+    [[nodiscard]] bool supportsBulkFiltering() const override;
+    [[nodiscard]] UInt64 getEqualityHash() const;
+    [[nodiscard]] FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & granules) const override;
+
     [[nodiscard]] std::string getDescription() const override { return ""; }
 
 private:
@@ -163,6 +169,13 @@ public:
         size_t hash_functions_);
 
     [[nodiscard]] MergeTreeIndexGranulePtr createIndexGranule() const override;
+
+    [[nodiscard]] bool supportsBulkFiltering() const override
+    {
+        /// The batch probes serialized bytes directly. Big-endian parts store whole words.
+        return index.column_names.size() == 1 && std::endian::native == std::endian::little;
+    }
+    [[nodiscard]] MergeTreeIndexBulkGranulesPtr createIndexBulkGranules() const override;
 
     [[nodiscard]] MergeTreeIndexAggregatorPtr createIndexAggregator() const override;
 
