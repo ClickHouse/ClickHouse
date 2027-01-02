@@ -23,6 +23,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerJoinTree.h>
 #include <Planner/Utils.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/ISource.h>
@@ -558,6 +559,16 @@ void StorageBuffer::read(
                 }
             }
 
+            /// A remote destination is sent the query itself, which can name columns that it lacks.
+            const bool read_only_row_count = columns_intersection.empty() && !destination->isRemote();
+            if (read_only_row_count)
+            {
+                const auto readable_columns = checkAccessRights(
+                    destination, destination->getStorageID(), destination_snapshot, /*column_names=*/ {}, local_context);
+                columns_intersection.push_back(
+                    chooseSmallestColumnToReadFromStorage(destination, destination_snapshot, readable_columns, local_context).name);
+            }
+
             if (columns_intersection.empty())
             {
                 LOG_WARNING(log, "Destination table {} has no common columns with block in buffer. Block of data is skipped.", destination_id.getNameForLogs());
@@ -691,10 +702,17 @@ void StorageBuffer::read(
                       * Instead, we rely on the converting actions at the end of this function.
                       */
                     auto actions = addMissingDefaults(
-                            *query_plan.getCurrentHeader(),
+                            read_only_row_count ? Block{} : *query_plan.getCurrentHeader(),
                             header_after_adding_defaults.getNamesAndTypesList(),
                             metadata_snapshot->getColumns(),
                             local_context);
+
+                    /// An input that is not an output is dropped, so no default or conversion sees this column.
+                    if (read_only_row_count)
+                    {
+                        for (const auto & column : *query_plan.getCurrentHeader())
+                            actions.addInput(column);
+                    }
 
                     auto adding_missed = std::make_unique<ExpressionStep>(
                             query_plan.getCurrentHeader(),

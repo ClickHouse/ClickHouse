@@ -32,6 +32,14 @@ struct JoinTreeQueryPlan
     std::unordered_map<String, String> shard_collapse_duplicate_keys{};
 };
 
+/// The column `SELECT count()` reads from `storage`: the smallest one of `column_names_allowed_to_select`,
+/// or of all physical columns if none of them can be read.
+NameAndTypePair chooseSmallestColumnToReadFromStorage(
+    const StoragePtr & storage,
+    const StorageSnapshotPtr & storage_snapshot,
+    const NameSet & column_names_allowed_to_select,
+    const ContextPtr & query_context);
+
 /// Whether an aggregate over every row of `table_expression`, read without WHERE and PREWHERE, can be computed from
 /// the table's metadata, as for trivial count. `needs_stored_values` also requires the stored values of every row.
 bool canAnswerWholeTableAggregateFromMetadata(
