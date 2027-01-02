@@ -438,6 +438,7 @@ namespace Setting
     extern const SettingsBool use_page_cache_for_local_disks;
     extern const SettingsBool use_page_cache_for_object_storage;
     extern const SettingsBool use_page_cache_with_distributed_cache;
+    extern const SettingsBool use_query_condition_cache;
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsString workload;
     extern const SettingsBool use_concurrency_control;
@@ -2902,9 +2903,11 @@ std::shared_ptr<const ContextAccessWrapper> Context::getAccess() const
         /// a secondary query also forwards the current roles of the initial user (after `SET ROLE`); if the initial user
         /// is the current user, the query still runs with the default roles of the user on a connection without
         /// an interserver secret, so the row policies of the forwarded roles are needed then too.
+        /// In the query of a `SQL SECURITY DEFINER` view only the first condition applies: it runs as its definer, as on the initiator.
         std::optional<UUID> initial_user_id;
         if (client_info.initial_user != client_info.current_user
-            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()))
+            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()
+                && !is_sql_security_overridden_body))
             initial_user_id = getAccessControl().find<User>(client_info.initial_user);
 
         return ContextAccessParams{
@@ -4596,6 +4599,9 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
     /// from the last-wins reading the clause has everywhere else. `clampToSettingsConstraintsRejectingInvalidChanges`
     /// keeps a change that does not change the value, so clamping one change at a time does not lose the batch's
     /// `compatibility` marker: `SETTINGS use_variant_as_common_type = 1, compatibility = '25.12'` keeps the `1`.
+    const UInt64 outer_query_condition_cache_salt = queryConditionCacheSettingsSalt(getSettingsRef());
+    const bool outer_uses_query_condition_cache = getSettingsRef()[Setting::use_query_condition_cache];
+
     NestedQuerySettings effective;
     for (const auto & change : changes)
     {
@@ -4623,6 +4629,7 @@ NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChang
         effective.changes.insert(effective.changes.end(), clamped_resets.begin(), clamped_resets.end());
     }
 
+    disableQueryConditionCacheIfSaltChanged(*this, outer_query_condition_cache_salt, outer_uses_query_condition_cache);
     return effective;
 }
 

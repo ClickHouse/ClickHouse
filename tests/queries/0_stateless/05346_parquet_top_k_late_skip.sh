@@ -62,37 +62,39 @@ for query in "${queries[@]}"; do
 done | ${CLICKHOUSE_CLIENT} | paste - - - | uniq -c | awk '{$1 = $1; print}'
 
 echo "-- row groups excluded while their data waits are not read"
-# 2 parsing threads admit 3 row groups before there is a threshold, and the decoding stage then runs one
-# batch at a time, so the 2nd and 3rd ones wait behind the 20 row subgroups of the 1st one. The sort column
-# has one page per row group, so without the late check at least 3 pages are read. The race is repeated
-# until it is won, at most 20 times.
+# 2 parsing threads admit 3 row groups before there is a threshold. With the smallest memory limit the data of
+# the 2nd and 3rd ones waits until the 1st one is read, and each of its 20 row subgroups waits until the previous
+# one is taken for sorting, so the threshold is known in time. At most one row group can start before the memory
+# of the 1st one is counted. The sort column has one page per row group: without the late check 3 pages are read.
 late_skip()
 {
-    for _ in $(seq 1 20); do
-        result=$(run_query "$1")
-        pages=$(event ParquetReadPages)
-        if [ "${pages}" -ge 1 ] && [ "${pages}" -le 2 ]; then
-            echo "${result}, read 1 or 2 pages"
-            return
-        fi
-    done
-    echo "no read read 1 or 2 pages"
+    result=$(run_query "$1")
+    pages=$(event ParquetReadPages)
+    if [ "${pages}" -ge 1 ] && [ "${pages}" -le 2 ]; then
+        pages="1 or 2"
+    fi
+    echo "${result}, read ${pages} pages"
 }
+# With the page filter, reading the page indexes would wait too, and a row group could be excluded before its data waits.
 late_skip "SELECT k FROM ${FILE} ORDER BY k LIMIT 3
     SETTINGS max_threads = 1, max_parsing_threads = 2, input_format_parquet_max_block_size = 100,
+        input_format_parquet_memory_high_watermark = 1, input_format_parquet_page_filter_push_down = 0,
         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0, ${COMMON}"
 # The String key needs the per-row filter enabled.
 late_skip "SELECT s FROM file('${DATA_DIR}/t.parquet', Parquet, 's String') ORDER BY s LIMIT 3
     SETTINGS max_threads = 1, max_parsing_threads = 2, input_format_parquet_max_block_size = 100,
-        use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 1,
-        use_query_condition_cache = 0, ${COMMON}"
+        input_format_parquet_memory_high_watermark = 1, use_top_k_dynamic_filtering = 1,
+        use_top_k_dynamic_filtering_for_variable_length_types = 1, use_query_condition_cache = 0, ${COMMON}"
 
 echo "-- the query condition cache after a read that skipped row groups late"
-# A File table takes the format settings from its definition, not from the query.
+# A File table takes the format settings from its definition, not from the query. With the bloom filter or
+# the dictionary filter on p the 2nd and 3rd row groups would wait for these, and be excluded before their data waits.
 ${CLICKHOUSE_CLIENT} --query "
     DROP TABLE IF EXISTS t_05346;
     CREATE TABLE t_05346 (k UInt64, v UInt64, p UInt8) ENGINE = File(Parquet, '${DATA_DIR}/t.parquet')
-    SETTINGS input_format_parquet_max_block_size = 100, ${FORMAT_SETTINGS}"
+    SETTINGS input_format_parquet_max_block_size = 100, input_format_parquet_memory_high_watermark = 1,
+        input_format_parquet_bloom_filter_push_down = 0, input_format_parquet_dictionary_filter_push_down = 0,
+        ${FORMAT_SETTINGS}"
 CACHE="max_threads = 1, max_parsing_threads = 2, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
     use_query_condition_cache_for_top_k = 1, query_plan_max_limit_for_top_k_optimization = 1000, use_columns_cache = 0"
 # Each attempt has its own predicate, so its own cache entry: the second read must use the entry the first one wrote.
