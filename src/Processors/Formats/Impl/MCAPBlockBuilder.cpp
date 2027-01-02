@@ -76,6 +76,8 @@ MCAPBlockBuilder::MCAPBlockBuilder(const Block & header_, const MCAPChannels & c
 {
     static constexpr std::string_view message_field_prefix = "message.";
 
+    MessageColumns json;
+    MessageColumns fields;
     for (size_t position = 0; position < header.columns(); ++position)
     {
         const auto & column = header.getByPosition(position);
@@ -90,9 +92,15 @@ MCAPBlockBuilder::MCAPBlockBuilder(const Block & header_, const MCAPChannels & c
             columns.push_back({*source, position, nullptr});
             continue;
         }
-        message_columns.push_back({source ? String() : column.name.substr(message_field_prefix.size()), column.name, column.type});
-        message_column_positions.push_back(position);
+        MCAPMessageColumn message_column{source ? String() : column.name.substr(message_field_prefix.size()), column.name, column.type};
+        auto & decoded = message_column.isJSON() ? json : fields;
+        decoded.columns.push_back(std::move(message_column));
+        decoded.positions.push_back(position);
     }
+
+    for (auto * decoded : {&json, &fields})
+        if (!decoded->columns.empty())
+            message_columns.push_back(std::move(*decoded));
 }
 
 bool MCAPBlockBuilder::needsOnlyChannelAndLogTime() const
@@ -137,11 +145,12 @@ Chunk MCAPBlockBuilder::build(std::span<const MCAPMessage> & messages, Decoders 
 
     Columns res(header.columns());
     makeColumns(block_messages, res);
-    if (!message_columns.empty())
+    decoders.resize(message_columns.size());
+    for (size_t i = 0; i < message_columns.size(); ++i)
     {
-        Columns decoded = decode(block_messages, decoders);
-        for (size_t i = 0; i < decoded.size(); ++i)
-            res[message_column_positions[i]] = std::move(decoded[i]);
+        Columns decoded = decode(block_messages, message_columns[i].columns, decoders[i]);
+        for (size_t j = 0; j < decoded.size(); ++j)
+            res[message_columns[i].positions[j]] = std::move(decoded[j]);
     }
     return Chunk(std::move(res), num_rows);
 }
@@ -184,7 +193,8 @@ void MCAPBlockBuilder::makeColumns(std::span<const MCAPMessage> messages, Column
     }
 }
 
-Columns MCAPBlockBuilder::decode(std::span<const MCAPMessage> messages, Decoders & decoders) const
+Columns MCAPBlockBuilder::decode(
+    std::span<const MCAPMessage> messages, const MCAPMessageColumns & decoded_columns, ChannelDecoders & decoders) const
 {
     if (decoders.size() < channels.size())
         decoders.resize(channels.size());
@@ -203,7 +213,7 @@ Columns MCAPBlockBuilder::decode(std::span<const MCAPMessage> messages, Decoders
         {
             auto & decoder = decoders[message.channel];
             if (!decoder)
-                decoder = std::make_unique<MCAPMessageDecoder>(channel, schema, message_columns, format_settings);
+                decoder = std::make_unique<MCAPMessageDecoder>(channel, schema, decoded_columns, format_settings);
             decoder->add(message.data);
         });
 

@@ -1,0 +1,9 @@
+=== the type JSON has the field ===
+/fields	{"id":2,"null":1,"part":{"null":3,"x":4},"parts":[{"null":5,"x":6},{"null":7,"x":8}]}
+/only_null	{"null":9}
+{"id":2,"null":1,"part":{"null":3,"x":4},"parts":[{"null":5,"x":6},{"null":7,"x":8}]}	2	(4)
+=== the type of a topic does not ===
+Tuple(id Nullable(Int32), part Tuple(x Nullable(Int32)), parts Array(Tuple(x Nullable(Int32))))	(2,(4),[(6),(8)])
+Nullable(JSON)	{"null":9}
+=== a tuple without names, a query that needs the name ===
+(1,2,(3,4),[(5,6),(7,8)])

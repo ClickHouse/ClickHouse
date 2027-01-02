@@ -52,6 +52,9 @@ DataTypePtr removeArraysAndNullable(DataTypePtr type)
     return type;
 }
 
+/// The subcolumn of a map.
+constexpr auto map_values = "values";
+
 /// A NULL is only a field that a message does not have, and it is the default value of a type without NULL.
 RequestedTypeCastSettings getCastSettings(const FormatSettings & format_settings)
 {
@@ -77,6 +80,12 @@ void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
 {
     /// Only the fields that the type names are needed.
     const DataTypePtr value_type = removeArraysAndNullable(type);
+    if (const auto * map = typeid_cast<const DataTypeMap *>(value_type.get()))
+    {
+        add(Nested::concatenateName(path, map_values), map->getValueType());
+        return;
+    }
+
     const auto * tuple = typeid_cast<const DataTypeTuple *>(value_type.get());
     if (!tuple || !tuple->hasExplicitNames() || tuple->getElements().empty())
     {
@@ -86,6 +95,13 @@ void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
 
     for (size_t i = 0; i < tuple->getElements().size(); ++i)
         add(Nested::concatenateName(path, tuple->getElementNames()[i]), tuple->getElement(i));
+}
+
+MCAPFieldPaths MCAPFieldPaths::getMapValues() const
+{
+    /// A query can also need only the keys.
+    MCAPFieldPaths res = get(map_values);
+    return res.empty() ? all() : res;
 }
 
 bool MCAPFieldPaths::isWhole() const
@@ -104,6 +120,14 @@ MCAPFieldPaths MCAPFieldPaths::get(std::string_view field) const
             res.push_back(path.substr(field.size() + 1));
     }
     return MCAPFieldPaths(std::move(res));
+}
+
+DataTypePtr MCAPFieldPaths::makeTuple(const DataTypes & types, const Names & names) const
+{
+    const bool needs_names = !std::ranges::all_of(paths, &String::empty);
+    if (needs_names || DataTypeTuple::hasValidElementNames(names))
+        return make_intrusive<DataTypeTuple>(types, names);
+    return make_intrusive<DataTypeTuple>(types);
 }
 
 MCAPMessageDecoder::MCAPMessageDecoder(
@@ -183,7 +207,7 @@ ColumnPtr MCAPMessageDecoder::makeJSONColumn(const MCAPMessageColumn & column, c
     if (!values)
         res = {MCAPMessagesToJSON::getType()->createColumn()->cloneResized(value_nulls->size()), MCAPMessagesToJSON::getType(), column.name};
     else if (isTuple(res.type))
-        res = {messages_to_json.convert(values, res.type, value_nulls), MCAPMessagesToJSON::getType(), column.name};
+        res = {messages_to_json.convert(values, res.type, reader->getFields(), value_nulls), MCAPMessagesToJSON::getType(), column.name};
 
     if (isNullableOrLowCardinalityNullable(column.type))
         res = {ColumnNullable::create(res.column, value_nulls), makeNullable(res.type), column.name};
@@ -229,7 +253,8 @@ namespace
 
 /// Another recording can have messages without the field, so every field is Nullable. An array or a map is empty then. A nested message
 /// has Nullable fields and is not Nullable itself, because ClickHouse reads a field of a Nullable tuple only together with the others.
-DataTypePtr getInferredType(const DataTypePtr & type, bool is_field, UInt64 make_columns_nullable)
+/// A field whose name a tuple cannot have is left out. Returns null if a message has no other fields.
+DataTypePtr getInferredType(const DataTypePtr & type, const MCAPFields & fields, bool is_field, UInt64 make_columns_nullable)
 {
     checkStackSize();
 
@@ -237,15 +262,29 @@ DataTypePtr getInferredType(const DataTypePtr & type, bool is_field, UInt64 make
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(nested.get()))
     {
         DataTypes elements;
-        elements.reserve(tuple->getElements().size());
-        for (const auto & element : tuple->getElements())
-            elements.push_back(getInferredType(element, /* is_field = */ true, make_columns_nullable));
-        return make_intrusive<DataTypeTuple>(std::move(elements), tuple->getElementNames());
+        Names names;
+        for (size_t i = 0; i < fields.size(); ++i)
+        {
+            if (!DataTypeTuple::hasValidElementNames({fields[i].name}))
+                continue;
+            if (auto element = getInferredType(tuple->getElement(i), fields[i].fields, /* is_field = */ true, make_columns_nullable))
+            {
+                elements.push_back(std::move(element));
+                names.push_back(fields[i].name);
+            }
+        }
+        return elements.empty() ? nullptr : make_intrusive<DataTypeTuple>(elements, names);
     }
     if (const auto * array = typeid_cast<const DataTypeArray *>(nested.get()))
-        return make_intrusive<DataTypeArray>(getInferredType(array->getNestedType(), /* is_field = */ false, make_columns_nullable));
+    {
+        const auto element = getInferredType(array->getNestedType(), fields, /* is_field = */ false, make_columns_nullable);
+        return element ? make_intrusive<DataTypeArray>(element) : nullptr;
+    }
     if (const auto * map = typeid_cast<const DataTypeMap *>(nested.get()))
-        return make_intrusive<DataTypeMap>(map->getKeyType(), getInferredType(map->getValueType(), /* is_field = */ false, make_columns_nullable));
+    {
+        const auto value = getInferredType(map->getValueType(), fields, /* is_field = */ false, make_columns_nullable);
+        return value ? make_intrusive<DataTypeMap>(map->getKeyType(), value) : nullptr;
+    }
 
     const bool is_nullable = make_columns_nullable == 1 || (make_columns_nullable != 0 && is_field);
     return is_nullable ? makeNullableOrLowCardinalityNullable(nested) : nested;
@@ -270,7 +309,8 @@ DataTypePtr tryGetMCAPMessageType(const MCAPChannel & channel, const MCAPSchema 
     const auto reader = createMCAPMessageReader(channel, schema, MCAPFieldPaths::all());
     if (!reader || !(*reader)->getType() || !isTuple((*reader)->getType()))
         return nullptr;
-    return getInferredType((*reader)->getType(), /* is_field = */ true, format_settings.schema_inference_make_columns_nullable);
+    return getInferredType(
+        (*reader)->getType(), (*reader)->getFields(), /* is_field = */ true, format_settings.schema_inference_make_columns_nullable);
 }
 
 }

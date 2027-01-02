@@ -491,6 +491,15 @@ struct ROS2TypedField
 
 using ROS2TypedFields = VectorWithMemoryTracking<ROS2TypedField>;
 
+MCAPFields getNeededFields(const ROS2TypedFields & typed_fields)
+{
+    MCAPFields fields;
+    for (const auto & typed_field : typed_fields)
+        if (typed_field.is_needed)
+            fields.push_back({typed_field.field->name, getNeededFields(typed_field.fields)});
+    return fields;
+}
+
 class ROS2TypeBuilder
 {
 public:
@@ -518,7 +527,7 @@ public:
 
         if (types.empty())
             return nullptr;
-        return make_intrusive<DataTypeTuple>(std::move(types), names);
+        return paths.makeTuple(types, names);
     }
 
     [[nodiscard]] bool hasTooManyFields() const { return num_fields > mcap_max_message_fields; }
@@ -557,12 +566,13 @@ public:
     {
         auto reader = std::make_unique<MCAPROS2MessageReader>(std::move(messages_));
         ROS2TypeBuilder builder(reader->messages);
-        reader->type = builder.build(reader->messages.front(), paths, reader->fields);
+        reader->type = builder.build(reader->messages.front(), paths, reader->typed_fields);
         if (builder.hasTooManyFields())
             return std::unexpected(fmt::format("the schema has more than {} fields in all its nested messages", mcap_max_message_fields));
+        reader->fields = getNeededFields(reader->typed_fields);
         /// The end of a message after its last needed field is not read.
-        while (!reader->fields.empty() && !reader->fields.back().is_needed)
-            reader->fields.pop_back();
+        while (!reader->typed_fields.empty() && !reader->typed_fields.back().is_needed)
+            reader->typed_fields.pop_back();
         return reader;
     }
 
@@ -576,13 +586,13 @@ public:
             to.insertDefault();
             return false;
         }
-        readFields(fields, *reader, assert_cast<ColumnTuple &>(to));
+        readFields(typed_fields, *reader, assert_cast<ColumnTuple &>(to));
         return true;
     }
 
 private:
     const ROS2Messages messages;
-    ROS2TypedFields fields;
+    ROS2TypedFields typed_fields;
 
     void readFields(const ROS2TypedFields & message_fields, CDRReader & reader, ColumnTuple & to) const
     {

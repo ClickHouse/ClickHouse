@@ -659,6 +659,8 @@ These messages are not decoded:
 - JSON messages that are not an object, such as `[1, 2]`
 - messages whose schema is damaged, has more than 100 messages inside of each
   other, or has more than 10000 fields in all its nested messages
+- Protobuf messages with a nested message that has a field `null` and a field that
+  is left out, see [Types of the fields](#types-of-the-fields)
 
 Their `message` is `NULL`, and the other topics and columns work as usual. A
 query that reads such a topic into a `Tuple` gets an error with the reason. For a
@@ -686,6 +688,7 @@ Without it the values in `JSON` have the same types, a nested message and a map
 become paths, and an array of messages is an array of `JSON`.
 
 - Protobuf groups, extensions and a Protobuf type inside of itself are left out.
+- A `Tuple` cannot have a field with the name `null`, so this field is only in `JSON`.
 - JSON messages have the type `JSON` also with the setting, and so does a topic
   that has several different schemas in the file.
 

@@ -158,6 +158,7 @@ class Recording:
         self.schemas = {}
         self.channels = {}
         self.chunk_indexes = []
+        self.attachment_indexes = []
         self.counts = {}
         self.times = []
 
@@ -205,16 +206,30 @@ class Recording:
         )
         self.data += chunk + message_index
 
+    def add_attachment(self, size):
+        name = pack_string(b"map.bin") + pack_string(b"application/octet-stream")
+        attachment = pack_record(0x09, struct.pack("<QQ", START, START) + name + struct.pack("<Q", size) + bytes(size) + bytes(4))
+        self.attachment_indexes.append(
+            pack_record(0x0A, struct.pack("<QQQQQ", len(self.data), len(attachment), START, START, size) + name)
+        )
+        self.data += attachment
+
     def write(self, name, times=None):
         counts = b"".join(struct.pack("<HQ", *count) for count in self.counts.items())
         start, end = times or (min(self.times), max(self.times))
         # The writer of rosbag2 counts only the channels and the schemas that have messages.
         statistics = pack_record(
             0x0B,
-            struct.pack("<QHIIIIQQ", len(self.times), len(self.schemas), len(self.counts), 0, 0, len(self.chunk_indexes), start, end)
+            struct.pack(
+                "<QHIIIIQQ", len(self.times), len(self.schemas), len(self.counts), len(self.attachment_indexes), 0,
+                len(self.chunk_indexes), start, end,
+            )
             + pack_string(counts),
         )
-        groups = [b"".join(self.schemas.values()), b"".join(self.channels.values()), statistics, b"".join(self.chunk_indexes)]
+        groups = [
+            b"".join(group)
+            for group in [self.schemas.values(), self.channels.values(), [statistics], self.chunk_indexes, self.attachment_indexes]
+        ]
         write(name, self.data + pack_record(0x0F, bytes(4)), [group for group in groups if group])
 
 
@@ -251,6 +266,14 @@ for i in range(5):
 recording.write("messages/around_chunks")
 del recording.chunk_indexes[0]
 recording.write("messages/missing_chunk_index")
+
+# An attachment after each chunk. The file is longer than 1 MiB, because a smaller object is downloaded as a whole.
+recording = Recording()
+log = recording.add_channel(b"/log", b"json")
+for i in range(12):
+    recording.add_chunk(log, i, b'{"i": %d}' % i, i)
+    recording.add_attachment(128 * 1024)
+recording.write("messages/attachments_between_chunks")
 
 # A message in a chunk and a message outside of it. A reader must ignore the last bytes of the message index, which look like one more
 # entry. Some writers write wrong times into the statistics.
@@ -337,6 +360,16 @@ schema = b"Scan[] scans\nuint8[] image\n" + SEPARATOR + b"MSG: p/Scan\nfloat32[]
 small = CDR + struct.pack("<I", 2) + pack_ranges(2) + pack_ranges(0) + struct.pack("<I", 2) + b"\x01\x02"
 large = CDR + struct.pack("<I", 1) + pack_ranges(5000) + struct.pack("<I", 20_000) + bytes(20_000)
 write_messages("messages/arrays", [(b"/arrays", b"cdr", (b"p/M", b"ros2msg", schema), [small, large])])
+
+# A tuple of ClickHouse cannot have a field `null`.
+schema = b"int32 null\nint32 id\nPart part\nPart[] parts\n" + SEPARATOR + b"MSG: p/Part\nint32 null\nint32 x\n"
+write_messages(
+    "messages/field_null",
+    [
+        (b"/fields", b"cdr", (b"p/M", b"ros2msg", schema), [CDR + struct.pack("<iiiiIiiii", 1, 2, 3, 4, 2, 5, 6, 7, 8)]),
+        (b"/only_null", b"cdr", (b"p/M", b"ros2msg", b"int32 null\n"), [CDR + struct.pack("<i", 9)]),
+    ],
+)
 
 
 def pack_varint(value):
@@ -459,5 +492,33 @@ write_messages(
         (b"/group", b"protobuf", (b"p.M", b"protobuf", group_schema), [group]),
         (b"/required", b"protobuf", (b"p.M", b"protobuf", required_schema), [pack_protobuf((2, b"x"))]),
         (b"/too_deep", b"protobuf", (b"p.T0", b"protobuf", deep_schema), [b""]),
+    ],
+)
+
+# The same fields in Protobuf. A field of the type `Node` inside of `Node` is not read.
+part = describe_message(b"Part", [describe_field(b"null", 1, INT32), describe_field(b"x", 2, INT32)])
+node = describe_message(b"Node", [describe_field(b"null", 1, INT32), describe_field(b"child", 2, MESSAGE, b".p.Node")])
+fields = describe_message(
+    b"Fields",
+    [
+        describe_field(b"null", 1, INT32),
+        describe_field(b"id", 2, INT32),
+        describe_field(b"part", 3, MESSAGE, b".p.Part"),
+        describe_field(b"parts", 4, MESSAGE, b".p.Part", REPEATED),
+        describe_field(b"named", 5, MESSAGE, b".p.Fields.NamedEntry", REPEATED),
+    ],
+    nested=[describe_map(b"NamedEntry", STRING, MESSAGE, b".p.Part")],
+)
+tree = describe_message(b"Tree", [describe_field(b"id", 1, INT32), describe_field(b"root", 2, MESSAGE, b".p.Node")])
+null_schema = pack_protobuf((1, describe_file(b"null.proto", b"p", [part, node, fields, tree])))
+parts = [pack_protobuf((1, i), (2, i + 1)) for i in range(3, 11, 2)]
+message = pack_protobuf((1, 1), (2, 2), (3, parts[0]), (4, parts[1]), (4, parts[2]), (5, pack_protobuf((1, b"a"), (2, parts[3]))))
+node = pack_protobuf((1, 3), (2, pack_protobuf((1, 4))))
+write_messages(
+    "messages/protobuf_field_null",
+    [
+        (b"/fields", b"protobuf", (b"p.Fields", b"protobuf", null_schema), [message]),
+        (b"/node", b"protobuf", (b"p.Node", b"protobuf", null_schema), [node]),
+        (b"/tree", b"protobuf", (b"p.Tree", b"protobuf", null_schema), [pack_protobuf((1, 2), (2, node))]),
     ],
 )

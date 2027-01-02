@@ -143,6 +143,8 @@ struct ProtobufTypedField
         Map,
     };
 
+    /// Empty if it is a part of a type.
+    String name;
     Kind kind = Kind::Value;
     const google::protobuf::EnumDescriptor * enum_type = nullptr;
     /// The type of the column that `ProtobufSerializer` fills.
@@ -152,6 +154,18 @@ struct ProtobufTypedField
 };
 
 using ProtobufTypedFieldOrError = std::expected<ProtobufTypedField, String>;
+
+/// Returns the fields of the message that `field` has.
+MCAPFields getMessageFields(const ProtobufTypedField & field)
+{
+    if (field.kind == ProtobufTypedField::Kind::Array || field.kind == ProtobufTypedField::Kind::Map)
+        return getMessageFields(field.children.front());
+
+    MCAPFields fields;
+    for (const auto & child : field.children)
+        fields.push_back({child.name, getMessageFields(child)});
+    return fields;
+}
 
 /// Makes the types of messages. A field that a message can leave out is Nullable, also if it is a message.
 class ProtobufTypeBuilder
@@ -187,7 +201,8 @@ public:
             if (!child->type)
                 continue;
 
-            names.emplace_back(field.name());
+            child->name = field.name();
+            names.push_back(child->name);
             read_types.push_back(child->read_type);
             types.push_back(child->type);
             res.children.push_back(std::move(*child));
@@ -197,8 +212,15 @@ public:
         if (types.empty())
             return res;
 
-        res.read_type = make_intrusive<DataTypeTuple>(std::move(read_types), names);
-        res.type = make_intrusive<DataTypeTuple>(std::move(types), names);
+        res.read_type = paths.makeTuple(read_types, names);
+        res.type = paths.makeTuple(types, names);
+
+        /// `ProtobufSerializer` takes the names of the columns apart from their types, but it can match a nested tuple without names only
+        /// with all the fields of its message.
+        const bool is_nested = !open_types.empty();
+        const bool has_names = assert_cast<const DataTypeTuple &>(*res.read_type).hasExplicitNames();
+        if (is_nested && !has_names && std::cmp_not_equal(names.size(), message_type.field_count()))
+            return std::unexpected(fmt::format("the message type '{}' has a field `null` and a field that cannot be read", message_type.full_name()));
         return res;
     }
 
@@ -216,7 +238,7 @@ private:
         if (field.is_map())
         {
             const auto key = buildValue(*field.message_type()->map_key(), MCAPFieldPaths::all());
-            auto value = buildValue(*field.message_type()->map_value(), MCAPFieldPaths::all());
+            auto value = buildValue(*field.message_type()->map_value(), paths.getMapValues());
             if (!key || !value || !value->type)
                 return key ? value : key;
 
@@ -318,6 +340,7 @@ public:
             return std::unexpected(root.error());
         reader->root = std::move(*root);
         reader->type = reader->root.type;
+        reader->fields = getMessageFields(reader->root);
         return reader;
     }
 
@@ -355,11 +378,13 @@ private:
     /// The inference of the type does not need it.
     void createSerializer()
     {
-        const auto & tuple = assert_cast<const DataTypeTuple &>(*root.read_type);
+        Names names;
+        for (const auto & field : fields)
+            names.push_back(field.name);
         VectorWithMemoryTracking<size_t> missing_columns;
         serializer = ProtobufSerializer::create(
-            tuple.getElementNames(),
-            tuple.getElements(),
+            names,
+            assert_cast<const DataTypeTuple &>(*root.read_type).getElements(),
             missing_columns,
             ProtobufSchemas::DescriptorHolder(nullptr, &schema.getMessageType()),
             /*with_length_delimiter=*/ false,

@@ -29,6 +29,9 @@ struct MCAPPart
     UInt64 uncompressed_size = 0;
     /// By the index of chunks, which does not match the file if the ranges have another number of them.
     size_t num_chunks = 0;
+
+    /// Both are in memory at once.
+    [[nodiscard]] UInt64 getMemorySize() const { return size + uncompressed_size; }
 };
 
 struct MCAPReadPlan
@@ -49,7 +52,8 @@ struct MCAPReadOptions
 {
     /// The query needs only what the message indexes have.
     bool can_use_message_index = false;
-    /// The records of a part, after decompression. A larger chunk is a part on its own.
+    /// The limit for the bytes of a part in the file, and the same again for its records after decompression. A larger chunk is a part on
+    /// its own.
     UInt64 max_part_size = 0;
     bool is_remote = false;
 };

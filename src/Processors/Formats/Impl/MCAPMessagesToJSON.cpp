@@ -101,16 +101,18 @@ const DataTypePtr & MCAPMessagesToJSON::getType()
     return type;
 }
 
-MutableColumnPtr MCAPMessagesToJSON::convert(const ColumnPtr & messages, const DataTypePtr & type, const ColumnPtr & nulls) const
+MutableColumnPtr MCAPMessagesToJSON::convert(
+    const ColumnPtr & messages, const DataTypePtr & type, const MCAPFields & message_fields, const ColumnPtr & nulls) const
 {
     const auto & object_type = assert_cast<const DataTypeObject &>(*getType());
     Fields fields;
-    addFields(object_type, {}, type, messages, nulls, fields);
+    addFields(object_type, {}, type, message_fields, messages, nulls, fields);
     return makeObjects(object_type, std::move(fields), messages->size());
 }
 
 void MCAPMessagesToJSON::addFields(
-    const DataTypeObject & object_type, const String & path, DataTypePtr type, ColumnPtr column, ColumnPtr nulls, Fields & fields) const
+    const DataTypeObject & object_type, const String & path, DataTypePtr type, const MCAPFields & message_fields,
+    ColumnPtr column, ColumnPtr nulls, Fields & fields) const
 {
     checkStackSize();
 
@@ -131,13 +133,13 @@ void MCAPMessagesToJSON::addFields(
         const auto & elements = assert_cast<const ColumnTuple &>(*column);
         for (size_t i = 0; i < tuple->getElements().size(); ++i)
             addFields(
-                object_type, Nested::concatenateName(path, tuple->getElementNames()[i]),
-                tuple->getElement(i), elements.getColumnPtr(i), nulls, fields);
+                object_type, Nested::concatenateName(path, message_fields[i].name),
+                tuple->getElement(i), message_fields[i].fields, elements.getColumnPtr(i), nulls, fields);
         return;
     }
     if (typeid_cast<const DataTypeMap *>(type.get()))
     {
-        addMap(object_type, path, type, column, fields);
+        addMap(object_type, path, type, message_fields, column, fields);
         return;
     }
 
@@ -150,7 +152,7 @@ void MCAPMessagesToJSON::addFields(
             const DataTypePtr nested_type = object_type.getTypeOfNestedObjects();
             const auto & nested_object_type = assert_cast<const DataTypeObject &>(*nested_type);
             Fields element_fields;
-            addFields(nested_object_type, {}, element_type, array.getDataPtr(), nullptr, element_fields);
+            addFields(nested_object_type, {}, element_type, message_fields, array.getDataPtr(), nullptr, element_fields);
             column = ColumnArray::create(makeObjects(nested_object_type, std::move(element_fields), array.getData().size()), array.getOffsetsPtr());
             type = make_intrusive<DataTypeArray>(nested_type);
         }
@@ -168,7 +170,8 @@ void MCAPMessagesToJSON::addFields(
 }
 
 void MCAPMessagesToJSON::addMap(
-    const DataTypeObject & object_type, const String & path, const DataTypePtr & type, const ColumnPtr & column, Fields & fields) const
+    const DataTypeObject & object_type, const String & path, const DataTypePtr & type, const MCAPFields & message_fields,
+    const ColumnPtr & column, Fields & fields) const
 {
     static const DataTypePtr key_type = make_intrusive<DataTypeString>();
 
@@ -191,7 +194,7 @@ void MCAPMessagesToJSON::addMap(
         }
         res.keys = std::move(keys);
     }
-    addFields(object_type, {}, map_type.getValueType(), entries.getColumnPtr(1), nullptr, res.values);
+    addFields(object_type, {}, map_type.getValueType(), message_fields, entries.getColumnPtr(1), nullptr, res.values);
     fields.maps.push_back(std::move(res));
 }
 

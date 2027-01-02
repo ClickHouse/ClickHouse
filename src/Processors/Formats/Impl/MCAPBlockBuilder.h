@@ -17,8 +17,10 @@ class Block;
 class MCAPBlockBuilder
 {
 public:
-    /// What one thread keeps between the calls of `build`: a decoder for each channel, null before the first message of the channel.
-    using Decoders = VectorWithMemoryTracking<std::unique_ptr<MCAPMessageDecoder>>;
+    /// A decoder for each channel, null before the first message of the channel.
+    using ChannelDecoders = VectorWithMemoryTracking<std::unique_ptr<MCAPMessageDecoder>>;
+    /// What one thread keeps between the calls of `build`.
+    using Decoders = VectorWithMemoryTracking<ChannelDecoders>;
 
     /// The channels can change only between the calls of `build`.
     MCAPBlockBuilder(const Block & header_, const MCAPChannels & channels_, const FormatSettings & format_settings_);
@@ -42,14 +44,21 @@ private:
         ColumnPtr channel_values;
     };
 
+    /// The columns that one decoder makes.
+    struct MessageColumns
+    {
+        MCAPMessageColumns columns;
+        /// In the header.
+        VectorWithMemoryTracking<size_t> positions;
+    };
+
     const Block & header;
     const MCAPChannels & channels;
     const FormatSettings & format_settings;
 
     VectorWithMemoryTracking<Column> columns;
-    MCAPMessageColumns message_columns;
-    /// Of `message_columns` in the header.
-    VectorWithMemoryTracking<size_t> message_column_positions;
+    /// The type JSON takes all the fields, also the ones that a tuple cannot name, so it is decoded apart from the columns of the fields.
+    VectorWithMemoryTracking<MessageColumns> message_columns;
 
     /// The bytes that a row has besides its message.
     size_t row_bytes = 0;
@@ -59,8 +68,8 @@ private:
     [[nodiscard]] size_t getBlockSize(std::span<const MCAPMessage> messages) const;
 
     void makeColumns(std::span<const MCAPMessage> messages, Columns & res) const;
-    /// Returns `message_columns`.
-    [[nodiscard]] Columns decode(std::span<const MCAPMessage> messages, Decoders & decoders) const;
+    [[nodiscard]] Columns
+    decode(std::span<const MCAPMessage> messages, const MCAPMessageColumns & decoded_columns, ChannelDecoders & decoders) const;
     [[nodiscard]] ColumnPtr castTo(size_t position, const ColumnPtr & values, const DataTypePtr & values_type) const;
 };
 

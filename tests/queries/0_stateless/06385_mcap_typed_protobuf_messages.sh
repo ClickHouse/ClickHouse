@@ -43,5 +43,5 @@ SELECT message FROM file('$TMP_DIR/messages/protobuf.mcap', MCAP, 'message Tuple
 
 SELECT '=== a schema with too many levels ===';
 SELECT toTypeName(message) FROM file('$TMP_DIR/messages/protobuf.mcap', MCAP) SETTINGS input_format_mcap_topic = '/too_deep';
-SELECT message FROM file('$TMP_DIR/messages/protobuf.mcap', MCAP, 'message Tuple(next Map(String, Tuple(absent Int32)))') SETTINGS input_format_mcap_topic = '/too_deep'; -- { serverError BAD_ARGUMENTS }
+SELECT message FROM file('$TMP_DIR/messages/protobuf.mcap', MCAP, 'message Tuple(next Map(String, String))') SETTINGS input_format_mcap_topic = '/too_deep'; -- { serverError BAD_ARGUMENTS }
 "

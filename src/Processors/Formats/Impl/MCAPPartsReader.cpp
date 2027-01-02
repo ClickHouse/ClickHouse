@@ -180,7 +180,7 @@ MCAPPartsReader::PartReaderPtr MCAPPartsReader::takeReader()
 void MCAPPartsReader::returnReader(PartReaderPtr reader, const MCAPPart & part)
 {
     /// The part is one huge chunk, and the next parts do not need as much memory.
-    if (part.uncompressed_size > max_bytes_per_thread)
+    if (part.getMemorySize() > max_bytes_per_thread)
         return;
 
     std::lock_guard lock(mutex);
@@ -207,7 +207,7 @@ void MCAPPartsReader::addTasks()
         task->num_bytes = task->part.ranges.back().end() - position;
         position += task->num_bytes;
 
-        num_bytes_in_tasks += task->part.uncompressed_size;
+        num_bytes_in_tasks += task->part.getMemorySize();
         tasks.push_back(std::move(task));
     }
 
@@ -319,7 +319,7 @@ bool MCAPPartsReader::read(Chunk & block, size_t & num_bytes)
     if (!has_block)
     {
         block = {};
-        num_bytes_in_tasks -= task.part.uncompressed_size;
+        num_bytes_in_tasks -= task.part.getMemorySize();
         tasks.pop_front();
     }
     return true;

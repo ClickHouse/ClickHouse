@@ -1,0 +1,12 @@
+=== the type JSON has the field, but not of a nested message with a field that is left out ===
+/fields	{"id":2,"named":{"a":{"null":9,"x":10}},"null":1,"part":{"null":3,"x":4},"parts":[{"null":5,"x":6},{"null":7,"x":8}]}
+/node	{"null":3}
+/tree	\N
+{"id":2,"named":{"a":{"null":9,"x":10}},"null":1,"part":{"null":3,"x":4},"parts":[{"null":5,"x":6},{"null":7,"x":8}]}	2	{'a':(10)}
+=== the type of a topic does not ===
+Tuple(id Nullable(Int32), part Tuple(x Nullable(Int32)), parts Array(Tuple(x Nullable(Int32))), named Map(String, Tuple(x Nullable(Int32))))	(2,(4),[(6),(8)],{'a':(10)})
+Nullable(JSON)	{"null":3}
+(2,((NULL)))
+=== the keys and the values of a map ===
+['a','c.d']	[2.5,0]	{8:5,7:2}
+['a','c.d']
