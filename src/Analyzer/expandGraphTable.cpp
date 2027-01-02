@@ -128,7 +128,7 @@ private:
     size_t size = 0;
     MultiMapWithMemoryTracking<String, ASTPtr> aliases;
 
-    String normalize(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
+    [[nodiscard]] String normalize(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
 
     void collectAliases(const ASTPtr & ast)
     {
@@ -455,7 +455,7 @@ private:
             /// even if all foreign keys in the underlying data are valid.
             /// Check the actual engine: `isMergeTree` of an `Alias` answers for its target, and `Alias::read`
             /// checks the access to the target, which an elided read would skip.
-            const bool local_table = dynamic_cast<const MergeTreeData *>(table.get()) || table->getName() == "Memory";
+            const bool local_table = castStorage<MergeTreeData>(table, DeferredTable::Load) || table->getName() == "Memory";
 
             result.can_skip = trusted && local_table
                 && !MergeTreeData::hasEnabledMaskingPolicies(id, context)
