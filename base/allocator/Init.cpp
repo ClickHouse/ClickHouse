@@ -311,6 +311,7 @@ bool mallocInitHardA0Locked()
     char readlink_buf[MALLOC_CONF_READLINK_BUF_SIZE];
     readlink_buf[0] = '\0';
     mallocConfInit(size_class_data, bin_shard_sizes, readlink_buf);
+    timer_scale.store(options.timer_scale, std::memory_order_relaxed);
     sanitizerInit(options.log2_sanitizer_use_after_free_align);
     sizeBoot(size_class_data, options.cache_oblivious);
     binInfoBoot(size_class_data, bin_shard_sizes);

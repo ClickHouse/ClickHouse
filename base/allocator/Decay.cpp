@@ -19,14 +19,20 @@ void Decay::deadlineInit()
     }
 }
 
+/// jemalloc: decay_interval_init
+void Decay::intervalInit(ssize_t decay_ms)
+{
+    if (decay_ms > 0)
+    {
+        interval.init(timerScaleApply(static_cast<uint64_t>(decay_ms) * 1000000ULL));
+        interval.divideBy(SMOOTHSTEP_NUM_STEPS);
+    }
+}
+
 void Decay::reinit(const Nanoseconds & current_time, ssize_t decay_ms)
 {
     time_ms.store(decay_ms, std::memory_order_relaxed);
-    if (decay_ms > 0)
-    {
-        interval.init(static_cast<uint64_t>(decay_ms) * 1000000ULL);
-        interval.divideBy(SMOOTHSTEP_NUM_STEPS);
-    }
+    intervalInit(decay_ms);
 
     epoch.copy(current_time);
     /// The jitter stream is seeded with the address of the object, exactly like jemalloc.
@@ -166,6 +172,9 @@ bool Decay::maybeAdvanceEpoch(const Nanoseconds & new_time, size_t num_pages_cur
     delta.copy(interval);
     delta.multiplyBy(num_advance_u64);
     epoch.add(delta);
+
+    /// `timer_scale` is sampled once per epoch.
+    intervalInit(msRead());
 
     /// Set a new deadline.
     deadlineInit();

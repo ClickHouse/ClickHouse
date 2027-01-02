@@ -40,6 +40,12 @@ inline constexpr uint64_t BACKGROUND_THREAD_DEFERRED_MAX = UINT64_MAX;
 /// Minimal sleep interval: 100 ms. jemalloc: BACKGROUND_THREAD_MIN_INTERVAL_NS (`background_thread.c`)
 inline constexpr uint64_t BACKGROUND_THREAD_MIN_INTERVAL_NS = Nanoseconds::BILLION / 10;
 
+/// The minimal sleep interval scaled by `timer_scale`. jemalloc: background_thread_min_interval_ns
+inline uint64_t backgroundThreadMinIntervalNs()
+{
+    return timerScaleApply(BACKGROUND_THREAD_MIN_INTERVAL_NS);
+}
+
 /// `MAX_BACKGROUND_THREAD_LIMIT` and `DEFAULT_NUM_BACKGROUND_THREAD` are in Options.h (they define the option default).
 
 /// --- Data structures -----------------------------------------------------------------------------------------------
@@ -218,11 +224,11 @@ bool backgroundThreadBoot1(ThreadState * thread_state, Base * base);
 
 /// The interval to sleep given the soonest deferred work time over the served arenas.
 /// jemalloc: the end of background_work_sleep_once
-constexpr uint64_t backgroundThreadSleepInterval(uint64_t ns_until_deferred)
+constexpr uint64_t backgroundThreadSleepInterval(uint64_t ns_until_deferred, uint64_t min_interval_ns = BACKGROUND_THREAD_MIN_INTERVAL_NS)
 {
     if (ns_until_deferred == BACKGROUND_THREAD_DEFERRED_MAX)
         return BACKGROUND_THREAD_INDEFINITE_SLEEP;
-    return ns_until_deferred < BACKGROUND_THREAD_MIN_INTERVAL_NS ? BACKGROUND_THREAD_MIN_INTERVAL_NS : ns_until_deferred;
+    return ns_until_deferred < min_interval_ns ? min_interval_ns : ns_until_deferred;
 }
 
 /// One pass over the arenas `idx, idx + stride, ...` below `num_arenas`: `ops.get(i)` returns the arena (or null),
@@ -233,6 +239,7 @@ template <typename Ops>
 uint64_t backgroundWorkPass(unsigned idx, unsigned num_arenas, size_t stride, bool slept_indefinitely, Ops && ops)
 {
     uint64_t ns_until_deferred = BACKGROUND_THREAD_DEFERRED_MAX;
+    const uint64_t min_interval_ns = backgroundThreadMinIntervalNs();
     for (unsigned i = idx; i < num_arenas; i += static_cast<unsigned>(stride))
     {
         auto * arena = ops.get(i);
@@ -242,7 +249,7 @@ uint64_t backgroundWorkPass(unsigned idx, unsigned num_arenas, size_t stride, bo
         /// the deferred work that caused this thread to wake up is scheduled for.
         if (!slept_indefinitely)
             ops.doWork(arena);
-        if (ns_until_deferred <= BACKGROUND_THREAD_MIN_INTERVAL_NS)
+        if (ns_until_deferred <= min_interval_ns)
         {
             /// Min interval will be used.
             continue;
@@ -251,7 +258,7 @@ uint64_t backgroundWorkPass(unsigned idx, unsigned num_arenas, size_t stride, bo
         if (ns_arena_deferred < ns_until_deferred)
             ns_until_deferred = ns_arena_deferred;
     }
-    return backgroundThreadSleepInterval(ns_until_deferred);
+    return backgroundThreadSleepInterval(ns_until_deferred, min_interval_ns);
 }
 
 }

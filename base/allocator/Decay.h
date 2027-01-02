@@ -175,6 +175,10 @@ private:
     /// jemalloc: decay_deadline_init
     void deadlineInit();
 
+    /// Sets `interval` to `decay_ms * timer_scale / SMOOTHSTEP_NUM_STEPS` (if `decay_ms > 0`).
+    /// jemalloc: decay_interval_init
+    void intervalInit(ssize_t decay_ms);
+
     /// jemalloc: decay_maybe_update_time
     void maybeUpdateTime(const Nanoseconds & new_time);
 

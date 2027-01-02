@@ -446,7 +446,7 @@ void threadCacheGCEvent(ThreadState & thread_state)
     now.update();
     ALLOCATOR_ASSERT(now.compare(thread_cache_slow->last_gc_time) >= 0);
 
-    if (now.ns() - thread_cache_slow->last_gc_time.ns() < THREAD_CACHE_GC_INTERVAL_NS)
+    if (now.ns() - thread_cache_slow->last_gc_time.ns() < timerScaleApply(THREAD_CACHE_GC_INTERVAL_NS))
     {
         /// The time interval is too short, skip this event.
         return;

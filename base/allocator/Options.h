@@ -318,6 +318,9 @@ struct Options
     ssize_t log2_thread_cache_num_slots_multiplier = 1;
     /// jemalloc: opt_tcache_gc_incr_bytes
     size_t thread_cache_gc_increment_bytes = 65536;
+    /// The multiplier of time-based thresholds, in `[1, TIMER_SCALE_MAX]` (the live value is `timer_scale`).
+    /// jemalloc: opt_timer_scale (`nstime.c`)
+    unsigned timer_scale = 1;
     /// jemalloc: opt_tcache_gc_delay_bytes
     size_t thread_cache_gc_delay_bytes = 0;
     /// jemalloc: opt_lg_tcache_flush_small_div, opt_lg_tcache_flush_large_div

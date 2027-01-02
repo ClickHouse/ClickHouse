@@ -100,6 +100,7 @@ void dumpOptions(const SizeClassData & size_class_data, const unsigned * bin_sha
     I("lg_tcache_nslots_mul", options.log2_thread_cache_num_slots_multiplier);
     U("tcache_gc_incr_bytes", options.thread_cache_gc_increment_bytes);
     U("tcache_gc_delay_bytes", options.thread_cache_gc_delay_bytes);
+    U("timer_scale", options.timer_scale);
     U("lg_tcache_flush_small_div", options.log2_thread_cache_flush_small_division);
     U("lg_tcache_flush_large_div", options.log2_thread_cache_flush_large_division);
     dprintf(1, "tcache_ncached_max=");
@@ -429,6 +430,7 @@ TEST(ConfigurationOracle, Numbers)
           "tcache_nslots_large",
           "tcache_gc_incr_bytes",
           "tcache_gc_delay_bytes",
+          "timer_scale",
           "lg_tcache_flush_small_div",
           "lg_tcache_flush_large_div",
           "debug_double_free_max_scan",

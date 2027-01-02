@@ -91,6 +91,31 @@ TEST(Decay, MaybeAdvanceEpoch)
     CHECK(decay->maybeAdvanceEpoch(current_time, 0));
 }
 
+TEST(Decay, TimerScale)
+{
+    /// The epoch duration is multiplied by `timer_scale`, which is sampled at initialization and once per epoch; the
+    /// reported decay time is not scaled.
+    const unsigned saved = timerScaleGet();
+    DecayHolder decay;
+    Nanoseconds current_time = Nanoseconds::fromNanoseconds(0);
+    CHECK(!decay->init(current_time, 1000));
+    const uint64_t unscaled = decay->epochDurationNs();
+    CHECK_EQ(unscaled, uint64_t(1000) * 1000 * 1000 / SMOOTHSTEP_NUM_STEPS);
+
+    timer_scale.store(3, std::memory_order_relaxed);
+    /// Not applied until the next epoch.
+    CHECK_EQ(decay->epochDurationNs(), unscaled);
+    current_time.addNanoseconds(2 * unscaled);
+    CHECK(decay->maybeAdvanceEpoch(current_time, 0));
+    CHECK_EQ(decay->epochDurationNs(), 3 * unscaled);
+    CHECK_EQ(decay->msRead(), ssize_t(1000));
+
+    decay->reinit(current_time, 2000);
+    CHECK_EQ(decay->epochDurationNs(), 6 * unscaled);
+
+    timer_scale.store(saved, std::memory_order_relaxed);
+}
+
 TEST(Decay, Empty)
 {
     DecayHolder decay;

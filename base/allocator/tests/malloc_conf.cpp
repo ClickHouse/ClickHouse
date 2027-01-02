@@ -506,6 +506,13 @@ TEST(Configuration, Numbers)
     parseEnv("max_background_threads:10,max_background_threads:20");
     /// The maximum is the current value.
     CHECK_EQ(options.max_background_threads, size_t(10));
+    parseEnv("timer_scale:2");
+    CHECK_EQ(options.timer_scale, 2u);
+    /// Out-of-range values are clipped to `[1, TIMER_SCALE_MAX]`.
+    parseEnv("timer_scale:0");
+    CHECK_EQ(options.timer_scale, 1u);
+    parseEnv("timer_scale:5000");
+    CHECK_EQ(options.timer_scale, TIMER_SCALE_MAX);
     parseEnv("prof_bt_max:4294967296");
     CHECK_EQ(options.profiling_backtrace_max, UINT_MAX);
     /// Zero is allowed: it leaves the stack collection to external tools.

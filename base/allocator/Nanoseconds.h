@@ -11,6 +11,7 @@
 
 #include <allocator/Common.h>
 
+#include <atomic>
 #include <cstdint>
 
 namespace jemalloc
@@ -190,5 +191,27 @@ private:
 };
 
 static_assert(sizeof(Nanoseconds) == 8);
+
+/// Uniform multiplier applied to time-based thresholds (the thread cache GC interval, the decay epochs and the minimum
+/// sleep of the background threads). The configured value is `options.timer_scale` (`opt.timer_scale`); this is the live
+/// value, changeable at run time through the `timer_scale` mallctl.
+/// jemalloc: TIMER_SCALE_MAX, timer_scale (`nstime.h`, `nstime.c`)
+inline constexpr unsigned TIMER_SCALE_MAX = 1000;
+extern std::atomic<unsigned> timer_scale;
+
+/// jemalloc: timer_scale_get
+ALLOCATOR_ALWAYS_INLINE unsigned timerScaleGet()
+{
+    return timer_scale.load(std::memory_order_relaxed);
+}
+
+/// Scales `t`, saturating at `UINT64_MAX` (some `*_ms` options are unbounded).
+/// jemalloc: timer_scale_apply
+ALLOCATOR_ALWAYS_INLINE uint64_t timerScaleApply(uint64_t t)
+{
+    uint64_t scale = timerScaleGet();
+    ALLOCATOR_ASSERT(scale >= 1);
+    return (t > UINT64_MAX / scale) ? UINT64_MAX : t * scale;
+}
 
 }

@@ -102,6 +102,7 @@ static void dump(const sc_data_t * size_class_data, const unsigned * bin_shard_s
     I("lg_tcache_nslots_mul", opt_lg_tcache_nslots_mul);
     U("tcache_gc_incr_bytes", opt_tcache_gc_incr_bytes);
     U("tcache_gc_delay_bytes", opt_tcache_gc_delay_bytes);
+    U("timer_scale", opt_timer_scale);
     U("lg_tcache_flush_small_div", opt_lg_tcache_flush_small_div);
     U("lg_tcache_flush_large_div", opt_lg_tcache_flush_large_div);
     dprintf(1, "tcache_ncached_max=");

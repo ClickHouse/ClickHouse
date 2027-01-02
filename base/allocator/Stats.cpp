@@ -1571,6 +1571,7 @@ struct GeneralPrintVariables
     bool bool_value;
     bool bool_value2;
     unsigned unsigned_value;
+    unsigned unsigned_value2;
     uint64_t u64_value;
     int64_t i64_value;
     ssize_t ssize_value;
@@ -1665,6 +1666,9 @@ ALLOCATOR_COLD void statsGeneralPrint(Emitter & emitter)
 #define OPTION_WRITE_BOOL_MUTABLE(name, alternative_name) \
     optionWriteMutable(emitter, name, "opt." name, v.bool_value, v.bool_value2, v.bool_size, EmitterType::Bool, alternative_name);
 #define OPTION_WRITE_UNSIGNED(name) optionWrite(emitter, name, "opt." name, v.unsigned_value, v.unsigned_size, EmitterType::Unsigned);
+#define OPTION_WRITE_UNSIGNED_MUTABLE(name, alternative_name) \
+    optionWriteMutable( \
+        emitter, name, "opt." name, v.unsigned_value, v.unsigned_value2, v.unsigned_size, EmitterType::Unsigned, alternative_name);
 #define OPTION_WRITE_INT64(name) optionWrite(emitter, name, "opt." name, v.i64_value, v.i64size, EmitterType::Int64);
 #define OPTION_WRITE_UINT64(name) optionWrite(emitter, name, "opt." name, v.u64_value, v.u64size, EmitterType::Uint64);
 #define OPTION_WRITE_SIZE_T(name) optionWrite(emitter, name, "opt." name, v.size_value, v.size_t_size, EmitterType::Size);
@@ -1767,6 +1771,7 @@ ALLOCATOR_COLD void statsGeneralPrint(Emitter & emitter)
     OPTION_WRITE_SIZE_T("tcache_gc_delay_bytes")
     OPTION_WRITE_UNSIGNED("lg_tcache_flush_small_div")
     OPTION_WRITE_UNSIGNED("lg_tcache_flush_large_div")
+    OPTION_WRITE_UNSIGNED_MUTABLE("timer_scale", "timer_scale")
     OPTION_WRITE_UNSIGNED("debug_double_free_max_scan")
     OPTION_WRITE_CHAR_PTR("thp")
     OPTION_WRITE_BOOL("prof")
@@ -1796,6 +1801,7 @@ ALLOCATOR_COLD void statsGeneralPrint(Emitter & emitter)
 
 #undef OPTION_WRITE_BOOL
 #undef OPTION_WRITE_BOOL_MUTABLE
+#undef OPTION_WRITE_UNSIGNED_MUTABLE
 #undef OPTION_WRITE_UNSIGNED
 #undef OPTION_WRITE_INT64
 #undef OPTION_WRITE_UINT64

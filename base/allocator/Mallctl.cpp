@@ -829,6 +829,27 @@ int epoch(
     return read(old_value, old_length_ptr, mallctl_arenas->epoch);
 }
 
+/// The new value must be in `[1, TIMER_SCALE_MAX]`.
+/// jemalloc: timer_scale_ctl
+int timerScale(ThreadState &, const size_t *, size_t, void * old_value, size_t * old_length_ptr, void * new_value, size_t new_length)
+{
+    unsigned old_setting = timerScaleGet();
+    int result = read(old_value, old_length_ptr, old_setting);
+    if (result == 0 && new_value != nullptr)
+    {
+        unsigned new_setting;
+        result = write(new_value, new_length, new_setting);
+        if (result == 0)
+        {
+            if (new_setting == 0 || new_setting > TIMER_SCALE_MAX)
+                result = EINVAL;
+            else
+                timer_scale.store(new_setting, std::memory_order_relaxed);
+        }
+    }
+    return result;
+}
+
 /// Accepts `MALLCTL_ARENAS_ALL`, `MALLCTL_ARENAS_DESTROYED` and every `i <= num_arenas` (`i == num_arenas` is the
 /// deprecated alias of `MALLCTL_ARENAS_ALL`).
 /// jemalloc: arena_i_index

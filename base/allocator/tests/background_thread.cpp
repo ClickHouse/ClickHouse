@@ -213,6 +213,15 @@ TEST(BackgroundThread, SleepInterval)
     CHECK_EQ(backgroundWorkPass(0, 10, 4, false, ops4), BACKGROUND_THREAD_MIN_INTERVAL_NS);
     CHECK_EQ(ops4.worked.size(), size_t(3));
     CHECK_EQ(ops4.queried.size(), size_t(1));
+
+    /// `timer_scale` multiplies the minimal interval.
+    const unsigned saved = timerScaleGet();
+    timer_scale.store(3, std::memory_order_relaxed);
+    CHECK_EQ(backgroundThreadMinIntervalNs(), 3 * BACKGROUND_THREAD_MIN_INTERVAL_NS);
+    Ops ops5;
+    ops5.times = {0, 200000000, 0, 0, 0, 250000000, 0, 0, 0, 7};
+    CHECK_EQ(backgroundWorkPass(1, 10, 4, false, ops5), 3 * BACKGROUND_THREAD_MIN_INTERVAL_NS);
+    timer_scale.store(saved, std::memory_order_relaxed);
 }
 
 TEST(BackgroundThread, Boot)

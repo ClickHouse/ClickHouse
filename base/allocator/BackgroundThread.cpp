@@ -170,7 +170,10 @@ void backgroundThreadSleep(ThreadState * thread_state, BackgroundThreadInfo * in
     }
     else
     {
-        ALLOCATOR_ASSERT(interval >= BACKGROUND_THREAD_MIN_INTERVAL_NS && interval <= BACKGROUND_THREAD_INDEFINITE_SLEEP);
+        /// Check the unscaled floor: `timer_scale` may have changed since the caller computed the interval, but it is
+        /// always at least 1.
+        ALLOCATOR_ASSERT(interval >= BACKGROUND_THREAD_MIN_INTERVAL_NS);
+        ALLOCATOR_ASSERT(interval < BACKGROUND_THREAD_INDEFINITE_SLEEP);
         /// We need malloc clock (can be different from tv).
         Nanoseconds next_wakeup;
         next_wakeup.initUpdate();
@@ -604,7 +607,7 @@ void backgroundThreadWakeupEarly(BackgroundThreadInfo * info, Nanoseconds * rema
 {
     /// This is an optimization to increase batching. At this point we know that background thread wakes up soon, so
     /// the time to cache the just freed memory is bounded and low.
-    if (remaining_sleep != nullptr && remaining_sleep->ns() < BACKGROUND_THREAD_MIN_INTERVAL_NS)
+    if (remaining_sleep != nullptr && remaining_sleep->ns() < backgroundThreadMinIntervalNs())
         return;
     pthread_cond_signal(&info->condition);
 }

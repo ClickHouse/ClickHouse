@@ -428,7 +428,7 @@ const MutexProfilingData * binMutexProfilingData(const size_t * numeric_path);
 /// --- Leaves ---------------------------------------------------------------------------------------------------------
 
 /// Root (Mallctl.cpp, MallctlThread.cpp).
-MallctlLeaf version, epoch, backgroundThread, maxBackgroundThreads;
+MallctlLeaf version, epoch, backgroundThread, maxBackgroundThreads, timerScale;
 
 /// `thread.*` (MallctlThread.cpp).
 MallctlLeaf threadArena, threadAllocated, threadAllocatedPtr, threadDeallocated, threadDeallocatedPtr, threadCacheEnabled, threadCacheMax,

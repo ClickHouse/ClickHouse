@@ -8,6 +8,8 @@
 namespace jemalloc
 {
 
+constinit std::atomic<unsigned> timer_scale{1};
+
 namespace
 {
 
