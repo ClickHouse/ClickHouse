@@ -1,0 +1,5 @@
+-- UNION ALL of two shuffles
+200000	200000
+-- merge: the child plan is distributed, and the read finishes
+1
+4999950000

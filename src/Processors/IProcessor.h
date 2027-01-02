@@ -412,6 +412,7 @@ public:
 
     /// True for a fan-out that cannot take its next input chunk until every one of its outputs has
     /// accepted a share of the current one, so it cannot progress while an output is undemanded.
+    /// Also true for a source that reads one output of such a fan-out in another task.
     virtual bool requiresAllOutputsPushable() const { return false; }
 
 protected:
