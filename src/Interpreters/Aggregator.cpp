@@ -1669,6 +1669,23 @@ void Aggregator::executeImplBatchNoAggregates(
     const size_t key_start = all_keys_are_const ? 0 : row_begin;
     const size_t key_end = all_keys_are_const ? 1 : row_end;
 
+    /// Keep the key array in a local variable so that probing the fixed map does not reload it on every row.
+    /// The fixed map has no two-level form, so it never feeds an adaptive distinct key counter.
+    if constexpr (!top_k && std::is_same_v<Method, typename decltype(AggregatedDataVariants::key8)::element_type>)
+    {
+        chassert(!distinct_key_counter);
+        const auto * keys = state.getKeyData();
+        for (size_t i = key_start; i < key_end; ++i)
+        {
+            typename Method::Data::LookupResult it;
+            bool inserted = false;
+            method.data.emplace(keys[i], it, inserted);
+            if (inserted)
+                it->getMapped() = place;
+        }
+        return;
+    }
+
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
     top_k_rows.startBatch(key_columns, key_start, key_end);
     const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
