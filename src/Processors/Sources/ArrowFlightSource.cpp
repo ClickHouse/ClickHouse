@@ -29,6 +29,7 @@ namespace Setting
     extern const SettingsArrowFlightDescriptorType arrow_flight_request_descriptor_type;
     extern const SettingsUInt64 arrow_flight_request_timeout_sec;
     extern const SettingsBool check_conversion_from_numbers_to_enum;
+    extern const SettingsBool precise_float_parsing;
 }
 
 namespace
@@ -73,6 +74,7 @@ FormatSettings readSettings(const ContextPtr & context)
     settings.null_as_default = true;
     settings.date_time_overflow_behavior = FormatSettings::DateTimeOverflowBehavior::Throw;
     settings.check_conversion_from_numbers_to_enum = !context || context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum];
+    settings.precise_float_parsing = !context || context->getSettingsRef()[Setting::precise_float_parsing];
     return settings;
 }
 

@@ -1,0 +1,40 @@
+primary key	1
+bloom_filter	1
+bloom_filter, a set of numbers	1
+partition key	1.6725
+float set	1
+floats found by their own text	2000
+floats found by their own text	2000
+floats	2000
+bloom_filter, not a number	.	0
+bloom_filter, not a number	e5	0
+bloom_filter, not a number	1e+	0
+bloom_filter, not a number	abc	0
+bloom_filter, a number and not a number	1
+bloom_filter, a number and not a number	1
+bloom_filter, not a number in a Variant	0
+Nullable, a number and not a number	1
+Nullable	1
+LowCardinality, a number and not a number	1
+LowCardinality	1
+LowCardinality(Nullable), a number and not a number	1
+Array, not a number	0
+Array as a text, not an array	0
+Array as a text	1
+mapValues, not a number	0
+mapValues	1
+tuple, not a number	0
+FixedString, not a number	0
+nan, Float64	1
+nan, Float32	1
+nan, Nullable	1
+nan, Array	1
+nan, Array as a text	1
+nan, mapValues	1
+a set of integers	1
+Decimal	1.6725
+Decimal, Array	1
+Bool	3
+SimpleAggregateFunction of Bool	3
+SimpleAggregateFunction of Bool, Array	1
+SimpleAggregateFunction of Bool, mapValues	1
