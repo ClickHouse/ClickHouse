@@ -9,10 +9,12 @@
 
 #include <fmt/format.h>
 
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
@@ -20,13 +22,18 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTStatisticsDeclaration.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Core/Settings.h>
@@ -53,6 +60,79 @@ extern const int BAD_ARGUMENTS;
 extern const int UNSUPPORTED_METHOD;
 }
 
+/// The parser also builds an `ASTFunction` for the name of a codec, statistics or index type, engine, table function
+/// or aggregate function in a data type (`Name`). A SQL UDF replaces only a `Call`; the arguments of a `Name` are calls,
+/// except the codecs of `FirstApplicable` and `Multiple`.
+enum class UserDefinedSQLFunctionVisitor::Slot : uint8_t
+{
+    Call,
+    Name,
+    NameList,
+    DictionaryExpression,
+};
+
+namespace
+{
+
+bool isCodecCombinator(const String & name)
+{
+    return equalsCaseInsensitive(name, FIRST_APPLICABLE_CODEC_NAME) || equalsCaseInsensitive(name, "Multiple");
+}
+
+}
+
+UserDefinedSQLFunctionVisitor::Slot UserDefinedSQLFunctionVisitor::getChildSlot(const IAST & parent, Slot parent_slot, const IAST * child)
+{
+    if (parent_slot == Slot::NameList)
+        return Slot::Name;
+
+    if (const auto * function = parent.as<ASTFunction>())
+    {
+        const auto kind = function->getKind();
+        if (child == function->arguments.get()
+            && (kind == ASTFunction::Kind::CODEC || kind == ASTFunction::Kind::STATISTICS
+                || (parent_slot == Slot::Name && isCodecCombinator(function->name))))
+            return Slot::NameList;
+    }
+    else if (const auto * statistics = parent.as<ASTStatisticsDeclaration>())
+    {
+        if (child == statistics->types)
+            return Slot::NameList;
+    }
+    else if (const auto * index = parent.as<ASTIndexDeclaration>())
+    {
+        if (child != index->getExpression().get())
+            return Slot::Name;
+    }
+    else if (const auto * projection = parent.as<ASTProjectionDeclaration>())
+    {
+        if (child == projection->type)
+            return Slot::Name;
+    }
+    else if (const auto * storage = parent.as<ASTStorage>())
+    {
+        if (child == storage->engine)
+            return Slot::Name;
+    }
+    else if (const auto * create = parent.as<ASTCreateQuery>())
+    {
+        if (child == create->as_table_function)
+            return Slot::Name;
+    }
+    else if (const auto * table_expression = parent.as<ASTTableExpression>())
+    {
+        if (child == table_expression->table_function.get())
+            return Slot::Name;
+    }
+    else if (const auto * data_type = parent.as<ASTDataType>())
+    {
+        if ((data_type->name == "AggregateFunction" || data_type->name == "SimpleAggregateFunction")
+            && child == data_type->getArguments().get())
+            return Slot::NameList;
+    }
+    return Slot::Call;
+}
+
 void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
 {
     chassert(ast);
@@ -65,16 +145,16 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
     /// The depth was checked when the query was parsed, and a replacement makes the query deeper.
     /// A query without a replacement is not checked: it can be a stored definition that was created with other settings.
     const size_t max_depth = settings[Setting::max_ast_depth];
-    if (visit(ast, context_, budget) && max_depth)
+    if (visit(ast, context_, budget, Slot::Call) && max_depth)
         ast->checkDepth(max_depth);
 }
 
-bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, bool keep_root)
+bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, Slot slot)
 {
     /// The root of a dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
     /// where a string literal at the root is SQL text.
     if (auto * attribute = ast->as<ASTDictionaryAttributeDeclaration>())
-        return attribute->expression && visit(attribute->expression, context_, budget, /*keep_root=*/ true);
+        return attribute->expression && visit(attribute->expression, context_, budget, Slot::DictionaryExpression);
 
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
@@ -90,7 +170,7 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
             continue;
 
         auto * old_ptr = child.get();
-        has_replacement |= visit(child, context_, budget);
+        has_replacement |= visit(child, context_, budget, getChildSlot(*ast, slot, old_ptr));
         auto * new_ptr = child.get();
 
         /// Some AST classes have naked pointers to children elements as members.
@@ -99,7 +179,7 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
             ast->updatePointerToChild(old_ptr, new_ptr);
     }
 
-    if (keep_root)
+    if (slot != Slot::Call)
         return has_replacement;
 
     if (const auto * function = ast->template as<ASTFunction>(); function && canBeUserDefinedSQLFunctionCall(*function))

@@ -191,7 +191,10 @@ ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const Co
 
 bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function)
 {
-    return !function.isOperator();
+    if (function.isOperator() || function.isLambdaFunction() || isASTLambdaFunction(function))
+        return false;
+    const auto kind = function.getKind();
+    return kind == ASTFunction::Kind::ORDINARY_FUNCTION || kind == ASTFunction::Kind::WINDOW_FUNCTION;
 }
 
 UserDefinedSQLFunctionFactory & UserDefinedSQLFunctionFactory::instance()
