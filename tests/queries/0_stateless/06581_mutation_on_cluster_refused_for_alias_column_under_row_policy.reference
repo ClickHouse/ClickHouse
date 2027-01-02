@@ -1,0 +1,11 @@
+--- restricted user
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+1	0
+2	0
+--- user without restriction
+OK
+1	1
+2	1

@@ -315,8 +315,35 @@ void checkNoRowPolicyForMutationOnCluster(
     /// `check_subqueries` means that the hosts do not run the query as this user.
     checkNoRowPolicyForMutatedTable(database, table, context, /*hosts_run_without_user=*/ check_subqueries);
 
-    if (check_subqueries)
-        checkNoRowPolicyForMutationSubqueries(mutation_ast, database, context);
+    if (!check_subqueries)
+        return;
+
+    checkNoRowPolicyForMutationSubqueries(mutation_ast, database, context);
+
+    /// The mutation may read tables also through the expressions stored in the columns of the mutated table: a
+    /// condition `WHERE allowed` with a column `allowed ALIAS id IN db.ids`, or a `MATERIALIZED` column that is
+    /// recomputed by `UPDATE`. The hosts expand them without the user, so they are checked here as well. Every such
+    /// expression is checked, whether the mutation uses it or not: that is stricter than needed, but is not
+    /// going to miss a use of it. A table that the initiator does not have has been rejected above if a row
+    /// policy restricts the user.
+    if (!context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+        return;
+
+    auto storage = DatabaseCatalog::instance().tryGetTable(StorageID(database, table), context);
+    if (!storage)
+        return;
+
+    const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    for (const auto & column : metadata_snapshot->getColumns())
+    {
+        if (!column.default_desc.expression
+            || (column.default_desc.kind != ColumnDefaultKind::Alias && column.default_desc.kind != ColumnDefaultKind::Materialized))
+            continue;
+
+        const auto & expression = column.default_desc.expression;
+        checkNoRowPolicyForSetOperands(expression, database, context, /*throw_if_unresolved=*/ true);
+        checkNoRowPolicyForMutationSubqueries(expression, database, context);
+    }
 }
 
 void checkNoRowPolicyForMutationSubqueries(const ASTPtr & mutation_ast, const String & database, const ContextPtr & context)
