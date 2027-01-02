@@ -1,0 +1,20 @@
+{"a":"x\udf1ey"}	{"a":"x\\udf1ey"}	x\udf1ey
+{"a":"x\ud83c"}	{"a":"x\\ud83c"}	x\ud83c
+{"a":"\ud83c\u0041"}	{"a":"\\ud83cA"}	\ud83cA
+{"a":"\udf1e\ud83c"}	{"a":"\\udf1e\\ud83c"}	\udf1e\ud83c
+{"a":"\ud83c\ud83d\ude00"}	{"a":"\\ud83c😀"}	\ud83c😀
+{"a":"\q"}	{"a":"\\q"}	\q
+{"a":"\u12"}	{"a":"\\u12"}	\u12
+{"a":"\ud83d\ude00"}	{"a":"😀"}	😀
+x\udf1ey
+x\ud83c
+\ud83cA
+\udf1e\ud83c
+\ud83c😀
+\q
+\u12
+😀
+{"k\\udf1e":"v","m😀":"w"}
+{"a":"\\udf1e"}	\udf1e
+\udf1e
+\udf1e
