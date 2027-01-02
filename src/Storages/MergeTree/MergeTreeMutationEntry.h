@@ -1,5 +1,8 @@
 #pragma once
 
+#include <map>
+#include <memory>
+#include <optional>
 #include <base/types.h>
 #include <Disks/IDisk.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
@@ -11,6 +14,8 @@ namespace DB
 {
 class IBackupEntry;
 class WriteBuffer;
+struct StorageInMemoryMetadata;
+using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 /// A mutation entry for non-replicated MergeTree storage engines.
 /// Stores information about mutation in file mutation_*.txt.
@@ -60,6 +65,17 @@ struct MergeTreeMutationEntry
     /// CSN of transaction which has created mutation
     /// or UnknownCSN if it's not committed (yet) or RolledBackCSN if it's rolled back or NonTransactionalCSN if there is no transaction.
     CSN csn = Tx::UnknownCSN;
+
+    /// Sizes for selecting the mutations of one mutate task (see `StorageMergeTree::selectPartsToMutate`), with the metadata
+    /// snapshot they were evaluated with. Each change of the metadata publishes a new snapshot, so a size is valid only for
+    /// the same snapshot object. The pointer is held, so that a newer snapshot cannot get the address of a freed one.
+    /// In memory only, guarded by `currently_processing_in_background_mutex`.
+    /// What the commands of this mutation add to the predicate of a batch, see `evaluateMutationCommandsSizeInBatch`.
+    std::optional<std::pair<StorageMetadataPtr, size_t>> commands_size;
+    /// Whether the batch of mutations from this one to the one with the given block number passes the size check of the mutate task,
+    /// for the metadata snapshot `batch_fits_metadata`.
+    std::map<UInt64, bool> batch_fits;
+    StorageMetadataPtr batch_fits_metadata;
 
     /// Create a new entry and write it to a temporary file.
     MergeTreeMutationEntry(MutationCommands commands_, DiskPtr disk, const String & path_prefix_, UInt64 tmp_number,
