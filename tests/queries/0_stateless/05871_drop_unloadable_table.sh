@@ -110,11 +110,14 @@ inline_run "
     CREATE DATABASE d SETTINGS lazy_load_tables = 1;
     CREATE TABLE d.t (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = disk(type = local, path = '$inline_dir/disks/t/');
     INSERT INTO d.t VALUES (1);
-    -- The last \`disk\` setting wins.
-    CREATE TABLE d.t2 (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'default', disk = disk(type = local, path = '$inline_dir/disks/t2/');
+    CREATE TABLE d.t2 (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = disk(type = local, path = '$inline_dir/disks/t2/');
     INSERT INTO d.t2 VALUES (1);
 "
-sed -i 's/`x` UInt64/`x` UInt640/' "$(find "$inline_dir/data/store" -name 't.sql')" "$(find "$inline_dir/data/store" -name 't2.sql')"
+# Older definitions could repeat `disk`. The last value still selects the inline disk.
+metadata="$(find "$inline_dir/data/store" -name 't2.sql')"
+sed -i "s/SETTINGS disk =/SETTINGS disk = 'default', disk =/" "$metadata"
+grep -qF "disk = 'default', disk =" "$metadata" || exit 1
+sed -i 's/`x` UInt64/`x` UInt640/' "$(find "$inline_dir/data/store" -name 't.sql')" "$metadata"
 inline_run "
     SET max_table_size_to_drop = 0;
     DROP TABLE d.t SYNC; -- { serverError ASYNC_LOAD_WAIT_FAILED }

@@ -28,16 +28,19 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 $CLICKHOUSE_CLIENT -q "DETACH TABLE t_le_attach_as_replicated"
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated AS REPLICATED" 2>&1 | grep -o 'would have `leader_election = 1`' | head -n 1
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated AS REPLICATED" 2>&1 | grep -o -m1 "would have \`leader_election = 1\`"
 
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated"
 $CLICKHOUSE_CLIENT -q "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_le_attach_as_replicated'"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_le_attach_as_replicated SYNC"
 
-# The setting may be repeated in the definition. The last occurrence wins, as it does for the table itself, so the
-# preflight must refuse the conversion here as well instead of rewriting the definition.
-$CLICKHOUSE_CLIENT -q "
-    CREATE TABLE t_le_attach_as_replicated_repeated (x UInt64)
+# Older definitions could repeat `leader_election`. The conversion must check the last value.
+dir="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
+rm -rf "$dir"
+mkdir -p "$dir"
+$CLICKHOUSE_LOCAL --path "$dir" -q "
+    CREATE DATABASE d ENGINE = Atomic;
+    CREATE TABLE d.t (x UInt64)
     ENGINE = MergeTree ORDER BY x
     SETTINGS
         disk = disk(
@@ -48,13 +51,18 @@ $CLICKHOUSE_CLIENT -q "
             endpoint = 'http://localhost:11111/test/05459_le_repeated_${CLICKHOUSE_DATABASE}/',
             access_key_id = clickhouse,
             secret_access_key = clickhouse),
-        leader_election = false,
-        leader_election = true
+        leader_election = 1;
+    DETACH TABLE d.t PERMANENTLY;
 "
 
-$CLICKHOUSE_CLIENT -q "DETACH TABLE t_le_attach_as_replicated_repeated"
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated_repeated AS REPLICATED" 2>&1 | grep -o 'would have `leader_election = 1`' | head -n 1
+metadata="$dir/metadata/d/t.sql"
+sed -i 's/leader_election = 1/leader_election = 0, leader_election = 1/' "$metadata"
+grep -qF "leader_election = 0, leader_election = 1" "$metadata" || exit 1
 
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_attach_as_replicated_repeated"
-$CLICKHOUSE_CLIENT -q "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_le_attach_as_replicated_repeated'"
-$CLICKHOUSE_CLIENT -q "DROP TABLE t_le_attach_as_replicated_repeated SYNC"
+$CLICKHOUSE_LOCAL --path "$dir" -q "ATTACH TABLE d.t AS REPLICATED" 2>&1 | grep -o -m1 "would have \`leader_election = 1\`"
+$CLICKHOUSE_LOCAL --path "$dir" -q "
+    ATTACH TABLE d.t;
+    SELECT engine FROM system.tables WHERE database = 'd' AND name = 't';
+    DROP TABLE d.t SYNC;
+"
+rm -rf "$dir"

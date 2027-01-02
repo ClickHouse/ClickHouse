@@ -11,6 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InterpreterCreateQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSQLSecurity.h>
@@ -231,6 +232,9 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         new_query->if_not_exists = false;
         /// A backup made by an older version can have a type that is rewritten on restore, see `getStoredDataType`.
         rewriteStoredDataTypes(*new_query);
+        /// An existing table created by an older version can repeat a setting, while the definition from the backup
+        /// keeps only its effective occurrence (see `BackupMetadataFinder`). Both mean the same settings.
+        InterpreterCreateQuery::removeOverriddenStorageSettings(*new_query);
         return new_query;
     };
 

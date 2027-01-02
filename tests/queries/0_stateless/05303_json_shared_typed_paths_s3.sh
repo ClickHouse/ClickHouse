@@ -47,7 +47,7 @@ DROP TABLE IF EXISTS mem; DROP TABLE IF EXISTS s3; DROP TABLE IF EXISTS s3p;
 CREATE TABLE mem (x UInt64, json $PLAIN) ENGINE = Memory;
 INSERT INTO mem SELECT number, $ROW FROM numbers(60);
 CREATE TABLE s3 (x UInt64, json $SHARED) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 's3_no_cache', $LAYOUT;
-CREATE TABLE s3p (x UInt64, json $SHARED) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 's3_no_cache', $LAYOUT, min_bytes_for_full_part_storage = 1000000000;
+CREATE TABLE s3p (x UInt64, json $SHARED) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 's3_no_cache', ${LAYOUT/min_bytes_for_full_part_storage = 0/min_bytes_for_full_part_storage = 1000000000};
 INSERT INTO s3 SELECT number, $ROW FROM numbers(60) SETTINGS max_threads = 1, max_insert_threads = 1;
 INSERT INTO s3p SELECT number, $ROW FROM numbers(60) SETTINGS max_threads = 1, max_insert_threads = 1;
 SELECT table, part_storage_type, part_type, marks FROM system.parts WHERE database = currentDatabase() AND table IN ('s3', 's3p') AND active ORDER BY table;

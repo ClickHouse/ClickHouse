@@ -22,7 +22,7 @@ SETTINGS
     number_of_mutations_to_delay = 2,
     number_of_mutations_to_throw = 10,
     min_delay_to_mutate_ms = 10,
-    min_delay_to_mutate_ms = 1000;
+    max_delay_to_mutate_ms = 1000;
 
 SET mutations_sync = 0;
 SYSTEM STOP MERGES t_delay_mutations;

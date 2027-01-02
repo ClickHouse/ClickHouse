@@ -41,7 +41,7 @@ def _create_tables(table_name, table_size, index_granularity):
         CREATE TABLE {table_name} ON CLUSTER '{cluster_name}' (key Int64, value String)
         Engine=ReplicatedMergeTree('/test_parallel_replicas/shard/{table_name}/', '{{replica}}')
         ORDER BY (key)
-        SETTINGS index_granularity = {index_granularity}, max_bytes_to_merge_at_max_space_in_pool = 0, max_bytes_to_merge_at_max_space_in_pool = 1
+        SETTINGS index_granularity = {index_granularity}, max_bytes_to_merge_at_max_space_in_pool = 1
         """
     )
 

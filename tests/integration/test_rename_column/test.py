@@ -53,9 +53,9 @@ def create_table(
     with_ttl_delete=False,
 ):
     extra_columns = ""
-    settings = []
 
     for node in nodes:
+        settings = []
         sql = """
             CREATE TABLE {table_name}
                 (
