@@ -59,6 +59,16 @@ public:
     /// it is naturally correct for any element type without the framework's LowCardinality unwrapping.
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
+    /// A constant index on a `Variant` is applied to each alternative, but a name selects the alternative of that type.
+    [[nodiscard]] bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & arguments, size_t argument_index) const override
+    {
+        if (argument_index != 0)
+            return false;
+        if (!isVariant(arguments[0].type))
+            return true;
+        return arguments.size() > 1 && isNativeInteger(arguments[1].type) && arguments[1].column && isColumnConst(*arguments[1].column);
+    }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     /// Documentation-only. The result type is the requested element, looked up from the const
@@ -449,6 +459,10 @@ Extracts an element from a tuple by index or name, or a named alternative from a
 For tuple and QBit access by index, a 1-based numeric index is expected.
 For access by name, use a constant string (a named tuple field or a Variant alternative type such as 'String').
 Negative tuple indexes count from the end. For example, `tuple.-1` is the last element in the tuple.
+
+Since version 27.1, an index can also be used on a `Variant`. It is applied to the alternative of each row.
+If all alternatives give the same element type, the result has that type, made `Nullable` if possible. Otherwise the result is a `Variant` of the element types.
+A `NULL` row gives `NULL`, or the default value if the result type cannot be `NULL`.
 
 An optional third argument specifies a default value which is returned instead of throwing an exception when the accessed element does not exist.
 The index or name must be constant; the input and default value can be expressions.
