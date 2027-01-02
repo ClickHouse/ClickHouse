@@ -17,6 +17,10 @@ SELECT * FROM (SELECT k, count() AS c FROM (SELECT number % 10 AS k FROM numbers
 -- the same through WITH TOTALS, the totals row is not filtered
 SELECT * FROM (SELECT k, count() AS c FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k WITH TOTALS) WHERE blockSize() + c > 11 AND k = 0;
 
+-- A grouping-key predicate must also preserve the block seen by aggregate arguments.
+SELECT number + 1 AS k, sum(blockSize()) FROM numbers(5) GROUP BY k HAVING k = 3;
+SELECT number + 1 AS k, sum(intDiv(10, blockSize() - 1)) FROM numbers(5) GROUP BY k HAVING k = 3;
+
 SELECT 'DISTINCT';
 SELECT * FROM (SELECT DISTINCT k FROM (SELECT number % 10 AS k FROM numbers(100))) WHERE blockSize() > 1 AND k = 0;
 
