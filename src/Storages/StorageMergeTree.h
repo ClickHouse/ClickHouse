@@ -23,6 +23,7 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsLock.h>
 
 #include <Disks/StoragePolicy.h>
+#include <Common/SharedMutex.h>
 #include <Common/SimpleIncrement.h>
 
 
@@ -235,6 +236,18 @@ private:
 
     /// Unfinished mutations that are required for AlterConversions.
     MutationCounters mutation_counters;
+
+    /// `ALTER` that renames or drops columns holds it from the allocation of the mutation version until the new metadata
+    /// is published. `INSERT` holds it shared while it compares its metadata with the current one and commits the part.
+    /// It is locked before all other mutexes of the table.
+    SharedMutex column_alter_mutex;
+
+    /// The commands that renamed or dropped columns since the table was loaded, by mutation version.
+    /// Unlike `current_mutations_by_version`, finished ones stay: an `INSERT` can be older than they are.
+    std::map<UInt64, MutationCommands> column_alters;
+
+    /// Requires `column_alter_mutex`.
+    MutationCommands getColumnAlters(UInt64 after_version, UInt64 up_to_version) const;
 
     CommittingBlocksSet committing_blocks;
     mutable std::mutex committing_blocks_mutex;

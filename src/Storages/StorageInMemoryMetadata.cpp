@@ -83,6 +83,7 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , sql_security_type(other.sql_security_type)
     , comment(other.comment)
     , metadata_version(other.metadata_version)
+    , metadata_alter_version(other.metadata_alter_version)
     , datalake_table_state(other.datalake_table_state)
 {
 }
@@ -122,6 +123,7 @@ StorageInMemoryMetadata & StorageInMemoryMetadata::operator=(const StorageInMemo
     sql_security_type = other.sql_security_type;
     comment = other.comment;
     metadata_version = other.metadata_version;
+    metadata_alter_version = other.metadata_alter_version;
     datalake_table_state = other.datalake_table_state;
 
     return *this;

@@ -1,0 +1,26 @@
+rename	1	1	old
+rename	1	2	new
+rename	2	3	new
+rename merged	1	1	old
+rename merged	1	2	new
+rename merged	2	3	new
+drop	1	default
+drop	2	default
+drop merged	1	default
+drop merged	2	default
+chain	1	10	0
+chain	2	20	0
+chain merged	1	10	0
+chain merged	2	20	0
+nested	1	[1]	1
+nested	2	[2,3]	2
+nested merged	1	[1]	1
+nested merged	2	[2,3]	2
+dedup	1	old
+dedup merged	1	old
+unique_key	1	old
+unique_key	2	new
+unique_key	3	new
+unique_key merged	1	old
+unique_key merged	2	new
+unique_key merged	3	new
