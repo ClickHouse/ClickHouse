@@ -20,6 +20,7 @@ public:
     String getName() const override { return "AddSequenceNumber"; }
 
     void transform(Chunk & chunk) override;
+    bool passesMarkers() const override { return false; }
 
 private:
     UInt64 chunk_sequence_number = 0;

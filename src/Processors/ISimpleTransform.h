@@ -37,6 +37,9 @@ protected:
     virtual bool needInputData() const { return true; }
     void stopReading() { no_more_data_needed = true; }
 
+    /// If true, a streaming marker goes to the output without a call to `transform`.
+    virtual bool passesMarkers() const { return true; }
+
     /// Called by `prepare` when the output is finished. By default, stops reading the input.
     virtual Status prepareOnOutputFinished();
 
