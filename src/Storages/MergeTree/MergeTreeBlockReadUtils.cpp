@@ -20,6 +20,11 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/IdentifierSemantic.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -177,6 +182,28 @@ bool injectRequiredColumnsRecursively(
             else
                 add_column(column_name);
         }
+
+        /// A column the part does not store is materialized on read from its `DEFAULT` expression, but a
+        /// patch part (a lightweight `UPDATE`) may supply its value. Read it, so that the patch is applied
+        /// to it, instead of substituting its own default into the expression of the column that reads it.
+        /// The column is not physical in this part, so this does not count as a column to read the row
+        /// count from.
+        /// A column without a `DEFAULT` of its own is read too: it is patched before the `DEFAULT` columns reading it
+        /// are evaluated, or, if a missing sort-key column reads it, after their first evaluation, so that the sort-key
+        /// column keeps the value its `DEFAULT` gave (see `MergeTreeReadersChain::executeActionsBeforePrewhere`).
+        if (alter_conversions && alter_conversions->getColumnsUpdatedInPatches().contains(column_in_storage->getNameInStorage()))
+            add_column(column_name);
+
+        /// A sort-key column the part does not store keeps the value its `DEFAULT` gave before patches, as the rows
+        /// of the part are sorted by it (see `IMergeTreeReader::getDefaultsDependingOn`). When a patch overwrites
+        /// a column its expression reads, the `DEFAULT` columns reading it are evaluated again, and they must read
+        /// that kept value, not one evaluated anew from the patched column. Read it, so that it is filled once,
+        /// before the patches, exactly as if it was requested, whatever other columns are selected.
+        else if (alter_conversions && alter_conversions->hasPatches())
+        {
+            if (getSortingKeyColumnsInStorage(*storage_snapshot->metadata).contains(column_in_storage->getNameInStorage()))
+                add_column(column_name);
+        }
     }
 
     /// Column doesn't have default value and don't exist in part
@@ -211,9 +238,9 @@ bool injectRequiredColumnsRecursively(
         return false;
     }
 
-    /// collect identifiers required for evaluation
-    IdentifierNameSet identifiers;
-    default_expression->collectIdentifierNames(identifiers);
+    /// Collect the source columns required for evaluation, not the formals of its lambdas, which may
+    /// share a name with a table column the expression never reads (e.g. `x` in `arrayMap(x -> x + 1, [1])`).
+    const NameSet identifiers = getColumnsReadByDefaultExpression(default_expression);
 
     bool result = false;
     for (const auto & identifier : identifiers)
@@ -224,6 +251,132 @@ bool injectRequiredColumnsRecursively(
     return result;
 }
 
+}
+
+namespace
+{
+
+/// The names an expression can refer to without reading a column: the formals of the enclosing lambdas,
+/// and the aliases declared in the enclosing scopes.
+struct DefaultExpressionScope
+{
+    NameSet lambda_formals;
+    NameSet aliases;
+};
+
+/// The alias of `node` that hides a column of the same name, if any. `a AS a` reads the column `a`.
+String getShadowingAlias(const IAST & node)
+{
+    String alias = node.tryGetAlias();
+    if (alias.empty())
+        return {};
+    if (const auto * identifier = node.as<ASTIdentifier>(); identifier && identifier->name() == alias)
+        return {};
+    return alias;
+}
+
+/// Collects the aliases declared in a scope: the whole expression, or the body of a lambda.
+/// The aliases declared in the body of a nested lambda are local to it.
+void collectAliasesOfScope(const ASTPtr & node, NameSet & aliases)
+{
+    if (node->as<ASTSubquery>())
+    {
+        if (auto alias = getShadowingAlias(*node); !alias.empty())
+            aliases.insert(alias);
+        return;
+    }
+
+    /// The alias of a lambda, as in `(v -> v + 1) AS a`, names a callable: it does not hide the column `a`.
+    if (const auto * function = node->as<ASTFunction>(); function && function->name == "lambda")
+        return;
+
+    if (auto alias = getShadowingAlias(*node); !alias.empty())
+        aliases.insert(alias);
+
+    for (const auto & child : node->children)
+        collectAliasesOfScope(child, aliases);
+}
+
+void collectColumnsReadByDefaultExpression(const ASTPtr & node, const DefaultExpressionScope & scope, NameSet & result)
+{
+    checkStackSize();
+
+    /// The expression of an alias is evaluated in its scope, but does not refer to itself: in `toString(x) AS x`, `x` is a column.
+    std::optional<DefaultExpressionScope> scope_without_own_alias;
+    const DefaultExpressionScope * current_scope = &scope;
+    if (auto alias = getShadowingAlias(*node); !alias.empty() && scope.aliases.contains(alias))
+    {
+        scope_without_own_alias.emplace(scope);
+        scope_without_own_alias->aliases.erase(alias);
+        current_scope = &*scope_without_own_alias;
+    }
+
+    if (const auto * identifier = node->as<ASTIdentifier>())
+    {
+        if (!IdentifierSemantic::getColumnName(*identifier))
+            return;
+
+        /// A field of a lambda argument, such as `x.a` in `arrayMap(x -> x.a, arr)`, is resolved through the argument.
+        if (current_scope->lambda_formals.contains(identifier->name())
+            || (identifier->compound() && current_scope->lambda_formals.contains(identifier->name_parts.front())))
+            return;
+
+        if (current_scope->aliases.contains(identifier->name()))
+            return;
+
+        result.insert(identifier->name());
+        return;
+    }
+
+    if (node->as<ASTSubquery>())
+        return;
+
+    if (const auto * function = node->as<ASTFunction>(); function && function->name == "lambda")
+    {
+        DefaultExpressionScope lambda_scope = *current_scope;
+        for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+        {
+            lambda_scope.lambda_formals.insert(name);
+            /// A formal hides an alias of the same name declared outside of the lambda.
+            lambda_scope.aliases.erase(name);
+        }
+
+        const auto & body = function->arguments->children[1];
+        collectAliasesOfScope(body, lambda_scope.aliases);
+        collectColumnsReadByDefaultExpression(body, lambda_scope, result);
+        return;
+    }
+
+    for (const auto & child : node->children)
+        collectColumnsReadByDefaultExpression(child, *current_scope, result);
+}
+
+}
+
+NameSet getColumnsReadByDefaultExpression(const ASTPtr & expression)
+{
+    /// Not `RequiredSourceColumnsData::requiredColumns`: it drops a name once an alias with that name is seen anywhere
+    /// before it, regardless of the scope of the alias. Here an alias hides a column only in the scope it is declared in.
+    DefaultExpressionScope scope;
+    collectAliasesOfScope(expression, scope.aliases);
+
+    NameSet result;
+    collectColumnsReadByDefaultExpression(expression, scope, result);
+    return result;
+}
+
+NameSet getSortingKeyColumnsInStorage(const StorageInMemoryMetadata & metadata)
+{
+    NameSet result;
+    const auto & columns = metadata.getColumns();
+    for (const auto & name : metadata.getColumnsRequiredForSortingKey())
+    {
+        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+            result.insert(column->getNameInStorage());
+        else
+            result.insert(name);
+    }
+    return result;
 }
 
 bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info)
@@ -725,7 +878,18 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         }
 
         /// Add results of the step to the list of already "known" columns so that we don't read or compute them again.
-        if (step.actions)
+        if (step.actions && step.project_inputs)
+        {
+            /// A step that projects its inputs (an on-fly mutation step) keeps in the block only the outputs of its
+            /// actions. Every other column, read in this step or in an earlier one, is gone after it, e.g. a subcolumn
+            /// `b.x` read to evaluate `z DEFAULT b.x + 1` while the mutation outputs only its parent `b`. Such a column
+            /// is not "known" to the later steps: the ones that need it, including the last one when the query selects
+            /// it, read it again.
+            columns_from_previous_steps.clear();
+            for (const auto * output : step.actions->getActionsDAG().getOutputs())
+                columns_from_previous_steps.insert(output->result_name);
+        }
+        else if (step.actions)
         {
             for (const auto & name : step.actions->getActionsDAG().getNames())
                 columns_from_previous_steps.insert(name);

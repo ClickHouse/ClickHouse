@@ -2,6 +2,7 @@
 
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Interpreters/ExpressionActionsSettings.h>
+#include <Parsers/IAST_fwd.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 
 #include <algorithm>
@@ -20,6 +21,17 @@ NameSet injectRequiredColumns(
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
     Names & columns);
+
+/// The storage names of the columns the sorting key reads: a subcolumn of the key (`k.x`) is replaced by its column
+/// in storage (`k`). Used wherever a column the part does not store has to be recognized as a sort-key column.
+NameSet getSortingKeyColumnsInStorage(const StorageInMemoryMetadata & metadata);
+
+/// The columns a `DEFAULT` expression may read: every identifier in it but the formals of its lambdas and their fields
+/// (e.g. `x` in `arrayMap(x -> x + 1, [1])`), and the references to aliases. An alias hides a column only in the scope
+/// it is declared in: an alias declared inside a lambda does not hide a column read outside of it (`a` in
+/// `arraySum(arrayMap(v -> (v + 1 AS a), [1])) + a`), but hides it in the body of the lambda (`x` in
+/// `arrayMap(v -> tuple(v + 1 AS x, x + 1).2, [1])`). The expression of an alias does not refer to the alias (`toString(x) AS x`).
+NameSet getColumnsReadByDefaultExpression(const ASTPtr & expression);
 
 /// Whether the virtual columns of a text index can be read from the index in a part (direct read).
 /// Otherwise they are computed by their default expressions from the column data.
