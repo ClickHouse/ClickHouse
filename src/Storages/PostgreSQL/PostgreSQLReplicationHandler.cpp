@@ -262,7 +262,8 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
     ContextPtr context_,
     bool is_attach_,
     const MaterializedPostgreSQLSettings & replication_settings,
-    bool is_materialized_postgresql_database_)
+    bool is_materialized_postgresql_database_,
+    postgres::ConnectionInterrupterPtr connection_interrupter_)
     : WithContext(context_->getGlobalContext())
     , log(getLogger("PostgreSQLReplicationHandler"))
     , is_attach(is_attach_)
@@ -270,6 +271,7 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
     , postgres_schema(replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_schema])
     , current_database_name(clickhouse_database_)
     , connection_info(connection_info_)
+    , connection_interrupter(std::move(connection_interrupter_))
     , max_block_size(replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_max_block_size])
     , is_materialized_postgresql_database(is_materialized_postgresql_database_)
     , tables_list(replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_tables_list])
@@ -372,7 +374,7 @@ void PostgreSQLReplicationHandler::checkConnectionAndStart()
 {
     try
     {
-        postgres::Connection connection(connection_info);
+        postgres::Connection connection(connection_info, /* replication */false, connection_interrupter);
         connection.connect(); /// Will throw pqxx::broken_connection if no connection at the moment
         startSynchronization(is_attach);
     }
@@ -574,7 +576,7 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
 
 void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 {
-    postgres::Connection replication_connection(connection_info, /* replication */true);
+    postgres::Connection replication_connection(connection_info, /* replication */true, connection_interrupter);
     pqxx::nontransaction tx(replication_connection.getRef());
 
     adoptLegacyReplicationIdentityIfNeeded(tx);
@@ -599,6 +601,9 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
     auto initial_sync = [&]()
     {
         LOG_DEBUG(log, "Starting tables sync load");
+
+        /// A slot whose snapshot was not fully loaded is taken as synchronized on the next attach, so no stop cuts the snapshot.
+        replication_connection.makeUninterruptible();
 
         if (user_managed_slot)
         {
@@ -1273,7 +1278,7 @@ void PostgreSQLReplicationHandler::logPublishedButNotMaterialized(const std::set
 std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::set<String> & nested_tables_on_disk, std::set<String> & published_but_not_materialized)
 {
     published_but_not_materialized.clear();
-    postgres::Connection connection(connection_info);
+    postgres::Connection connection(connection_info, /* replication */false, connection_interrupter);
     std::set<String> result_tables;
     bool publication_exists_before_startup = false;
 

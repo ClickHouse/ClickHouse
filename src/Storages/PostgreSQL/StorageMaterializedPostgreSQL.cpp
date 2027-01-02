@@ -103,7 +103,8 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
             getContext(),
             is_attach,
             *replication_settings,
-            /* is_materialized_postgresql_database */false);
+            /* is_materialized_postgresql_database */false,
+            connection_interrupter);
 
     replication_handler->addStorage(remote_table_name, this);
     /// CREATE loads the snapshot here, so that its error fails the query. ATTACH starts the replication in `startup`.
@@ -273,9 +274,12 @@ void StorageMaterializedPostgreSQL::startup()
 }
 
 
-void StorageMaterializedPostgreSQL::shutdown(bool)
+void StorageMaterializedPostgreSQL::shutdown(bool is_drop)
 {
-    stopBackgroundWrites();
+    /// `DROP` waits for the startup: its cleanup must see the startup's statements finished in PostgreSQL.
+    if (!is_drop)
+        connection_interrupter->interrupt();
+    stopReplicationHandler();
     {
         std::lock_guard lock(replication_handler_mutex);
         /// An earlier drop of this table has shut its nested table down, and another table can have that name now.
@@ -288,6 +292,13 @@ void StorageMaterializedPostgreSQL::shutdown(bool)
 }
 
 void StorageMaterializedPostgreSQL::stopBackgroundWrites()
+{
+    /// Not under `replication_handler_mutex`: a `DROP` waiting for the startup holds it.
+    connection_interrupter->interrupt();
+    stopReplicationHandler();
+}
+
+void StorageMaterializedPostgreSQL::stopReplicationHandler()
 {
     std::lock_guard lock(replication_handler_mutex);
     if (replication_handler)
