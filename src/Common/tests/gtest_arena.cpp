@@ -3,11 +3,20 @@
 #include <Common/Arena.h>
 #include <Common/Exception.h>
 
+#include <atomic>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <random>
+#include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(ADDRESS_SANITIZER)
+#    include <sanitizer/asan_interface.h>
+#endif
 
 namespace DB::ErrorCodes
 {
@@ -142,3 +151,105 @@ TEST(Arena, GrowthEstimationSaturatesBufferSizing)
     EXPECT_EQ(large_growth_factor.allocatedBytes(), before_allocated);
     EXPECT_EQ(large_growth_factor.usedBytes(), before_used);
 }
+
+#if defined(ADDRESS_SANITIZER)
+
+/// A reallocated region is poisoned only in its whole granules: a granule it shares with a neighbour is left as it is.
+TEST(Arena, ReallocPoisonsOnlyWholeGranules)
+{
+    for (bool aligned : {false, true})
+    {
+        DB::Arena source;
+        DB::Arena destination;
+        auto realloc_to_destination = [&](char * old_data, size_t old_size)
+        {
+            return aligned ? destination.alignedRealloc(old_data, old_size, 32, 1) : destination.realloc(old_data, old_size, 32);
+        };
+
+        /// `left` takes bytes 0..5 of a granule, `right` starts at its byte 6, `whole` takes two whole granules.
+        /// `spanning` starts at byte 2 of a granule, covers the next granule and ends at byte 4 of the one after.
+        char * left = source.alignedAlloc(6, 8);
+        char * right = source.alloc(4);
+        char * whole = source.alignedAlloc(16, 8);
+        char * spanning_head = source.alignedAlloc(2, 8);
+        char * spanning = source.alloc(18);
+        ASSERT_EQ(right, left + 6);
+        ASSERT_EQ(spanning, spanning_head + 2);
+
+        realloc_to_destination(right, 4);
+        EXPECT_FALSE(__asan_address_is_poisoned(right)) << "aligned = " << aligned;
+
+        realloc_to_destination(whole, 16);
+        EXPECT_TRUE(__asan_address_is_poisoned(whole)) << "aligned = " << aligned;
+        EXPECT_TRUE(__asan_address_is_poisoned(whole + 15)) << "aligned = " << aligned;
+
+        realloc_to_destination(spanning, 18);
+        EXPECT_FALSE(__asan_address_is_poisoned(spanning)) << "aligned = " << aligned;
+        EXPECT_TRUE(__asan_address_is_poisoned(spanning + 6)) << "aligned = " << aligned;
+        EXPECT_TRUE(__asan_address_is_poisoned(spanning + 13)) << "aligned = " << aligned;
+        EXPECT_FALSE(__asan_address_is_poisoned(spanning + 14)) << "aligned = " << aligned;
+    }
+}
+
+/// A region can be reallocated into another arena while other threads reallocate its neighbours. Neighbours with
+/// alignment 1 share an 8-byte ASan shadow granule, and ASan does not allow two threads to poison one granule at once.
+TEST(Arena, ConcurrentReallocOfNeighbours)
+{
+    static constexpr size_t pairs = 4096;
+    static constexpr size_t iterations = 200;
+    static constexpr size_t left_size = 6;
+    static constexpr size_t right_size = 4;
+    static constexpr size_t new_size = 32;
+
+    for (size_t iteration = 0; iteration < iterations; ++iteration)
+    {
+        /// Each pair shares one granule: `left` takes its bytes 0..5 and `right` starts at its byte 6.
+        DB::Arena source;
+        std::vector<char *> left(pairs);
+        std::vector<char *> right(pairs);
+        for (size_t i = 0; i < pairs; ++i)
+        {
+            left[i] = source.alignedAlloc(left_size, 8);
+            memset(left[i], 'L', left_size);
+            right[i] = source.alloc(right_size);
+            memset(right[i], 'R', right_size);
+        }
+
+        DB::Arena left_destination;
+        DB::Arena right_destination;
+        std::vector<char *> new_left(pairs);
+        std::vector<char *> new_right(pairs);
+        std::atomic<size_t> started = 0;
+        auto start_together = [&]
+        {
+            started.fetch_add(1);
+            while (started.load() < 2)
+            {
+            }
+        };
+
+        /// The threads go in opposite directions, so they meet at the same granule once per iteration.
+        std::thread left_thread([&]
+        {
+            start_together();
+            for (size_t i = 0; i < pairs; ++i)
+                new_left[i] = left_destination.alignedRealloc(left[i], left_size, new_size, 1);
+        });
+        std::thread right_thread([&]
+        {
+            start_together();
+            for (size_t i = pairs; i > 0; --i)
+                new_right[i - 1] = right_destination.alignedRealloc(right[i - 1], right_size, new_size, 1);
+        });
+        left_thread.join();
+        right_thread.join();
+
+        for (size_t i = 0; i < pairs; ++i)
+        {
+            ASSERT_EQ(std::string_view(new_left[i], left_size), std::string(left_size, 'L'));
+            ASSERT_EQ(std::string_view(new_right[i], right_size), std::string(right_size, 'R'));
+        }
+    }
+}
+
+#endif
