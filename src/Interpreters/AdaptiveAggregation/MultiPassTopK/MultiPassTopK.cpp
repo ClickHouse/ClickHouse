@@ -160,7 +160,7 @@ MultiPassTopKInputPtr makeMultiPassTopKInput(
     /// The candidate pass proves the n-th best of its candidates, so they must hold the top.
     if (top > max_candidates || read.getAnalyzedResult()->selected_marks < min_selected_granules)
         return nullptr;
-    if (!pilotCanIdentifyGranules(read) || !limitsHoldForPasses(read, aggregating.getSettings()))
+    if (!limitsHoldForPasses(read, aggregating.getSettings()))
         return nullptr;
 
     auto input = std::make_shared<MultiPassTopKInput>();
@@ -172,6 +172,8 @@ MultiPassTopKInputPtr makeMultiPassTopKInput(
     input->read->adoptFiltersFrom(read);
     for (const auto * step : input_steps)
         input->input_steps.push_back(step->clone());
+    if (!pilotCanIdentifyGranules(*input))
+        return nullptr;
     input->context = read.getContext();
     input->learn_from_original = needsUncachedRemoteRead(read);
     if (!input->learn_from_original)

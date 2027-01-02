@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/BoundingMode.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/CandidateMode.h>
+#include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/Passes.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
@@ -215,9 +216,8 @@ QueryPlan makePilotPlan(const MultiPassTopKTemplate & templ, const TopKPilotSamp
     read->setAnalyzedResult(std::move(analysis));
     /// A sample proves nothing about the granules it skips.
     read->disableQueryConditionCache();
-    /// The expressions and the filters of the input pass the virtual columns of the granules through, as they do not
-    /// read them (see `pilotCanIdentifyGranules`).
-    chassert(pilotCanIdentifyGranules(*templ.input->read));
+    /// The virtual columns pass through the input expressions without a name conflict.
+    chassert(pilotCanIdentifyGranules(*templ.input));
     for (const auto * column : granule_virtual_columns)
         read->addReadColumn(column);
 
@@ -322,12 +322,25 @@ private:
 
 }
 
-bool pilotCanIdentifyGranules(const ReadFromMergeTree & read)
+bool pilotCanIdentifyGranules(const MultiPassTopKInput & input)
 {
+    const auto & read = *input.read;
     const auto metadata = read.getStorageMetadata();
-    const auto & columns = metadata->getColumns();
-    return std::ranges::none_of(granule_virtual_columns, [&](const char * name)
-        { return columns.has(name) || std::ranges::contains(read.getAllColumnNames(), name); });
+    const auto & prewhere = read.getPrewhereInfo();
+    const auto & filter = read.getRowLevelFilter();
+    for (const auto * name : granule_virtual_columns)
+    {
+        if (metadata->getColumns().has(name) || std::ranges::contains(read.getAllColumnNames(), name))
+            return false;
+
+        /// A subquery can introduce an alias with the same name, even if a later step renames it.
+        if ((prewhere && prewhere->prewhere_actions.tryFindInOutputs(name)) || (filter && filter->actions.tryFindInOutputs(name)))
+            return false;
+        for (const auto & step : input.input_steps)
+            if (expressionOfInputStep(*step)->tryFindInOutputs(name))
+                return false;
+    }
+    return true;
 }
 
 TopKModePtr makePilot(MultiPassTopKTemplatePtr templ, TopKRunMemoPtr memo)
