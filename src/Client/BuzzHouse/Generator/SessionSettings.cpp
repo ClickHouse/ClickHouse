@@ -1533,6 +1533,7 @@ static std::unordered_map<String, CHSetting> serverSettings3 = {
     {"ignore_on_cluster_for_replicated_database", trueOrFalseSettingNoOracle},
     {"ignore_on_cluster_for_replicated_handler_queries", trueOrFalseSettingNoOracle},
     {"ignore_on_cluster_for_replicated_named_collections_queries", trueOrFalseSettingNoOracle},
+    {"ignore_on_cluster_for_replicated_sql_cluster_queries", trueOrFalseSettingNoOracle},
     {"ignore_on_cluster_for_replicated_udf_queries", trueOrFalseSettingNoOracle},
     {"implicit_merge_of_aggregate_function_states", trueOrFalseSettingNoOracle},
     {"implicit_select", trueOrFalseSettingNoOracle},

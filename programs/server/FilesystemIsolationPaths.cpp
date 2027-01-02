@@ -698,6 +698,9 @@ private:
         /// collections in this directory.
         if (config.getString("named_collections_storage.type", "local").starts_with("local"))
             addKey("named_collections_storage.path", Access::ReadWrite, runtime_directory);
+        /// The same for SQL-managed clusters, see `SQLClusterMetadataStorage::create`.
+        if (config.getString("cluster_metadata.type", "local").starts_with("local"))
+            addKey("cluster_metadata.path", Access::ReadWrite, runtime_directory);
 
         Poco::Util::AbstractConfiguration::Keys caches;
         config.keys("filesystem_caches", caches);
