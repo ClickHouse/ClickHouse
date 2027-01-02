@@ -208,6 +208,7 @@ namespace ServerSetting
     extern const ServerSettingsBool ignore_empty_sql_security_in_create_view_query;
     extern const ServerSettingsBool apply_default_sql_security_to_streaming_tables;
     extern const ServerSettingsBool create_table_as_table_function_with_engine;
+    extern const ServerSettingsBool distributed_ddl_use_initial_user_and_roles;
 }
 
 namespace FailPoints
@@ -3116,7 +3117,17 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             auto guard = DatabaseCatalog::instance().getDDLGuard(database_name, create.getTable(), database.get());
             create.setDatabase(database_name);
             guard->releaseTableLock();
-            return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
+            if (!internal && !getContext()->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles])
+        {
+            /// The replicated DDL worker executes the query without the submitting user,
+            /// so engine arguments must be checked with the submitting user's access rights
+            /// before enqueueing; otherwise a subquery in the engine arguments can leak
+            /// data the submitting user cannot read.
+            auto check_context = Context::createCopy(getContext());
+            check_context->setSetting("allow_nondeterministic_engine_arguments", false);
+            StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, check_context);
+        }
+        return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
         }
 
         if (!create.cluster.empty())
