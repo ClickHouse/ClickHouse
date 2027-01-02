@@ -5734,10 +5734,6 @@ bool MutateTask::prepare()
         if (copy_checksumns)
             files_to_copy_instead_of_hardlinks.insert(IMergeTreeDataPart::FILE_FOR_REFERENCES_CHECK);
 
-        /// The UNIQUE KEY commit rewrites it in place.
-        if (ctx->metadata_snapshot->hasUniqueKey())
-            files_to_copy_instead_of_hardlinks.insert("checksums.txt");
-
         LOG_TRACE(ctx->log, "Part {} doesn't change up to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
 
         IDataPartStorage::ClonePartParams clone_params

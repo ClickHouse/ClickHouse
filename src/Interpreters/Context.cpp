@@ -351,6 +351,7 @@ namespace Setting
     extern const SettingsMilliseconds async_insert_poll_timeout_ms;
     extern const SettingsBool azure_allow_parallel_part_upload;
     extern const SettingsString cluster_for_parallel_replicas;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool cloud_mode;
     extern const SettingsString default_format;
@@ -2901,9 +2902,11 @@ std::shared_ptr<const ContextAccessWrapper> Context::getAccess() const
         /// a secondary query also forwards the current roles of the initial user (after `SET ROLE`); if the initial user
         /// is the current user, the query still runs with the default roles of the user on a connection without
         /// an interserver secret, so the row policies of the forwarded roles are needed then too.
+        /// In the query of a `SQL SECURITY DEFINER` view only the first condition applies: it runs as its definer, as on the initiator.
         std::optional<UUID> initial_user_id;
         if (client_info.initial_user != client_info.current_user
-            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()))
+            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()
+                && !is_sql_security_overridden_body))
             initial_user_id = getAccessControl().find<User>(client_info.initial_user);
 
         return ContextAccessParams{
@@ -3844,6 +3847,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             if (hasQueryContext())
                 getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
             auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4140,6 +4145,8 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
