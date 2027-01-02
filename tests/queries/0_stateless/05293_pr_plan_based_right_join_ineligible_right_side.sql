@@ -31,6 +31,8 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_l
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_prefer_local_join = 0,
     parallel_replicas_plan_based = 1;
 SET explain_query_plan_default = 'legacy';
+-- Keeps the `Memory` table on the left: on the right, it is sent to the replicas as a temporary table.
+SET query_plan_join_swap_table = 'false';
 
 -- A right side that holds no eligible table: nothing can be distributed there, and the strictness
 -- must not change the answer either.

@@ -1,0 +1,23 @@
+memory	500	12475000
+memory steps:	Union Join ReadFromMergeTree ReadFromMemoryStorage ReadFromParallelReplicas
+temporary	500	12475000
+log	500	12475000
+log steps:	Union Join ReadFromMergeTree ReadFromMemoryStorage ReadFromParallelReplicas
+subquery	250	6225250
+subquery with IN	100	495000
+set that cannot be shipped	50	1225000
+totals
+0	0
+1	100
+2	200
+
+0	300
+materialized CTE
+1000	24950000
+filter with a set of the outer query	1
+view with SQL SECURITY DEFINER	500	12475000
+join over a union	1000	24950000
+join over a union, no local plan	1000	24950000
+union of joins	1000
+union of joins, no local plan	1000
+system table	1

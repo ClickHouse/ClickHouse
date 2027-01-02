@@ -1,4 +1,5 @@
 #include <Storages/buildQueryTreeForShard.h>
+#include <Processors/QueryPlan/executeQueryPlanIntoTemporaryTable.h>
 
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ConstantNode.h>
@@ -64,16 +65,10 @@ namespace Setting
 {
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsDistributedProductMode distributed_product_mode;
-    extern const SettingsUInt64 interactive_delay;
-    extern const SettingsUInt64 max_bytes_to_transfer;
-    extern const SettingsUInt64 max_rows_to_transfer;
-    extern const SettingsUInt64 min_external_table_block_size_rows;
-    extern const SettingsUInt64 min_external_table_block_size_bytes;
     extern const SettingsBool parallel_replicas_prefer_local_join;
     extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool enable_add_distinct_to_in_subqueries;
     extern const SettingsInt64 optimize_const_name_size;
-    extern const SettingsOverflowMode transfer_overflow_mode;
 }
 
 namespace ErrorCodes
@@ -733,63 +728,11 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
     auto sample = interpreter.getSampleBlock();
     NamesAndTypesList columns = sample->getNamesAndTypesList();
 
-    auto external_storage_holder = TemporaryTableHolder(
-        mutable_context,
-        ColumnsDescription(columns),
-        ConstraintsDescription{},
-        nullptr /*query*/,
-        true /*create_for_global_subquery*/);
-
-    StoragePtr external_storage = external_storage_holder.getTable();
-    auto temporary_table_expression_node = std::make_shared<TableNode>(external_storage, mutable_context);
+    auto external_storage_holder
+        = executeQueryPlanIntoTemporaryTable(query_plan, QueryPlanOptimizationSettings(mutable_context), columns, mutable_context);
+    auto temporary_table_expression_node = std::make_shared<TableNode>(external_storage_holder.getTable(), mutable_context);
     temporary_table_expression_node->setTemporaryTableName(temporary_table_name);
 
-    QueryPlanOptimizationSettings optimization_settings(mutable_context);
-    BuildQueryPipelineSettings build_pipeline_settings(mutable_context);
-    auto builder = query_plan.buildQueryPipeline(optimization_settings, build_pipeline_settings);
-
-    size_t min_block_size_rows = mutable_context->getSettingsRef()[Setting::min_external_table_block_size_rows];
-    size_t min_block_size_bytes = mutable_context->getSettingsRef()[Setting::min_external_table_block_size_bytes];
-    auto squashing = std::make_shared<SimpleSquashingChunksTransform>(builder->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
-
-    builder->resize(1);
-    builder->addTransform(std::move(squashing));
-
-    /// Fill the temporary table for the `GLOBAL IN` / `GLOBAL JOIN` subquery and at the
-    /// same time enforce `max_rows_to_transfer` / `max_bytes_to_transfer` — see Issue
-    /// #103333. We reuse `CreatingSetsTransform` (the same transform the old analyzer
-    /// uses inside `DelayedCreatingSetsStep`): with `set_and_key->set` left null it
-    /// only writes the materialized rows into `external_table` and applies
-    /// `network_transfer_limits` after `materializeBlock`, raising
-    /// `SET_SIZE_LIMIT_EXCEEDED` with the `"IN/JOIN external table"` reason on
-    /// `THROW` and stopping the input on `BREAK`. This keeps the analyzer
-    /// behaviour in lockstep with the old analyzer.
-    const auto & subquery_settings = mutable_context->getSettingsRef();
-    SizeLimits network_transfer_limits(
-        subquery_settings[Setting::max_rows_to_transfer],
-        subquery_settings[Setting::max_bytes_to_transfer],
-        subquery_settings[Setting::transfer_overflow_mode]);
-
-    auto set_and_key = std::make_shared<SetAndKey>();
-    set_and_key->external_table = external_storage;
-
-    builder->addCreatingSetsTransform(
-        std::make_shared<const Block>(Block{}),
-        std::move(set_and_key),
-        network_transfer_limits,
-        /* prepared_sets_cache = */ nullptr,
-        /* spill_settings = */ {});
-
-    auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
-
-    pipeline.complete(std::make_shared<EmptySink>(pipeline.getSharedHeader()));
-    CompletedPipelineExecutor executor(pipeline);
-    if (mutable_context->hasQueryContext())
-    {
-        if (auto cancel_callback = mutable_context->getQueryContext()->getInteractiveCancelCallback())
-            executor.setCancelCallback(std::move(cancel_callback), std::max(UInt64(100), mutable_context->getSettingsRef()[Setting::interactive_delay] / 1000));
-    }
-    executor.execute();
     if (reads_recursive_cte_table)
         mutable_context->addOrUpdateExternalTable(temporary_table_name, std::move(external_storage_holder));
     else

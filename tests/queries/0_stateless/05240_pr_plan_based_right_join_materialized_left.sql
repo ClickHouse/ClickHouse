@@ -49,6 +49,8 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 3,
     parallel_replicas_for_non_replicated_merge_tree = 1,
     parallel_replicas_plan_based = 1;
 SET explain_query_plan_default = 'legacy';
+-- Keeps the `Memory` table on the left: on the right, it is sent to the replicas as a temporary table.
+SET query_plan_join_swap_table = 'false';
 SET join_algorithm = 'hash', join_use_nulls = 0;
 
 SELECT 'non-MergeTree left: reads from replicas';
