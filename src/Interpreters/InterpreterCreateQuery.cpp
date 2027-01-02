@@ -2045,6 +2045,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// An internal CREATE repeats a stored or already checked definition, e.g. the target a refreshable view re-creates.
     if (!internal && !isReplayedTableDefinition(mode, create, getContext()))
     {
+        /// A backup may have a table created by a version without this check.
+        if (!is_restore_from_backup)
+            properties.columns.checkAliasColumnsAreNotCyclic();
+
         for (const auto & [name, _] : properties.columns.getColumnTTLs())
             if (!properties.columns.hasPhysical(name))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot set TTL for {} column {}: it is not stored",

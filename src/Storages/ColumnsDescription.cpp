@@ -39,6 +39,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTCodecDeclaration.h>
@@ -1521,6 +1522,41 @@ void collectAliasDependenciesFromAST(
             collectAliasDependenciesFromAST(child, candidate_names, dependencies);
 }
 
+/// Names an ALIAS expression can read from the table. An identifier whose name or first part is
+/// a parameter of an enclosing lambda reads that parameter, as in the analyzer.
+void collectNamesReadFromTable(const ASTPtr & node, Names & lambda_parameters, NameSet & names)
+{
+    checkStackSize();
+
+    /// New columns cannot have subqueries. In a stored column, a subquery can read its own columns of the same name.
+    if (!node || node->as<ASTSubquery>())
+        return;
+
+    if (const auto * identifier = node->as<ASTIdentifier>())
+    {
+        const auto is_lambda_parameter = [&](const String & name)
+        { return std::find(lambda_parameters.begin(), lambda_parameters.end(), name) != lambda_parameters.end(); };
+
+        if (!is_lambda_parameter(identifier->name()) && !is_lambda_parameter(identifier->name_parts.front()))
+            names.insert(identifier->name());
+        return;
+    }
+
+    if (const auto * function = node->as<ASTFunction>(); function && function->name == "lambda")
+    {
+        auto parameters = RequiredSourceColumnsMatcher::extractNamesFromLambda(*function);
+        size_t outer_size = lambda_parameters.size();
+        lambda_parameters.insert(lambda_parameters.end(), parameters.begin(), parameters.end());
+        collectNamesReadFromTable(function->arguments->children[1], lambda_parameters, names);
+        lambda_parameters.resize(outer_size);
+        return;
+    }
+
+    for (const auto & child : node->children)
+        if (child)
+            collectNamesReadFromTable(child, lambda_parameters, names);
+}
+
 [[noreturn]] void throwDefaultCycleException(const Strings & cycle_path)
 {
     Strings formatted_cycle = cycle_path;
@@ -1536,6 +1572,55 @@ void collectAliasDependenciesFromAST(
     }
 
     throw Exception(ErrorCodes::CYCLIC_ALIASES, "Cyclic alias detected in column DEFAULT expressions: {}", message);
+}
+
+/// Throws `CYCLIC_ALIASES` with the path of the first cycle reachable from `roots`.
+void throwOnDependencyCycle(const Strings & roots, const std::function<NameSet(const String &)> & get_dependencies)
+{
+    enum class Color
+    {
+        White,
+        Gray,
+        Black,
+    };
+
+    std::unordered_map<String, Color> colors;
+    colors.reserve(roots.size());
+
+    Strings dfs_stack;
+    dfs_stack.reserve(roots.size());
+
+    std::function<void(const String &)> dfs = [&](const String & vertex)
+    {
+        checkStackSize();
+
+        auto & color = colors[vertex];
+        if (color == Color::Black)
+            return;
+        if (color == Color::Gray)
+        {
+            auto it = std::find(dfs_stack.begin(), dfs_stack.end(), vertex);
+            Strings cycle;
+            if (it != dfs_stack.end())
+                cycle.assign(it, dfs_stack.end());
+            else
+                cycle.emplace_back(vertex);
+            throwDefaultCycleException(cycle);
+        }
+
+        color = Color::Gray;
+        dfs_stack.push_back(vertex);
+
+        for (const auto & dependency : get_dependencies(vertex))
+            dfs(dependency);
+
+        dfs_stack.pop_back();
+        color = Color::Black;
+    };
+
+    for (const auto & root : roots)
+        if (colors[root] != Color::Black)
+            dfs(root);
 }
 
 /**
@@ -1575,60 +1660,18 @@ void detectRecursiveDefaultCycles(
         alias_to_expression.emplace(alias, child);
     }
 
-    enum class Color
+    Strings roots;
+    for (const auto & column_name : default_column_names)
+        if (alias_names.contains(column_name))
+            roots.push_back(column_name);
+
+    throwOnDependencyCycle(roots, [&](const String & vertex)
     {
-        White,
-        Gray,
-        Black,
-    };
-
-    std::unordered_map<String, Color> colors;
-    colors.reserve(alias_to_expression.size());
-
-    Strings dfs_stack;
-    dfs_stack.reserve(alias_to_expression.size());
-
-    std::function<void(const String &)> dfs = [&](const String & vertex)
-    {
-        checkStackSize();
-
-        auto & color = colors[vertex];
-        if (color == Color::Black)
-            return;
-        if (color == Color::Gray)
-        {
-            auto it = std::find(dfs_stack.begin(), dfs_stack.end(), vertex);
-            Strings cycle;
-            if (it != dfs_stack.end())
-                cycle.assign(it, dfs_stack.end());
-            else
-                cycle.emplace_back(vertex);
-            throwDefaultCycleException(cycle);
-        }
-
-        color = Color::Gray;
-        dfs_stack.push_back(vertex);
-
         NameSet dependencies;
         if (auto it = alias_to_expression.find(vertex); it != alias_to_expression.end())
-        {
             collectAliasDependenciesFromAST(it->second, alias_names, dependencies);
-            for (const auto & dependency : dependencies)
-                dfs(dependency);
-        }
-
-        dfs_stack.pop_back();
-        color = Color::Black;
-    };
-
-    for (const auto & column_name : default_column_names)
-    {
-        if (!alias_names.contains(column_name))
-            continue;
-
-        if (colors[column_name] != Color::Black)
-            dfs(column_name);
-    }
+        return dependencies;
+    });
 }
 
 /// Reject a DEFAULT/MATERIALIZED column whose resolved expression reads a virtual column of the dummy
@@ -2080,6 +2123,66 @@ Block validateColumnsDefaultsAndGetSampleBlock(
         reject_always_failing_defaults);
     chassert(result.has_value());
     return std::move(*result);
+}
+
+NameSet ColumnsDescription::getAliasColumnsReadBy(const String & alias_column) const
+{
+    /// Binds a name the way the analyzer resolves an identifier in an ALIAS expression: a column or a subcolumn
+    /// of a stored column of that name, else the first `.`-prefix column whose type has the rest as a subcolumn.
+    auto bind_to_column = [this](const String & name) -> const ColumnDescription *
+    {
+        if (const auto * column = tryGet(name))
+            return column;
+        if (auto subcolumn = tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndEphemeral).withRegularSubcolumns(), name))
+            return tryGet(subcolumn->getNameInStorage());
+        for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+            if (const auto * column = tryGet(String(column_name)); column && column->type->tryGetSubcolumnType(subcolumn_name))
+                return column;
+        return nullptr;
+    };
+
+    Names lambda_parameters;
+    NameSet names;
+    collectNamesReadFromTable(get(alias_column).default_desc.expression, lambda_parameters, names);
+
+    NameSet dependencies;
+    for (const auto & name : names)
+    {
+        if (const auto * column = bind_to_column(name))
+        {
+            if (column->default_desc.kind == ColumnDefaultKind::Alias)
+                dependencies.insert(column->name);
+        }
+        else if (!name.contains('.'))
+        {
+            /// A `Nested` prefix: `n` is rebuilt from every `Array` column `n.<suffix>` whose name is not also a subcolumn.
+            for (const auto & nested_column : columns)
+                if (nested_column.default_desc.kind == ColumnDefaultKind::Alias && nested_column.name.starts_with(name + ".")
+                    && isArray(nested_column.type) && !subcolumns.get<0>().contains(nested_column.name))
+                    dependencies.insert(nested_column.name);
+        }
+    }
+    return dependencies;
+}
+
+void ColumnsDescription::checkAliasColumnsAreNotCyclic() const
+{
+    throwOnDependencyCycle(getAliases().getNames(), [this](const String & name) { return getAliasColumnsReadBy(name); });
+}
+
+void ColumnsDescription::checkAliasColumnsAreNotCyclic(const ColumnsDescription & old_columns) const
+{
+    Names changed_columns;
+    for (const auto & column : columns)
+    {
+        if (column.default_desc.kind != ColumnDefaultKind::Alias)
+            continue;
+        const auto * old_column = old_columns.tryGet(column.name);
+        if (!old_column || old_column->default_desc != column.default_desc
+            || old_columns.getAliasColumnsReadBy(column.name) != getAliasColumnsReadBy(column.name))
+            changed_columns.push_back(column.name);
+    }
+    throwOnDependencyCycle(changed_columns, [this](const String & name) { return getAliasColumnsReadBy(name); });
 }
 
 bool prewhereSupportedColumnsContain(

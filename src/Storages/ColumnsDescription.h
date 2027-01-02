@@ -276,6 +276,13 @@ public:
 
     bool hasOnlyOrdinary() const;
 
+    /// Throws `CYCLIC_ALIASES` if an ALIAS column reads itself, directly or through other ALIAS columns,
+    /// by name or through a subcolumn (`c String ALIAS c.size`).
+    void checkAliasColumnsAreNotCyclic() const;
+    /// The same after an `ALTER` of `old_columns`, which may already have such columns: checks only the ALIAS
+    /// columns that have a new expression or now read other ALIAS columns.
+    void checkAliasColumnsAreNotCyclic(const ColumnsDescription & old_columns) const;
+
     NameAndTypePair getPhysical(const String & column_name) const;
     NameAndTypePair getColumnOrSubcolumn(GetColumnsOptions::Kind kind, const String & column_name) const;
     NameAndTypePair getColumn(const GetColumnsOptions & options, const String & column_name) const;
@@ -360,6 +367,8 @@ private:
     void removeSubcolumns(const String & name_in_storage);
 
     std::optional<NameAndTypePair> tryGetDynamicSubcolumn(const String & column_name, const GetColumnsOptions & options) const;
+
+    NameSet getAliasColumnsReadBy(const String & alias_column) const;
 
     /// `NamesAndTypesList get(const GetColumnsOptions &) const` is called repeatedly with
     /// the same options across analyzer and planner of every query, and rebuilding the

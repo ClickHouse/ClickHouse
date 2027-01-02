@@ -9,6 +9,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -224,6 +225,15 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
 
     if (!ast_create_query.is_dictionary && !ast_create_query.isParameterizedView())
     {
+        /// A stored table may already have a cyclic `ALIAS` column, and an unrelated `ALTER` must not fail on it.
+        if (validate_new_create_query && !isSecondaryDDLReplay(context) && !metadata.columns.getAliases().empty())
+        {
+            const auto stored_columns = InterpreterCreateQuery::getColumnsDescription(
+                *ast_create_query.columns_list, createContextForStoredDefinition(context),
+                LoadingStrictnessLevel::ATTACH, /* is_restore_from_backup = */ false);
+            metadata.columns.checkAliasColumnsAreNotCyclic(stored_columns);
+        }
+
         ASTPtr new_columns = InterpreterCreateQuery::formatColumns(metadata.columns);
         ASTPtr new_codec_declarations = InterpreterCreateQuery::formatCodecDeclarations(metadata.columns);
         ASTPtr new_indices = InterpreterCreateQuery::formatIndices(metadata.secondary_indices);
