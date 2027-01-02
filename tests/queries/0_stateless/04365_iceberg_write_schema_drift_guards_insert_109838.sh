@@ -98,7 +98,9 @@ SELECT 'ok_${label}', toString(c0) FROM t;
 
 lossy_insert u32 UInt32 7
 lossy_insert date Date "'2020-01-02'"
-lossy_insert dt64 "DateTime64(6)" "'2020-01-02 03:04:05.123456'"
+# `DateTime64` columns are declared as `timestamptz` and read back as `DateTime64(6, 'UTC')`,
+# so the source column is UTC too: otherwise the literal is parsed in the random session time zone.
+lossy_insert dt64 "DateTime64(6, 'UTC')" "'2020-01-02 03:04:05.123456'"
 
 # --- INSERT after a sibling MODIFY COLUMN (int -> long): the value is widened, not truncated --
 # Same column name, genuinely different Iceberg primitive: the view's Int32 value must arrive
