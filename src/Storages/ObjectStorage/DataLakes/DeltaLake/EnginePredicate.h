@@ -54,7 +54,6 @@ public:
             exception = exception_;
     }
 
-    [[nodiscard]] const DB::ActionsDAG & getFilterDAG() const { return filter; }
     [[nodiscard]] bool isBinaryColumn(const std::string & name) const { return binary_columns.contains(name); }
     [[nodiscard]] DB::ContextPtr getContext() const { return context; }
     [[nodiscard]] const DB::FormatSettings & getFormatSettings() const { return format_settings; }
