@@ -793,9 +793,10 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
     LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Object {} is split into {} parts read by {} sources",
         object_info->getPath(), object_buckets.size(), num_sources);
 
-    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
-    /// some of their row groups once they are opened.
-    if (rows_to_read_total && !format_filter_info->hasFilter() && !format_filter_info->join_runtime_filter_predicate)
+    /// The buckets have the footer of the object, so the total is known before reading unless a filter
+    /// can prune row groups or min/max can be answered from statistics without reading the data.
+    if (rows_to_read_total && !format_filter_info->hasFilter() && !format_filter_info->join_runtime_filter_predicate
+        && !format_filter_info->min_max_from_statistics)
         if (const auto rows = getNumRowsOfBuckets(object_buckets))
             rows_to_read_total->setTotal(*rows);
 
