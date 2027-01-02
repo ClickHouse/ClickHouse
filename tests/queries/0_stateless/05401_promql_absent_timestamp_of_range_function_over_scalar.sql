@@ -13,11 +13,11 @@ DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries;
 
 SELECT '-- absent';
-SELECT * FROM prometheusQueryRange(ts, 'absent(last_over_time(vector(1)[1500ms:3s]))', 1000, 1020, 5) ORDER BY ALL;
-SELECT * FROM prometheusQueryRange(ts, 'absent(quantile_over_time(0.5, vector(1)[1500ms:3s]))', 1000, 1020, 5) ORDER BY ALL;
-SELECT * FROM prometheusQueryRange(ts, 'absent(predict_linear(vector(1)[3500ms:3s], 10))', 1000, 1020, 5) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts, 'absent(last_over_time(vector(1)[1500ms:3s]))', start_time = 1000, end_time = 1020, step = 5) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts, 'absent(quantile_over_time(0.5, vector(1)[1500ms:3s]))', start_time = 1000, end_time = 1020, step = 5) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts, 'absent(predict_linear(vector(1)[3500ms:3s], 10))', start_time = 1000, end_time = 1020, step = 5) ORDER BY ALL;
 
 SELECT '-- timestamp';
-SELECT * FROM prometheusQueryRange(ts, 'timestamp(last_over_time(vector(1)[1500ms:3s]))', 1000, 1020, 5) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts, 'timestamp(last_over_time(vector(1)[1500ms:3s]))', start_time = 1000, end_time = 1020, step = 5) ORDER BY ALL;
 
 DROP TABLE ts;

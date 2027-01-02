@@ -158,6 +158,7 @@ namespace Setting
     extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
+    extern const SettingsString database;
     extern const SettingsDialect dialect;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
@@ -582,11 +583,61 @@ public:
     void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
 };
 
+/// Returns true when both descriptors refer to the same open file or pipe.
+static bool fileDescriptorsReferToSameFile(int lhs_fd, int rhs_fd)
+{
+    if (lhs_fd < 0 || rhs_fd < 0)
+        return false;
+
+    if (lhs_fd == rhs_fd)
+        return true;
+
+#if defined(OS_WINDOWS)
+    /// `st_ino` is always zero on Windows, so compare the kernel objects behind the handles instead:
+    /// a redirection such as `2>&1` duplicates the handle of stdout, and both handles refer to the same object.
+    /// `CompareObjectHandles` (Windows 10 and newer) is resolved at runtime, because not every mingw-w64
+    /// import library of `kernel32` has it. It is exported by `KernelBase.dll` (which is always loaded
+    /// on Windows 10 and newer); `kernel32.dll` is checked as well in case a future version forwards it there.
+    using CompareObjectHandlesFunction = BOOL (WINAPI *)(HANDLE, HANDLE);
+    static const auto compare_object_handles = []() -> CompareObjectHandlesFunction
+    {
+        for (const wchar_t * module_name : {L"KernelBase.dll", L"kernel32.dll"})
+        {
+            HMODULE module = GetModuleHandleW(module_name);
+            if (!module)
+                continue;
+            if (auto * function = GetProcAddress(module, "CompareObjectHandles"))
+                return reinterpret_cast<CompareObjectHandlesFunction>(reinterpret_cast<void *>(function));
+        }
+        return nullptr;
+    }();
+
+    if (!compare_object_handles)
+        return false;
+
+    auto * lhs_handle = reinterpret_cast<HANDLE>(_get_osfhandle(lhs_fd));
+    auto * rhs_handle = reinterpret_cast<HANDLE>(_get_osfhandle(rhs_fd));
+    if (lhs_handle == INVALID_HANDLE_VALUE || rhs_handle == INVALID_HANDLE_VALUE)
+        return false;
+
+    return lhs_handle == rhs_handle || compare_object_handles(lhs_handle, rhs_handle);
+#else
+    struct stat lhs_stat{};
+    struct stat rhs_stat{};
+    if (fstat(lhs_fd, &lhs_stat) != 0 || fstat(rhs_fd, &rhs_stat) != 0)
+        return false;
+
+    return lhs_stat.st_dev == rhs_stat.st_dev
+        && lhs_stat.st_ino == rhs_stat.st_ino;
+#endif
+}
+
 /// Wrapper for write buffer to execute callback before flush.
 /// Used to prevent progress flickering.
-/// The nested buffer is treated as a borrowed reference: this wrapper
-/// neither finalizes nor cancels it, because the nested buffer (e.g. the client's
+/// When constructed with a raw pointer the nested buffer is treated as a borrowed reference:
+/// this wrapper neither finalizes nor cancels it, because the nested buffer (e.g. the client's
 /// persistent `std_out`) is shared and reused across queries.
+/// When constructed with an owning pointer, the nested buffer is finalized or canceled with it.
 class FlushCallbackWriteBuffer : public WriteBufferWithOwnMemoryDecorator
 {
 public:
@@ -612,10 +663,18 @@ public:
         out->next();
     }
 
-    void finalizeImpl() override { next(); }
+    void finalizeImpl() override
+    {
+        next();
+        if (owning_holder)
+            out->finalize();
+    }
 
-    /// Do not propagate cancellation to the nested buffer.
-    void cancelImpl() noexcept override {}
+    void cancelImpl() noexcept override
+    {
+        if (owning_holder)
+            out->cancel();
+    }
 
 private:
     std::function<void()> on_flush_callback;
@@ -1421,31 +1480,35 @@ try
             underlying_buf = std_out.get();
         }
 
-        /// The data written to stdout can mix with the progress only if it is displayed on the terminal,
-        /// either directly or through a pager. Otherwise (e.g., stdout is redirected to a pipe or a file),
+        /// The data written to stdout can mix with the progress if it is displayed on the terminal,
+        /// either directly or through a pager, or if the progress is written to the same file or pipe
+        /// (e.g. `--progress=err 2>&1`). Otherwise (e.g., stdout is redirected to a different pipe or file),
         /// clearing the progress on every flush only makes it flicker.
-        const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty();
+        const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty()
+            || (tty_buf && fileDescriptorsReferToSameFile(stdout_fd, tty_buf->getFD()));
+
+        auto clear_progress_before_output = [this, output_goes_to_terminal]()
+        {
+            /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
+            bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
+
+            if (need_render_progress && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_indication.clearProgressOutput(*tty_buf, lock);
+            }
+            if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_table.clearTableOutput(*tty_buf, lock);
+            }
+        };
 
         /// Use the flush callback wrapper to prevent progress flickering
         std_out_wrapper = std::make_unique<CancellationReportingWriteBuffer<FlushCallbackWriteBuffer>>(
             output_buffer_canceled,
             underlying_buf,
-            [this, output_goes_to_terminal]()
-            {
-                /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
-                bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
-
-                if (need_render_progress && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_indication.clearProgressOutput(*tty_buf, lock);
-                }
-                if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_table.clearTableOutput(*tty_buf, lock);
-                }
-            }
+            clear_progress_before_output
         );
 
         WriteBuffer * out_buf = std_out_wrapper.get();
@@ -1520,8 +1583,11 @@ try
                 if (query_with_output->isIntoOutfileWithStdout())
                 {
                     select_into_file_and_stdout = true;
-                    out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
-                        std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
+                    out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{
+                        std::move(out_file_buf),
+                        std::make_shared<FlushCallbackWriteBuffer>(
+                            std::make_unique<WriteBufferToStdout>(stdout_fd, stdout_is_broken),
+                            clear_progress_before_output)});
                 }
 
                 // We are writing to file, so default format is the same as in non-interactive mode.
@@ -2408,7 +2474,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             if (!out_file_if_truncated.empty())
             {
-                if (have_error)
+                /// The first Ctrl+C with `partial_result_on_first_cancel` does not set `cancelled`: that partial result is wanted.
+                if (have_error || cancelled)
                     cleanupTempFile(parsed_query, out_file);
                 else
                     performAtomicRename(parsed_query, out_file_if_truncated);
@@ -2937,9 +3004,17 @@ void ClientBase::resetOutput()
     if (pager_cmd)
     {
         pager_cmd->in.close();
-        /// The process will terminated in destructor anyway (due to terminate_in_destructor_strategy.terminate_in_destructor=true)
-        if (!cancelled)
-            pager_cmd->wait();
+        try
+        {
+            /// The process will terminated in destructor anyway (due to terminate_in_destructor_strategy.terminate_in_destructor=true)
+            if (!cancelled)
+                pager_cmd->wait();
+        }
+        catch (...)
+        {
+            /// The process of a failed pager is already reaped and cannot be waited for again, so finish the cleanup.
+            handle_exception();
+        }
 
 #if !defined(OS_WINDOWS)
         /// Neither signal exists on Windows, so neither was ignored on the way in.
@@ -3884,32 +3959,21 @@ void ClientBase::processParsedSingleQuery(
         is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
             && insert && insert->hasInlinedData() && !is_inline_insert_data;
 
-        if (is_async_insert_with_inlined_data)
+        if (is_async_insert_with_inlined_data || is_inline_insert_data)
         {
             auto stdin_state = StdinState::EndOfFile;
             if (!is_interactive && !stdin_is_a_tty)
                 stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
 
             const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
-        }
-
-        if (is_inline_insert_data)
-        {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
-
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
+            if (have_data_in_stdin || insert->infile)
+            {
+                if (is_async_insert_with_inlined_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
+            }
         }
 
         String query;
@@ -4015,6 +4079,9 @@ void ClientBase::processParsedSingleQuery(
                 query_parameters.insert_or_assign(name, value);
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
+
+            if (changes_setting("database"))
+                has_database_override = !client_context->getSettingsRef()[Setting::database].value.empty();
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -4030,6 +4097,7 @@ void ClientBase::processParsedSingleQuery(
             /// If the client initiates the reconnection, it takes the settings from the config.
             /// TODO: Revisit
             default_database = new_database;
+            has_database_override = false;
             getClientConfiguration().setString("database", new_database);
             /// If the connection initiates the reconnection, it uses its variable.
             connection->setDefaultDatabase(new_database);
@@ -4979,7 +5047,9 @@ String ClientBase::getPrompt() const
         display_name += dialect_indicator;
     }
 
+    const auto & database = has_database_override ? client_context->getSettingsRef()[Setting::database].value : default_database;
     boost::replace_all(pattern, "{display_name}", display_name);
+    boost::replace_all(pattern, "{database}", database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
@@ -8482,7 +8552,7 @@ void ClientBase::runInteractive()
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;
-            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream, /*has_time_limit=*/ true);
             if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }
@@ -8766,7 +8836,7 @@ void ClientBase::runInteractive()
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;
-            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream, /*has_time_limit=*/ false);
             if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }

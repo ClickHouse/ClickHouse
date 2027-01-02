@@ -103,7 +103,9 @@ void ReadManager::init(
 
     row_groups_to_read = std::move(row_groups_to_read_);
     reader.prefilterAndInitRowGroups(row_groups_to_read);
-    reader.preparePrewhere();
+    /// The PREWHERE steps are used only to read row groups.
+    if (!reader.row_groups.empty())
+        reader.preparePrewhere();
     reader.initColumnsCacheAndPrefetches();
     reader.prepareStringValueFilters();
 

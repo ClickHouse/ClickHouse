@@ -6360,11 +6360,11 @@ def test_delta_kernel_rebuild_on_credentials_rotation(started_cluster):
     )
 
 
-def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster):
+def test_delta_kernel_retry_on_stale_token_via_catalog_provider(started_cluster):
     """Simulate delta-kernel reporting an `ExpiredToken` during snapshot init. The
     `delta_kernel_force_stale_token_error` failpoint throws the kernel error exactly
-    once; `object_storage_force_refresh_callback_success` short-circuits the catalog
-    refresh callback to succeed without an actual catalog. The retry path must rebuild
+    once; `delta_kernel_force_credentials_refresh_success` short-circuits the catalog
+    refresh to succeed without an actual catalog. The retry path must rebuild
     the snapshot and return the correct row count.
     """
     instance = started_cluster.instances["node1"]
@@ -6383,7 +6383,7 @@ def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster)
     assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
 
     retry_query_id = f"{TABLE_NAME}_retry"
-    instance.query("SYSTEM ENABLE FAILPOINT object_storage_force_refresh_callback_success")
+    instance.query("SYSTEM ENABLE FAILPOINT delta_kernel_force_credentials_refresh_success")
     # Drift the fingerprint so initOrUpdateSnapshot enters its rebuild branch; the
     # stale-token failpoint then trips inside the KernelSnapshotState ctor and the
     # retry path takes over.
@@ -6396,7 +6396,7 @@ def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster)
         )) == 100
     finally:
         instance.query("SYSTEM DISABLE FAILPOINT delta_kernel_force_credentials_fingerprint_drift")
-        instance.query("SYSTEM DISABLE FAILPOINT object_storage_force_refresh_callback_success")
+        instance.query("SYSTEM DISABLE FAILPOINT delta_kernel_force_credentials_refresh_success")
         # delta_kernel_force_stale_token_error is FIU_ONETIME and self-disables, but
         # disable defensively in case the retry path never reached it.
         instance.query("SYSTEM DISABLE FAILPOINT delta_kernel_force_stale_token_error")
@@ -6406,10 +6406,10 @@ def test_delta_kernel_retry_on_stale_token_via_catalog_callback(started_cluster)
         "SELECT count() FROM system.text_log "
         f"WHERE query_id = '{retry_query_id}' "
         "  AND message ILIKE '%stale credentials during snapshot init; rebuilding%'"
-        "  AND message ILIKE '%refreshed via callback: true%'"
+        "  AND message ILIKE '%refreshed by the catalog provider: true%'"
     ).strip())
     assert retry_hits >= 1, (
-        f"Expected the catalog-callback retry log line to fire for query {retry_query_id}, "
+        f"Expected the catalog-provider retry log line to fire for query {retry_query_id}, "
         f"found {retry_hits} hits — the stale-token retry path was not exercised."
     )
 

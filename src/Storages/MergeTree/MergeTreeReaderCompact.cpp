@@ -205,7 +205,8 @@ void MergeTreeReaderCompact::findPositionForMissedNested(size_t pos)
     if (is_offsets_subcolumn)
     {
         /// Read offsets from antoher array from the same Nested column.
-        column = {column_for_offsets->column.name, column.getSubcolumnName(), column.getTypeInStorage(), column.type};
+        column = {column_for_offsets->column.name, column.getSubcolumnName(), column_for_offsets->column.type, column.type};
+        serializations_of_full_columns[column.getNameInStorage()] = column_for_offsets->serialization;
     }
     else
     {
@@ -214,7 +215,6 @@ void MergeTreeReaderCompact::findPositionForMissedNested(size_t pos)
     }
 
     column_positions[pos] = data_part_info_for_read->getColumnPosition(column_for_offsets->column.name);
-    serializations_of_full_columns[column.getNameInStorage()] = column_for_offsets->serialization;
 }
 
 static ColumnPtr getFullColumnFromCache(std::unordered_map<String, ColumnPtr> * columns_cache_for_subcolumns, const String & column_name)
@@ -288,25 +288,6 @@ void MergeTreeReaderCompact::readData(
         /// `findColumnForOffsets`) are refilled by `IMergeTreeReader::fillMissingColumns`; any
         /// other column has to be read in full.
         deserialize_settings.partially_read_columns_are_refilled = partially_read_columns.contains(name);
-        deserialize_settings.get_avg_value_size_hint_callback
-            = [&](const ISerialization::SubstreamPath & substream_path) -> double
-        {
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
-            if (!stream_name)
-                return 0.0;
-
-            return avg_value_size_hints[*stream_name];
-        };
-
-        deserialize_settings.update_avg_value_size_hint_callback
-            = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
-        {
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
-            if (!stream_name)
-                return;
-
-            IDataType::updateAvgValueSizeHint(column_, avg_value_size_hints[*stream_name]);
-        };
 
         if (has_substream_marks)
         {
@@ -334,7 +315,8 @@ void MergeTreeReaderCompact::readData(
 
         if (name_and_type.isSubcolumn())
         {
-            if (has_substream_marks)
+            /// The column that gives the sizes can have another type, so the subcolumn cannot be extracted from it.
+            if (has_substream_marks || columns_for_offsets[column_idx])
             {
                 const auto & serialization = serializations[column_idx];
                 serialization->deserializeBinaryBulkWithMultipleStreams(column, rows_to_read, deserialize_settings, deserialize_binary_bulk_state_map_for_subcolumns[name], substreams_cache);
@@ -504,23 +486,24 @@ void MergeTreeReaderCompact::initSubcolumnsDeserializationOrder()
 
 void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, MergeTreeReaderStream & stream, ISerialization::SubstreamsDeserializeStatesCache * cache)
 {
-    if (columns_for_offsets[column_idx])
+    const auto & column = columns_to_read[column_idx];
+    auto name_in_storage = column.getNameInStorage();
+
+    bool seek_to_substream_mark = column.isSubcolumn() && has_substream_marks;
+
+    /// If the stream is not moved to the mark of the sizes, it stands before the prefix of the column that gives them,
+    /// and the prefix has to be read for every requested column.
+    if (columns_for_offsets[column_idx] && !seek_to_substream_mark)
     {
-        /// If we read only offsets we have to read prefix anyway
-        /// to preserve correctness of serialization.
         auto buffer_getter = [&](const auto &) -> ReadBuffer *
         {
             return stream.getDataBuffer();
         };
 
         ISerialization::DeserializeBinaryBulkStatePtr state;
-        readPrefix(columns_for_offsets[column_idx]->column, columns_for_offsets[column_idx]->serialization, state, buffer_getter, cache);
+        readPrefix(columns_for_offsets[column_idx]->column, columns_for_offsets[column_idx]->serialization, state, buffer_getter, nullptr);
     }
 
-    const auto & column = columns_to_read[column_idx];
-    auto name_in_storage = column.getNameInStorage();
-
-    bool seek_to_substream_mark = column.isSubcolumn() && has_substream_marks;
     auto buffer_getter = [&](const ISerialization::SubstreamPath & substream_path) -> ReadBuffer *
     {
         if (needSkipStream(column_idx, substream_path))
@@ -555,30 +538,11 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
         auto & state = deserialize_binary_bulk_state_map_for_subcolumns[name_in_storage];
         readPrefix(column, serialization, state, buffer_getter, nullptr, check_stream_exists_callback);
     }
-    else if (column.isSubcolumn())
-    {
-        if (has_substream_marks)
-        {
-            const auto & serialization = serializations[column_idx];
-            auto & state = deserialize_binary_bulk_state_map_for_subcolumns[column.name];
-            readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
-        }
-        else
-        {
-            /// If we don't have substream marks we deserialize the whole column once and extract subcolumns in memory.
-            if (deserialize_binary_bulk_state_map_for_subcolumns.contains(name_in_storage))
-                return;
-
-            const auto & serialization = serializations_of_full_columns.at(name_in_storage);
-            auto & state = deserialize_binary_bulk_state_map_for_subcolumns[name_in_storage];
-            readPrefix(column, serialization, state, buffer_getter, nullptr, check_stream_exists_callback);
-        }
-    }
     else
     {
         const auto & serialization = serializations[column_idx];
-        auto & state = deserialize_binary_bulk_state_map[column.name];
-        readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
+        auto & states = column.isSubcolumn() ? deserialize_binary_bulk_state_map_for_subcolumns : deserialize_binary_bulk_state_map;
+        readPrefix(column, serialization, states[column.name], buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
     }
 }
 
