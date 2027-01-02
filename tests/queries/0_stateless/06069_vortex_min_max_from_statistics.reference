@@ -7,6 +7,7 @@
 0	20099
 -5000	4999
 1
+-4999
 0	999	2021-01-01	2023-09-27
 0	9999
 \N	\N
@@ -35,7 +36,8 @@ true	1	9999
 06069-two_columns	1
 06069-glob	2
 06069-missing_column	1
-06069-expression	1
+06069-expression	0
+06069-expression_narrow	1
 06069-file_engine	1
 06069-narrow_fits	1
 06069-all_null	0

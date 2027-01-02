@@ -1102,7 +1102,7 @@ def test_plain_optimize_rejected_with_catalog(started_cluster):
     error = str(exc_info.value)
     assert (
         "OPTIMIZE is not supported for catalog-backed Iceberg tables in this build" in error
-        or "Enable `allow_experimental_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables." in error
+        or "Enable `allow_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables." in error
     ), error
     assert catalog_state() == state_before
     assert node.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before
@@ -4581,7 +4581,7 @@ def test_namespace_time_series_reads_targets_as_written(started_cluster):
             f"SELECT arrayMap(s -> s.2, samples) FROM default.{TS}": "[1,2]",
             f"SELECT metric_name, tags['job'] FROM default.{TS}": "up\tkek",
             f"SELECT metric_family, type, help FROM default.{TS}": "up\tgauge\tis it up",
-            f"SELECT value FROM timeSeriesSelector(default.{TS}, 'up', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') "
+            f"SELECT value FROM timeSeriesSelector(default.{TS}, 'up', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value') "
             f"ORDER BY timestamp": "1\n2",
             # inner targets `default`.`.inner_id.<kind>.<uuid>`
             f"SELECT count() FROM (SELECT metric_name FROM default.{TS_INNER})": "1",
@@ -5431,6 +5431,105 @@ def test_catalog_commit_conflict_reaches_caller_at_once(started_cluster):
 
     assert int(node.query(f"SELECT count() FROM {table_ref}")) == 4000000
     node.query(f"DROP DATABASE IF EXISTS {CATALOG_NAME}")
+
+
+def test_compression_argument_in_database_definition(started_cluster):
+    """The positional arguments of `CREATE DATABASE ... DataLakeCatalog(...)` become the
+    engine arguments of every table of the database verbatim, so a `compression_method`
+    there is subject to the same rule as on a table: rejected when the definition is
+    freshly supplied by the user (`CREATE DATABASE` or a full-definition `ATTACH DATABASE`),
+    exempt when a persisted definition is replayed (a short `ATTACH DATABASE` or the server
+    startup), so that a database created before
+    the argument was rejected keeps working after an upgrade."""
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_compression_in_db_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    db_name = f"test_compression_in_db_{uuid.uuid4().hex}"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(root_namespace)
+    create_table(catalog, root_namespace, table_name, DEFAULT_SCHEMA, PartitionSpec(), DEFAULT_SORT_ORDER)
+
+    # Fill the table through a database with a clean definition.
+    num_rows = 10
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    node.query(
+        f"INSERT INTO {CATALOG_NAME}.`{root_namespace}.{table_name}` "
+        f"SELECT NULL, 'AAPL', number, number, tuple('bot') FROM numbers({num_rows})",
+        settings={"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
+    )
+
+    # An explicit `none` or `auto` is accepted, so the test uses a real codec. On the exempt
+    # (replay) path the definition is accepted, but the reads then fail to decompress the
+    # `Parquet` files, so the replay half only checks that the rejection is absent.
+    create_query = f"""
+CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}', 'Parquet', 'gzip')
+SETTINGS catalog_type = 'rest', warehouse = 'demo', storage_endpoint = 'http://minio1:9001/warehouse-rest'
+"""
+    node.query(f"DROP DATABASE IF EXISTS {db_name}")
+    # The database engine validates its table engine definition lazily, on first use.
+    node.query(create_query, settings={"allow_database_iceberg": 1})
+
+    select_query = f"SELECT count() FROM {db_name}.`{root_namespace}.{table_name}`"
+
+    def assert_not_rejected():
+        try:
+            node.query(select_query)
+        except QueryRuntimeException as e:
+            assert "not supported by data lake engines" not in str(e), str(e)
+
+    error = node.query_and_get_error(select_query)
+    assert "not supported by data lake engines" in error, error
+
+    # A table created without engine arguments inherits them from the database definition as well.
+    # The catalog publishes a table as soon as it creates it, so the database must validate the
+    # inherited arguments before the create request: the rejected `CREATE TABLE` leaves no table.
+    assert len(catalog.list_tables(root_namespace)) == 1
+    error = node.query_and_get_error(
+        f"CREATE TABLE {db_name}.`{root_namespace}.{table_name}_new` (x String) ENGINE = IcebergS3",
+        settings={"allow_experimental_database_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
+    )
+    assert "not supported by data lake engines" in error, error
+    assert catalog.list_tables(root_namespace) == [(root_namespace, table_name)]
+
+    # With an explicit location the storage factory creates the table, but the database still reads
+    # it back with the inherited arguments, so they are validated before the table is published too.
+    error = node.query_and_get_error(
+        f"CREATE TABLE {db_name}.`{root_namespace}.{table_name}_explicit` (x String) "
+        f"ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}_explicit/', 'minio', '{minio_secret_key}')",
+        settings={"allow_experimental_database_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
+    )
+    assert "not supported by data lake engines" in error, error
+    assert catalog.list_tables(root_namespace) == [(root_namespace, table_name)]
+
+    # The same fresh definition run by a wrapper that executes user statements as internal ones
+    # (`PARALLEL WITH`, `EXECUTE AS`) must be rejected as well.
+    node.query(f"DROP DATABASE {db_name}")
+    node.query(
+        f"{create_query} PARALLEL WITH DROP TABLE IF EXISTS default.{db_name}_nonexistent",
+        settings={"allow_database_iceberg": 1},
+    )
+    error = node.query_and_get_error(select_query)
+    assert "not supported by data lake engines" in error, error
+
+    # A user `ATTACH DATABASE` replays the persisted definition: no rejection.
+    node.query(f"DETACH DATABASE {db_name}")
+    node.query(f"ATTACH DATABASE {db_name}")
+    assert_not_rejected()
+
+    # A full-definition `ATTACH DATABASE ... ENGINE = ...` is a fresh definition supplied by the user.
+    node.query(f"DETACH DATABASE {db_name}")
+    node.query(create_query.replace("CREATE DATABASE", "ATTACH DATABASE", 1), settings={"allow_database_iceberg": 1})
+    error = node.query_and_get_error(select_query)
+    assert "not supported by data lake engines" in error, error
+
+    # The server startup replays the persisted definition.
+    node.restart_clickhouse()
+    assert_not_rejected()
+
+    node.query(f"DROP DATABASE {db_name}")
 
 
 DROP_PARTITION_SETTINGS = {"allow_insert_into_iceberg": 1}

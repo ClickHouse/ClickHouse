@@ -69,6 +69,7 @@ namespace DB::ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 extern const int LIMIT_EXCEEDED;
+extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
@@ -787,7 +788,7 @@ static DeletionVectorPlan planDeletionVectors(
         const auto & manifest = manifest_list[manifest_index];
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest, current_schema_id,
-            metadata->getValue<Int32>(f_format_version), external_storages);
+            metadata->getValue<Int32>(f_format_version), external_storages, tryGetPartitionSpecs(metadata));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -837,7 +838,7 @@ static DeletionVectorPlan planDeletionVectors(
 
         auto object_info = std::make_shared<IcebergDataObjectInfo>(
             matched_file.entry, data_file_path.serialize(), current_schema_id,
-            std::vector<std::pair<String, Field>>{});
+            PartitionColumnValues{});
         auto add_position_delete = [&](const ProcessedManifestFileEntryPtr & position_delete, PositionDeleteScope scope)
         {
             const auto & delete_entry = *position_delete->parsed_entry;
@@ -1265,7 +1266,7 @@ static bool writeMetadataFiles(
                 persistent_table_components.metadata_compression_method,
                 /* ignore_metadata_pointer_overrides */ true);
             return getMetadataJSONObject(
-                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), latest.compression_method, std::nullopt);
+                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), std::nullopt);
         };
 
         if (!commitMetadataFile(
@@ -1340,7 +1341,8 @@ void validateSnapshotForMutation(
     ExternalStorageCache & external_storages,
     bool allow_deletion_vectors,
     const Poco::JSON::Object::Ptr & partition_spec,
-    RecordedTruncateValues & recorded_truncate_values)
+    RecordedTruncateValues & recorded_truncate_values,
+    Int64 default_spec_id)
 {
     if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
         return;
@@ -1387,9 +1389,21 @@ void validateSnapshotForMutation(
             manifest_list_entry,
             current_schema_id,
             metadata->getValue<Int32>(f_format_version),
-            external_storages);
+            external_storages,
+            tryGetPartitionSpecs(metadata));
+        const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
-        for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        /// Position deletes carry the default spec id, and readers apply them only to data files of the
+        /// same spec id, even when another spec id has an identical layout. Deletion vectors are written
+        /// under the spec id of their data file, so they are not affected.
+        if (!allow_deletion_vectors && manifest_list_entry.partition_spec_id != default_spec_id && !data_files.empty())
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot mutate an Iceberg table whose data was written under a partition spec other "
+                "than the current default-spec-id {}: partition-spec evolution is not supported for mutations",
+                default_spec_id);
+
+        for (const auto & file_entry : data_files)
         {
             const String & file_format = file_entry->parsed_entry->file_format;
             if (Poco::toLower(file_format) != "parquet")
@@ -1492,7 +1506,7 @@ void mutate(
         common_path = "/" + common_path;
 
     int max_retries = MAX_TRANSACTION_RETRIES;
-    while (--max_retries > 0)
+    for (--max_retries; max_retries > 0; --max_retries)
     {
         auto log = getLogger("IcebergMutations");
 
@@ -1516,7 +1530,7 @@ void mutate(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
         const bool write_statistics
             = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 
@@ -1548,9 +1562,22 @@ void mutate(
             }
         }
 
+        /// Reject a malformed table for every mutation kind before dereferencing current_schema.
+        if (!current_schema)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no schema matching current-schema-id {}",
+                current_schema_id);
+
+        /// partititon_spec is dereferenced below for every mutation kind (UPDATE and DELETE).
+        if (!partititon_spec)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no partition spec matching default-spec-id {}",
+                partition_spec_id);
+
         /// The validation resolves source types in this schema, which a concurrent commit may have just added.
-        if (current_schema)
-            persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
+        persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
 
         /// Validate against the freshly-fetched snapshot. Bound to this exact
         /// metadata version, so a concurrent writer that commits non-Parquet
@@ -1566,7 +1593,8 @@ void mutate(
             external_storages,
             /* allow_deletion_vectors */ format_version >= 3,
             partititon_spec,
-            recorded_truncate_values);
+            recorded_truncate_values,
+            partition_spec_id);
 
         TableStateSnapshot current_iceberg_snapshot;
         current_iceberg_snapshot.metadata_file_path = metadata_path;
@@ -1582,6 +1610,17 @@ void mutate(
         fresh_storage_metadata->setDataLakeTableState(DataLakeTableStateSnapshot{current_iceberg_snapshot});
 
         const auto sample_block = std::make_shared<const Block>(fresh_storage_metadata->getSampleBlock());
+
+        /// UPDATE writes data files through the positional INSERT-sink mapping, and both UPDATE and
+        /// DELETE build ChunkPartitioner from the current schema against this (possibly stale) header,
+        /// so guard every mutation against stale-schema drift.
+        validateInputSchemaMatchesCurrentIcebergSchema(
+            persistent_table_components.schema_processor,
+            current_schema,
+            static_cast<Int32>(current_schema_id),
+            sample_block->getNamesAndTypesList(),
+            /*allow_missing_fields=*/false);
+
         std::optional<ChunkPartitioner> chunk_partitioner;
         if (partititon_spec->has(Iceberg::f_fields) && partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
             chunk_partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, sample_block);
@@ -1801,7 +1840,7 @@ void alter(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
 
         /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
         const auto & command = params[0];

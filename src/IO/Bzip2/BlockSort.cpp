@@ -256,7 +256,9 @@ NO_INLINE void induceSubstringsL(const Char * text, Int32 * suffixes, Int32 * bu
         /// The suffix before the virtual end of the string.
         const Int32 pos = size - 1;
         const Char c = text[pos];
-        suffixes[buckets[c]++] = (pos > 0 && text[pos - 1] < c) ? ~pos : pos;
+        const Int32 slot = buckets[c];
+        ++buckets[c];
+        suffixes[slot] = (pos > 0 && text[pos - 1] < c) ? ~pos : pos;
     }
 
     for (Int32 i = 0; i < size; ++i)
@@ -267,7 +269,9 @@ NO_INLINE void induceSubstringsL(const Char * text, Int32 * suffixes, Int32 * bu
             suffixes[i] = 0;
             const Int32 pos = value - 1;
             const Char c = text[pos];
-            suffixes[buckets[c]++] = (pos > 0 && text[pos - 1] < c) ? ~pos : pos;
+            const Int32 slot = buckets[c];
+            ++buckets[c];
+            suffixes[slot] = (pos > 0 && text[pos - 1] < c) ? ~pos : pos;
         }
         else if (value < 0)
         {
@@ -292,7 +296,8 @@ NO_INLINE void induceSubstringsS(const Char * text, Int32 * suffixes, Int32 * bu
             Int32 induced = 0;
             if (pos > 0)
                 induced = text[pos - 1] > c ? ~pos : pos;
-            suffixes[--buckets[c]] = induced;
+            --buckets[c];
+            suffixes[buckets[c]] = induced;
         }
     }
 }
@@ -308,7 +313,8 @@ NO_INLINE void induceSuffixesL(const Char * text, Int32 * suffixes, Int32 * buck
         const Int32 pos = size - 1;
         const Char c = text[pos];
         const Char prev = text[pos > 0 ? pos - 1 : size - 1];
-        const Int32 slot = buckets[c]++;
+        const Int32 slot = buckets[c];
+        ++buckets[c];
         suffixes[slot] = (pos > 0 && prev < c) ? ~pos : pos;
         if (last_column)
             last_column[slot] = static_cast<uint8_t>(prev);
@@ -323,7 +329,8 @@ NO_INLINE void induceSuffixesL(const Char * text, Int32 * suffixes, Int32 * buck
             const Int32 pos = value - 1;
             const Char c = text[pos];
             const Char prev = text[pos > 0 ? pos - 1 : size - 1];
-            const Int32 slot = buckets[c]++;
+            const Int32 slot = buckets[c];
+            ++buckets[c];
             suffixes[slot] = (pos > 0 && prev < c) ? ~pos : pos;
             if (last_column)
                 last_column[slot] = static_cast<uint8_t>(prev);
@@ -342,7 +349,8 @@ NO_INLINE void induceSuffixesS(const Char * text, Int32 * suffixes, Int32 * buck
             const Int32 pos = value - 1;
             const Char c = text[pos];
             const Char prev = text[pos > 0 ? pos - 1 : size - 1];
-            const Int32 slot = --buckets[c];
+            --buckets[c];
+            const Int32 slot = buckets[c];
             suffixes[slot] = (pos == 0 || prev > c) ? ~pos : pos;
             if (last_column)
                 last_column[slot] = static_cast<uint8_t>(prev);
@@ -378,7 +386,8 @@ void sortSuffixes(
     {
         forEachLMSBackwards(text, size, [&](Int32 pos, Char c)
         {
-            suffixes[--buckets[c]] = pos;
+            --buckets[c];
+            suffixes[buckets[c]] = pos;
             last_lms = pos;
             ++num_lms;
         });
@@ -389,7 +398,9 @@ void sortSuffixes(
         for (Int32 i = 0; i < num_lms; ++i)
         {
             const Int32 pos = bucket_space[i];
-            suffixes[--buckets[text[pos]]] = pos;
+            const Char c = text[pos];
+            --buckets[c];
+            suffixes[buckets[c]] = pos;
         }
         if (num_lms)
             last_lms = bucket_space[num_lms - 1];
@@ -487,7 +498,9 @@ void sortSuffixes(
     {
         const Int32 pos = suffixes[i];
         suffixes[i] = 0;
-        suffixes[--buckets[text[pos]]] = pos;
+        const Char c = text[pos];
+        --buckets[c];
+        suffixes[buckets[c]] = pos;
     }
 
     if (count_again)

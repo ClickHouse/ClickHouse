@@ -17,6 +17,7 @@
 #include <Common/logger_useful.h>
 
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
@@ -37,6 +38,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     LoggerPtr log,
     Int32 current_schema_id,
     Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
+    std::string_view operation,
     ExternalStorageCache & external_storages,
     bool include_deleted_entries,
     const VisitPathFn & check_before_read)
@@ -53,6 +56,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
             files.manifest_list_paths.insert(manifest_list_path);
             if (check_before_read)
                 check_before_read(manifest_list_path);
+            throwIfQueryCancelled(context, operation);
             manifest_keys = getManifestList(
                 object_storage, persistent_table_components, context, manifest_list_path, log, external_storages);
         }
@@ -69,9 +73,10 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
 
             if (check_before_read)
                 check_before_read(manifest_entry.manifest_file_path);
+            throwIfQueryCancelled(context, operation);
             auto entries_handle = getManifestFileEntriesHandle(
                 object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version,
-                external_storages);
+                external_storages, table_partition_specs);
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -237,7 +242,6 @@ void collectHistoricalReferences(
             /* metadata_cache */ nullptr,
             context,
             log,
-            getCompressionMethodFromMetadataFile(historical_metadata_key),
             persistent_table_components.table_uuid);
 
         enqueue_log_entries(historical_metadata);
@@ -292,7 +296,8 @@ void collectHistoricalReferences(
 
                 auto entries_handle = getManifestFileEntriesHandle(
                     object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id,
-                    historical_metadata->getValue<Int32>(f_format_version), external_storages);
+                    historical_metadata->getValue<Int32>(f_format_version), external_storages,
+                    tryGetPartitionSpecs(historical_metadata));
                 for (auto content_type : {FileContentType::DATA, FileContentType::POSITION_DELETE, FileContentType::EQUALITY_DELETE})
                     for (const auto & entry : entries_handle.getFilesWithoutDeleted(content_type))
                         visit_history(entry->parsed_entry->file_path_key);
@@ -309,6 +314,7 @@ ReachableFilesResult collectReachableFiles(
     const DataLakeStorageSettings & data_lake_settings,
     ContextPtr context,
     LoggerPtr log,
+    std::string_view operation,
     ExternalStorageCache & external_storages,
     const std::shared_ptr<DataLake::ICatalog> & catalog,
     const String & table_identifier,
@@ -317,6 +323,7 @@ ReachableFilesResult collectReachableFiles(
     bool include_deleted_entries,
     const VisitPathFn & check_before_read)
 {
+    throwIfQueryCancelled(context, operation);
     /// A higher metadata version may be uncommitted; follow the catalog head.
     auto [version, metadata_path, compression_method, _] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
@@ -337,7 +344,6 @@ ReachableFilesResult collectReachableFiles(
         persistent_table_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_table_components.table_uuid);
 
     std::unordered_set<String> reachable;
@@ -376,8 +382,8 @@ ReachableFilesResult collectReachableFiles(
     if (snapshots && snapshots->size() > 0)
         snapshot_files = collectSnapshotReferencedFiles(
             snapshots, object_storage, persistent_table_components, context, log,
-            metadata->getValue<Int32>(f_current_schema_id), metadata->getValue<Int32>(f_format_version), external_storages,
-            include_deleted_entries, check_before_read);
+            metadata->getValue<Int32>(f_current_schema_id), metadata->getValue<Int32>(f_format_version),
+            tryGetPartitionSpecs(metadata), operation, external_storages, include_deleted_entries, check_before_read);
 
     if (scan_metadata_log_history)
     {

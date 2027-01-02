@@ -29,8 +29,8 @@ static constexpr auto DBMS_MIN_REVISION_WITH_SERVER_LOGS = 54406;
 /// A peer below this revision serializes them with the byte unless its `serialize_string_in_memory_with_zero_byte`
 /// setting is off, and the hash of the serialized key numbers the two-level buckets.
 /// 54512: these methods also take nullable keys. A peer below this revision uses
-/// `nullable_prealloc_serialized` for them. A serialized plan is fenced by its setting
-/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` instead.
+/// `nullable_prealloc_serialized` for them. A serialized plan carries the aggregation hash version instead (see
+/// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`).
 static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54512;
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA = 54410;
 
@@ -68,7 +68,9 @@ static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_NU
 static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKET_BYTE_RANGE = 15;
 /// The size of a data lake object recorded in the table metadata, so that the workers do not request it from the object storage.
 static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_FILE_SIZE = 16;
-static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_ABSOLUTE_PATH = 17;
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_PATHS = 17;
+/// Iceberg delete-file paths are sent as absolute URIs instead of keys in the base storage.
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_ABSOLUTE_PATH = 18;
 static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION = DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_ABSOLUTE_PATH;
 
 static constexpr auto DATA_LAKE_TABLE_STATE_SNAPSHOT_PROTOCOL_VERSION = 1;
@@ -253,6 +255,9 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE = 54
 /// The interserver secret hash of a `Query` packet length-prefixes each of its fields, and the salt of the
 /// initiator starts with `INTERSERVER_SALT_MARKER_V3`.
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
+/// Send the null maps of Nullable columns in the native protocol in the compact form,
+/// in which a column without NULLs has no null map data (see `SerializationCompactNullMap`).
+static constexpr auto DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION = 54516;
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -261,11 +266,6 @@ static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54512;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54516;
 
-/// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
-/// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules of
-/// `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` in `Core/QueryPlanProtocolDefines.h`.
-static constexpr auto DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION = 54498;
-static_assert(DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION <= DBMS_TCP_PROTOCOL_VERSION);
 }

@@ -5,6 +5,7 @@
 #if USE_AVRO
 
 #include <functional>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -47,6 +48,8 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     LoggerPtr log,
     Int32 current_schema_id,
     Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
+    std::string_view operation,
     ExternalStorageCache & external_storages,
     bool include_deleted_entries,
     const VisitPathFn & check_before_read = {});
@@ -79,6 +82,7 @@ ReachableFilesResult collectReachableFiles(
     const DataLakeStorageSettings & data_lake_settings,
     ContextPtr context,
     LoggerPtr log,
+    std::string_view operation,
     ExternalStorageCache & external_storages,
     const std::shared_ptr<DataLake::ICatalog> & catalog,
     const String & table_identifier,

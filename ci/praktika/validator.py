@@ -156,7 +156,18 @@ class Validator:
             f"Setting STICKY_MERGE_BASE_HOURS must be >= 0 (got {_sticky})",
         )
 
-        _VALID_ENGINES = (Workflow.Engine.PRAKTIKA, Workflow.Engine.GH_ACTIONS)
+        # NOTE: disabled — this is deploy-time validation (infra project-name
+        # uniqueness) and requires ./ci/infrastructure/projects.py to exist.
+        # Pipeline/settings validation also runs on runners, whose checkout may
+        # not ship the infra config, so it wrongly failed with "Infrastructure
+        # config file does not exist". Re-enable behind a deploy-only guard, checking
+        # that each infra project name normalizes to a unique, non-empty AWS-safe prefix.
+
+        _VALID_ENGINES = (
+            Workflow.Engine.PRAKTIKA,
+            Workflow.Engine.GH_ACTIONS,
+            Workflow.Engine.GH_IGNITION,
+        )
         files = []
         workflows = _get_workflows(_for_validation_check=True, _file_names_out=files)
         from collections import Counter
@@ -173,6 +184,51 @@ class Validator:
                 f"Invalid engine [{workflow.engine}], must be one of {_VALID_ENGINES}",
                 workflow.name,
             )
+            # The ignition engine emits a thin schedule/dispatch trigger workflow
+            # and bakes the enqueued type from the event, so it only makes sense
+            # for those two events.
+            if workflow.engine == Workflow.Engine.GH_IGNITION:
+                cls.evaluate_check(
+                    workflow.event
+                    in (Workflow.Event.SCHEDULE, Workflow.Event.DISPATCH),
+                    f"Engine [{Workflow.Engine.GH_IGNITION}] supports only "
+                    f"SCHEDULE/DISPATCH events, got [{workflow.event}]",
+                    workflow.name,
+                )
+                # .branches is optional for ignition: empty means the native run
+                # fires on whatever ref the cron/dispatch used (any ref chosen in
+                # the GH UI). When set, it restricts routing to those refs.
+                #
+                # The trigger lambda enqueues to a single (default-pool) queue, so
+                # an ignition workflow tagged for a non-default orchestrator pool
+                # would land on the default pool and be rejected there - never
+                # running anywhere. Fail fast instead of silently skipping. (To
+                # support base-pool ignition, route the message to the pool's
+                # queue in the lambda first.)
+                cls.evaluate_check(
+                    not (getattr(workflow, "orchestrator_filter", "") or "").strip()
+                    or workflow.orchestrator_filter.strip() == "default",
+                    f"Engine [{Workflow.Engine.GH_IGNITION}] does not support a "
+                    f"non-default .orchestrator_filter "
+                    f"[{workflow.orchestrator_filter}]: the trigger lambda enqueues "
+                    f"to the default pool, so the run would never route.",
+                    workflow.name,
+                )
+            # GH Secrets / GH Vars are injected into the job environment only by
+            # the GitHub Actions engine; on the Praktika engine they are never
+            # populated and get_value() would fail at runtime with a confusing
+            # "env var is unset" error. Hard fail early instead.
+            if workflow.engine != Workflow.Engine.GH_ACTIONS:
+                for secret in workflow.secrets:
+                    cls.evaluate_check(
+                        not (secret.is_gh_secret() or secret.is_gh_var()),
+                        f"Secret [{secret.name}] of type [{secret.type}] "
+                        f"(GH_SECRET/GH_VAR) is only supported with the "
+                        f"'{Workflow.Engine.GH_ACTIONS}' engine, but workflow "
+                        f"engine is [{workflow.engine}]. Use an AWS SSM "
+                        f"parameter/secret instead.",
+                        workflow.name,
+                    )
             if workflow.enable_report and not Settings.GH_AUTH_LAMBDA_NAME:
                 secret = workflow.get_secret(Settings.SECRET_GH_APP)
                 cls.evaluate_check(
@@ -207,6 +263,21 @@ class Validator:
                         f"label (excluding 'self-hosted'), got [{job.runs_on}] for [{job.name}]",
                         workflow.name,
                     )
+                    # Same reasoning as the workflow-level GH secret check above:
+                    # GH Secrets / GH Vars are only injected by the GitHub Actions
+                    # engine. A per-job GH secret on any other engine is never
+                    # populated, so fail early instead of at runtime.
+                    for secret in job.secrets or []:
+                        cls.evaluate_check(
+                            not (secret.is_gh_secret() or secret.is_gh_var()),
+                            f"Job secret [{secret.name}] of type [{secret.type}] "
+                            f"(GH_SECRET/GH_VAR) is only supported with the "
+                            f"'{Workflow.Engine.GH_ACTIONS}' engine, but workflow "
+                            f"engine is [{workflow.engine}]. Use an AWS SSM "
+                            f"parameter/secret instead.",
+                            workflow.name,
+                            job.name,
+                        )
                 cls.evaluate_check(
                     "PARAMETER" not in job.command,
                     f"Job parametrization config issue: job name [{job.name}], job command: [{job.command}]",
@@ -217,6 +288,7 @@ class Validator:
             cls.validate_file_paths_in_digest_configs(workflow)
             cls.validate_dockers(workflow)
             cls.validate_job_names(workflow)
+            cls.validate_job_chains(workflow)
 
             if workflow.event == Workflow.Event.SCHEDULE:
                 cls.evaluate_check(
@@ -290,6 +362,13 @@ class Validator:
                                 [r in GHRunners for r in job.runs_on]
                             ), f"GH runners [{job.name}:{job.runs_on}] must not be used with S3 as artifact storage"
 
+            # Submodule caching is prepared by the Config Workflow and restored
+            # by jobs with needs_submodules; it uses CACHE_S3_PATH independently
+            # of workflow.enable_cache.
+            submodule_cache_active = Settings.ENABLE_SUBMODULE_CACHE and any(
+                job.needs_submodules for job in workflow.jobs
+            )
+
             if workflow.enable_cache:
                 assert (
                     Settings.CI_CONFIG_RUNS_ON
@@ -298,6 +377,15 @@ class Validator:
                 assert (
                     Settings.CACHE_S3_PATH
                 ), f"CACHE_S3_PATH Setting must be defined if enable_cache=True, workflow [{workflow.name}]"
+
+            if submodule_cache_active:
+                assert (
+                    Settings.CI_CONFIG_RUNS_ON
+                ), f"Runner label to run workflow config job must be provided via CACHE_CONFIG_RUNS_ON setting if ENABLE_SUBMODULE_CACHE=True and a job needs submodules, workflow [{workflow.name}]"
+
+                assert (
+                    Settings.CACHE_S3_PATH
+                ), f"CACHE_S3_PATH Setting must be defined if ENABLE_SUBMODULE_CACHE=True and a job needs submodules, workflow [{workflow.name}]"
 
             if workflow.dockers:
                 if not Settings.ENABLE_MULTIPLATFORM_DOCKER_IN_ONE_JOB:
@@ -363,25 +451,6 @@ class Validator:
                     f"workflow can resolve it. Workflow [{workflow.name}]"
                 )
 
-            if workflow.enable_open_issues_check:
-                cls.evaluate_check(
-                    workflow.enable_merge_ready_status,
-                    ".enable_open_issues_check workflow setting is applicable with .enable_merge_ready_status=True",
-                    workflow_name=workflow.name,
-                )
-
-            if workflow.enable_merge_queue_culprit_removal:
-                cls.evaluate_check(
-                    workflow.event == Workflow.Event.MERGE_QUEUE,
-                    ".enable_merge_queue_culprit_removal workflow setting is applicable to a merge queue workflow (event=Workflow.Event.MERGE_QUEUE)",
-                    workflow_name=workflow.name,
-                )
-                cls.evaluate_check(
-                    not workflow.enable_open_issues_check,
-                    ".enable_merge_queue_culprit_removal workflow setting is not applicable with .enable_open_issues_check=True: the final job can forgive a failed job that has an open issue",
-                    workflow_name=workflow.name,
-                )
-
             if (
                 workflow.enable_cache
                 or workflow.enable_report
@@ -392,22 +461,38 @@ class Validator:
                         job in ("ubuntu-latest",) for job in job.runs_on
                     ), f"GitHub Runners must not be used for workflow with enabled: workflow.enable_cache, workflow.enable_html or workflow.enable_merge_ready_status as s3 access is required, workflow [{workflow.name}], job [{job.name}]"
 
+            if submodule_cache_active:
+                for job in workflow.jobs:
+                    if not job.needs_submodules:
+                        continue
+                    assert not any(
+                        label in ("ubuntu-latest",) for label in job.runs_on
+                    ), f"GitHub Runners must not be used for jobs with needs_submodules when ENABLE_SUBMODULE_CACHE=True as s3 access is required to restore the submodule cache, workflow [{workflow.name}], job [{job.name}]"
+
             if workflow.enable_cidb:
-                cls.evaluate_check(
-                    Settings.SECRET_CI_DB_CONNECTION,
-                    "Settings.SECRET_CI_DB_CONNECTION must be provided if workflow.enable_cidb=True",
-                    workflow,
-                )
-                cls.evaluate_check(
-                    Settings.CI_DB_DB_NAME,
-                    "Settings.CI_DB_DB_NAME must be provided if workflow.enable_cidb=True",
-                    workflow,
-                )
-                cls.evaluate_check(
-                    Settings.CI_DB_TABLE_NAME,
-                    "Settings.CI_DB_TABLE_NAME must be provided if workflow.enable_cidb=True",
-                    workflow,
-                )
+                # Only require the internal CIDB settings when a backend that
+                # uses them is actually configured (the default `cidb` or the
+                # `legacy_cidb` destination). A project exporting only to
+                # s3_parquet / external_cidb must not be forced to set them.
+                from .result_export import CIDB, LEGACY_CIDB, configured_result_export
+
+                _dests = {c.destination for c in configured_result_export()}
+                if CIDB in _dests or LEGACY_CIDB in _dests:
+                    cls.evaluate_check(
+                        Settings.SECRET_CI_DB_CONNECTION,
+                        "Settings.SECRET_CI_DB_CONNECTION must be provided when the internal cidb/legacy_cidb result export is configured",
+                        workflow,
+                    )
+                    cls.evaluate_check(
+                        Settings.CI_DB_DB_NAME,
+                        "Settings.CI_DB_DB_NAME must be provided when the internal cidb/legacy_cidb result export is configured",
+                        workflow,
+                    )
+                    cls.evaluate_check(
+                        Settings.CI_DB_TABLE_NAME,
+                        "Settings.CI_DB_TABLE_NAME must be provided when the internal cidb/legacy_cidb result export is configured",
+                        workflow,
+                    )
 
             if workflow.enable_gh_summary_comment:
                 cls.evaluate_check(
@@ -486,6 +571,104 @@ class Validator:
                     workflow_name=workflow.name,
                 )
             names_lower[job_name_lower] = job.name
+
+    @classmethod
+    def validate_job_chains(cls, workflow: Workflow.Config):
+        """
+        Validate "job chain" chains (Job.Config.attach_to). A job chain is a linked
+        list of jobs pinned to one runner and run back-to-back. See
+        docs/job-chains.md.
+
+        Errors (fatal): job chain on GH_ACTIONS; attach_to to a missing job or to
+        self; two jobs attaching to the same predecessor (fork); a cycle in the
+        attach_to links; a dependency cycle once the chain's execution-order edges
+        are added (a deadlock).
+
+        Warnings (non-fatal print): a member whose runs_on differs from the
+        job chain's effective runs_on; promote_runs_on on a job that is in no job chain.
+        """
+        from .mangle import _job_chain_structural_errors
+        from .native_jobs import _native_job_names
+
+        jobs_by_name = {job.name: job for job in workflow.jobs}
+        attached_jobs = [j for j in workflow.jobs if getattr(j, "attached_to", "")]
+        any_promote = any(
+            getattr(j, "promote_runs_on", False) for j in workflow.jobs
+        )
+        if not attached_jobs and not any_promote:
+            return
+
+        # Job chain is a native-engine concept: on GH_ACTIONS every job runs on its
+        # own GitHub-hosted runner, so colocation is meaningless. Reject outright.
+        if workflow.engine == Workflow.Engine.GH_ACTIONS:
+            for job in workflow.jobs:
+                cls.evaluate_check(
+                    not getattr(job, "attached_to", "")
+                    and not getattr(job, "promote_runs_on", False),
+                    f"Job [{job.name}] uses attach_to()/promote_runs_on, which is "
+                    f"not supported on the '{Workflow.Engine.GH_ACTIONS}' engine: "
+                    f"job chains are native-engine only (each GH job runs on its own "
+                    f"runner).",
+                    workflow.name,
+                    job.name,
+                )
+            return
+
+        # Structural checks (existence, self-attach, fork, attach-cycle, dependency
+        # deadlock) are shared with mangle via _job_chain_structural_errors. Here
+        # (pre-mangle) Praktika-native targets aren't in `jobs` yet, so pass them as
+        # valid extras; mangle re-runs the same checks post-mangle on the fully
+        # materialized graph, which is the authoritative pass for native jobs and
+        # applied job_chain_links.
+        for msg in _job_chain_structural_errors(
+            workflow.name, workflow.jobs, _native_job_names()
+        ):
+            cls.evaluate_check(False, msg, workflow.name)
+
+        # --- Non-fatal warnings ---
+        successor = {job.attached_to: job.name for job in attached_jobs}
+        member_names = {job.name for job in attached_jobs}
+        in_job_chain = member_names | set(successor.keys())
+
+        for job in workflow.jobs:
+            if getattr(job, "promote_runs_on", False) and job.name not in in_job_chain:
+                print(
+                    f"WARNING: Workflow [{workflow.name}], job [{job.name}]: "
+                    f"promote_runs_on=True has no effect — this job is not part of "
+                    f"any job chain (nothing attaches to it and it attaches to "
+                    f"nothing)."
+                )
+
+        for head_name in successor:
+            head_job = jobs_by_name.get(head_name)
+            # A chain whose head (or any node) is a Praktika-native job isn't fully
+            # materialized at validation time; its effective runs_on is resolved on
+            # the mangled workflow, so skip the advisory runs_on-mismatch warning.
+            if head_job is None:
+                continue
+            if getattr(head_job, "attached_to", ""):
+                continue  # middle of a chain, not a head
+            chain_names = [head_name]
+            cur = head_name
+            while cur in successor:
+                cur = successor[cur]
+                chain_names.append(cur)
+            if any(nm not in jobs_by_name for nm in chain_names):
+                continue
+            effective = head_job.runs_on
+            for nm in chain_names:
+                if getattr(jobs_by_name[nm], "promote_runs_on", False):
+                    effective = jobs_by_name[nm].runs_on
+            for nm in chain_names:
+                if jobs_by_name[nm].runs_on != effective:
+                    print(
+                        f"WARNING: Workflow [{workflow.name}], job chain headed by "
+                        f"[{head_name}]: job [{nm}] runs_on "
+                        f"{jobs_by_name[nm].runs_on} differs from the job chain's "
+                        f"effective runs_on {effective} (the last promoted member, "
+                        f"else the head); it is ignored — the whole chain runs on "
+                        f"{effective}."
+                    )
 
     @classmethod
     def evaluate_check(cls, check_ok, message, workflow_name, job_name=""):

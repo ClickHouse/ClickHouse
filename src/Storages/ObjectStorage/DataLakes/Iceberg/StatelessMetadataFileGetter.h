@@ -44,7 +44,8 @@ Iceberg::ManifestFileCacheableInfo getManifestFile(
 /// can be called on the returned iterator.
 /// `table_format_version` is the `format-version` of the metadata.json that the manifest is read for (`IcebergDataSnapshot`
 /// has it): a manifest whose own format version is newer is refused.
-/// `legacy_schema_scope` is the one of the same metadata.json (`IcebergDataSnapshot` has it).
+/// `table_partition_specs` are the partition specs of the same metadata.json (`IcebergDataSnapshot` has them, else
+/// `tryGetPartitionSpecs` of it). `legacy_schema_scope` is the one of the same metadata.json (`IcebergDataSnapshot` has it).
 /// Without it, the scope is that of the metadata.json that the schema processor has registered last: for the operations
 /// that work on the latest metadata.
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
@@ -56,7 +57,8 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     Int32 table_snapshot_schema_id,
     Int32 table_format_version,
     ExternalStorageCache & external_storages,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope);
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope,
+    Poco::JSON::Array::Ptr table_partition_specs);
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
     ObjectStoragePtr object_storage,
@@ -66,7 +68,8 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
     Int32 table_format_version,
-    ExternalStorageCache & external_storages);
+    ExternalStorageCache & external_storages,
+    Poco::JSON::Array::Ptr table_partition_specs);
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
     const ManifestFileCacheableInfo & manifest_file,
@@ -75,7 +78,8 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
     Int32 table_format_version,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope);
+    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope,
+    Poco::JSON::Array::Ptr table_partition_specs);
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
     const ManifestFileCacheableInfo & manifest_file,
@@ -83,7 +87,8 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
-    Int32 table_format_version);
+    Int32 table_format_version,
+    Poco::JSON::Array::Ptr table_partition_specs);
 
 
 ManifestFileCacheKeys getManifestList(

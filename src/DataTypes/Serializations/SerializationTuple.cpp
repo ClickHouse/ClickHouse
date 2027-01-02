@@ -6,6 +6,7 @@
 #include <Core/Field.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <Formats/JSONUtils.h>
 #include <Formats/ParseError.h>
 #include <IO/WriteHelpers.h>
@@ -22,8 +23,8 @@ namespace ErrorCodes
 {
     extern const int SIZES_OF_COLUMNS_IN_TUPLE_DOESNT_MATCH;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
+    extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
-    extern const int LOGICAL_ERROR;
     extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
 }
 
@@ -101,10 +102,7 @@ static void restoreElements(size_t num_elems, IColumn & column, size_t old_size)
     {
         auto & element_column = extractElementColumn(column, i);
         if (element_column.size() > old_size)
-        {
-            chassert(element_column.size() - old_size == 1);
-            element_column.popBack(1);
-        }
+            element_column.popBack(element_column.size() - old_size);
     }
 }
 
@@ -181,6 +179,11 @@ SerializationTuple::SerializationTuple(ElementSerializations elems_, DataTypes e
     , elem_types(std::move(elem_types_))
     , has_explicit_names(has_explicit_names_)
     , elems_support_pooling(std::ranges::all_of(elems, [](const auto & elem) { return elem->supportsPooling(); }))
+    , elems_are_empty_tuples(std::ranges::all_of(elems, [](const auto & elem)
+    {
+        const auto * tuple = typeid_cast<const SerializationTuple *>(elem->getNested().get());
+        return tuple && tuple->elementsAreEmptyTuples();
+    }))
 {
     chassert(elem_types.size() == elems.size());
 }
@@ -866,6 +869,8 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
 {
     if (elems.empty())
     {
+        /// The stream of an empty tuple is enumerated by `ISerialization::enumerateStreams`, so its path ends with `Regular`.
+        settings.path.push_back(Substream::Regular);
         if (WriteBuffer * stream = settings.getter(settings.path))
         {
             size_t size = column.size();
@@ -876,6 +881,7 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
             for (size_t i = 0; i < limit; ++i)
                 stream->write('0');
         }
+        settings.path.pop_back();
 
         return;
     }
@@ -898,6 +904,8 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
 {
     if (elems.empty())
     {
+        /// As in `serializeBinaryBulkWithMultipleStreams`.
+        settings.path.push_back(Substream::Regular);
         if (insertDataFromSubstreamsCacheIfAny(cache, settings, column))
         {
             /// Data was inserted from substreams cache.
@@ -909,6 +917,7 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
             typeid_cast<ColumnTuple &>(column).addSize(ignored_size);
             addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, column.getPtr(), column.size() - prev_size);
         }
+        settings.path.pop_back();
 
         return;
     }
@@ -932,7 +941,7 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
     for (size_t i = 1; i < elems.size(); ++i)
     {
         if (const_column_tuple.getColumn(i).size() != expected_size)
-            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of tuple element {}: {}. Expected size: {}", i, const_column_tuple.getColumn(i).size(), expected_size);
+            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA, "Unexpected size of tuple element {}: {}. Expected size: {}", i, const_column_tuple.getColumn(i).size(), expected_size);
     }
 
     column_tuple.addSize(expected_size);

@@ -508,6 +508,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     Int32 table_snapshot_schema_id_,
     Int32 table_format_version_,
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_,
+    Poco::JSON::Array::Ptr table_partition_specs_,
     IcebergNameMappingPtr name_mapping_,
     std::shared_ptr<SharedManifestFilesPruners> shared_pruners_)
 {
@@ -552,6 +553,14 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     {
         Poco::Dynamic::Var partition_spec_json = parser.parse(*partition_spec_json_string);
         partition_specification = partition_spec_json.extract<Poco::JSON::Array::Ptr>();
+        /// A manifest that does not name its partition spec is read with its own, which has to be one of the table's.
+        if (manifest_format_version == 1 && !manifest_file_deserializer_->tryGetAvroMetadataValue(f_manifest_partition_spec_id)
+            && !hasPartitionSpecWithFields(table_partition_specs_, partition_specification))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Manifest file '{}' has no '{}' in its Avro metadata, and its 'partition-spec' matches no partition spec of the table",
+                path_to_manifest_file_,
+                f_manifest_partition_spec_id);
     }
     else
     {

@@ -1,5 +1,4 @@
 ---
-slug: /concepts/features/operations/select/join-settings
 sidebarTitle: 'Settings'
 title: 'JOIN Settings'
 description: 'Session settings that affect the semantics, planning, execution, and memory use of JOINs.'
@@ -55,8 +54,8 @@ This page lists the session settings that affect the semantics, planning, execut
 | [`enable_software_prefetch_in_join`](/reference/settings/session-settings/enable-software#enable_software_prefetch_in_join) | Enables software prefetching in the probe phase of a hash JOIN. |
 | [`enable_packed_string_keys_in_hash_join`](/reference/settings/session-settings/enable#enable_packed_string_keys_in_hash_join) | Makes hash JOINs on a single `String` key faster and lowers their memory use, by storing each key in 16 bytes in the hash table. |
 | [`min_rows_for_packed_string_keys_in_hash_join`](/reference/settings/session-settings/min#min_rows_for_packed_string_keys_in_hash_join) | Sets the estimated number of rows in the right table below which a hash JOIN keeps exact `String` keys instead of packed keys, when it would hash every left key: an average key length of more than 15 bytes or an unknown length, in a JOIN without a runtime filter that passes mostly the rows with a match. A hash table that fits in the L2 cache keeps exact keys, unless this value is 0, which packs every JOIN. |
-| [`collect_hash_table_stats_during_joins`](/reference/settings/session-settings/collect-hash#collect_hash_table_stats_during_joins) | Enables collecting hash table statistics that later runs of the same JOIN use to size their hash tables. |
-| [`max_size_to_preallocate_for_joins`](/reference/settings/session-settings/max-size#max_size_to_preallocate_for_joins) | Limits the total number of elements for which space is preallocated in the hash tables of a JOIN. |
+| [`collect_hash_table_stats_during_joins`](/reference/settings/session-settings/collect-hash#collect_hash_table_stats_during_joins) | Enables collecting hash table statistics that the planner uses in later runs of the same query, for example for join reordering. |
+| [`max_size_to_preallocate_for_joins`](/reference/settings/session-settings/max-size#max_size_to_preallocate_for_joins) | Has no effect: hash JOINs do not preallocate their hash tables from collected statistics. |
 | [`max_joined_block_size_rows`](/reference/settings/session-settings/max-joined#max_joined_block_size_rows) | Limits the number of rows in a block of the JOIN result. |
 | [`max_joined_block_size_bytes`](/reference/settings/session-settings/max-joined#max_joined_block_size_bytes) | Limits the size in bytes of a block of the JOIN result. |
 | [`min_joined_block_size_rows`](/reference/settings/session-settings/min-joined#min_joined_block_size_rows) | Sets the number of rows below which input and output blocks of a JOIN are squashed into larger blocks. |
@@ -91,7 +90,7 @@ This page lists the session settings that affect the semantics, planning, execut
 | [`query_plan_short_circuit_constant_false_join`](/reference/settings/session-settings/query-plan#query_plan_short_circuit_constant_false_join) | Replaces each input of a JOIN that cannot contribute rows with an empty source when the `ON` condition folds to a constant false. |
 | [`query_plan_remove_unused_joins`](/reference/settings/session-settings/query-plan) | Removes a `LEFT` or `RIGHT` JOIN when no column of its other side is read and the JOIN outputs every row of the preserved side exactly once. |
 | [`query_plan_read_in_order_through_join`](/reference/settings/session-settings/query-plan#query_plan_read_in_order_through_join) | Keeps reading the left table in order through a JOIN, so that later steps can use the order. |
-| [`query_plan_top_k_through_join`](/reference/settings/session-settings/query-plan#query_plan_top_k_through_join) | Pushes `ORDER BY ... LIMIT n` below a `LEFT` or `RIGHT` JOIN when the sort key references only columns of the preserved side. |
+| [`query_plan_top_k_through_join`](/reference/settings/session-settings/query-plan#query_plan_top_k_through_join) | Pushes `ORDER BY ... LIMIT n` below a `LEFT` or `RIGHT` JOIN when the sort key references only columns of the preserved side, or when a leading part of the sort key does and is known to be unique on that side. |
 | [`query_plan_propagate_predicate_across_join`](/reference/settings/session-settings/query-plan#query_plan_propagate_predicate_across_join) | Copies filter conditions from one side of an equality JOIN to the other side through the JOIN keys. |
 | [`enable_join_transitive_predicates`](/reference/settings/session-settings/enable-join#enable_join_transitive_predicates) | Infers transitive equality conditions from the existing JOIN conditions for the JOIN order optimizer. |
 | [`use_join_disjunctions_push_down`](/reference/settings/session-settings/use#use_join_disjunctions_push_down) | Enables pushing `OR`-connected parts of JOIN conditions down to the corresponding inputs. |
