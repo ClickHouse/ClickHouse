@@ -5,6 +5,7 @@
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/Sources/NullSource.h>
 
@@ -222,22 +223,34 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     /// and re-analyzed below; the rest read the storage directly.
     const bool read_via_interpreter = storage->readRequiresAnalyzedQuery();
 
+    std::optional<FilterDAGInfo> filter_above_read;
+
     if (reading_from_table && reading_from_table->getRowLevelFilter())
     {
         const auto & row_level_filter = reading_from_table->getRowLevelFilter();
         const auto required_columns = row_level_filter->actions.getRequiredColumnsNames();
-        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
+
+        /// The initiator of a distributed query knows neither the engine of the table nor the types of its columns.
+        if (row_level_filter->has_additional_table_filters && !row_level_filter->row_policy_step
+            && (read_via_interpreter || !canApplyAdditionalTableFiltersInRead(*storage, snapshot, row_level_filter->actions)
+                || !doFilterInputsMatchTable(row_level_filter->actions, *snapshot)))
+        {
+            filter_above_read = row_level_filter->clone();
+        }
+        else if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
+        {
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table {} cannot apply the row policy filter of the serialized query plan", storage->getStorageID().getNameForLogs());
-
-        checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
+        }
+        else
+        {
+            checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
+            select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(row_level_filter->clone());
+        }
 
         for (const auto & name : required_columns)
             if (!header->has(name))
                 column_names.push_back(name);
-
-        select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
-            row_level_filter->actions.clone(), row_level_filter->column_name, row_level_filter->do_remove_column);
     }
 
     ASTPtr query;
@@ -355,6 +368,31 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         auto read_from_pipe = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
         read_from_pipe->setStepDescription("Read from NullSource");
         reading_plan.addStep(std::move(read_from_pipe));
+    }
+
+    if (filter_above_read)
+    {
+        /// The filter is built for the types of the initiator.
+        auto filter_input_columns = header->getColumnsWithTypeAndName();
+        for (const auto * input : filter_above_read->actions.getInputs())
+            if (!header->has(input->result_name))
+                filter_input_columns.emplace_back(input->result_type, input->result_name);
+
+        reading_plan.addStep(std::make_unique<ExpressionStep>(
+            reading_plan.getCurrentHeader(),
+            ActionsDAG::makeConvertingActions(
+                reading_plan.getCurrentHeader()->getColumnsWithTypeAndName(),
+                filter_input_columns,
+                ActionsDAG::MatchColumnsMode::Name,
+                context)));
+
+        auto filter_step = std::make_unique<FilterStep>(
+            reading_plan.getCurrentHeader(),
+            std::move(filter_above_read->actions),
+            filter_above_read->column_name,
+            filter_above_read->do_remove_column);
+        filter_step->setStepDescription("additional filter");
+        reading_plan.addStep(std::move(filter_step));
     }
 
     auto converting_actions = ActionsDAG::makeConvertingActions(

@@ -1072,7 +1072,18 @@ Every step also carries its own step version, a `VarUInt` written after the step
 
 **Byte order on big-endian platforms.** The fixed-width numbers of the constants in the plan stream (parameters of aggregate and window functions, `WITH FILL` bounds, window frame offsets) are little-endian. The element count of a constant that is an array, a tuple or a map is an exception: it is in the byte order of the sender. Before version 27.1, a server on a big-endian platform (s390x) wrote and read all these numbers in its own byte order. No serialization version marks the correction, because the layout and the sizes are the same: between a big-endian server older than 27.1 and any other server (a little-endian one, or a big-endian one of 27.1 or later), the numbers arrive reversed. Plans between little-endian servers were never affected.
 
-The `ReadFromTable` step is a read of a table that the receiver resolves in its own catalog. Its step version `1` is written from plan version `24`. Version `1` adds bit `0x10` to the flags byte of the step. When this bit is set, the row policy filter of the read is the last field of the step: the serialized filter actions, then `String column_name` (the filter column), then `Bool do_remove_column`. The output header of the step is the header after this filter. The receiver applies the filter in the read; if its table cannot apply it there, the query fails with `ILLEGAL_PREWHERE` (code `182`). A sender does not send a read with a row policy filter to a peer whose `query_plan_serialization_version` is below `24`, because step version `0` cannot carry the filter and that peer would return the rows that the policy excludes: the query fails with `SUPPORT_IS_DISABLED` (code `344`). A read without a row policy filter does not set the bit and goes to a peer at either version.
+The `ReadFromTable` step is a read of a table that the receiver resolves in its own catalog. Plan version `24` writes its step version `2`.
+
+Step version `1` adds bit `0x10` to the flags byte of the step. When this bit is set, the row-level filter of the read follows the other fields of the step: the serialized filter actions, then `String column_name` (the filter column), then `Bool do_remove_column`. This filter is the row policy, `additional_table_filters`, or both. The output header of the step is the header after this filter.
+
+Step version `2` adds a `UInt8` of flags after this filter:
+
+- `0x01`: the filter contains a row policy and `additional_table_filters`. The filter of the row policy alone follows, in the same three fields. The receiver applies it first.
+- `0x02`: the filter contains `additional_table_filters`.
+
+The receiver applies the filter in the read. If its table cannot apply it there, a filter of `additional_table_filters` alone is applied right after the read. With a row policy, the query fails with `ILLEGAL_PREWHERE` (code `182`).
+
+A sender does not send a read with a row-level filter to a peer whose `query_plan_serialization_version` is below `24`. That peer would return the rows that the filter excludes, so the query fails with `SUPPORT_IS_DISABLED` (code `344`). A read without such a filter does not set the bit and goes to a peer at either version.
 
 ## Configuration {#configuration}
 

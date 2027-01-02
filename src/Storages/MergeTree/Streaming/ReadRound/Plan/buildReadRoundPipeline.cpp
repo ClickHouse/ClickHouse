@@ -151,8 +151,8 @@ Pipe buildPartitionReadingPipeline(
     if (!plan)
         return {};
 
-    if (const auto & filter = reading_context.row_level_filter)
-        plan->addStep(std::make_unique<FilterStep>(plan->getCurrentHeader(), filter->actions.clone(), filter->column_name, filter->do_remove_column));
+    for (const auto & filter : reading_context.row_level_filter_steps)
+        plan->addStep(std::make_unique<FilterStep>(plan->getCurrentHeader(), filter.actions.clone(), filter.column_name, filter.do_remove_column));
 
     if (const auto & filter = reading_context.prewhere_filter)
         plan->addStep(std::make_unique<FilterStep>(plan->getCurrentHeader(), filter->actions.clone(), filter->column_name, filter->do_remove_column));
@@ -223,7 +223,15 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     {
         const auto storage_metadata = reading_context.storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/true);
         const auto storage_snapshot = reading_context.storage.getStorageSnapshot(storage_metadata, context);
-        const QueryPlanOptimizationSettings opt_settings(context);
+        QueryPlanOptimizationSettings opt_settings(context);
+
+        /// Each of these filters must see only the rows that passed the ones before it. Merging the filter steps, or
+        /// reading a projection instead of them, would apply the filters as one condition.
+        if (reading_context.row_level_filter_steps.size() + reading_context.prewhere_filter.has_value() > 1)
+        {
+            opt_settings.merge_filters = false;
+            opt_settings.optimize_projection = false;
+        }
 
         for (const auto & partition_id : partitions.pending_partitions)
         {

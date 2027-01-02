@@ -159,6 +159,9 @@ public:
 
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
+    static void describeRowLevelFilter(const FilterDAGInfo & filter, FormatSettings & format_settings, const std::string & prefix);
+    static void describeRowLevelFilter(const FilterDAGInfo & filter, JSONBuilder::JSONMap & map);
+
     static Block applyPrewhereActions(Block block, const FilterDAGInfoPtr & row_level_filter, const PrewhereInfoPtr & prewhere_info);
 
 protected:

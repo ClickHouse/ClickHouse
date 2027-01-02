@@ -43,8 +43,8 @@ SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'
     parallel_replicas_local_plan = 1,
     serialize_query_plan = 0;
 
--- With `serialize_query_plan = 1` the initiator lowers the additional filter into an
--- explicit `FilterStep` and ships the serialized plan, so the follower never
+-- With `serialize_query_plan = 1` the initiator puts the additional filter into the
+-- read of the plan which it ships, so the follower never
 -- re-resolves the setting and the combination works.
 SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
 SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'},
@@ -55,6 +55,28 @@ SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'
     parallel_replicas_for_non_replicated_merge_tree = 1,
     parallel_replicas_local_plan = 1,
     serialize_query_plan = 1;
+
+-- Without a local plan the followers get the query text also with `serialize_query_plan = 1`.
+SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'},
+    enable_parallel_replicas = 2,
+    automatic_parallel_replicas_mode = 0,
+    max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1,
+    parallel_replicas_local_plan = 0,
+    serialize_query_plan = 1; -- { serverError SUPPORT_IS_DISABLED }
+
+-- A leaf timeout that is stricter than the timeout of the query turns the local plan off.
+SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'},
+    enable_parallel_replicas = 2,
+    automatic_parallel_replicas_mode = 0,
+    max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1,
+    parallel_replicas_local_plan = 1,
+    max_execution_time = 0,
+    max_execution_time_leaf = 30,
+    serialize_query_plan = 1; -- { serverError SUPPORT_IS_DISABLED }
 
 -- Verify the additional filter is present in the serialized plan shipped to followers.
 -- Pinned to the query-based implementation: this asserts the exact plan text, and

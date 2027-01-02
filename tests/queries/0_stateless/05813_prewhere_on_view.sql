@@ -124,8 +124,10 @@ SELECT count() FROM v_prewhere_all PREWHERE a < 10; -- { serverError ILLEGAL_PRE
 SELECT count() FROM v_prewhere_of_view PREWHERE y >= 50; -- { serverError ILLEGAL_PREWHERE }
 DROP ROW POLICY p_prewhere_view ON v_prewhere_all;
 DROP ROW POLICY p_prewhere_view ON v_prewhere_columns;
--- The same for a filter of `additional_table_filters` on the table of the view.
-SELECT count() FROM v_prewhere_all PREWHERE a < 10 SETTINGS additional_table_filters = {'t_prewhere_view': 'a < 5'}; -- { serverError ILLEGAL_PREWHERE }
+-- The same for a filter of `additional_table_filters` on the view.
+SELECT count() FROM v_prewhere_all PREWHERE a < 10 SETTINGS additional_table_filters = {'v_prewhere_all': 'a < 5'}; -- { serverError ILLEGAL_PREWHERE }
+-- A filter of `additional_table_filters` on the table of the view runs in the read of the table, before the condition.
+SELECT count() FROM v_prewhere_all PREWHERE a < 10 SETTINGS additional_table_filters = {'t_prewhere_view': 'a < 5'};
 
 DROP VIEW v_prewhere_all;
 DROP VIEW v_prewhere_columns;

@@ -95,6 +95,9 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
 
 SelectQueryInfo buildSelectQueryInfo(const QueryTreeNodePtr & query_tree, const PlannerContextPtr & planner_context);
 
+/// Whether the read of `storage` can evaluate `additional_table_filters` as its row-level filter.
+bool canApplyAdditionalTableFiltersInRead(const IStorage & storage, const StorageSnapshotPtr & storage_snapshot, const ActionsDAG & actions);
+
 /// Names of `table_expression` columns referenced from `node`, with ALIAS columns under their own name:
 /// their expressions are not entered, because a grant on the alias name is sufficient to use it.
 NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression);

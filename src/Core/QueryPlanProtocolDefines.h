@@ -173,6 +173,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORD
 /// First query-plan serialization version that writes version 1 of `ReadFromTable`, which carries the row policy filter of
 /// the read. A read with such a filter is not sent to a peer below this version.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 3 of `ReadFromMergeTree` and version 2 of `ReadFromTable`, whose
+/// row-level filter carries the row policy as a separate step and the `additional_table_filters` flag. Below it, such a read is
+/// not sent.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ShuffleSend`, which carries whether the hash of the keys
 /// is mixed before it selects the bucket. With an older plan, every worker uses the hash without the mix, as release 26.12
 /// does, so workers of both releases send equal keys to the same bucket.

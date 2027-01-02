@@ -1,0 +1,18 @@
+additional_table_filters, then PREWHERE
+3
+3
+2
+2
+conditions applied by the scan
+06523_no_push_down	0
+06523_push_down	1
+row policy, then additional_table_filters
+2
+2
+all three
+0	0
+2	2
+0	0
+2	2
+2
+2

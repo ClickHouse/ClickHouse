@@ -876,6 +876,25 @@ NameSet checkAccessRights(
     return {};
 }
 
+bool canApplyAdditionalTableFiltersInRead(const IStorage & storage, const StorageSnapshotPtr & storage_snapshot, const ActionsDAG & actions)
+{
+    /// The read cannot change the number of rows, which `arrayJoin` does.
+    if (actions.hasArrayJoin())
+        return false;
+
+    const auto & metadata = storage_snapshot->metadata;
+    const auto required_columns = actions.getRequiredColumnsNames();
+    for (const auto & name : required_columns)
+    {
+        /// `StorageWithCommonVirtualColumns` adds these after the read.
+        if (metadata->isVirtualColumn(name)
+            && metadata->virtuals.tryGet(name, VirtualsKind::Ephemeral, VirtualsMaterializationPlace::Plan))
+            return false;
+    }
+
+    return canPushDownRowPolicyFilter(storage, metadata->getColumns(), required_columns);
+}
+
 NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression)
 {
     NameSet column_names;

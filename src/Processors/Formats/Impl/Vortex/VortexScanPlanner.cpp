@@ -2,6 +2,8 @@
 
 #if USE_VORTEX
 
+#include <Columns/ColumnConst.h>
+#include <Columns/FilterDescription.h>
 #include <Core/Settings.h>
 #include <DataTypes/NestedUtils.h>
 #include <Formats/FormatFactory.h>
@@ -182,6 +184,12 @@ void planFilterSteps(
         {
             for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_node))
             {
+                /// A constant stands for the row policy in the step after it, see `getRowLevelFilterSteps`.
+                if (atom->column && ConstantFilterDescription(*atom->column).always_true)
+                {
+                    pushed = true;
+                    continue;
+                }
                 ActionsDAGWithInversionPushDown inverted(atom, converter.context, /* boolean_context */ true);
                 auto expression = inverted.predicate ? converter.convert(*inverted.predicate, /* allow_widening */ false) : nullptr;
                 if (!expression)
@@ -227,7 +235,8 @@ void planFilterSteps(
     };
 
     if (const auto & row_level_filter = filter_info.row_level_filter)
-        add_step(row_level_filter->actions, row_level_filter->column_name, /* filter */ true, row_level_filter->do_remove_column);
+        for (const auto & step : getRowLevelFilterSteps(*row_level_filter))
+            add_step(step.actions, step.column_name, /* filter */ true, step.do_remove_column);
     if (const auto & prewhere_info = filter_info.prewhere_info)
         add_step(
             prewhere_info->prewhere_actions,
