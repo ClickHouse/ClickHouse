@@ -68,6 +68,7 @@ const PartitionSpecResolver::ResolvedPartitionSpec & PartitionSpecResolver::reso
 
     /// Derive partition value types from a schema that defines every source column the spec references, preferring the schema
     /// the source files were written with, then the current one, then any historical one; register all schemas first so they can be queried by id.
+    schema_processor->registerLowCardinalityFieldIds(metadata_object);
     for (UInt32 i = 0; i < schemas->size(); ++i)
         schema_processor->addIcebergTableSchema(schemas->getObject(i));
 

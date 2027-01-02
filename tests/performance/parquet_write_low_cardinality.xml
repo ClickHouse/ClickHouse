@@ -1,0 +1,21 @@
+<!-- Writing `LowCardinality` columns to Parquet. The writer takes the values from the dictionary of a column,
+     and does the dictionary lookup, the statistics and the bloom filter once per entry of the dictionary.
+     Not on Iceberg tables: the queries measure the format. -->
+<test iceberg="0">
+    <create_query><![CDATA[
+        CREATE TABLE parquet_low_cardinality_src ENGINE = Memory AS
+        SELECT
+            toLowCardinality(concat('value_', toString(number % 100))) AS s,
+            CAST(arrayMap(x -> concat('value_', toString(x)), range(number % 4)) AS Array(LowCardinality(String))) AS a
+        FROM numbers(10000000)
+    ]]></create_query>
+    <create_query>CREATE TABLE parquet_low_cardinality_strings (s LowCardinality(String)) ENGINE = File(Parquet, '/dev/null')</create_query>
+    <create_query>CREATE TABLE parquet_low_cardinality_arrays (a Array(LowCardinality(String))) ENGINE = File(Parquet, '/dev/null')</create_query>
+
+    <query>INSERT INTO parquet_low_cardinality_strings SELECT s FROM parquet_low_cardinality_src SETTINGS max_threads = 1</query>
+    <query>INSERT INTO parquet_low_cardinality_arrays SELECT a FROM parquet_low_cardinality_src SETTINGS max_threads = 1</query>
+
+    <drop_query>DROP TABLE IF EXISTS parquet_low_cardinality_src</drop_query>
+    <drop_query>DROP TABLE IF EXISTS parquet_low_cardinality_strings</drop_query>
+    <drop_query>DROP TABLE IF EXISTS parquet_low_cardinality_arrays</drop_query>
+</test>

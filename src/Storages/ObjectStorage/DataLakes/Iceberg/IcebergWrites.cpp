@@ -266,13 +266,17 @@ namespace
 /// instead of with IDataType::equals.
 bool typesMatchThroughIcebergMapping(const DataTypePtr & input, const DataTypePtr & expected)
 {
-    if (input->equals(*expected))
+    /// `LowCardinality` is only a representation: Iceberg stores the nested type, see `LowCardinalityFieldIds`.
+    const auto input_type = recursiveRemoveLowCardinality(input);
+    const auto expected_type = recursiveRemoveLowCardinality(expected);
+    if (input_type->equals(*expected_type))
         return true;
 
     try
     {
         Int32 iter = 0;
-        const auto [iceberg_type, required] = Iceberg::getIcebergType(input, iter);
+        Iceberg::LowCardinalityFieldIds low_cardinality_field_ids;
+        const auto [iceberg_type, required] = Iceberg::getIcebergType(input_type, iter, /*field_id=*/ 0, low_cardinality_field_ids);
 
         Poco::JSON::Object field;
         field.set(Iceberg::f_type, iceberg_type);
@@ -281,7 +285,7 @@ bool typesMatchThroughIcebergMapping(const DataTypePtr & input, const DataTypePt
         Poco::JSON::Parser parser;
         auto reparsed = parser.parse(stringifyJSON(field)).extract<Poco::JSON::Object::Ptr>();
         auto normalized = Iceberg::IcebergSchemaProcessor::getFieldTypeFromIcebergField(reparsed, /*allow_geo_parser=*/true);
-        return normalized->equals(*expected);
+        return normalized->equals(*expected_type);
     }
     catch (const Exception &)
     {

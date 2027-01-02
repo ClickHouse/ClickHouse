@@ -488,6 +488,7 @@ Int32 IcebergMetadata::parseTableSchema(const Poco::JSON::Object::Ptr & metadata
             format_version);
 
     auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
+    schema_processor.registerLowCardinalityFieldIds(metadata_object);
     schema_processor.addIcebergTableSchema(schema);
     return current_schema_id;
 }
@@ -503,6 +504,7 @@ static Poco::JSON::Object::Ptr traverseMetadataAndFindNecessarySnapshotObject(
     schema_processor->processMetadataJSONOnce(metadata_cell, [&]
     {
         ProfileEvents::increment(ProfileEvents::IcebergMetadataJSONSchemaRegistrations);
+        schema_processor->registerLowCardinalityFieldIds(metadata_object);
         /// `schemas` is optional in format version 1, the table then has only the legacy `schema`.
         if (!metadata_object->has(f_schemas))
             schema_processor->addIcebergTableSchema(parseCurrentTableSchema(metadata_object).first);

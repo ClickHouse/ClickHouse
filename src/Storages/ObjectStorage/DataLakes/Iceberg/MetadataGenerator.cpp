@@ -122,7 +122,12 @@ bool checkValidSchemaEvolution(const Poco::Dynamic::Var & old_type, const Poco::
     return Iceberg::IcebergSchemaProcessor::allowPrimitiveTypeConversion(old_type.extract<String>(), new_type.extract<String>());
 }
 
-void assignIdAndAppendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Array::Ptr & schemas, Poco::JSON::Object::Ptr & schema)
+/// `low_cardinality_field_ids` are the `LowCardinality` fields of the new schema, see `Iceberg::LowCardinalityFieldIdsBySchemaId`.
+void assignIdAndAppendSchema(
+    Poco::JSON::Object::Ptr & metadata,
+    Poco::JSON::Array::Ptr & schemas,
+    Poco::JSON::Object::Ptr & schema,
+    const Iceberg::LowCardinalityFieldIds & low_cardinality_field_ids)
 {
     /// Another writer can make an older schema current without removing newer schemas.
     Int32 max_schema_id = 0;
@@ -136,6 +141,14 @@ void assignIdAndAppendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Arr
     schema->set(Iceberg::f_schema_id, new_schema_id);
     schemas->add(schema);
     metadata->set(Iceberg::f_current_schema_id, new_schema_id);
+    Iceberg::setLowCardinalityFieldIds(metadata, new_schema_id, low_cardinality_field_ids);
+}
+
+/// The `LowCardinality` fields of the current schema. A schema made from it keeps them: the ids of fields are not reused,
+/// so the id of a dropped field does no harm.
+Iceberg::LowCardinalityFieldIds getLowCardinalityFieldIdsOfCurrentSchema(const Poco::JSON::Object::Ptr & metadata)
+{
+    return Iceberg::getLowCardinalityFieldIds(metadata).get(metadata->getValue<Int32>(Iceberg::f_current_schema_id));
 }
 
 }
@@ -541,12 +554,12 @@ void MetadataGenerator::generateDropColumnMetadata(const String & column_name)
     if (index_to_drop == fields->size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
     current_schema->getArray(Iceberg::f_fields)->remove(index_to_drop);
-    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema, getLowCardinalityFieldIdsOfCurrentSchema(metadata_object));
 }
 
 void MetadataGenerator::generateAddColumnMetadata(const String & column_name, DataTypePtr type)
 {
-    if (!type->isNullable() && !Iceberg::isIcebergVariantType(type))
+    if (!type->isNullable() && !type->isLowCardinalityNullable() && !Iceberg::isIcebergVariantType(type))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg spec doesn't allow to add non-nullable columns");
     auto current_schema_id = metadata_object->getValue<Int32>(Iceberg::f_current_schema_id);
 
@@ -578,7 +591,8 @@ void MetadataGenerator::generateAddColumnMetadata(const String & column_name, Da
     /// last-column-id must record so every added child gets a globally unique id.
     Int32 new_field_id = getLastAssignedFieldId(metadata_object) + 1;
     Int32 iter = new_field_id;
-    auto new_type = Iceberg::getIcebergType(type, iter);
+    auto low_cardinality_field_ids = getLowCardinalityFieldIdsOfCurrentSchema(metadata_object);
+    auto new_type = Iceberg::getIcebergType(type, iter, new_field_id, low_cardinality_field_ids);
     Iceberg::checkIcebergTypeSupportedByFormatVersion(new_type.first, metadata_object->getValue<Int32>(Iceberg::f_format_version), column_name);
     metadata_object->set(Iceberg::f_last_column_id, iter);
 
@@ -589,7 +603,7 @@ void MetadataGenerator::generateAddColumnMetadata(const String & column_name, Da
     new_field->set(Iceberg::f_type, new_type.first);
 
     current_schema->getArray(Iceberg::f_fields)->add(new_field);
-    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema, low_cardinality_field_ids);
 }
 
 void MetadataGenerator::generateModifyColumnMetadata(const String & column_name, DataTypePtr type)
@@ -612,7 +626,11 @@ void MetadataGenerator::generateModifyColumnMetadata(const String & column_name,
     current_schema = Iceberg::deepCopy(current_schema);
     auto last_column_id = metadata_object->getValue<Int32>(Iceberg::f_last_column_id);
 
-    auto new_type = Iceberg::getIcebergType(type, last_column_id);
+    /// Only a primitive type can be changed (see `checkValidSchemaEvolution`), so no field is nested in the type, and
+    /// the only field that can be or stop being `LowCardinality` is the column itself.
+    auto low_cardinality_field_ids = getLowCardinalityFieldIdsOfCurrentSchema(metadata_object);
+    Iceberg::LowCardinalityFieldIds nested_low_cardinality_field_ids;
+    auto new_type = Iceberg::getIcebergType(type, last_column_id, /*field_id=*/ 0, nested_low_cardinality_field_ids);
     Iceberg::checkIcebergTypeSupportedByFormatVersion(new_type.first, metadata_object->getValue<Int32>(Iceberg::f_format_version), column_name);
     auto schema_fields = current_schema->getArray(Iceberg::f_fields);
 
@@ -643,6 +661,13 @@ void MetadataGenerator::generateModifyColumnMetadata(const String & column_name,
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg spec doesn't allow change type from nullable to non-nullable {}", type->getPrettyName());
 
             current_field->set(Iceberg::f_required, new_type.second);
+
+            const auto field_id = current_field->getValue<Int32>(Iceberg::f_id);
+            if (type->lowCardinality())
+                low_cardinality_field_ids.insert(field_id);
+            else
+                low_cardinality_field_ids.erase(field_id);
+
             found = true;
             break;
         }
@@ -651,7 +676,7 @@ void MetadataGenerator::generateModifyColumnMetadata(const String & column_name,
     if (!found)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
 
-    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema, low_cardinality_field_ids);
 }
 
 void MetadataGenerator::generateRenameColumnMetadata(const String & column_name, const String & new_column_name)
@@ -696,7 +721,7 @@ void MetadataGenerator::generateRenameColumnMetadata(const String & column_name,
     if (!found)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not found column {}", column_name);
 
-    assignIdAndAppendSchema(metadata_object, schemas, current_schema);
+    assignIdAndAppendSchema(metadata_object, schemas, current_schema, getLowCardinalityFieldIdsOfCurrentSchema(metadata_object));
 }
 
 }
