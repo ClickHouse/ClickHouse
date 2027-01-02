@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: MsgPack format not available in fasttest enviroment
+-- no-fasttest: MsgPack format not available in fasttest environment
 
 -- { echo }
 
