@@ -93,7 +93,7 @@ private:
     struct JobReplica;
     NamedJob runWritingJob(JobReplica & job, const Block & current_block, size_t num_shards);
 
-    void waitForJobs();
+    void waitForJobs(size_t scheduled_jobs);
 
     /// Waits without a CPU slot: the writing jobs may need it.
     void waitForPool();

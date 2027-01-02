@@ -1,0 +1,35 @@
+<test>
+    <settings>
+        <async_insert>0</async_insert>
+        <distributed_foreground_insert>1</distributed_foreground_insert>
+        <prefer_localhost_replica>1</prefer_localhost_replica>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+        <max_block_size>65536</max_block_size>
+        <optimize_trivial_insert_select>0</optimize_trivial_insert_select>
+    </settings>
+
+    <!-- One tenant per block rotates through all four shards. One tenant per row uses all four in every block. -->
+    <substitutions>
+        <substitution>
+            <name>rows_per_tenant</name>
+            <values>
+                <value>65536</value>
+                <value>1</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE perf_distributed_foreground_target (tenant UInt64, id UInt64, bytes_in UInt64, bytes_out UInt64)
+        ENGINE = Null
+    </create_query>
+
+    <!-- Keep all shards local to measure the work of `DistributedSink` without network or storage costs. -->
+    <query>
+        INSERT INTO FUNCTION remote('127.0.0.{{1,1,1,1}}', currentDatabase(), perf_distributed_foreground_target, tenant)
+        SELECT intDiv(number, {rows_per_tenant}), number, number + 1, number + 2 FROM numbers(8388608)
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS perf_distributed_foreground_target</drop_query>
+</test>
