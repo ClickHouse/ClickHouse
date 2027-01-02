@@ -5921,6 +5921,8 @@ To find these keys, the strategy first aggregates a sample of the table. It then
 
 The strategy needs `_part_index` and `_part_granule_offset` to identify the sampled granules. If a column or alias in the input conflicts with either name, the query uses ordinary aggregation.
 
+Wide keys can make even a small sample expensive. If the input to the sample aggregation exceeds a quarter of the memory available when sampling starts, or the sampled groups would retain more than 32 MiB, the query discards the sample and runs ordinary aggregation.
+
 The sample does not always show the top, for example when the rows of each key value are stored together, as in a table sorted by one of the keys. When the query groups by several keys and one of them is an integer column of the table, the strategy then bounds the groups by that column instead. A group never has more rows than its value of that column. So the strategy first makes a quick pass that reads that column over the whole table, to bound how many rows each of its values has. It then aggregates all the keys, but only for the rows of the values that may have enough rows to hold a group of the top.
 
 For remote data that the filesystem cache cannot keep, the first run uses the ordinary aggregation. If candidate caching is enabled, it remembers the top keys. A later run can prove them in one read. If that proof fails, the query reads the remaining groups and subsequent runs use the ordinary aggregation again.

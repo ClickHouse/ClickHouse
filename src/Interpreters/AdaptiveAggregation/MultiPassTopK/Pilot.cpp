@@ -14,14 +14,17 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/iota.h>
+#include <base/unit.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <limits>
 
 namespace ProfileEvents
 {
@@ -57,16 +60,27 @@ constexpr double min_single_granule_keys_share = 0.25;
 /// the candidates hold more than this share of the rows of its sample.
 constexpr double max_candidate_rows_share = 0.5;
 
+/// The sample can contain many more groups than the pilot will keep, even after spilling.
+/// Allow 8 KiB per possible candidate on average. Count the space reserved by each
+/// bucket as well as the keys and their counts.
+constexpr size_t max_pilot_output_bytes = max_candidates * 8_KiB;
+
 /// The columns of the output of the pilot.
 constexpr auto pilot_rank_column = "__top_k_pilot_rank";
 constexpr auto pilot_rows_column = "__top_k_pilot_rows";
 constexpr auto pilot_spread_column = "__top_k_pilot_spread";
 
-/// The size of the sample of a pilot: its granules, set when its plan is built, and its rows, counted while it reads.
+/// The pilot knows its granules when it builds the plan. Its streams count the rows and bytes as they read.
 struct TopKPilotSampleSize
 {
     size_t granules = 0;
     std::atomic<UInt64> rows = 0;
+
+    /// Wide keys can fill the merge buffers of the spilled buckets before the pilot receives
+    /// a single group. Limit the sample to a quarter of the available memory to leave room
+    /// for the hash tables, the spill readers and the ordinary aggregation.
+    const UInt64 byte_limit = getAvailableMemoryForSpilling().value_or(std::numeric_limits<UInt64>::max()) / 4;
+    std::atomic<UInt64> bytes = 0;
 };
 
 using TopKPilotSampleSizePtr = std::shared_ptr<TopKPilotSampleSize>;
@@ -105,6 +119,14 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
+        const UInt64 bytes = chunk.bytes();
+        if (sample_size->bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes > sample_size->byte_limit)
+        {
+            chunk.clear();
+            stopReading();
+            return;
+        }
+
         const size_t num_rows = chunk.getNumRows();
         sample_size->rows += num_rows;
         const auto parts = assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[part_position]).getData();
@@ -133,7 +155,7 @@ class TopKPilotGranuleStep final : public ITransformingStep
 {
 public:
     TopKPilotGranuleStep(const SharedHeader & input_header, TopKPilotSampleSizePtr sample_size_)
-        : ITransformingStep(input_header, appendPilotGranuleHashColumn(*input_header), row_preserving_traits)
+        : ITransformingStep(input_header, appendPilotGranuleHashColumn(*input_header), filtering_traits)
         , sample_size(std::move(sample_size_))
     {
     }
@@ -240,10 +262,24 @@ public:
         return makePilotPlan(*templ, sample_size);
     }
 
+    void collect(Chunks & output, Chunk chunk) override
+    {
+        if (output_bytes > max_pilot_output_bytes)
+            return;
+        output_bytes += chunk.allocatedBytes();
+        if (output_bytes > max_pilot_output_bytes)
+            output.clear();
+        else
+            output.push_back(std::move(chunk));
+    }
+
     /// Starts the candidate mode with the keys of the best ranks of the sample when they stand out and spread over the
     /// table. Otherwise starts the bounding mode where it may bound the top, or declines.
     TopKNext afterPass(Block sample) override
     {
+        if (sample_size->bytes > sample_size->byte_limit || output_bytes > max_pilot_output_bytes)
+            return {.decline = "the sampled groups take too much memory"};
+
         const size_t num_keys = sample.rows();
         const size_t top = templ->top;
         /// The aggregation of the pilot skips the keys of fewer than `min_candidate_rows` rows, so with fewer
@@ -318,6 +354,7 @@ public:
 
 private:
     TopKPilotSampleSizePtr sample_size;
+    UInt64 output_bytes = 0;
 };
 
 }

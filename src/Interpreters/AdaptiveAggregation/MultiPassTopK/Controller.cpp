@@ -344,7 +344,7 @@ private:
             current->setNeeded();
             if (!current->hasData())
                 return Status::NeedData;
-            collected.push_back(current->pull());
+            mode->collect(collected, current->pull());
         }
     }
 

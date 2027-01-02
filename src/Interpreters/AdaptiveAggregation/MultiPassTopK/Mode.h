@@ -19,8 +19,7 @@ struct TopKNext;
 
 /// A mode of a multi-pass top-K aggregation, or the pilot that chooses one: the passes that it runs over the input, one
 /// at a time, and what it concludes from the output of each. The controller runs the passes and emits the result (see
-/// `MultiPassTopKController`). It holds the whole output of a pass until the pass finishes, so a pass outputs no more
-/// groups than its mode reads (see `keepBestGroups`).
+/// `MultiPassTopKController`). A pass bounds the groups it keeps (see `keepBestGroups` and `collect`).
 class TopKMode
 {
 public:
@@ -35,6 +34,13 @@ public:
 
     /// The plan of the first pass. Called once, before `afterPass`.
     virtual QueryPlan firstPass() = 0;
+
+    /// Most passes limit their output to the groups they need. The pilot can discard an
+    /// oversized sample while the aggregation is still producing its output.
+    virtual void collect(Chunks & output, Chunk chunk)
+    {
+        output.push_back(std::move(chunk));
+    }
 
     /// What follows the pass that finished, whose output is `output`.
     virtual TopKNext afterPass(Block output) = 0;
