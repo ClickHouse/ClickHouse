@@ -100,6 +100,9 @@ BlockIO InterpreterDeleteQuery::execute()
 
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
+    /// The right on the table itself is checked above, but an `Alias` loads a lazily loaded target when it is asked
+    /// the engine facts below, and checks the rights on the target only when it mutates it.
+    checkAccessBeforeLoadingLazyTable(table, table_id, getContext(), {AccessType::ALTER_DELETE});
 
     /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
     /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
@@ -160,7 +163,7 @@ BlockIO InterpreterDeleteQuery::execute()
         if (!delete_query.cluster.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "DELETE ... ON CLUSTER is not supported on UNIQUE KEY tables");
 
-        /// A lazy stand-in neither forwards `deleteByUniqueKey` nor shares its lock with the loaded table.
+        /// A lazy stand-in does not share its lock with the loaded table, so lock the loaded one.
         auto resolved_table_lock = resolved_table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
         resolved_table->deleteByUniqueKey(query_ptr, getContext());
         return {};

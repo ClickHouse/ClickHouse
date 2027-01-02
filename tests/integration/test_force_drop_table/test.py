@@ -226,8 +226,10 @@ def test_drop_database_lazy_load_tables(started_cluster, engine):
         node.query(f"DETACH DATABASE {db}")
         node.query(f"ATTACH DATABASE {db}")
         assert (
-            node.query(f"SELECT engine FROM system.tables WHERE database = '{db}'")
-            == "TableProxy\n"
+            node.query(
+                f"SELECT engine, is_loaded FROM system.tables WHERE database = '{db}'"
+            )
+            == "MergeTree\t0\n"
         )
 
     reattach()

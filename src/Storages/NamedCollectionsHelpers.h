@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -62,6 +63,11 @@ void checkNamedCollectionOverridesInDictionarySource(
     const std::string & config_prefix,
     ContextPtr context,
     const SecretArgumentsSpec & spec);
+
+/// The name of the existing named collection that the arguments of a table engine refer to, if any: the first argument
+/// when it is an identifier, the same as `tryGetNamedCollectionWithOverrides` reads it. Neither checks access nor
+/// reads the collection, so it can describe a table whose engine is not created yet.
+std::optional<String> tryGetNamedCollectionNameFromEngineArguments(const ASTs & asts);
 
 /// Throws `BAD_ARGUMENTS` for a key that the query passed over the collection (see `isQueryOverridden`) and that is not in
 /// `allowed_keys`. With `throw_on_unknown_storage_setting` disabled in `context`, such a key is ignored with a warning instead.

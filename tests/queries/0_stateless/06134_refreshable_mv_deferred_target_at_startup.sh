@@ -50,7 +50,7 @@ CREATE MATERIALIZED VIEW lz.mv REFRESH EVERY 10 YEAR APPEND TO lz.tgt EMPTY AS S
 $CLICKHOUSE_LOCAL --path "$LAZY" --stop_refreshable_materialized_views_on_startup=1 --max_execution_time 60 --multiline -q "
 SELECT name FROM system.tables WHERE database = 'lz' FORMAT Null;
 SYSTEM WAIT VIEW lz.mv;
-SELECT engine FROM system.tables WHERE database = 'lz' AND name = 'tgt';
+SELECT engine, is_loaded FROM system.tables WHERE database = 'lz' AND name = 'tgt';
 "
 rm -rf "$LAZY"
 

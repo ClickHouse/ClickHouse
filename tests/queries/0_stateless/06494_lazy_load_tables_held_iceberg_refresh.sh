@@ -46,7 +46,7 @@ ${CLICKHOUSE_CLIENT} --query_id "${READER}" --function_sleep_max_microseconds_pe
 
 for _ in {1..600}
 do
-    [ "$(${CLICKHOUSE_CLIENT} -q "SELECT engine FROM system.tables WHERE database = '${DB_LAZY}' AND name = 't_lake'")" = IcebergLocal ] && break
+    [ "$(${CLICKHOUSE_CLIENT} -q "SELECT is_loaded FROM system.tables WHERE database = '${DB_LAZY}' AND name = 't_lake'")" = 1 ] && break
     sleep 0.1
 done
 
@@ -68,14 +68,14 @@ ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg 1 --iceberg_delete_data_on_drop
     INSERT INTO writer_cold VALUES (100, 100);
     DETACH DATABASE \`${DB_LAZY}\`;
     ATTACH DATABASE \`${DB_LAZY}\`;
-    SELECT engine FROM system.tables WHERE database = '${DB_LAZY}' AND name = 't_cold';
+    SELECT engine, is_loaded FROM system.tables WHERE database = '${DB_LAZY}' AND name = 't_cold';
     SELECT 'not loaded, renamed column', count(), sum(v) FROM \`${DB_LAZY}\`.t_cold;
 
     ALTER TABLE writer_cold MODIFY COLUMN n Int64;
     INSERT INTO writer_cold VALUES (200, 10000000000);
     DETACH DATABASE \`${DB_LAZY}\`;
     ATTACH DATABASE \`${DB_LAZY}\`;
-    SELECT engine FROM system.tables WHERE database = '${DB_LAZY}' AND name = 't_cold';
+    SELECT engine, is_loaded FROM system.tables WHERE database = '${DB_LAZY}' AND name = 't_cold';
     SELECT 'not loaded, wider type', toTypeName(any(n)), sum(n) FROM \`${DB_LAZY}\`.t_cold;
     DROP TABLE writer_cold;
 "

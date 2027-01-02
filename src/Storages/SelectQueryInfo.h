@@ -74,6 +74,17 @@ struct FilterDAGInfo
     static FilterDAGInfo deserialize(QueryPlanStepDeserialization & ctx);
 };
 
+struct StorageSnapshot;
+
+/// A filter pushed down to a read (e.g. a row policy in `row_level_filter`) is built against the column types that the
+/// query was analyzed with, but a storage can be read with another table state, e.g. a data lake after an external
+/// writer widened a column, or the nested storage of a wrapper that only caches the column types. The filter would then
+/// run on columns of another type and fail with `Unexpected return type from ...`.
+/// Returns a copy of `filter` that takes the columns with the types of `snapshot`, casts them to the types it was built
+/// against before evaluating the filter, and passes the columns through with the types of `snapshot`, so that the read
+/// still produces them. Returns nullptr if the types already match.
+FilterDAGInfoPtr castFilterInputsToSnapshotTypes(const FilterDAGInfo & filter, const StorageSnapshot & snapshot, const ContextPtr & context);
+
 struct InputOrderInfo
 {
     /// Sort description for merging of already sorted streams.

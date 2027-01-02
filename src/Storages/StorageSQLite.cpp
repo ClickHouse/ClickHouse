@@ -778,6 +778,7 @@ void registerStorageSQLite(StorageFactory & factory)
     SecretArgumentsSpec{},
     {
         .supports_schema_inference = true,
+        .supports_deferred_load = true,
         .source_access_type = AccessTypeObjects::Source::SQLITE,
         /// A query sent to SQLite as text.
         .is_expression_argument_fn = [](const ASTs & arguments, size_t position)

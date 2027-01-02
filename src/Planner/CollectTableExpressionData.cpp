@@ -302,8 +302,10 @@ private:
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
 {
 public:
-    CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_, const TableExpressionNodes & query_table_expressions)
+    CollectPrewhereTableExpressionVisitor(
+        const QueryTreeNodePtr & query_node_, const TableExpressionNodes & query_table_expressions, const ContextPtr & context_)
         : query_node(query_node_)
+        , context(context_)
     {
         for (const auto & query_table_expression : query_table_expressions)
             query_table_expressions_set.insert(query_table_expression.get());
@@ -370,7 +372,9 @@ public:
             table_storage_snapshot
                 = table_column_source ? table_column_source->getStorageSnapshot() : table_function_column_source->getStorageSnapshot();
             table_expression = std::move(column_source);
-            table_supported_prewhere_columns = storage->supportedPrewhereColumns();
+            /// For the table state that this table expression reads, which may differ from the current one.
+            table_supported_prewhere_columns
+                = storage->supportedPrewhereColumnsForSnapshot(table_storage_snapshot, context);
             table_supported_prewhere_columns_include_subcolumns = storage->supportedPrewhereColumnsIncludeSubcolumns();
         }
 
@@ -397,6 +401,7 @@ public:
 
 private:
     QueryTreeNodePtr query_node;
+    ContextPtr context;
     std::unordered_set<const IQueryTreeNode *> query_table_expressions_set;
     QueryTreeNodePtr table_expression;
     StorageSnapshotPtr table_storage_snapshot;
@@ -494,7 +499,8 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
 
     if (query_node_typed.hasPrewhere())
     {
-        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node, table_expressions_nodes);
+        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(
+            query_node, table_expressions_nodes, planner_context->getQueryContext());
         collect_prewhere_table_expression_visitor.visit(query_node_typed.getPrewhere());
 
         auto prewhere_table_expression = collect_prewhere_table_expression_visitor.getPrewhereTableExpression();

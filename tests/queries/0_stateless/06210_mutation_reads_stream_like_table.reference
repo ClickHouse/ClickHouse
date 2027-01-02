@@ -6,6 +6,6 @@ refused: IN subquery
 refused: lightweight DELETE
 refused: Kafka
 refused: ReplicatedMergeTree
-TableProxy
+Kafka	0
 refused: Kafka in a lazy database
 0

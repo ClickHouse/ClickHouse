@@ -197,6 +197,7 @@ void registerStorageYTsaurus(StorageFactory & factory)
     ytsaurusSecretArguments(),
     {
         .supports_settings = true,
+        .supports_deferred_load = true,
         .source_access_type = AccessTypeObjects::Source::YTSAURUS,
         .named_collection_argument = true,
         .has_builtin_setting_fn = YTsaurusSettings::hasBuiltin

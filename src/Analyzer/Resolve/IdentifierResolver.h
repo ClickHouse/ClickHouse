@@ -232,11 +232,14 @@ public:
 private:
     QueryTreeNodePtr tryResolveIdentifierFromTableColumns(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope);
 
+    /// If `denied_lazy_table` is set, a lazily loaded table that the user may not load is not an error: the table
+    /// whose rights are missing is stored there and nothing is returned. Otherwise, such a table throws `ACCESS_DENIED`.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const std::string & database_name,
         const std::string & table_name,
         const ContextPtr & context,
-        const StoragePtr & replaced_storage);
+        const StoragePtr & replaced_storage,
+        std::optional<StorageID> * denied_lazy_table = nullptr);
 
     /// The only visible table whose name is equal ignoring case; `database_names`, if not empty, are the real names of its database.
     static std::shared_ptr<TableNode> tryResolveTableIdentifierCaseInsensitive(

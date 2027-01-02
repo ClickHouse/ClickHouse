@@ -35,7 +35,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
     INSERT INTO ordinary VALUES ('old');
     DETACH DATABASE \`${DB_LAZY}\`;
     ATTACH DATABASE \`${DB_LAZY}\`;
-    SELECT 'not loaded', count() FROM system.tables WHERE database = '${DB_LAZY}' AND engine = 'TableProxy';
+    SELECT 'not loaded', count() FROM system.tables WHERE database = '${DB_LAZY}' AND NOT is_loaded;
 "
 
 check() {

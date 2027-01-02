@@ -1,0 +1,10 @@
+visible candidate:
+1	42
+TWIN	0
+Twin	1
+no visible candidate:
+ACCESS_DENIED
+TWIN	0
+Twin	1
+both visible:
+AMBIGUOUS_IDENTIFIER

@@ -24,7 +24,7 @@ $CLICKHOUSE_CLIENT -q "CREATE TABLE ${LAZY_DB}.dst (x UInt64, d Date) ENGINE = M
 # After the database is attached again, its tables are stand-ins that are not loaded.
 $CLICKHOUSE_CLIENT -q "DETACH DATABASE ${LAZY_DB}"
 $CLICKHOUSE_CLIENT -q "ATTACH DATABASE ${LAZY_DB}"
-$CLICKHOUSE_CLIENT -q "SELECT name, engine FROM system.tables WHERE database = '${LAZY_DB}' ORDER BY name"
+$CLICKHOUSE_CLIENT -q "SELECT name, engine, is_loaded FROM system.tables WHERE database = '${LAZY_DB}' ORDER BY name"
 
 $CLICKHOUSE_CLIENT -q "RENAME TABLE ${LAZY_DB}.dst TO ${LAZY_DB}.dst_new"
 

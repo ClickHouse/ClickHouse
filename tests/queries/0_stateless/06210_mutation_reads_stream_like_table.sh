@@ -56,14 +56,14 @@ refused "DELETE FROM t WHERE x = (SELECT count() FROM file_log) SETTINGS lightwe
 refused "ALTER TABLE t UPDATE x = (SELECT count() FROM kafka) WHERE 1" "Kafka"
 refused "ALTER TABLE rt UPDATE x = (SELECT count() FROM file_log) WHERE 1 SETTINGS allow_nondeterministic_mutations = 1" "ReplicatedMergeTree"
 
-# In a database with `lazy_load_tables` the table stays a `TableProxy` until it is used.
+# In a database with `lazy_load_tables` the table stays unloaded until it is used.
 $CLICKHOUSE_CLIENT --send_logs_level fatal --query "
     CREATE DATABASE $LAZY_DB ENGINE = Atomic SETTINGS lazy_load_tables = 1;
     CREATE TABLE $LAZY_DB.kafka (a UInt64) ENGINE = Kafka SETTINGS $KAFKA_SETTINGS;
     DETACH DATABASE $LAZY_DB;
     ATTACH DATABASE $LAZY_DB;
 "
-$CLICKHOUSE_CLIENT --query "SELECT engine FROM system.tables WHERE database = '$LAZY_DB' AND name = 'kafka'"
+$CLICKHOUSE_CLIENT --query "SELECT engine, is_loaded FROM system.tables WHERE database = '$LAZY_DB' AND name = 'kafka'"
 refused "ALTER TABLE t UPDATE x = (SELECT count() FROM $LAZY_DB.kafka) WHERE 1" "Kafka in a lazy database"
 
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND NOT is_done"

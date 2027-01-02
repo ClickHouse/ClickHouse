@@ -1,4 +1,4 @@
-cold engine	TableProxy
+cold	MergeTree	0
 stream	3	6
 cold watermark	1	2020-01-01 00:00:10
 cold watermark	2	2020-01-01 00:00:20

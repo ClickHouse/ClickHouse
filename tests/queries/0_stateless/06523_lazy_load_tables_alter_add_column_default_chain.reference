@@ -1,0 +1,6 @@
+default reads an existing column
+ACCESS_DENIED
+0
+default reads a column added by the statement
+1
+1	1	1

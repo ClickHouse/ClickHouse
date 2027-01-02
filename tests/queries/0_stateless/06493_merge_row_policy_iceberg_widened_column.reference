@@ -1,0 +1,9 @@
+100
+first read after widening
+10	45
+old snapshot, then new
+new	11	40
+old	10	45
+new snapshot, then old
+new	11	40
+old	10	45

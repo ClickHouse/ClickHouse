@@ -24,6 +24,8 @@ ColumnsDescription StorageSystemTableEngines::getColumnsDescription()
         {"supports_ttl", make_intrusive<DataTypeUInt8>(), "Flag that indicates if table engine supports TTL."},
         {"supports_replication", make_intrusive<DataTypeUInt8>(), "Flag that indicates if table engine supports data replication."},
         {"supports_deduplication", make_intrusive<DataTypeUInt8>(), "Flag that indicates if table engine supports data deduplication."},
+        {"supports_deferred_load", make_intrusive<DataTypeUInt8>(),
+            "Flag that indicates if a table of this engine can be loaded on first access in a database with `lazy_load_tables`."},
         {"supports_parallel_insert", make_intrusive<DataTypeUInt8>(),
             "Flag that indicates if table engine supports parallel insert (see max_insert_threads setting)."
         },
@@ -66,6 +68,8 @@ void StorageSystemTableEngines::fillData(MutableColumns & res_columns, ContextPt
         res_columns[i]->insert(pair.second.features.supports_replication);
         ++i;
         res_columns[i]->insert(pair.second.features.supports_deduplication);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_deferred_load);
         ++i;
         res_columns[i]->insert(pair.second.features.supports_parallel_insert);
         ++i;

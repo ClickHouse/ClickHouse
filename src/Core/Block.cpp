@@ -459,6 +459,22 @@ void Block::erase(size_t position)
 
 void Block::eraseImpl(size_t position)
 {
+    /// Of the columns with equal names, only the first one is in the index. When it is erased, index the next one,
+    /// otherwise the block would still have a column of that name that `has` and `findByName` do not find.
+    std::optional<size_t> next_with_same_name;
+    const auto & name = data[position].name;
+    if (auto it = index_by_name.find(name); it != index_by_name.end() && it->second == position)
+    {
+        for (size_t i = position + 1; i < data.size(); ++i)
+        {
+            if (data[i].name == name)
+            {
+                next_with_same_name = i - 1;
+                break;
+            }
+        }
+    }
+
     data.erase(data.begin() + position);
 
     for (auto it = index_by_name.begin(); it != index_by_name.end();)
@@ -472,6 +488,9 @@ void Block::eraseImpl(size_t position)
             ++it;
         }
     }
+
+    if (next_with_same_name)
+        index_by_name.emplace(data[*next_with_same_name].name, *next_with_same_name);
 }
 
 
