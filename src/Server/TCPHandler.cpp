@@ -82,6 +82,7 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
+#include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
@@ -3297,6 +3298,12 @@ void TCPHandler::initBlockInput(QueryState & state)
             /*block_missing_values_=*/ nullptr,
             /*type_cache_=*/ nullptr,
             ISerialization::KindSet{ISerialization::Kind::DEFAULT});
+
+        if (!header.empty())
+        {
+            if (auto callback = makeSkippedUnknownFieldWarningCallback(state.query_context, "Native", state.query_context->getCurrentQueryId()))
+                state.block_in->setSkippedUnknownColumnCallback(std::move(callback));
+        }
     }
 }
 

@@ -42,6 +42,7 @@ public:
     const BlockMissingValues * getOmittedValues() const override { return underlying->getOmittedValues(); }
     void setRowsReadBefore(size_t rows) override { underlying->setRowsReadBefore(rows); }
     void setSerializationHints(const SerializationInfoByName & hints) override { underlying->setSerializationHints(hints); }
+    void setSkippedUnknownFieldCallback(SkippedUnknownFieldCallback callback) override { underlying->setSkippedUnknownFieldCallback(std::move(callback)); }
     void setMapColumnsReadByOneSide(const NameSet & by_keys, const NameSet & by_values) override
     {
         underlying->setMapColumnsReadByOneSide(by_keys, by_values);

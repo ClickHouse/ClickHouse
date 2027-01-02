@@ -23,6 +23,7 @@ public:
         , settings(settings_)
         , with_defaults_masks(with_defaults_masks_)
         {
+            reader->setSkippedUnknownColumnCallback([this](std::string_view name) { reportSkippedUnknownField(name); });
         }
 
     String getName() const override { return with_defaults_masks ? "NativeWithDefaults" : "Native"; }
@@ -53,6 +54,7 @@ public:
     void setReadBuffer(ReadBuffer & in_) override
     {
         reader = makeReader(in_, *header, settings, block_missing_values, with_defaults_masks);
+        reader->setSkippedUnknownColumnCallback([this](std::string_view name) { reportSkippedUnknownField(name); });
         IInputFormat::setReadBuffer(in_);
     }
 
