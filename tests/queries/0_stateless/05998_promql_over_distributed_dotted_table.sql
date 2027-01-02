@@ -25,8 +25,8 @@ INSERT INTO ts_dotted_dist (metric_name, tags, samples) VALUES
     ('m', map('host', 'h3'), [(toDateTime64(140, 3), 10)]);
 
 SELECT uniqExact(_shard_num) FROM ts_dotted_dist;
-SELECT tags, value FROM prometheusQuery(ts_dotted_dist, 'm', 140) ORDER BY value;
-SELECT value FROM prometheusQuery(ts_dotted_dist, 'sum(m)', 140);
+SELECT tags, value FROM prometheusQuery(ts_dotted_dist, 'm', time = 140) ORDER BY value;
+SELECT value FROM prometheusQuery(ts_dotted_dist, 'sum(m)', time = 140);
 
 DROP TABLE ts_dotted_dist;
 DROP DATABASE shard_0;

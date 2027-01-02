@@ -20,19 +20,19 @@ INSERT INTO ts_ref_f32 (metric_name, tags, samples) SELECT metric_name, tags, sa
 
 -- The converted marker is ordinary NaN data in the declared type: both counts are 2, and a raw range
 -- selector keeps the converted sample, as the reference does.
-SELECT 'distributed', value FROM prometheusQuery(ts_dist_f32, 'count_over_time(m[3s])', 140);
-SELECT 'reference', value FROM prometheusQuery(ts_ref_f32, 'count_over_time(m[3s])', 140);
-SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_dist_f32, 'm[3s]', 140);
-SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_ref_f32, 'm[3s]', 140);
+SELECT 'distributed', value FROM prometheusQuery(ts_dist_f32, 'count_over_time(m[3s])', time = 140);
+SELECT 'reference', value FROM prometheusQuery(ts_ref_f32, 'count_over_time(m[3s])', time = 140);
+SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_dist_f32, 'm[3s]', time = 140);
+SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_ref_f32, 'm[3s]', time = 140);
 
 -- Over a Float64 Distributed type the marker survives the conversion and is still filtered, as locally.
 CREATE TABLE ts_dist_f64 (metric_name String, tags Map(String, String), samples Array(Tuple(DateTime64(3), Float64)))
     ENGINE = Distributed(test_shard_localhost, currentDatabase(), ts_f64);
 CREATE TABLE ts_ref_f64 (samples Array(Tuple(DateTime64(3), Float64))) ENGINE = TimeSeries;
 INSERT INTO ts_ref_f64 (metric_name, tags, samples) SELECT metric_name, tags, samples FROM ts_dist_f64;
-SELECT 'distributed', value FROM prometheusQuery(ts_dist_f64, 'count_over_time(m[3s])', 140);
-SELECT 'reference', value FROM prometheusQuery(ts_ref_f64, 'count_over_time(m[3s])', 140);
-SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_dist_f64, 'm[3s]', 140);
-SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_ref_f64, 'm[3s]', 140);
+SELECT 'distributed', value FROM prometheusQuery(ts_dist_f64, 'count_over_time(m[3s])', time = 140);
+SELECT 'reference', value FROM prometheusQuery(ts_ref_f64, 'count_over_time(m[3s])', time = 140);
+SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_dist_f64, 'm[3s]', time = 140);
+SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_ref_f64, 'm[3s]', time = 140);
 
 DROP TABLE ts_f64, ts_dist_f32, ts_ref_f32, ts_dist_f64, ts_ref_f64;

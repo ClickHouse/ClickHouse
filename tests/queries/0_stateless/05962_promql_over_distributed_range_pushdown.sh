@@ -87,8 +87,8 @@ queries_not_pushed_down=(
 
 # Whether the answer equals one local table's and the number of its series. The log comment marks the queries to the shards.
 check() { echo "
-    WITH (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange($1, '$2', 100, 160, 10) ORDER BY ALL)) AS answer,
-         (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts_all, '$2', 100, 160, 10) ORDER BY ALL)) AS expected
+    WITH (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange($1, '$2', start_time = 100, end_time = 160, step = 10) ORDER BY ALL)) AS answer,
+         (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts_all, '$2', start_time = 100, end_time = 160, step = 10) ORDER BY ALL)) AS expected
     SELECT answer = expected, length(expected)
     SETTINGS optimize_distributed_group_by_sharding_key = $3, log_comment = '${CLICKHOUSE_DATABASE}_pushdown_${#cases[@]}';"; }
 

@@ -47,33 +47,33 @@ SELECT tags['job'] AS job, uniqExact(_shard_num) AS shards FROM ts_dist WHERE me
 SELECT uniqExact(_shard_num) FROM ts_dist WHERE metric_name = 'solo';
 
 SELECT '--- instant selector ---';
-SELECT * FROM prometheusQuery(ts_dist, 'm', 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_dist, 'm', time = 140) ORDER BY ALL;
 
 SELECT '--- rate(): every sample of a series has to reach the same group ---';
-SELECT * FROM prometheusQuery(ts_dist, 'rate(m[40s])', 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_dist, 'rate(m[40s])', time = 140) ORDER BY ALL;
 
 SELECT '--- sum by (job): one row per job, each totalling series from both shards ---';
-SELECT * FROM prometheusQuery(ts_dist, 'sum by (job) (m)', 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_dist, 'sum by (job) (m)', time = 140) ORDER BY ALL;
 
 SELECT '--- sum(): a single row with the total of all four series ---';
-SELECT * FROM prometheusQuery(ts_dist, 'sum(m)', 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_dist, 'sum(m)', time = 140) ORDER BY ALL;
 
 SELECT '--- topk over series the shards hold separately ---';
 -- Distinct values: on a tie `topk` ranks by group number, which depends on the arrival order.
-SELECT * FROM prometheusQuery(ts_dist, 'topk(2, m)', 140) ORDER BY ALL;
-SELECT * FROM prometheusQuery(ts_dist, 'bottomk(1, m)', 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_dist, 'topk(2, m)', time = 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_dist, 'bottomk(1, m)', time = 140) ORDER BY ALL;
 
 SELECT '--- a metric present on one shard only ---';
-SELECT * FROM prometheusQuery(ts_dist, 'solo', 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_dist, 'solo', time = 140) ORDER BY ALL;
 
 SELECT '--- range query ---';
-SELECT * FROM prometheusQueryRange(ts_dist, 'sum by (job) (m)', 120, 140, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts_dist, 'sum by (job) (m)', start_time = 120, end_time = 140, step = 10) ORDER BY ALL;
 
 SELECT '--- the distributed answer equals the same PromQL over one local table ---';
-SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts_dist, 'sum by (job) (m)', 140) ORDER BY ALL))
-     = (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts_all, 'sum by (job) (m)', 140) ORDER BY ALL));
-SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts_dist, 'm', 100, 140, 10) ORDER BY ALL))
-     = (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts_all, 'm', 100, 140, 10) ORDER BY ALL));
+SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts_dist, 'sum by (job) (m)', time = 140) ORDER BY ALL))
+     = (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts_all, 'sum by (job) (m)', time = 140) ORDER BY ALL));
+SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts_dist, 'm', start_time = 100, end_time = 140, step = 10) ORDER BY ALL))
+     = (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts_all, 'm', start_time = 100, end_time = 140, step = 10) ORDER BY ALL));
 
 SELECT '--- the promql dialect reads the Distributed table as well ---';
 SET promql_table = 'ts_dist';
@@ -85,39 +85,39 @@ SET dialect = 'clickhouse';
 -- With '' above each shard reads the table in its own default database; here the database is named.
 SELECT '--- a Distributed table naming its target database explicitly ---';
 CREATE TABLE ts_one_shard AS ts_all ENGINE = Distributed(test_shard_localhost, currentDatabase(), ts_all);
-SELECT * FROM prometheusQuery(ts_one_shard, 'sum by (job) (m)', 140) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_one_shard, 'sum by (job) (m)', time = 140) ORDER BY ALL;
 
 SELECT '--- rejected: the target is not a Distributed table over TimeSeries tables ---';
 CREATE TABLE ts_remote AS shard_0.ts_local ENGINE = Remote('127.0.0.1', shard_0, ts_local);
-SELECT * FROM prometheusQuery(ts_remote, 'm', 140); -- { serverError UNEXPECTED_TABLE_ENGINE }
+SELECT * FROM prometheusQuery(ts_remote, 'm', time = 140); -- { serverError UNEXPECTED_TABLE_ENGINE }
 CREATE TABLE ts_remote_tf (number UInt64) ENGINE = Remote('127.0.0.1', numbers(10));
-SELECT * FROM prometheusQuery(ts_remote_tf, 'm', 140); -- { serverError UNEXPECTED_TABLE_ENGINE }
+SELECT * FROM prometheusQuery(ts_remote_tf, 'm', time = 140); -- { serverError UNEXPECTED_TABLE_ENGINE }
 CREATE TABLE ts_nested AS ts_all ENGINE = Distributed(test_shard_localhost, currentDatabase(), ts_dist);
-SELECT * FROM prometheusQuery(ts_nested, 'm', 140); -- { serverError UNEXPECTED_TABLE_ENGINE }
+SELECT * FROM prometheusQuery(ts_nested, 'm', time = 140); -- { serverError UNEXPECTED_TABLE_ENGINE }
 
 SELECT '--- declared Distributed settings the generated read has to carry ---';
 -- Only a down shard tells a declared value from the default; a query-level 0 still makes it an error.
 SET send_logs_level = 'fatal';
 CREATE TABLE ts_dead AS ts_all ENGINE = Distributed(test_unavailable_shard, currentDatabase(), ts_all);
 CREATE TABLE ts_dead_skip AS ts_all ENGINE = Distributed(test_unavailable_shard, currentDatabase(), ts_all) SETTINGS skip_unavailable_shards = 1;
-SELECT count() FROM prometheusQuery(ts_dead, 'm', 140); -- { serverError ALL_CONNECTION_TRIES_FAILED }
-SELECT count() FROM prometheusQuery(ts_dead_skip, 'm', 140);
-SELECT count() FROM prometheusQuery(ts_dead, 'm', 140) SETTINGS skip_unavailable_shards = 1;
-SELECT count() FROM prometheusQuery(ts_dead_skip, 'm', 140) SETTINGS skip_unavailable_shards = 0; -- { serverError ALL_CONNECTION_TRIES_FAILED }
+SELECT count() FROM prometheusQuery(ts_dead, 'm', time = 140); -- { serverError ALL_CONNECTION_TRIES_FAILED }
+SELECT count() FROM prometheusQuery(ts_dead_skip, 'm', time = 140);
+SELECT count() FROM prometheusQuery(ts_dead, 'm', time = 140) SETTINGS skip_unavailable_shards = 1;
+SELECT count() FROM prometheusQuery(ts_dead_skip, 'm', time = 140) SETTINGS skip_unavailable_shards = 0; -- { serverError ALL_CONNECTION_TRIES_FAILED }
 DROP TABLE ts_dead_skip;
 DROP TABLE ts_dead;
 
 SELECT '--- a row policy or a filter on the Distributed table would not be applied, so the query is refused ---';
 CREATE ROW POLICY p_05055_dist ON ts_dist USING metric_name = 'nothing_matches' TO ALL;
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140); -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140); -- { serverError NOT_IMPLEMENTED }
 DROP ROW POLICY p_05055_dist ON ts_dist;
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS additional_table_filters = {'ts_dist': 'metric_name != \'m\''}; -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS additional_table_filters = {'ts_dist': 'metric_name != \'m\''}; -- { serverError NOT_IMPLEMENTED }
 -- A literal true restricts nothing, and neither does a filter on another table.
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS additional_table_filters = {'ts_dist': '1'};
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS additional_table_filters = {'ts_other': 'metric_name != \'m\''};
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS additional_table_filters = {'ts_dist': '1'};
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS additional_table_filters = {'ts_other': 'metric_name != \'m\''};
 
 SELECT '--- a table created AS prometheusQuery ---';
-CREATE TABLE ts_stored AS prometheusQuery(ts_dist, 'sum(m)', 140);
+CREATE TABLE ts_stored AS prometheusQuery(ts_dist, 'sum(m)', time = 140);
 SELECT value FROM ts_stored;
 DROP TABLE ts_stored;
 

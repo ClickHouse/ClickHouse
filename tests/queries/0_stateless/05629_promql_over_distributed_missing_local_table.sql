@@ -28,30 +28,30 @@ CREATE TABLE ts_dist_skip AS shard_1.ts_local ENGINE = Distributed(test_cluster_
 CREATE TABLE ts_dist_strict AS shard_1.ts_local ENGINE = Distributed(test_cluster_two_shards_different_databases_with_local, '', ts_local) SETTINGS skip_unavailable_shards = 1, skip_unavailable_shards_mode = 'unavailable';
 
 SELECT '--- skip_unavailable_shards = 0';
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS prefer_localhost_replica = 0; -- { serverError UNKNOWN_TABLE }
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS prefer_localhost_replica = 1; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS prefer_localhost_replica = 0; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS prefer_localhost_replica = 1; -- { serverError UNKNOWN_TABLE }
 
 SELECT '--- skip_unavailable_shards = 1 in the query';
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS skip_unavailable_shards = 1, prefer_localhost_replica = 0;
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS skip_unavailable_shards = 1, prefer_localhost_replica = 1;
-SELECT count() FROM prometheusQueryRange(ts_dist, 'm', 130, 140, 10) SETTINGS skip_unavailable_shards = 1;
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS skip_unavailable_shards = 1, prefer_localhost_replica = 0;
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS skip_unavailable_shards = 1, prefer_localhost_replica = 1;
+SELECT count() FROM prometheusQueryRange(ts_dist, 'm', start_time = 130, end_time = 140, step = 10) SETTINGS skip_unavailable_shards = 1;
 
 SELECT '--- skip_unavailable_shards = 1 on the table';
-SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', 140) SETTINGS prefer_localhost_replica = 0;
-SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', 140) SETTINGS prefer_localhost_replica = 1;
-SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', 140) SETTINGS skip_unavailable_shards = 0; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', time = 140) SETTINGS prefer_localhost_replica = 0;
+SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', time = 140) SETTINGS prefer_localhost_replica = 1;
+SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', time = 140) SETTINGS skip_unavailable_shards = 0; -- { serverError UNKNOWN_TABLE }
 
 SELECT '--- skip_unavailable_shards_mode = unavailable skips no shard without the table';
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS skip_unavailable_shards = 1, skip_unavailable_shards_mode = 'unavailable', prefer_localhost_replica = 0; -- { serverError UNKNOWN_TABLE }
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS skip_unavailable_shards = 1, skip_unavailable_shards_mode = 'unavailable', prefer_localhost_replica = 1; -- { serverError UNKNOWN_TABLE }
-SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', 140) SETTINGS skip_unavailable_shards_mode = 'unavailable'; -- { serverError UNKNOWN_TABLE }
-SELECT count() FROM prometheusQuery(ts_dist_strict, 'm', 140); -- { serverError UNKNOWN_TABLE }
-SELECT count() FROM prometheusQuery(ts_dist_strict, 'm', 140) SETTINGS skip_unavailable_shards_mode = 'unavailable_or_table_missing';
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS skip_unavailable_shards = 1, skip_unavailable_shards_mode = 'unavailable', prefer_localhost_replica = 0; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS skip_unavailable_shards = 1, skip_unavailable_shards_mode = 'unavailable', prefer_localhost_replica = 1; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM prometheusQuery(ts_dist_skip, 'm', time = 140) SETTINGS skip_unavailable_shards_mode = 'unavailable'; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM prometheusQuery(ts_dist_strict, 'm', time = 140); -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM prometheusQuery(ts_dist_strict, 'm', time = 140) SETTINGS skip_unavailable_shards_mode = 'unavailable_or_table_missing';
 
 SELECT '--- a skipped local shard counts against the limits';
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS skip_unavailable_shards = 1, max_skip_unavailable_shards_ratio = 0.4; -- { serverError TOO_MANY_UNAVAILABLE_SHARDS }
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS skip_unavailable_shards = 1, max_skip_unavailable_shards_ratio = 0.5;
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS skip_unavailable_shards = 1, max_skip_unavailable_shards_num = 1;
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS skip_unavailable_shards = 1, max_skip_unavailable_shards_ratio = 0.4; -- { serverError TOO_MANY_UNAVAILABLE_SHARDS }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS skip_unavailable_shards = 1, max_skip_unavailable_shards_ratio = 0.5;
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS skip_unavailable_shards = 1, max_skip_unavailable_shards_num = 1;
 
 SELECT '--- a table created from cluster() decides on every read';
 CREATE TABLE shard_1.t_plain (x UInt8) ENGINE = MergeTree ORDER BY x;

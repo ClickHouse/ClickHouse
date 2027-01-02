@@ -213,7 +213,7 @@ def test_empty_first_shard_preserves_float_precision():
     )
     node.query("CREATE TABLE wide_dist AS shard_1.wide ENGINE = Distributed(two_shards_dist, '', wide)")
     assert node.query("SELECT samples[1].2 FROM wide_dist") == "16777217\n"
-    assert node.query("SELECT value FROM prometheusQuery(wide_dist, 'm', 140)") == "16777217\n"
+    assert node.query("SELECT value FROM prometheusQuery(wide_dist, 'm', time = 140)") == "16777217\n"
 
 
 def test_cluster_selector_resolves_with_constants():

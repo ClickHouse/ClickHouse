@@ -21,20 +21,20 @@ INSERT INTO shard_1.ts_local (metric_name, tags, samples) VALUES ('m', map('job'
 CREATE TABLE ts_dist AS shard_1.ts_local ENGINE = Distributed(test_cluster_two_shards_different_databases, '', ts_local);
 
 SELECT '--- no restriction';
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140);
-SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', 140);
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140);
+SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', time = 140);
 
 SELECT '--- a row policy on a shard-local table';
 CREATE ROW POLICY p_05628_hidden ON shard_1.ts_local USING 0 TO ALL;
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140); -- { serverError NOT_IMPLEMENTED }
-SELECT count() FROM prometheusQueryRange(ts_dist, 'm', 130, 140, 10); -- { serverError NOT_IMPLEMENTED }
-SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', 140); -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140); -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQueryRange(ts_dist, 'm', start_time = 130, end_time = 140, step = 10); -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', time = 140); -- { serverError NOT_IMPLEMENTED }
 DROP ROW POLICY p_05628_hidden ON shard_1.ts_local;
 
 SELECT '--- a table filter on a shard-local table';
-SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS additional_table_filters = {'shard_1.ts_local': '0'}; -- { serverError NOT_IMPLEMENTED }
-SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', 140) SETTINGS additional_table_filters = {'shard_1.ts_local': '0'}; -- { serverError NOT_IMPLEMENTED }
-SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', 140) SETTINGS additional_table_filters = {'shard_1.ts_local': '1'};
+SELECT count() FROM prometheusQuery(ts_dist, 'm', time = 140) SETTINGS additional_table_filters = {'shard_1.ts_local': '0'}; -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', time = 140) SETTINGS additional_table_filters = {'shard_1.ts_local': '0'}; -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(shard_1.ts_local, 'm', time = 140) SETTINGS additional_table_filters = {'shard_1.ts_local': '1'};
 
 DROP TABLE ts_dist;
 DROP DATABASE shard_0;

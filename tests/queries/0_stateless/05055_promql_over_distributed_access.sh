@@ -28,13 +28,13 @@ function run()
 
 function all()
 {
-    echo "describe: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.ts_dist, 'm', 140)")"
-    echo "describe range: $(run "DESCRIBE TABLE prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_dist, 'm', 100, 140, 10)")"
-    echo "create as: $(run "CREATE TABLE ${CLICKHOUSE_DATABASE}.stored AS prometheusQuery(${CLICKHOUSE_DATABASE}.ts_dist, 'm', 140)")"
-    echo "select: $(run "SELECT count() FROM prometheusQuery(${CLICKHOUSE_DATABASE}.ts_dist, 'm', 140) FORMAT Null")"
-    echo "other engine: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.mt, 'm', 140)")"
-    echo "describe local: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.ts_local, 'm', 140)")"
-    echo "describe range local: $(run "DESCRIBE TABLE prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_local, 'm', 100, 140, 10)")"
+    echo "describe: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.ts_dist, 'm', time = 140)")"
+    echo "describe range: $(run "DESCRIBE TABLE prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_dist, 'm', start_time = 100, end_time = 140, step = 10)")"
+    echo "create as: $(run "CREATE TABLE ${CLICKHOUSE_DATABASE}.stored AS prometheusQuery(${CLICKHOUSE_DATABASE}.ts_dist, 'm', time = 140)")"
+    echo "select: $(run "SELECT count() FROM prometheusQuery(${CLICKHOUSE_DATABASE}.ts_dist, 'm', time = 140) FORMAT Null")"
+    echo "other engine: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.mt, 'm', time = 140)")"
+    echo "describe local: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.ts_local, 'm', time = 140)")"
+    echo "describe range local: $(run "DESCRIBE TABLE prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_local, 'm', start_time = 100, end_time = 140, step = 10)")"
     echo "describe selector: $(run "DESCRIBE TABLE timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'id_timestamp_value')")"
     echo "select selector: $(run "SELECT count() FROM timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'id_timestamp_value') FORMAT Null")"
 }
