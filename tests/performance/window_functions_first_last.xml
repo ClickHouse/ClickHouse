@@ -1,0 +1,12 @@
+<test>
+    <!-- `any` and `anyLast` of values that are not numbers, from the previous row, from a frame of 100 rows and from a growing frame. -->
+    <query>SELECT any(toString(number)) OVER (ORDER BY number ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM numbers(5000000) FORMAT Null</query>
+    <query>SELECT any(range(number % 20)) OVER (ORDER BY number ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM numbers(4000000) FORMAT Null</query>
+    <query>SELECT any(map('key1', toString(number), 'key2', 'value')) OVER (ORDER BY number ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM numbers(2000000) FORMAT Null</query>
+    <query>SELECT any(toDateTime(number)) OVER (ORDER BY number ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM numbers(10000000) FORMAT Null</query>
+    <query>SELECT any(range(number % 20)) OVER (ORDER BY number ROWS BETWEEN 99 PRECEDING AND CURRENT ROW) FROM numbers(4000000) FORMAT Null</query>
+    <query>SELECT anyLast(toString(number)) OVER (ORDER BY number) FROM numbers(5000000) FORMAT Null</query>
+
+    <!-- A number, in many partitions of 3 rows. -->
+    <query>SELECT any(number) OVER (PARTITION BY intDiv(number, 3) ORDER BY number ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM numbers(3000000) FORMAT Null</query>
+</test>
