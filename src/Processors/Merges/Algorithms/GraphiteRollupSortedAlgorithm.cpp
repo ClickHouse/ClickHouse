@@ -1,5 +1,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <Processors/Merges/Algorithms/Graphite.h>
 #include <Processors/Merges/Algorithms/GraphiteRollupSortedAlgorithm.h>
@@ -99,7 +100,7 @@ UInt32 GraphiteRollupSortedAlgorithm::selectPrecision(const Graphite::Retentions
   *
   * Rounding to more than a day is not supported.
   */
-static time_t roundTimeToPrecision(const DateLUTImpl & date_lut, time_t time, UInt32 precision)
+static time_t roundTimeToPrecision(const DateLUTImpl & date_lut, time_t time, UInt32 precision, bool is_unsigned)
 {
     if (precision <= 900)
     {
@@ -108,7 +109,13 @@ static time_t roundTimeToPrecision(const DateLUTImpl & date_lut, time_t time, UI
 
     time_t date = date_lut.toDate(time);
     time_t remainder = time - date;
-    return date + remainder / precision * precision;
+    time_t rounded = date + remainder / precision * precision;
+
+    /// The local day that contains the epoch can start before it, and an unsigned column cannot hold such a time.
+    if (is_unsigned && time >= 0 && rounded < 0)
+        return 0;
+
+    return rounded;
 }
 
 IMergingAlgorithm::Status GraphiteRollupSortedAlgorithm::merge()
@@ -117,6 +124,9 @@ IMergingAlgorithm::Status GraphiteRollupSortedAlgorithm::merge()
     const TimezoneMixin * timezone = dynamic_cast<const TimezoneMixin *>(columns_definition.time_column_type.get());
 
     const DateLUTImpl & date_lut = timezone ? timezone->getTimeZone() : DateLUT::instance();
+
+    const bool is_unsigned_time
+        = removeLowCardinalityAndNullable(columns_definition.time_column_type)->isValueRepresentedByUnsignedInteger();
 
     /// Take rows in needed order and put them into `graphite_rollup_merged_data` until we get `max_block_size` rows.
     ///
@@ -159,7 +169,7 @@ IMergingAlgorithm::Status GraphiteRollupSortedAlgorithm::merge()
             if (retention_pattern)
             {
                 UInt32 precision = selectPrecision(retention_pattern->retentions, next_row_time);
-                next_time_rounded = roundTimeToPrecision(date_lut, next_row_time, precision);
+                next_time_rounded = roundTimeToPrecision(date_lut, next_row_time, precision, is_unsigned_time);
             }
             else
             {
