@@ -67,10 +67,13 @@ class ComparedArguments
 public:
     explicit ComparedArguments(const AdaptiveRowArguments & input) : columns(input.columns())
     {
-        if (std::endian::native == std::endian::little && columns.size() == 1 && columns.front()->isFixedAndContiguous())
+        if constexpr (std::endian::native == std::endian::little)
         {
-            values = columns.front()->getRawData().data();
-            stride = columns.front()->sizeOfValueIfFixed();
+            if (columns.size() == 1 && columns.front()->isFixedAndContiguous())
+            {
+                values = columns.front()->getRawData().data();
+                stride = columns.front()->sizeOfValueIfFixed();
+            }
         }
     }
 
