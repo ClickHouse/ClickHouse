@@ -106,10 +106,10 @@ REGISTER_FUNCTION(SparseGramsHashes)
 Finds hashes of all substrings of a given string that have a length of at least `n`,
 where the hashes of the (n-1)-grams at the borders of the substring
 are strictly greater than those of any (n-1)-gram inside the substring.
-Uses `CRC32` as a hash function.
+Uses `CRC32C` on packed words with an initial value of zero.
 )";
     FunctionDocumentation::Syntax syntax_hashes = "sparseGramsHashes(s[, min_ngram_length, max_ngram_length])";
-    FunctionDocumentation::ReturnedValue returned_value_hashes = {"Returns an array of selected substrings CRC32 hashes.", {"Array(UInt32)"}};
+    FunctionDocumentation::ReturnedValue returned_value_hashes = {"Returns an array of CRC32C hashes of the selected substrings.", {"Array(UInt32)"}};
     FunctionDocumentation::Examples examples_hashes = {
     {
         "Usage example",
@@ -126,10 +126,10 @@ Uses `CRC32` as a hash function.
     FunctionDocumentation::Description description_hashes_utf8 = R"(
 Finds hashes of all substrings of a given UTF-8 string that have a length of at least `n`, where the hashes of the (n-1)-grams at the borders of the substring are strictly greater than those of any (n-1)-gram inside the substring.
 Expects UTF-8 string, throws an exception in case of invalid UTF-8 sequence.
-Uses `CRC32` as a hash function.
+Uses `CRC32C` on packed words with an initial value of zero.
 )";
     FunctionDocumentation::Syntax syntax_hashes_utf8 = "sparseGramsHashesUTF8(s[, min_ngram_length, max_ngram_length])";
-    FunctionDocumentation::ReturnedValue returned_value_hashes_utf8 = {"Returns an array of selected UTF-8 substrings CRC32 hashes.", {"Array(UInt32)"}};
+    FunctionDocumentation::ReturnedValue returned_value_hashes_utf8 = {"Returns an array of CRC32C hashes of the selected UTF-8 substrings.", {"Array(UInt32)"}};
     FunctionDocumentation::Examples examples_hashes_utf8 = {
     {
         "Usage example",

@@ -6,6 +6,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/ColumnNumbers.h>
 #include <Functions/FunctionHelpers.h>
+#include <base/crc32c.h>
 #include <base/types.h>
 #include <optional>
 
@@ -22,7 +23,9 @@ struct CRC32CHasher
 {
     size_t operator()(const char* data, size_t length) const
     {
-        return updateWeakHash32(reinterpret_cast<const UInt8*>(data), length, 0);
+        /// The choice of grams and their stored hashes must agree across CPUs, even when
+        /// the hash tables use `intHash64` instead of CRC32C.
+        return updateWeakHash32(reinterpret_cast<const UInt8 *>(data), length, 0, crc32cStep<UInt64>);
     }
 };
 

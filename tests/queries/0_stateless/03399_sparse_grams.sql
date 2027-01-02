@@ -47,3 +47,6 @@ SELECT sparseGramsHashesUTF8('a😊Ω𐍈界𝄞bЦ⛄', 3, 4);
 
 SELECT '--- Maximal ngram length with cutoff';
 SELECT sparseGrams('hello world hello world', 3, 4, 4);
+
+-- CRC32C must agree on builds with and without hardware support, including full words and tails.
+SELECT sparseGramsHashes('alice', 3), sparseGramsHashes('12345678', 8), sparseGramsHashes('123456789', 9);

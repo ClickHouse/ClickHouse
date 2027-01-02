@@ -117,7 +117,9 @@ inline UInt32 combineWeakHash32(UInt32 value, UInt32 prior)
     return static_cast<UInt32>(intHashCRC32(value, prior));
 }
 
-inline UInt32 updateWeakHash32(const UInt8 * pos, size_t size, UInt32 updated_value)
+/// Pack the bytes into the same little-endian words for weak hashes and sparse grams.
+template <typename Update>
+inline UInt32 updateWeakHash32(const UInt8 * pos, size_t size, UInt32 updated_value, Update update)
 {
     if (size < 8)
     {
@@ -176,14 +178,14 @@ inline UInt32 updateWeakHash32(const UInt8 * pos, size_t size, UInt32 updated_va
         /// The word is the bytes of the string as a little-endian number, with the size in its most significant byte,
         /// on every platform.
         value |= static_cast<UInt64>(size) << 56;
-        return static_cast<UInt32>(intHashCRC32(value, updated_value));
+        return update(updated_value, value);
     }
 
     const auto * end = pos + size;
     while (end - pos >= 8)
     {
         auto word = unalignedLoadLittleEndian<UInt64>(pos);
-        updated_value = static_cast<UInt32>(intHashCRC32(word, updated_value));
+        updated_value = update(updated_value, word);
 
         pos += 8;
     }
@@ -201,10 +203,18 @@ inline UInt32 updateWeakHash32(const UInt8 * pos, size_t size, UInt32 updated_va
         /// Use least byte to store tail length.
         word |= tail_size;
         /// Now word is '\3\0\0\0\0XYZ'
-        updated_value = static_cast<UInt32>(intHashCRC32(word, updated_value));
+        updated_value = update(updated_value, word);
     }
 
     return updated_value;
+}
+
+inline UInt32 updateWeakHash32(const UInt8 * pos, size_t size, UInt32 updated_value)
+{
+    return updateWeakHash32(pos, size, updated_value, [](UInt32 hash, UInt64 word)
+    {
+        return static_cast<UInt32>(intHashCRC32(word, hash));
+    });
 }
 
 template <typename T>
