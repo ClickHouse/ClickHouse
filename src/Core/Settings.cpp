@@ -6405,7 +6405,8 @@ A condition on such a column is evaluated by ClickHouse and is not sent to Postg
 
 If disabled, a value of these types is read and written in its PostgreSQL text form, for example `\xdeadbeef` for four bytes.
 
-A dictionary takes the value of this setting when it is created or loaded from the metadata, not from the query that reads it.
+A PostgreSQL dictionary uses its own `SETTINGS` clause for this setting, falling back to the server's default profile.
+The session that creates the dictionary and queries that read it do not override this value.
 )", 0, \
         {"27.1", false, true, "Read and write `bytea` columns of PostgreSQL as bytes instead of their text form."}) \
     DECLARE(Float, postgresql_fault_injection_probability, 0.0f, R"(

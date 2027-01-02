@@ -964,6 +964,25 @@ def test_bytea(started_cluster):
                 "005C27\t706C61696E\nDEADBEEF\tC0FF00EE\n"
             )
 
+    for connection in (
+        f"HOST '{started_cluster.postgres_ip}' PORT {started_cluster.postgres_port} "
+        f"USER 'postgres' PASSWORD '{pg_pass}' DB 'postgres_database'",
+        "NAME postgres1",
+    ):
+        for settings, expected in (
+            ("SETTINGS(postgresql_decode_bytea=0)", r"\x005c27".encode().hex().upper()),
+            ("", "005C27"),
+        ):
+            node1.query(
+                f"""
+                CREATE OR REPLACE DICTIONARY test.dict_bytea (t String, k String, v String)
+                PRIMARY KEY t
+                SOURCE(POSTGRESQL({connection} TABLE 'test_bytea'))
+                LIFETIME(0) LAYOUT(COMPLEX_KEY_HASHED()) {settings}
+                """
+            )
+            assert node1.query("SELECT t, hex(k) FROM test.dict_bytea WHERE t = 'b'") == f"b\t{expected}\n"
+
     node1.query("DROP DICTIONARY test.dict_bytea")
     cursor.execute("DROP TABLE test_bytea")
 
