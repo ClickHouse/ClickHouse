@@ -1,0 +1,86 @@
+{# vi: ft=sql #}
+
+-- The hash tables of SPARSE_HASHED dictionaries are filled up to 90% by default, and they work in the Robin Hood mode:
+-- the elements of a collision resolution chain are ordered, and an insert moves the elements after it.
+-- The test fills hash tables almost up to the limit, with every type of the attributes, with simple and complex keys,
+-- with one and with several shards, and checks every key and every value. The same for HASHED, which has linear probing.
+
+DROP DICTIONARY IF EXISTS d;
+DROP TABLE IF EXISTS src;
+
+CREATE TABLE src
+(
+    id UInt64, k String,
+    u8 UInt8, u16 UInt16, u32 UInt32, u64 UInt64, i128 Int128, u256 UInt256, f32 Float32,
+    d32 Decimal32(2), d64 Decimal64(3), d128 Decimal128(4), d256 Decimal256(5),
+    date Date, dt64 DateTime64(3, 'UTC'), uuid UUID, ip4 IPv4, ip6 IPv6,
+    s String, arr Array(UInt32), n Nullable(UInt16)
+) ENGINE = Memory;
+
+-- The keys are the multiples of 3, with zero among them.
+INSERT INTO src SELECT
+    number * 3, toString(number % 7),
+    number % 251, number % 65521, number * 7, intHash64(number), toInt128(number) * -1000000007, toUInt256(number) * 1000000007 * 1000000007, number / 7,
+    CAST(number % 100000 AS Decimal32(2)), CAST(number AS Decimal64(3)), CAST(number AS Decimal128(4)), CAST(number AS Decimal256(5)),
+    toDate(number % 30000), toDateTime64(number, 3, 'UTC'), reinterpretAsUUID(sipHash128(number)), CAST(toUInt32(intHash32(number)) AS IPv4), toIPv6(concat('2001:db8::', lower(hex(toUInt16(number))))),
+    concat('value ', toString(number)), range(number % 5), if(number % 3 = 0, NULL, toUInt16(number % 1000))
+FROM numbers(32000);
+
+{% set attributes = ['u8', 'u16', 'u32', 'u64', 'i128', 'u256', 'f32', 'd32', 'd64', 'd128', 'd256', 'date', 'dt64', 'uuid', 'ip4', 'ip6', 's', 'arr'] %}
+
+{# The layout, the number of keys, and whether the load factor of the hash tables is printed.
+   With 29000 keys a hash table of 32768 cells is 88.5% full, and with 32000 keys it is 97.7% full.
+   The load factor with several shards depends on how the keys are split, and it is not printed. #}
+{% for layout, keys, print_load_factor in [
+    ('SPARSE_HASHED()', 29000, 1),
+    ('SPARSE_HASHED(MAX_LOAD_FACTOR 0.99)', 32000, 1),
+    ('SPARSE_HASHED(MAX_LOAD_FACTOR 0.5)', 29000, 1),
+    ('SPARSE_HASHED(SHARDS 3)', 29000, 0),
+    ('HASHED()', 29000, 1),
+    ('HASHED(MAX_LOAD_FACTOR 0.99)', 32000, 1),
+    ('HASHED(MAX_LOAD_FACTOR 0.99 SHARDS 3)', 32000, 0),
+    ('COMPLEX_KEY_SPARSE_HASHED()', 29000, 1),
+    ('COMPLEX_KEY_SPARSE_HASHED(MAX_LOAD_FACTOR 0.99 SHARDS 3)', 32000, 0),
+    ('COMPLEX_KEY_HASHED(MAX_LOAD_FACTOR 0.99)', 32000, 1),
+] %}
+{% set complex = 'COMPLEX_KEY' in layout %}
+{% set key = '(id, k)' if complex else 'id' %}
+
+CREATE DICTIONARY d
+(
+    id UInt64,{% if complex %} k String,{% endif %}
+
+    u8 UInt8, u16 UInt16, u32 UInt32, u64 UInt64, i128 Int128, u256 UInt256, f32 Float32,
+    d32 Decimal32(2), d64 Decimal64(3), d128 Decimal128(4), d256 Decimal256(5),
+    date Date, dt64 DateTime64(3, 'UTC'), uuid UUID, ip4 IPv4, ip6 IPv6,
+    s String, arr Array(UInt32), n Nullable(UInt16)
+)
+PRIMARY KEY {% if complex %}id, k{% else %}id{% endif %}
+
+SOURCE(CLICKHOUSE(TABLE 'src' WHERE 'id < {{ keys * 3 }}'))
+LAYOUT({{ layout }}) LIFETIME(0);
+
+SYSTEM RELOAD DICTIONARY d;
+
+SELECT
+    '{{ layout }}',
+    (SELECT (element_count{% if print_load_factor %}, round(load_factor, 3){% endif %}) FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd') AS loaded,
+    count() AS keys,
+    countIf(dictGet('d', ({% for a in attributes %}'{{ a }}'{% if not loop.last %}, {% endif %}{% endfor %}), {{ key }})
+        != ({{ attributes | join(', ') }})) AS wrong_values,
+    countIf(ifNull(dictGet('d', 'n', {{ key }}), 65535) != ifNull(n, 65535)) AS wrong_nullable_values,
+    countIf(NOT dictHas('d', {{ key }})) AS not_found,
+    countIf(dictHas('d', {% if complex %}(id + 1, k){% else %}id + 1{% endif %})) AS found_missing{% if complex %},
+    countIf(dictHas('d', (id, concat(k, 'x')))) AS found_missing_string{% endif %}
+
+FROM src WHERE id < {{ keys * 3 }};
+
+-- The dictionary as a table has the same rows.
+SELECT
+    (SELECT (count(), sum(id), sum(u8), sum(u32), sum(length(s)), sum(length(arr)), countIf(n IS NULL), sum(cityHash64(uuid, ip6, d256))) FROM d)
+    = (SELECT (count(), sum(id), sum(u8), sum(u32), sum(length(s)), sum(length(arr)), countIf(n IS NULL), sum(cityHash64(uuid, ip6, d256))) FROM src WHERE id < {{ keys * 3 }});
+
+DROP DICTIONARY d;
+{% endfor %}
+
+DROP TABLE src;

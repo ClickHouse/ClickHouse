@@ -1,0 +1,61 @@
+-- The hash tables of the sparse layouts are filled up to 90% by default (`max_load_factor`).
+--
+-- 1. They are doubled when they grow, also with several shards, where the keys are inserted without a reserve.
+--    A hash table that is made four times larger at once is less than 45% full for half of the numbers of keys:
+--    with 115 thousand keys in a shard, it would have 262144 cells instead of 131072.
+--
+-- 2. If the hash tables are at least 80% full and do not fit in the CPU cache, the lookups prefetch two cache lines
+--    of a hash table for every key. The hash tables of the test have cells of different sizes, from 8 bytes (the
+--    dictionary without attributes) to 40 bytes (`Int256`). The results must be the same as without a dictionary,
+--    for blocks shorter and longer than the distance of the prefetch (16 keys).
+
+DROP DICTIONARY IF EXISTS d;
+DROP DICTIONARY IF EXISTS d_shards;
+DROP DICTIONARY IF EXISTS d_keys;
+
+-- The keys are the even numbers below 460000.
+CREATE DICTIONARY d (id UInt64, u16 UInt16, u64 UInt64, s String, i256 Int256, n Nullable(UInt32))
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT number * 2 AS id, number % 65521 AS u16, number * 3 + 1 AS u64, toString(number) AS s, toInt256(number) * -1000000007 AS i256, if(number % 3 = 0, NULL, toUInt32(number)) AS n FROM numbers(230000)'))
+LAYOUT(SPARSE_HASHED()) LIFETIME(0);
+
+CREATE DICTIONARY d_shards (id UInt64, u16 UInt16, u64 UInt64, s String, i256 Int256, n Nullable(UInt32))
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT number * 2 AS id, number % 65521 AS u16, number * 3 + 1 AS u64, toString(number) AS s, toInt256(number) * -1000000007 AS i256, if(number % 3 = 0, NULL, toUInt32(number)) AS n FROM numbers(230000)'))
+LAYOUT(SPARSE_HASHED(SHARDS 2)) LIFETIME(0);
+
+CREATE DICTIONARY d_keys (id UInt64)
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT number * 2 AS id FROM numbers(230000)'))
+LAYOUT(SPARSE_HASHED(SHARDS 2)) LIFETIME(0);
+
+SYSTEM RELOAD DICTIONARY d;
+SYSTEM RELOAD DICTIONARY d_shards;
+SYSTEM RELOAD DICTIONARY d_keys;
+
+-- With one shard the hash table of 262144 cells is 87.7% full. With two shards it depends on how the keys are split,
+-- and it is between 45% and 90% as long as the hash tables are doubled.
+SELECT name, element_count, if(name = 'd', toString(round(load_factor, 3)), 'several shards'), load_factor BETWEEN 0.45 AND 0.9
+FROM system.dictionaries WHERE database = currentDatabase() AND name IN ('d', 'd_shards', 'd_keys') ORDER BY name;
+
+-- The keys of the lookups are in a random order, a quarter of them are in the dictionary.
+{% for dictionary in ['d', 'd_shards'] %}
+{% for rows, block_size in [(60, 15), (64, 16), (68, 17), (132, 33), (70000, 65409)] %}
+SELECT
+    '{{ dictionary }}', {{ block_size }} AS block_size,
+    sum(dictGet('{{ dictionary }}', 'u16', k)) = sum(if(found, intDiv(k, 2) % 65521, 0)) AS get_u16,
+    sum(dictGet('{{ dictionary }}', 'u64', k)) = sum(if(found, intDiv(k, 2) * 3 + 1, 0)) AS get_u64,
+    sum(dictGetOrDefault('{{ dictionary }}', 'u64', k, k + 5)) = sum(if(found, intDiv(k, 2) * 3 + 1, k + 5)) AS get_or_default,
+    sum(cityHash64(dictGet('{{ dictionary }}', 's', k))) = sum(cityHash64(if(found, toString(intDiv(k, 2)), ''))) AS get_string,
+    sum(dictGet('{{ dictionary }}', 'i256', k)) = sum(if(found, toInt256(intDiv(k, 2)) * -1000000007, 0)) AS get_i256,
+    countIf(dictGet('{{ dictionary }}', 'n', k) IS NULL) = countIf(NOT (found AND intDiv(k, 2) % 3 != 0)) AS get_null,
+    sum(dictHas('{{ dictionary }}', k)) = countIf(found) AS has,
+    sum(dictHas('d_keys', k)) = countIf(found) AS has_keys
+FROM (SELECT toUInt64(intHash64(number) % 920000) AS k, k % 2 = 0 AND k < 460000 AS found FROM numbers({{ rows }}))
+SETTINGS max_block_size = {{ block_size }};
+{% endfor %}
+{% endfor %}
+
+DROP DICTIONARY d;
+DROP DICTIONARY d_shards;
+DROP DICTIONARY d_keys;
