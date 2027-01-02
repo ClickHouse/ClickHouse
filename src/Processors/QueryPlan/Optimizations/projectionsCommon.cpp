@@ -142,6 +142,11 @@ bool projectionBeatsParent(double projection_marks, size_t parent_marks, bool wi
     return projection_marks < parent;
 }
 
+bool aggregateProjectionWinsTie(const ProjectionCandidate & candidate, size_t parent_marks, size_t parent_rows)
+{
+    return candidate.sum_marks <= parent_marks || candidate.selected_rows + candidate.parent_rows < parent_rows;
+}
+
 String describeMarksToRead(const ProjectionCandidate & candidate)
 {
     if (candidate.sum_cost == static_cast<double>(candidate.sum_marks))
@@ -856,6 +861,8 @@ bool analyzeProjectionCandidate(
     /// Each cost is computed with a single rounding, so that the cost of a part that reads all the rows of its parent part
     /// is exactly the number of marks of the parent part: otherwise it can round below it and win a tie with the parent.
     candidate.selected_cost = 0;
+    candidate.part_costs.clear();
+    candidate.part_costs.reserve(projection_result_ptr->parts_with_ranges.size());
     size_t projection_granularity = 0;
     size_t table_granularity = 0;
     if (candidate.projection->has_index_granularity_overrides && !projection_result_ptr->parts_with_ranges.empty())
@@ -882,6 +889,7 @@ bool analyzeProjectionCandidate(
                 cost = std::min(cost, std::max(configured_cost, actual_cost));
             }
         }
+        candidate.part_costs.push_back(cost);
         candidate.selected_cost += cost;
     }
 
@@ -909,8 +917,15 @@ void recordHypotheticalOutcome(
         if (!candidate->stat->description.empty())
             outcome.reason = candidate->stat->description;
         if (candidate->merge_tree_projection_select_result_ptr)
-            for (const auto & part : candidate->merge_tree_projection_select_result_ptr->parts_with_ranges)
-                outcome.ranges[part.parent_part->name] = part.ranges;
+        {
+            const auto & parts = candidate->merge_tree_projection_select_result_ptr->parts_with_ranges;
+            chassert(candidate->part_costs.size() == parts.size());
+            for (size_t i = 0; i < parts.size(); ++i)
+            {
+                outcome.ranges[parts[i].parent_part->name] = parts[i].ranges;
+                outcome.part_costs[parts[i].parent_part->name] = candidate->part_costs[i];
+            }
+        }
     }
     outcome.forced = outcome.forced && outcome.chosen;
 }

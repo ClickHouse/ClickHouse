@@ -1525,13 +1525,16 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 candidate.stat = &stat;
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
+                const bool wins_tie
+                    = aggregateProjectionWinsTie(candidate, parent_reading_marks, parent_reading_select_result->selected_rows);
                 if (candidate.projection == hypothetical_projection)
                 {
                     hypothetical->outcome.forced
-                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_cost, parent_reading_marks, true);
+                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_cost, parent_reading_marks, wins_tie);
                     hypothetical->outcome.parent_marks = parent_reading_marks;
+                    hypothetical->outcome.aggregation_wins_tie = wins_tie;
                 }
-                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_cost, parent_reading_marks, true))
+                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_cost, parent_reading_marks, wins_tie))
                 {
                     auto message = PreformattedMessage::create(
                         "Projection {} is usable but requires reading {}, which is not better than the original table with {} marks",

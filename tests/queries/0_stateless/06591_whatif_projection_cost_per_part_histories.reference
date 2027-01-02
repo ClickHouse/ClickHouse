@@ -1,0 +1,4 @@
+marks_span: 13 to 19
+verdict: too close to call
+ReadFromMergeTree (p_b)
+ReadFromMergeTree (default.hist_cost_real)

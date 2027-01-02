@@ -39,6 +39,12 @@ bool projectionCostsEqual(double lhs, double rhs);
 
 struct ProjectionCandidate;
 
+/// Whether an aggregate projection `candidate` wins a tie of its `sum_cost` with the `parent_marks` and `parent_rows`
+/// that the read of the base table selects. Aggregated rows save the work of the aggregation, so they win a tie of the
+/// marks. But a projection with a smaller `index_granularity` can tie by cost with many more marks than the base table,
+/// and then it wins only by reading fewer rows: otherwise it saves nothing and pays for the extra granules.
+bool aggregateProjectionWinsTie(const ProjectionCandidate & candidate, size_t parent_marks, size_t parent_rows);
+
 /// The marks that `candidate` reads, for the descriptions of the decisions of the optimizer: `N marks`, and the cost
 /// in marks of the granularity of the table when the projection has another `index_granularity`.
 String describeMarksToRead(const ProjectionCandidate & candidate);
@@ -109,6 +115,10 @@ struct ProjectionCandidate
 
     /// `selected_marks` scaled as in `sum_cost`.
     double selected_cost = 0;
+
+    /// The costs of the parts of `merge_tree_projection_select_result_ptr->parts_with_ranges`, in the same order,
+    /// that sum to `selected_cost`.
+    VectorWithMemoryTracking<double> part_costs;
 
     /// Number of parts, marks, and ranges selected during projection read
     size_t selected_parts = 0;

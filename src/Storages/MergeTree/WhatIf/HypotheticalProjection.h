@@ -41,6 +41,8 @@ struct HypotheticalProjection
         bool forced = false;
         /// the projection order serves the ORDER BY of the query
         bool serves_order = false;
+        /// an aggregate projection wins a tie of the costs with the base table, see `aggregateProjectionWinsTie`
+        bool aggregation_wins_tie = false;
         /// the query has no filter and no ORDER BY that a projection can serve
         bool nothing_to_serve = false;
         /// the optimizer rejects every projection for this query, whatever the parts
@@ -48,6 +50,8 @@ struct HypotheticalProjection
         String reason;
         /// parent part name -> granules read from its projection part
         std::unordered_map<String, MarkRanges> ranges;
+        /// parent part name -> the cost of `ranges` in marks of the base table, see `ProjectionCandidate::sum_cost`
+        std::unordered_map<String, double> part_costs;
         /// the read of the base table that the optimizer weighs the projection against
         RangesInDataParts parent_read;
         /// set when the read of the base table deferred skip indexes that the optimizer can apply before the comparison
