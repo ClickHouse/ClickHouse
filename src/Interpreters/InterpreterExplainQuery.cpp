@@ -66,12 +66,14 @@
 #include <Processors/QueryPlan/Profiling/Capture/PlanWalk.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <QueryPipeline/printPipeline.h>
+#include <IO/WriteBufferFromStringWithMemoryTracking.h>
 
 #include <Common/CurrentThread.h>
 #include <Common/HiddenSecret.h>
 #include <Common/JSONBuilder.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ProfileEvents.h>
@@ -569,7 +571,7 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
 }
 
 /// Split str by line feed and write as separate row to ColumnString.
-static void fillColumn(IColumn & column, const std::string & str)
+static void fillColumn(IColumn & column, std::string_view str)
 {
     size_t start = 0;
     size_t end = 0;
@@ -591,19 +593,19 @@ static void fillColumn(IColumn & column, const std::string & str)
 }
 
 /// Nothing when there is nothing to hide.
-static std::optional<String> hideSecretsInExplainOutput(const String & text, const ContextPtr & context)
+static std::optional<String> hideSecretsInExplainOutput(std::string_view text, const ContextPtr & context)
 {
     if (canDisplaySecrets(context))
         return {};
 
     if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(text))
     {
-        String masked = text;
+        String masked(text);
         masker->wipeSensitiveData(masked);
         maskCredentialsInText(masked);
         return masked;
     }
-    return maskCredentialsInText(std::string_view(text));
+    return maskCredentialsInText(text);
 }
 
 namespace
@@ -1116,7 +1118,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     Block sample_block = getSampleBlock(ast.getKind());
     MutableColumns res_columns = sample_block.cloneEmptyColumns();
 
-    WriteBufferFromOwnString buf;
+    /// The output can be far larger than the query, so its memory must be refusable at the memory limit.
+    StringWithMemoryTracking explain_text;
+    WriteBufferFromStringWithMemoryTracking buf(explain_text);
     /// When set, the whole buffer is emitted as a single record. Otherwise the buffer is split
     /// on line feeds into one record per line (the default for tree-like PLAN/PIPELINE/AST output).
     bool single_record = false;
@@ -1681,8 +1685,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
         /// that a plan step prints, and the text that `query_masking_rules` match are hidden
         /// like in an exception message: the configured rules first, then the built-in masking.
-        const auto masked = hideSecretsInExplainOutput(buf.str(), query_context);
-        const String & text = masked ? *masked : buf.str();
+        const std::string_view explain_text_view(explain_text);
+        const auto masked = hideSecretsInExplainOutput(explain_text_view, query_context);
+        const std::string_view text = masked ? std::string_view(*masked) : explain_text_view;
         if (single_record)
             res_columns[0]->insertData(text.data(), text.size());
         else
