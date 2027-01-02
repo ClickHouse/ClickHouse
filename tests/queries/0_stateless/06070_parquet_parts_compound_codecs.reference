@@ -1,0 +1,10 @@
+Parquet
+f.x	ZSTD	0	1
+f.y	ZSTD	0	1
+k	LZ4	1	0
+m.key_value.key	LZ4	1	0
+m.key_value.value	LZ4	1	0
+t.a	LZ4	1	0
+t.b	LZ4	1	0
+t.c.list.element	LZ4	1	0
+499500	499500	500500	1498500	166500	71357.1	499500

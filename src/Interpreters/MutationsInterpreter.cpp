@@ -819,7 +819,8 @@ bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const Projection
         return false;
 
     /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
-    return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
+    /// A mutation of a `Compact` or `Parquet` part rewrites all its columns, so it persists such an input as well.
+    return isCompactPart() || isParquetPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
     {
         return part->tryGetColumnForTable(name, table_columns)
             || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
@@ -834,6 +835,11 @@ bool MutationsInterpreter::Source::hasUnloadedProjection(const String & name) co
 bool MutationsInterpreter::Source::isCompactPart() const
 {
     return part && part->getType() == MergeTreeDataPartType::Compact;
+}
+
+bool MutationsInterpreter::Source::isParquetPart() const
+{
+    return part && part->getType() == MergeTreeDataPartType::Parquet;
 }
 
 static Names getAvailableColumnsWithVirtuals(StorageMetadataPtr metadata_snapshot)
@@ -1598,8 +1604,10 @@ void MutationsInterpreter::prepare(bool dry_run)
             emit_materialized_recompute_stages(affected_materialized, command.mutation_version);
 
             /// If the part is compact and adaptive index granularity is enabled, modify data in one column via ALTER UPDATE can change
-            /// the part granularity, so we need to rebuild indexes
+            /// the part granularity, so we need to rebuild indexes. The row groups of a parquet part are always adaptive.
             if (source.isCompactPart() && source.getMergeTreeData() && (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::index_granularity_bytes] > 0)
+                need_rebuild_indexes = true;
+            if (source.isParquetPart())
                 need_rebuild_indexes = true;
         }
         else if (command.type == MutationCommand::MATERIALIZE_COLUMN)

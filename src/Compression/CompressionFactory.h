@@ -46,6 +46,10 @@ struct CompressionCodecFamilyProperties
     /// alternatives: the choice must not depend on catching the exception the creator throws for a wrong type.
     std::function<bool(const IDataType & type)> is_applicable_to_type = {};
 
+    /// The codec encrypts the data (e.g. `AES_128_GCM_SIV`), so the codecs made by the family are `isEncryption`.
+    /// It tells that a codec description may encrypt without resolving `FirstApplicable` in it for a data type.
+    bool is_encryption = false;
+
     /// With `is_applicable_to_type`: the codec takes the width of its values from its argument, and from the data type only
     /// when there is none, e.g. `Delta(1)` compresses data of any type as values of one byte. Created without a data type it
     /// takes one byte and keeps the width in its description, so it can be used where the data type is not known.
@@ -156,6 +160,11 @@ public:
     /// Throws if any codec of the chain in `ast` is declarative (see `CompressionCodecFamilyProperties`).
     /// For a caller that applies a codec chain directly to bytes, e.g. `estimateCompressionRatio`.
     void checkCodecChainIsNotDeclarative(const ASTPtr & ast) const;
+
+    /// True if the codec chain `ast` (a `CODEC(...)` function) has an encryption codec, including in any alternative
+    /// of `FirstApplicable`, whichever data type it is selected for. So it is true if the data of at least one
+    /// substream of a column with this codec may be encrypted. `Default` in the chain is not looked into.
+    [[nodiscard]] bool hasEncryptionCodecInAnyAlternative(const ASTPtr & ast) const;
 
     /// Throws if any codec of the chain in `ast`, or the variant of it selected by its arguments, is gated by a setting
     /// that is disabled in `validation_settings`.

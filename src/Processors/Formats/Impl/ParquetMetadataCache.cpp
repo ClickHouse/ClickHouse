@@ -74,6 +74,7 @@ UInt64 ParquetMetadataCacheCell::footerMemorySize(const Parquet::FileFooter & fo
     total_size += footer.column_chunk_offsets.capacity() * sizeof(VectorWithMemoryTracking<UInt32>);
     for (const auto & offsets : footer.column_chunk_offsets)
         total_size += offsets.capacity() * sizeof(offsets[0]);
+    total_size += footer.row_group_start_rows.capacity() * sizeof(footer.row_group_start_rows[0]);
 
     // SchemaElements parquet::format::SchemaElement
     total_size += metadata.schema.capacity() * sizeof(parquet::format::SchemaElement);

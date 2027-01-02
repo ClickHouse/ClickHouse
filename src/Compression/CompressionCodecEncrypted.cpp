@@ -225,7 +225,7 @@ void registerEncryptionCodec(CompressionCodecFactory & factory, EncryptionMethod
                                 getMethodName(Method), arguments->children.size());
         }
         return std::make_shared<CompressionCodecEncrypted>(Method);
-    });
+    }, {.is_encryption = true});
 }
 
 String unhexKey(const String & hex)

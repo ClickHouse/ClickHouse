@@ -23,7 +23,7 @@ StorageSystemProjectionParts::StorageSystemProjectionParts(const StorageID & tab
     ColumnsDescription{
         {"partition",                                   make_intrusive<DataTypeString>(), "The partition name."},
         {"name",                                        make_intrusive<DataTypeString>(), "Name of the data part."},
-        {"part_type",                                   make_intrusive<DataTypeString>(), "The data part storing format. Possible Values: Wide (a file per column) and Compact (a single file for all columns)."},
+        {"part_type",                                   make_intrusive<DataTypeString>(), "The data part storing format. Possible Values: Wide (a file per column), Compact (a single file for all columns), and Parquet (a single file for all columns in the Parquet format)."},
         {"parent_name",                                 make_intrusive<DataTypeString>(), "The name of the source (parent) data part."},
         {"parent_uuid",                                 make_intrusive<DataTypeUUID>(),   "The UUID of the source (parent) data part."},
         {"parent_part_type",                            make_intrusive<DataTypeString>(), "The source (parent) data part storing format."},

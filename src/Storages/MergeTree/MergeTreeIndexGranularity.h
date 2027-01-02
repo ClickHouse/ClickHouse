@@ -115,6 +115,27 @@ void fillIndexGranularityForWidePart(
 void fillIndexGranularityForCompactPart(
     MergeTreeIndexGranularity & index_granularity, size_t index_offset, size_t index_granularity_for_block, size_t rows_in_block);
 
+/// The rows of the previous blocks that wait in the last row group of a part in Parquet format, which is not full yet,
+/// and their size as it is counted for the limit on the size of a row group.
+struct ParquetRowGroupsFilling
+{
+    size_t open_rows = 0;
+    double open_bytes = 0;
+};
+
+/// The marks a writer appends for a block of a part in Parquet format, where the granules are the row groups of the file.
+/// A row group has at most `max_rows` rows, and at most `max_bytes` bytes if every row of the block takes `bytes_per_row`
+/// (zero `max_bytes` means no limit for bytes), but at least one row. A row group that the block does not fill is left
+/// open: it is completed by the next blocks, whose rows can have another size, so it takes as many of their rows as fit
+/// into what is left of the limits. So all the row groups are full, except the last one of the part.
+void fillIndexGranularityForParquetPart(
+    MergeTreeIndexGranularity & index_granularity,
+    ParquetRowGroupsFilling & filling,
+    size_t rows_in_block,
+    double bytes_per_row,
+    size_t max_rows,
+    size_t max_bytes);
+
 /// Uncompressed size of the block as it will be written into a data part, used to choose the index
 /// granularity against index_granularity_bytes. Equal to Block::bytes() except for AggregateFunction
 /// state columns, whose true size Block::bytes() cannot report (their states live in shared arenas
