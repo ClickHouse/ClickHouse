@@ -1,0 +1,18 @@
+{% for wrapper in ['mv', 'refreshable_mv', 'alias_table', 'buffer_table', 'merge_table', 'plain_view', 'view_over_alias', 'mv_over_alias'] -%}
+-- {{ wrapper }}
+6
+{% endfor -%}
+-- IN and a serialized query plan
+2
+6
+2
+6
+-- EXPLAIN
+1
+-- PREWHERE
+2	6
+2	6
+-- parallel replicas
+6
+6
+6

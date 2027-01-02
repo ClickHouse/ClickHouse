@@ -1766,7 +1766,7 @@ ISerialization::DeserializeBinaryBulkSettings getPathRegionsDeserializeSettings(
         auto path = region_path(substream_path);
         if (!path)
             throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
+                ErrorCodes::INCORRECT_DATA,
                 "Path {} of the typed shared data of Object has no region of substream '{}'",
                 *path_name, SerializationObjectTypedSharedData::getSubstreamName(std::span(substream_path).subspan(prefix_size)));
         return getter(*path);
@@ -1784,7 +1784,7 @@ ISerialization::DeserializeBinaryBulkSettings getPathRegionsDeserializeSettings(
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Path {} of the typed shared data of Object seeks by a mark without a granule seek callback", *path_name);
         auto path = region_path(substream_path);
         if (!path)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Path {} of the typed shared data of Object seeks a substream without a region", *path_name);
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Path {} of the typed shared data of Object seeks a substream without a region", *path_name);
         auto * stream = seek_to_granule(*path, mark.offset_in_compressed_file);
         if (!stream)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Path {} of the typed shared data of Object seeks a region it cannot read", *path_name);

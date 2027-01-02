@@ -4974,6 +4974,9 @@ and
 The exception is `legacy_join_size_limits_trigger_spilling`: with it on, the part of a
 join that already runs on disk treats this limit as a further spill trigger instead of a cap.
 
+An in-memory hash join does not check the limit for each block, see
+[`max_bytes_in_join`](/reference/settings/session-settings/max-bytes#max_bytes_in_join).
+
 When an `ON` section determines no join key at all, there is no algorithm to choose: the limit
 applies to the right side materialized by the
 [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition),
@@ -5009,6 +5012,15 @@ trigger for the part of a join that already runs on disk.
 The limit counts what the hash tables hold, so a join that spilled reaches it as
 each bucket is loaded rather than while the right side is read: it can read more
 of the right side before stopping than an in-memory hash join would.
+
+An in-memory hash join stores the right blocks as they come and inserts them into
+its hash tables in rounds. It checks `max_rows_in_join` and this
+limit when a round has inserted its stored blocks, so the query fails or, with
+`join_overflow_mode = 'break'`, each build stream stops reading the right side once
+a round has reached the limit. A stream that had no block in that round processes
+its next input block before stopping. With `ANY`, `SEMI` or `ANTI`
+strictness, except in a `RIGHT` or `FULL` join, the join may drop the rows whose keys
+its hash tables already hold before it stores them, so this limit does not count them.
 
 When an `ON` section determines no join key at all, there is no algorithm to choose: the limit
 applies to the right side materialized by the
@@ -7119,6 +7131,8 @@ Possible values:
 )", 0) \
     DECLARE(UInt64, max_parser_backtracks, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, R"(
 Maximum parser backtracking (how many times it tries different alternatives in the recursive descend parsing process).
+
+Since version 27.1, the size of the left operand of each `BETWEEN` counts too: the operand is in the AST twice, so nested `BETWEEN` would make the AST grow exponentially.
 )", 0, \
         {"24.3", 0, 1000000, "Limiting the complexity of parsing"}) \
     DECLARE(UInt64, max_recursive_cte_evaluation_depth, DBMS_RECURSIVE_CTE_MAX_EVALUATION_DEPTH, R"(
@@ -8503,7 +8517,7 @@ For how many elements it is allowed to preallocate space in all hash tables in t
         {"22.12", 10'000'000, 100'000'000, "This optimizes performance"}) \
     \
     DECLARE(Bool, collect_hash_table_stats_during_joins, true, R"(
-Enable collecting hash table statistics to optimize memory allocation
+Enable collecting hash table statistics of joins. The planner uses them in later runs of the same query, for example for join reordering.
 )", 0, \
         {"24.7", false, true, "New setting."}) \
     DECLARE(Bool, use_hash_table_stats_for_join_reordering, true, R"(
@@ -8511,7 +8525,7 @@ Enable using collected hash table statistics for cardinality estimation during j
 )", 0, \
         {"26.1", true, true, "New setting. Previously mirrored 'collect_hash_table_stats_during_joins' setting."}) \
     DECLARE(UInt64, max_size_to_preallocate_for_joins, 1'000'000'000'000, R"(
-For how many elements it is allowed to preallocate space in all hash tables in total before join
+Has no effect: hash joins do not preallocate their hash tables from collected statistics.
 )", 0, \
         {"24.12", 100'000'000, 1'000'000'000'000, "Enable optimisation for bigger tables."}, \
         {"24.7", 0, 100'000'000, "New setting."}) \
@@ -11741,6 +11755,8 @@ Populate constant comparison in AND chains to enhance filtering ability. Support
         {"25.2", false, true, "A new setting"}) \
     DECLARE(Bool, optimize_redundant_comparisons, true, R"(
 Detect conflicting and redundant comparison conditions on the same expression within AND chains. For example, `a < 1 AND a > 5` would be rewritten to `false`, and so would `a > 1 AND a < 2` for an expression whose values are integers (a number, a date, a time in seconds, an enum). A contradiction between two `equals` on the same expression (for example, `a = 1 AND a = 2`) is detected independently of this setting.
+
+The same is done within OR chains: a comparison that another one covers is removed, and a chain that covers every value is rewritten to `true`. For example, `a < 3 OR a < 7` would be rewritten to `a < 7`, and `a > 5 OR a <= 5` to `true`.
 )", 0, \
         {"26.7", false, true, "New setting to detect conflicting and redundant comparison conditions on the same expression within AND chains."}) \
     DECLARE(UInt64, optimize_and_compare_chain_max_hash_work, 5'000'000, R"(
@@ -12277,11 +12293,11 @@ See also:
         {"27.1", 0, 0, "The change was backported to 26.12 and is recorded there."}, \
         {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
-If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
+If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk before it would reach or exceed this many bytes. The join counts its stored right blocks and its hash tables, and what the next right block would add to them. A join can go over the threshold where spilling cannot help. Rows whose keys hash to the same value cannot be split, even when the keys differ. A single key of one or two bytes, such as `UInt16` or `Date`, uses a hash table of fixed size, which alone can be larger than the threshold. A `grace_hash` bucket stays in memory when one more split would go past `grace_hash_join_max_buckets`, or when its empty hash table alone takes at least the threshold and a split would free no memory. A join spills only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
 )", 0, \
         {"26.4", 0, 0, "New setting to control automatic spilling of hash joins to disk. Non-zero value enables spilling and sets the byte threshold."}) \
     DECLARE(Double, max_bytes_ratio_before_external_join, 0.5, R"(
-The ratio of available memory that is allowed for `JOIN`. Once reached, a hash join spills the right-side data to disk. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (see `max_bytes_before_external_join`).
+The ratio of available memory that is allowed for `JOIN`. A hash join spills the right-side data to disk before it would reach or exceed that much memory, as described for `max_bytes_before_external_join`. A join spills only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (see `max_bytes_before_external_join`).
 
 For example, if set to `0.6`, `JOIN` will allow using `60%` of the available memory (under the query's `max_memory_usage` and the server/user/merges limits) for the right-side hash table at the beginning of the execution; after that, it starts spilling to disk. The userspace page cache above `page_cache_min_size` counts as available memory.
 
@@ -12307,11 +12323,11 @@ When it is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect
     DECLARE(Bool, enable_robin_hood_hash_under_memory_pressure, true, R"(
 Lets a hash join stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`, and return the same result. It applies to a hash join that splits its hash table into parts (see `hash_join_layout`). To do so, the join switches the parts to the Robin Hood mode. A part in that mode holds up to about 1.8 times more keys in the same memory, but its lookups can be slower.
 
-A part switches instead of growing when growing it would make the join spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). If the join reaches its spill threshold anyway, it first rebuilds its parts in the Robin Hood mode in half their memory, when that is enough to stay in memory. The parts it did not rebuild switch when they next grow.
+A part switches instead of growing when growing it would make the join spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). In a join that can spill, a part also switches when growing it would take the join over `max_bytes_in_join`. The join can also make the parts in that mode from the start, when it sizes them for the stored right blocks and parts of the usual size would not fit under the spill threshold or in the memory that the query has left.
 
 It has no effect when `enable_robin_hood_hash_for_joins` is enabled. When both settings are disabled, the parts never switch to the Robin Hood mode.
 )", 0, \
-        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would make it spill to disk or exceed the memory limit. At its spill threshold, it rebuilds them in that mode in half their memory."}) \
+        {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would make it spill to disk or exceed the memory limit."}) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, true, R"(
 Makes `hash`, `parallel_hash` and `grace_hash` joins on a single `String` or `Nullable(String)` key faster and lowers their memory use. A join with `OR` qualifies when each of its conditions has a single such key.
 
@@ -13205,7 +13221,7 @@ A `hash` or `parallel_hash` join sizes its filter to stay within the limit of `j
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.
-Only a join key that is a primary key column of the probe side, or is covered by a `minmax`, `set` or `bloom_filter` skip index, or is the global row index `_part_starting_offset + _part_offset`, can be pruned. A self-join on the global row index, which fetches the rows found by a subquery, reads only the granules of those rows. The global row index identifies a row only within one query, so both sides of the join must read the table in the same query.
+Only a join key that is a primary key column of the probe side, or is covered by a `minmax`, `set` or `bloom_filter` skip index, or has column statistics usable for pruning (`basic` or `minmax` on a numeric or temporal column, or `basic` on a `Nullable` column, when `use_statistics_for_part_pruning = 1`), or is the global row index `_part_starting_offset + _part_offset`, can be pruned. A self-join on the global row index, which fetches the rows found by a subquery, reads only the granules of those rows. The global row index identifies a row only within one query, so both sides of the join must read the table in the same query.
 If the runtime filter kept the exact key values, the pruning predicate is an `IN` set of them, otherwise the minimum/maximum key range is used (this has a lower pruning power).
 
 For a read from object storage, the setting also allows skipping the Parquet row groups and pages of the files that are read, and whole data files of an Iceberg table, see [use_join_runtime_filters_for_iceberg_pruning](#use_join_runtime_filters_for_iceberg_pruning); that does not depend on `use_skip_indexes_on_data_read`.
@@ -13214,9 +13230,9 @@ Works with parallel replicas (`enable_parallel_replicas = 1`): each replica prun
 
 With a distributed query plan (`make_distributed_plan = 1`), the granule pruning happens only if the runtime filter reaches the stage that reads the probe side: that stage also executes the JOIN (as with a broadcast join), or `distributed_plan_join_runtime_filters` sends the filter there. Otherwise the setting is a no-op: the query returns the same result and the JOIN runtime filter itself behaves exactly as it does with this setting disabled, only the granule pruning is lost. A probe side read that finishes before its filter is ready is not pruned either.
 
-With `FINAL` on the probe side, granules are pruned only by a join key that is a sorting key column of the table; a skip index is used for that only if `use_skip_indexes_if_final = 1`.
+With `FINAL` on the probe side, granules are pruned only by a join key that is a sorting key column of the table; a skip index is used for that only if `use_skip_indexes_if_final = 1`. Column statistics are not used under `FINAL`.
 
-The granule pruning is also skipped for a table with pending data or `ALTER` mutations or patch parts. This case is a no-op in the same sense.
+The granule pruning is also skipped for a table with pending data or `ALTER` mutations or patch parts. This case is a no-op in the same sense. Pruning by column statistics is also skipped when a row policy applies, or when any part still has a pending metadata mutation (`DROP` or `RENAME COLUMN`).
 )", 0, \
         {"26.10", false, true, "Enable pruning of granules on the probe (left) side of a JOIN by the runtime filter collected from the build (right) side."}, \
         {"26.9", false, false, "The JOIN runtime filters became a Production tier feature."}, \
@@ -13259,7 +13275,7 @@ Sets the evaluation time to be used with promql dialect, as a Unix timestamp in 
         {"25.8", Field{"auto"}, Field{"auto"}, "New experimental setting. At the time the setting was named `evaluation_time`, which is now an alias of it."}) \
     \
     DECLARE(UInt64, promql_max_points_per_series, 11000, R"(
-Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`). As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit. The [prometheusQueryRange](/reference/functions/table-functions/prometheusQueryRange) table function is not limited.
+Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`) and in the [prometheusQuery](/reference/functions/table-functions/prometheusQuery) table function evaluating a query over a range. As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit.
 )", PRIVATE_PREVIEW, \
         {"26.11", 0, 11000, "New setting to limit the resolution of a range query in the Prometheus HTTP API, as in Prometheus."}) \
     DECLARE(Bool, promql_push_down_label_matchers, true, R"(

@@ -257,9 +257,7 @@ public:
             /// than fusing both flags into the accumulation loop.
             const auto * if_flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
             const size_t span = row_end - row_begin;
-            auto final_flags = std::make_unique_for_overwrite<UInt8[]>(span);
-            for (size_t i = row_begin; i < row_end; ++i)
-                final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+            auto final_flags = mergeIfAndNullFlags(null_map, if_flags, row_begin, row_end);
 
             addManyConditional<false>(this->data(place), column.getData().data() + row_begin, final_flags.get(), 0, span);
         }
