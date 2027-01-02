@@ -486,6 +486,8 @@ private:
 // It should be used for waiting other load jobs in places that can be executed from load jobs
 size_t currentPoolOr(size_t pool);
 
+bool isExecutingLoadJob();
+
 inline void scheduleLoad(AsyncLoader & loader, const LoadJobSet & jobs)
 {
     loader.schedule(jobs);

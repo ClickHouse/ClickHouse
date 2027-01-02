@@ -1,3 +1,4 @@
+#include <Access/ContextAccess.h>
 #include <Databases/IDatabase.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context.h>
@@ -967,9 +968,15 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             std::vector<std::pair<StorageID, bool>> tables_to_drop;
             std::vector<StoragePtr> tables_to_prepare;
 
+            /// Without the right to detach every table, the access to each table is checked, which needs its definition.
+            const bool skip_not_loaded = !truncate && database->readsDefinitionsOnDemand()
+                && getContext()->getAccess()->isGranted(
+                    AccessType::DROP_TABLE | AccessType::DROP_VIEW | AccessType::DROP_DICTIONARY, database_name);
+
             auto collect_tables = [&] {
                 // NOTE: This means we wait for all tables to be loaded inside getTablesIterator() call in case of `async_load_databases = true`.
-                for (auto iterator = database->getTablesIterator(table_context); iterator->isValid(); iterator->next())
+                for (auto iterator = database->getTablesIterator(table_context, /*filter_by_table_name=*/ {}, skip_not_loaded);
+                     iterator->isValid(); iterator->next())
                 {
                     auto table_ptr = iterator->table();
                     /// Storage object could not be resolved (e.g. unresolvable DataLakeCatalog

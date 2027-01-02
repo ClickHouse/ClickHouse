@@ -3708,6 +3708,39 @@ catch (...)
     throw;
 }
 
+/// If definitions are read on demand, the UUID of a table is not known before its definition is read.
+void checkUUIDsAreNotUsedByTablesReadOnDemand(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    auto check_uuid = [&](const UUID & uuid)
+    {
+        if (uuid != UUIDHelpers::Nil
+            && (uuid == create.uuid || (create.targets && std::ranges::contains(create.targets->targets, uuid, &ViewTarget::inner_uuid))))
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "UUID {} is used by another table", uuid);
+    };
+
+    for (const auto & [database_name, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{}))
+    {
+        if (!database->readsDefinitionsOnDemand() || database->getUUID() == UUIDHelpers::Nil)
+            continue;
+
+        if (create.if_not_exists && create.getDatabase() == database_name && database->isTableExist(create.getTable(), context))
+            continue;
+
+        for (auto it = database->getTablesIterator(context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
+            check_uuid(it->uuid());
+
+        for (auto it = database->getDetachedTablesIterator(context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
+        {
+            const UUID uuid = it->uuid();
+            if (uuid == UUIDHelpers::Nil)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot check that UUID {} is not used by another table: the definition of a detached table cannot be read. "
+                    "Such tables have an empty UUID in system.detached_tables", create.uuid);
+            check_uuid(uuid);
+        }
+    }
+}
+
 }
 
 bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
@@ -3751,6 +3784,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
+    const bool has_uuid_chosen_by_user
+        = has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal();
     assertOrSetUUID(create, database);
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";
@@ -3882,9 +3917,15 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             database->checkDetachedTableNotInUse(create.uuid);
     }
 
+    if (has_uuid_chosen_by_user)
+        checkUUIDsAreNotUsedByTablesReadOnDemand(create, getContext());
+
     /// We should lock UUID on CREATE query (because for ATTACH it must be already locked previously).
     /// But ATTACH without create.attach_short_syntax flag works like CREATE actually, that's why we check it.
-    bool need_lock_uuid = !create.attach_short_syntax;
+    /// If definitions are read on demand, the UUID of a permanently detached table can be unknown or used by another table.
+    bool need_lock_uuid = !create.attach_short_syntax
+        || (database->readsDefinitionsOnDemand() && create.uuid != UUIDHelpers::Nil
+            && (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid) || DatabaseCatalog::instance().tryGetByUUID(create.uuid).first));
     TemporaryLockForUUIDDirectory uuid_lock;
     if (need_lock_uuid)
         uuid_lock = TemporaryLockForUUIDDirectory{create.uuid};
@@ -4051,7 +4092,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// A table created with the UUID of a dropped table gets its data path and part names,
     /// so the caches keyed by them must not serve the dropped table's data.
-    if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
+    if (has_uuid_chosen_by_user)
         getContext()->clearCaches();
 
     database->createTable(getContext(), create.getTable(), res, query_ptr);
@@ -5100,16 +5141,23 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 
 BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
 {
+    const bool has_uuid_chosen_by_user = create.table && (create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs());
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check
+        = [captured_query_ptr = query_ptr, context = getContext(), has_uuid_chosen_by_user](const String &, bool throw_if_unresolved)
     {
+        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// The hosts cannot tell a UUID chosen by the user from a generated one.
+        if (has_uuid_chosen_by_user)
+            checkUUIDsAreNotUsedByTablesReadOnDemand(captured_create, context);
+
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
-        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 

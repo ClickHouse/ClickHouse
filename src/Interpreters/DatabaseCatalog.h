@@ -233,6 +233,13 @@ public:
     void removeViewDependency(const StorageID & source_table_id, const StorageID & view_id);
     std::vector<StorageID> getDependentViews(const StorageID & source_table_id) const;
 
+    /// `getDependentViews` knows only the views whose definitions were read. If the database of the table reads definitions
+    /// on demand, reads all of them. Must not be called while a table is being loaded, because it waits for all tables.
+    void loadDependentViewsOnDemand(const StorageID & source_table_id) const;
+
+    /// The same as `getDependentViews`, but also finds the views whose definitions were not read yet.
+    std::vector<StorageID> getDependentViewsForInsert(const StorageID & source_table_id) const;
+
     /// Detach all source-side view-dependency edges of a source table (the table is the source of one
     /// or more materialized views) and return the list of dependent views. Used by `RENAME TABLE`
     /// to re-key these edges under the new storage id via `addSourceViewDependencies`.
@@ -272,6 +279,9 @@ public:
     static String getPathForUUID(const UUID & uuid);
 
     DatabaseAndTable tryGetByUUID(const UUID & uuid) const;
+
+    /// The same, but also finds a table whose definition was not read yet. If there is no such table, reads all definitions.
+    StoragePtr tryGetTableByUUIDOnDemand(const UUID & uuid) const;
 
     String getPathForDroppedMetadata(const StorageID & table_id) const;
     String getPathForMetadata(const StorageID & table_id) const;

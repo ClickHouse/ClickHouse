@@ -664,6 +664,7 @@ void StorageNATS::read(
             "Direct select is not allowed. To enable use setting `stream_like_engine_allow_direct_select`. Be aware that usually the read "
             "data is removed from the queue.");
 
+    DatabaseCatalog::instance().loadDependentViewsOnDemand(getStorageID());
     if (!DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageNATS with attached materialized views");
 

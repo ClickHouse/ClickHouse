@@ -75,6 +75,13 @@ VectorWithMemoryTracking<StorageID> getInnerTables(const IStorage & table, const
     return inner_tables;
 }
 
+/// A database can be renamed only if all its tables allow it, also those that were not loaded yet.
+void loadTablesReadOnDemand(const IDatabase & database, const ContextPtr & context)
+{
+    if (database.readsDefinitionsOnDemand())
+        database.getTablesIterator(context, /*filter_by_table_name=*/ {}, /*skip_not_loaded=*/ false);
+}
+
 /// The inner tables that the server renames along with a table: those whose names are made of the name of the table
 /// and not of its UUID. That is if the table has no UUID (a database without UUIDs), or if it moves to another database
 /// (see `StorageMaterializedView::renameInMemory`, `StorageTimeSeries::renameInMemory`).
@@ -556,6 +563,9 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery & rename,
         /// Excludes table-level DDL in both databases.
         auto db_guards = catalog.getExclusiveDDLGuardsForDatabases(old_name, new_name);
 
+        loadTablesReadOnDemand(*db, getContext());
+        loadTablesReadOnDemand(*other_db, getContext());
+
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*other_db, new_name, getContext(), /*is_drop_database*/ false);
 
@@ -576,6 +586,8 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery & rename,
         auto db_guard = catalog.getExclusiveDDLGuardForDatabase(old_name);
 
         catalog.assertDatabaseDoesntExist(new_name);
+
+        loadTablesReadOnDemand(*db, getContext());
 
         /// Views from the same database are checked too: their stored query keeps the old database name.
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);

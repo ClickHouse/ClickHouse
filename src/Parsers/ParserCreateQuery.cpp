@@ -2125,7 +2125,7 @@ When enabled, tables are not fully loaded during database startup. Instead, a li
 CREATE DATABASE db_name ENGINE = Atomic SETTINGS lazy_load_tables = 1;
 ```
 
-Applies to database engines that store table metadata on disk (e.g. `Atomic`, `Ordinary`). Views, materialized views, dictionaries, `Alias` tables, `TimeSeries` tables, and tables backed by table functions are always loaded eagerly regardless of this setting.
+Applies to database engines that store table metadata on disk (e.g. `Atomic`, `Ordinary`). Views, materialized views, dictionaries, `Alias` tables, `TimeSeries` tables, and tables backed by table functions are always loaded eagerly regardless of this setting, except in a database on a read-only disk (see below).
 
 **When to use:** This setting is useful for databases with a large number of tables (hundreds or thousands) where only a subset is actively queried. It reduces server startup time and memory usage by deferring the creation of table engine objects, scanning of data parts, and initialization of background threads until first access.
 
@@ -2139,6 +2139,14 @@ Applies to database engines that store table metadata on disk (e.g. `Atomic`, `O
 - `SELECT`, `INSERT`, `ALTER`, `DROP` transparently trigger loading of the real table engine on first use.
 - `RENAME TABLE` works without triggering a load.
 - Once a table is loaded, it stays loaded for the lifetime of the server process.
+
+**Databases on a read-only disk:** Since version 27.1, if the metadata disk of the database is read-only, table names are taken from the directory listing. The definition of a table is read when the table is first accessed.
+
+- `SHOW TABLES`, autocomplete, and shutdown do not read definitions.
+- Queries about all tables, such as `SELECT * FROM system.tables`, read all definitions. An `INSERT` into a table of the database also does, to find the materialized views of the table. `RENAME DATABASE` also reads all definitions, to check that every table allows it. `CREATE TABLE` with an explicit UUID also does, to check that no table uses this UUID. The first query of a `TimeSeries` table also does if an inner table of it was renamed, to find that table by its UUID. A direct `SELECT` from a streaming table also does, because it is refused if the table has materialized views.
+- Views, dictionaries, and streaming tables start at their first access. Until then, a materialized view does not receive rows inserted into a table of another database.
+- An invalid definition is reported when the table is accessed, not when the database is attached. Only users with the `SHOW COLUMNS` privilege on the table see the reason; it is also in the server log.
+- `DROP` and `RENAME` check only dependencies from definitions that were read. The dependency and owner columns of `system.tables` also use only these definitions.
 
 **Limitations:**
 

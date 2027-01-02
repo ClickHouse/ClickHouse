@@ -175,8 +175,13 @@ ColumnPtr getFilteredTables(
         {
             if (engine_column || uuid_column)
             {
+                IDatabase::FilterByNameFunction filter_by_access;
+                if (database->readsDefinitionsOnDemand())
+                    filter_by_access = [access = context->getAccess(), database_name](const String & name)
+                    { return access->isGranted(AccessType::SHOW_TABLES, database_name, name); };
+
                 auto table_it = database->getTablesIteratorWithHint(context,
-                                                                       /* filter_by_table_name */ {},
+                                                                       filter_by_access,
                                                                        /* skip_not_loaded */ false,
                                                                        tables_filter);
                 for (; table_it->isValid(); table_it->next())
@@ -368,9 +373,13 @@ protected:
     /// The names that survived `getFilteredTables` are exactly the ones this source can emit, so
     /// hand them to the database as the enumeration filter: a query that pins the table names
     /// down never makes a database resolve, or fetch from a remote catalog, anything else.
-    IDatabase::FilterByNameFunction getFilterByTableName() const
+    IDatabase::FilterByNameFunction getFilterByTableName(bool check_access) const
     {
-        return [this](const String & name) { return tables.contains(name); };
+        if (!check_access)
+            return [this](const String & name) { return tables.contains(name); };
+
+        return [this, access = context->getAccess(), database_name = databases_cursor.getDatabaseName()](const String & name)
+        { return tables.contains(name) && access->isGranted(AccessType::SHOW_TABLES, database_name, name); };
     }
 
     NameToNameMap getSelectParamters(const StorageMetadataPtr & metadata_snapshot)
@@ -434,12 +443,11 @@ protected:
     }
 
 
-    /// The caller has already verified `SHOW_TABLES` for this database,
-    /// so no per-table access check is needed.
-    size_t fillTableNamesOnly(MutableColumns & res_columns)
+    /// Unless `check_access` is set, the caller has already verified `SHOW_TABLES` for this database.
+    size_t fillTableNamesOnly(MutableColumns & res_columns, bool check_access)
     {
         auto table_details = databases_cursor.getDatabase()->getLightweightTablesIteratorWithHint(context,
-                                getFilterByTableName(),
+                                getFilterByTableName(check_access),
                                 /* skip_not_loaded */ false,
                                 tables_filter);
 
@@ -703,6 +711,10 @@ protected:
             const String & database_name = databases_cursor.getDatabaseName();
             const bool need_to_check_access_for_tables = need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_TABLES, database_name);
 
+            const DatabasePtr & database = databases_cursor.getDatabase();
+            /// Filter by access before the tables are requested, so that the definitions of the other tables are not read.
+            const bool filter_by_access = need_to_check_access_for_tables && database->readsDefinitionsOnDemand();
+
             /// This is for queries similar to 'show tables', where only name of the table is needed
             auto needed_columns = getPort().getHeader().getColumnsWithTypeAndName();
             bool needs_one_column = (needed_columns.size() == 1 && needed_columns[0].name == "name");
@@ -713,18 +725,18 @@ protected:
 
             /// A database whose iterator survived a block boundary was started on the
             /// slow path and must be finished there, not re-emitted whole.
-            if ((needs_one_column || needs_two_columns) && !need_to_check_access_for_tables && !databases_cursor.hasTablesIterator())
+            if ((needs_one_column || needs_two_columns) && (!need_to_check_access_for_tables || filter_by_access)
+                && !databases_cursor.hasTablesIterator())
             {
-                size_t rows_added = fillTableNamesOnly(res_columns);
+                size_t rows_added = fillTableNamesOnly(res_columns, filter_by_access);
                 rows_count += rows_added;
                 databases_cursor.skipCurrentDatabase();
                 continue;
             }
 
-            const DatabasePtr & database = databases_cursor.getDatabase();
             if (!databases_cursor.hasTablesIterator())
                 databases_cursor.setTablesIterator(database->getTablesIteratorWithHint(context,
-                        getFilterByTableName(),
+                        getFilterByTableName(filter_by_access),
                         /* skip_not_loaded */ false,
                         tables_filter));
 

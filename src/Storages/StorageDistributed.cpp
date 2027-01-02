@@ -1870,7 +1870,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
 
     /// The shards insert into the underlying table, which does not push to the views of this table.
     if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
-        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
+        && !DatabaseCatalog::instance().getDependentViewsForInsert(getStorageID()).empty())
         return {};
 
     /// This is the only place source SELECT access is enforced in this case

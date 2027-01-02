@@ -778,6 +778,11 @@ size_t currentPoolOr(size_t pool)
     return current_load_job ? current_load_job->executionPool() : pool;
 }
 
+bool isExecutingLoadJob()
+{
+    return current_load_job != nullptr;
+}
+
 bool static detectWaitDependentDeadlock(const LoadJobPtr & waited)
 {
     if (waited.get() == current_load_job)

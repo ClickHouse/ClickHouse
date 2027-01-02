@@ -167,12 +167,17 @@ void DatabaseAtomic::attachTable(ContextPtr /* context_ */, const String & name,
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::attachTable");
     chassert(relative_table_path != data_path && !relative_table_path.empty());
+    const bool on_demand = readsDefinitionsOnDemand();
     DetachedTables not_in_use;
     std::lock_guard lock(mutex);
     createDirectoriesUnlocked();
     not_in_use = cleanupDetachedTables();
     auto table_id = table->getStorageID();
     assertDetachedTableNotInUse(table_id.uuid);
+    /// If definitions are read on demand, two of them can have the same UUID, and their tables can be attached concurrently.
+    if (on_demand && table_id.hasUUID() && DatabaseCatalog::instance().tryGetByUUID(table_id.uuid).first)
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Cannot attach table {}: its UUID {} is already in use",
+            table_id.getFullTableName(), table_id.uuid);
     DatabaseOrdinary::attachTableUnlocked(name, table);
     table_name_to_path.emplace(std::make_pair(name, relative_table_path));
 }
@@ -257,15 +262,31 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
 ASTPtr DatabaseAtomic::tryGetCreateQueryOfTableFailedToLoad(const String & name) const
 {
     LoadTaskPtr task;
+    bool on_demand = false;
     {
         std::lock_guard lock(mutex);
-        auto it = load_table.find(name);
-        if (it == load_table.end())
-            return nullptr;
-        task = it->second;
+        if (auto it = load_table.find(name); it != load_table.end())
+        {
+            task = it->second;
+        }
+        else
+        {
+            task = tryGetOnDemandTaskUnlocked(name);
+            on_demand = true;
+        }
     }
 
+    if (!task)
+        return nullptr;
+
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs_from_client;
+    if (on_demand)
+        hide_logs_from_client.emplace();
+
     waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw*/ true);
+
+    if (on_demand && (*task->goals().begin())->status() != LoadStatus::FAILED)
+        return nullptr;
 
     {
         std::lock_guard lock(mutex);
@@ -273,8 +294,9 @@ ASTPtr DatabaseAtomic::tryGetCreateQueryOfTableFailedToLoad(const String & name)
             return nullptr;
     }
 
-    auto create_query = getCreateQueryFromMetadata(name, /*throw_on_error*/ true);
-    chassert(create_query->as<const ASTCreateQuery &>().uuid != UUIDHelpers::Nil);
+    /// The caller has not checked the access rights yet, and a syntax error quotes the definition.
+    auto create_query = getCreateQueryFromMetadata(name, /*throw_on_error*/ !on_demand);
+    chassert(!create_query || create_query->as<const ASTCreateQuery &>().uuid != UUIDHelpers::Nil);
     return create_query;
 }
 
@@ -287,7 +309,7 @@ void DatabaseAtomic::dropTableFailedToLoad(ContextPtr /*context*/, const String 
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(table_name));
 
     StorageID table_id(getDatabaseName(), table_name, create_query->as<const ASTCreateQuery &>().uuid);
-    chassert(DatabaseCatalog::instance().hasUUIDMapping(table_id.uuid));
+    chassert(readsDefinitionsOnDemand() || DatabaseCatalog::instance().hasUUIDMapping(table_id.uuid));
 
     String table_metadata_path = getObjectMetadataPath(table_name);
     String table_metadata_path_drop = DatabaseCatalog::instance().getPathForDroppedMetadata(table_id);
@@ -321,6 +343,9 @@ void DatabaseAtomic::detachTableFailedToLoad(ContextPtr query_context, const Str
         .is_permanently = false};
     {
         std::lock_guard lock(mutex);
+        if (auto task = tryGetOnDemandTaskUnlocked(table_name); task && (*task->goals().begin())->status() != LoadStatus::FAILED)
+            throw Exception(ErrorCodes::UNFINISHED, "Table {}.{} is being loaded by another query",
+                backQuote(database_name), backQuote(table_name));
         snapshot_detached_tables.emplace(table_name, std::move(snapshot));
         eraseAsyncLoadState(table_name);
     }
@@ -663,8 +688,10 @@ UUID DatabaseAtomic::tryGetTableUUID(const String & table_name) const
     return UUIDHelpers::Nil;
 }
 
-void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, LoadingStrictnessLevel mode)
+void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr local_context, LoadingStrictnessLevel mode)
 {
+    DatabaseOrdinary::beforeLoadingMetadata(local_context, mode);
+
     auto db_disk = getDisk();
 
     if (mode != LoadingStrictnessLevel::FORCE_RESTORE)

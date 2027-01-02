@@ -638,6 +638,21 @@ DatabaseAndTable DatabaseCatalog::tryGetByUUID(const UUID & uuid) const
 }
 
 
+StoragePtr DatabaseCatalog::tryGetTableByUUIDOnDemand(const UUID & uuid) const
+{
+    if (auto table = tryGetByUUID(uuid).second)
+        return table;
+
+    for (const auto & [_, database] : getDatabases(GetDatabasesOptions{}))
+    {
+        database->loadTableByUUIDOnDemand(uuid);
+        if (auto table = tryGetByUUID(uuid).second)
+            return table;
+    }
+    return nullptr;
+}
+
+
 DatabaseAndTable DatabaseCatalog::getTableImpl(
     const StorageID & table_id,
     ContextPtr context_,
@@ -1469,6 +1484,19 @@ std::vector<StorageID> DatabaseCatalog::getDependentViews(const StorageID & sour
     /// See the comment for `view_dependencies`.
     chassert(std::ranges::none_of(views, &StorageID::hasUUID));
     return views;
+}
+
+void DatabaseCatalog::loadDependentViewsOnDemand(const StorageID & source_table_id) const
+{
+    if (source_table_id.hasDatabase())
+        if (auto database = tryGetDatabase(source_table_id.getDatabaseName()); database && database->readsDefinitionsOnDemand())
+            database->getTablesIterator(getContext(), /*filter_by_table_name=*/ {}, /*skip_not_loaded=*/ false);
+}
+
+std::vector<StorageID> DatabaseCatalog::getDependentViewsForInsert(const StorageID & source_table_id) const
+{
+    loadDependentViewsOnDemand(source_table_id);
+    return getDependentViews(source_table_id);
 }
 
 std::vector<StorageID> DatabaseCatalog::takeSourceViewDependencies(const StorageID & source_table_id)

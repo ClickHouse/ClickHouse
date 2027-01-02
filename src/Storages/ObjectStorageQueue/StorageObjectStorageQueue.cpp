@@ -886,10 +886,12 @@ void StorageObjectStorageQueue::read(
         std::lock_guard lock(mutex);
         do_commit_on_select = commit_on_select;
     }
-    if (do_commit_on_select && getDependencies() > 0)
+    if (do_commit_on_select)
     {
-        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
-                        "Cannot read from {} with attached materialized views and commit_on_select=1", getName());
+        DatabaseCatalog::instance().loadDependentViewsOnDemand(getStorageID());
+        if (getDependencies() > 0)
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                            "Cannot read from {} with attached materialized views and commit_on_select=1", getName());
     }
 
     FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_in_direct_select);

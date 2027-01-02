@@ -147,12 +147,32 @@ static void fillDataWithDatabasesTablesColumns(MutableColumns & res_columns, con
         const bool check_access_for_columns_in_db = check_access_for_columns
             && !access->isGranted(AccessType::SHOW_COLUMNS, database_name);
 
-        for (auto iterator = database_ptr->getTablesIterator(context); iterator->isValid(); iterator->next())
+        const bool only_names_of_not_loaded = database_ptr->readsDefinitionsOnDemand();
+        NameSet loaded_tables;
+
+        for (auto iterator = database_ptr->getTablesIterator(context, /*filter_by_table_name=*/ {}, /*skip_not_loaded=*/ only_names_of_not_loaded);
+             iterator->isValid(); iterator->next())
         {
             const auto & table_name = iterator->name();
             const auto & table = iterator->table();
             fillDataWithTableColumns(database_name, table_name, table, res_columns, context,
                 check_access_for_tables_in_db, check_access_for_columns_in_db);
+            if (only_names_of_not_loaded)
+                loaded_tables.insert(table_name);
+        }
+
+        if (only_names_of_not_loaded)
+        {
+            for (const auto & table_name : database_ptr->getAllTableNames(context))
+            {
+                if (loaded_tables.contains(table_name))
+                    continue;
+                if (check_access_for_tables_in_db && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
+                    continue;
+                res_columns[0]->insert(table_name);
+                res_columns[1]->insert(TABLE_CONTEXT);
+                res_columns[2]->insert(database_name);
+            }
         }
     }
 

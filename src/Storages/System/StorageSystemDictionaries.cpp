@@ -6,10 +6,12 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <Databases/IDatabase.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Access/ContextAccess.h>
 #include <Storages/System/StorageSystemDictionaries.h>
@@ -117,10 +119,61 @@ VirtualColumnsDescription StorageSystemDictionaries::createVirtuals()
     return desc;
 }
 
-void StorageSystemDictionaries::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
+Block StorageSystemDictionaries::getFilterSampleBlock() const
+{
+    return {
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "name" },
+    };
+}
+
+/// Only the definition tells whether a table is a dictionary, and the loader knows a dictionary only after that definition was read.
+static void loadDictionariesOnDemand(const ContextPtr & context, const ActionsDAG::Node * predicate)
+{
+    const auto access = context->getAccess();
+    const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{});
+
+    MutableColumnPtr database_column = ColumnString::create();
+    MutableColumnPtr name_column = ColumnString::create();
+    for (const auto & [database_name, database] : databases)
+    {
+        if (!database->readsDefinitionsOnDemand())
+            continue;
+
+        for (const auto & table_name : database->getAllTableNames(context))
+        {
+            if (!access->isGranted(AccessType::SHOW_DICTIONARIES, database_name, table_name))
+                continue;
+            database_column->insert(database_name);
+            name_column->insert(table_name);
+        }
+    }
+
+    Block block
+    {
+        { std::move(database_column), make_intrusive<DataTypeString>(), "database" },
+        { std::move(name_column), make_intrusive<DataTypeString>(), "name" },
+    };
+    if (!block.rows())
+        return;
+    VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
+
+    std::map<String, NameSet> names_by_database;
+    for (size_t i = 0; i < block.rows(); ++i)
+        names_by_database[(*block.getByName("database").column)[i].safeGet<String>()].insert(
+            (*block.getByName("name").column)[i].safeGet<String>());
+
+    for (const auto & [database_name, names] : names_by_database)
+        databases.at(database_name)->getTablesIterator(
+            context, [&](const String & name) { return names.contains(name); }, /*skip_not_loaded=*/ false);
+}
+
+void StorageSystemDictionaries::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node * predicate, std::vector<UInt8>) const
 {
     const auto access = context->getAccess();
     const bool need_to_check_access_for_dictionaries = !access->isGranted(AccessType::SHOW_DICTIONARIES);
+
+    loadDictionariesOnDemand(context, predicate);
 
     const auto & external_dictionaries = context->getExternalDictionariesLoader();
 
