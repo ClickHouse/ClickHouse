@@ -50,6 +50,15 @@ do
         -q "SELECT d * 2 FROM table" < "$DATA_DIR/$name.bin" 2>&1)
     echo "$output" | grep -oE "Dynamic column stores type .+ cannot execute function [A-Za-z]+" | head -1
     echo "$output" | grep -oE "\(INCORRECT_DATA\)" | head -1
+
+    # Merging an older part with a new type promotes the shared `Int64` values.
+    # They must stay with their original rows when the merged part is read back.
+    $CLICKHOUSE_LOCAL -q "
+        CREATE TABLE t (id UInt64, d Dynamic(max_types=2)) ENGINE = MergeTree ORDER BY id;
+        INSERT INTO t SELECT rowNumberInBlock(), d FROM file('$DATA_DIR/$name.bin', Native, 'd Dynamic(max_types=1)');
+        INSERT INTO t VALUES (10, 'str');
+        OPTIMIZE TABLE t FINAL;
+        SELECT id, d FROM t ORDER BY id;"
 done
 
 rm -rf "$DATA_DIR"

@@ -550,6 +550,7 @@ public:
 
 private:
     void createVariantInfo(const DataTypePtr & variant_type);
+    void insertFromWithTypePromotion(const ColumnDynamic & dynamic_src, size_t n);
 
     /// Combine current variant with the other variant and return global discriminators mapping
     /// from other variant to the combined one. It's used for inserting from
