@@ -3,3 +3,4 @@
 3
 AggregateFunction(sumOrderBy(\'0 ASC LIMIT 2\'), UInt8, UInt8)
 [4,2,1]
+AggregateFunction(sumOrderBy(\'0 ASC LIMIT 1\'), UInt8, UInt8)	2

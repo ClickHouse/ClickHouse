@@ -26,7 +26,7 @@ FROM
 
 SELECT toTypeName(sumState(x ORDER BY k LIMIT 2)) FROM values('x UInt8, k UInt8', (1, 1));
 
-SELECT groupArrayIfOrderByMerge('0 DESC')(st)
+SELECT groupArrayOrderByIfMerge('0 DESC')(st)
 FROM
 (
     SELECT part, groupArrayIfState(x, x != 3 ORDER BY k DESC) AS st
@@ -34,8 +34,12 @@ FROM
     GROUP BY part
 );
 
+-- The outermost `If` stays outside of `OrderBy` as well, also above `State`.
+SELECT toTypeName(sumStateIf(x, x > 1 ORDER BY k LIMIT 1)), finalizeAggregation(sumStateIf(x, x > 1 ORDER BY k LIMIT 1))
+FROM values('x UInt8, k UInt8', (1, 1), (2, 2), (3, 3));
+
 -- `State` under another combinator cannot have `OrderBy` inside it without moving the arguments of the outer combinator.
-SELECT sumStateIf(x, x > 1 ORDER BY k) FROM values('x UInt8, k UInt8', (1, 1)); -- { serverError NOT_IMPLEMENTED }
+SELECT sumStateArray([x] ORDER BY k) FROM values('x UInt8, k UInt8', (1, 1)); -- { serverError NOT_IMPLEMENTED }
 
 -- `SimpleState` keeps the final value of the function, so `OrderBy` inside it is rejected as for any function that is not simple.
 SELECT sumSimpleState(x ORDER BY k LIMIT 1) FROM values('x UInt8, k UInt8', (1, 1)); -- { serverError BAD_ARGUMENTS }

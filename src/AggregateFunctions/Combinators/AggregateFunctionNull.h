@@ -1111,15 +1111,15 @@ class AggregateFunctionNullVariadic final : public AggregateFunctionNullBase<
                                                 AggregateFunctionNullVariadic<result_is_nullable, serialize_flag>>
 {
 public:
-    /// The arguments before `first_checked_argument_` are passed to the nested function as is, even if they are Nullable,
-    /// and the rows where only they are NULL are not skipped. It is used when an `OrderBy` combinator, which handles
-    /// its Nullable arguments itself, is under a combinator with its own trailing arguments, e.g. `groupArrayOrderByArgMin`.
+    /// The arguments whose bits are set in `unchecked_arguments_mask_` are passed to the nested function as is, even if they
+    /// are Nullable, and the rows where only they are NULL are not skipped. It is used for the sort keys of an `OrderBy`
+    /// combinator, which handles them itself, under a combinator with its own trailing arguments, e.g. `groupArrayOrderByArgMin`.
     AggregateFunctionNullVariadic(
-        AggregateFunctionPtr nested_function_, const DataTypes & arguments, const Array & params, size_t first_checked_argument_ = 0)
+        AggregateFunctionPtr nested_function_, const DataTypes & arguments, const Array & params, UInt64 unchecked_arguments_mask_ = 0)
         : AggregateFunctionNullBase<result_is_nullable, serialize_flag, AggregateFunctionNullVariadic<result_is_nullable, serialize_flag>>(
             std::move(nested_function_), arguments, params)
         , number_of_arguments(arguments.size())
-        , first_checked_argument(first_checked_argument_)
+        , unchecked_arguments_mask(unchecked_arguments_mask_)
     {
         if (number_of_arguments == 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Single argument is passed to AggregateFunctionNullVariadic");
@@ -1130,7 +1130,7 @@ public:
                 size_t(MAX_ARGS));
 
         for (size_t i = 0; i < number_of_arguments; ++i)
-            is_nullable[i] = i >= first_checked_argument && arguments[i]->isNullable();
+            is_nullable[i] = !((unchecked_arguments_mask >> i) & 1) && arguments[i]->isNullable();
     }
 
     using IAggregateFunction::argument_types;
@@ -1141,7 +1141,7 @@ public:
         /// Create new aggregate function for merging final states if the nested function has a different implementation
         if (nested_function_for_merging_final.get() != this->nested_function.get())
             return std::make_shared<AggregateFunctionNullVariadic<result_is_nullable, serialize_flag>>(
-                nested_function_for_merging_final, argument_types, parameters, first_checked_argument);
+                nested_function_for_merging_final, argument_types, parameters, unchecked_arguments_mask);
         return IAggregateFunction::getAggregateFunctionForMergingFinal();
     }
 
@@ -1358,7 +1358,7 @@ public:
 private:
     enum { MAX_ARGS = 8 };
     size_t number_of_arguments = 0;
-    size_t first_checked_argument = 0;
+    UInt64 unchecked_arguments_mask = 0;
     std::array<char, MAX_ARGS> is_nullable;    /// Plain array is better than std::vector due to one indirection less.
 };
 

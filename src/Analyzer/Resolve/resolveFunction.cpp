@@ -3287,21 +3287,31 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         params_nodes.insert(params_nodes.begin(), std::make_shared<ConstantNode>(sort_desc_str));
         parameters.insert(parameters.begin(), Field(sort_desc_str));
 
-        /// 5. Append sort-key expressions to the function arguments.
-        ///    AggregateFunctionOrderBy reads the trailing N arguments as sort keys
-        ///    (where N comes from the combinator's getNumberOfNestedArguments).
-        auto & args_nodes = function_node.getArguments().getNodes();
-        for (auto & sort_node : order_by_nodes)
-        {
-            auto & sort_typed = sort_node->as<SortNode &>();
-            args_nodes.push_back(sort_typed.getExpression());
-        }
-        arguments_projection_names.insert(
-            arguments_projection_names.end(), sort_expressions_projection_names.begin(), sort_expressions_projection_names.end());
-
-        /// 6. Rename: f -> fOrderBy. From now on the factory dispatches to the OrderBy combinator.
+        /// 5. Rename: f -> fOrderBy. From now on the factory dispatches to the OrderBy combinator.
         ///    The outermost `State` combinators stay outside: `sumState` -> `sumOrderByState`, so the states can be merged.
-        function_name = AggregateFunctionFactory::instance().getNameWithOrderByCombinator(function_name);
+        ///    The outermost `If` combinators stay outside too: `sumIf` -> `sumOrderByIf`, so the rows are filtered
+        ///    before they are ordered and limited, as required for `FILTER (WHERE ...)`.
+        size_t outer_trailing_arguments = 0;
+        function_name = AggregateFunctionFactory::instance().getNameWithOrderByCombinator(function_name, outer_trailing_arguments);
+
+        /// 6. Insert sort-key expressions into the function arguments.
+        ///    AggregateFunctionOrderBy reads the trailing N arguments as sort keys
+        ///    (where N comes from the combinator's getNumberOfNestedArguments),
+        ///    but they are followed by the conditions of the outer `If` combinators.
+        auto & args_nodes = function_node.getArguments().getNodes();
+        if (outer_trailing_arguments > args_nodes.size())
+            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                "Aggregate function {} requires at least {} arguments. In scope {}",
+                backQuote(function_name), outer_trailing_arguments, scope.scope_node->formatASTForErrorMessage());
+
+        size_t sort_keys_position = args_nodes.size() - outer_trailing_arguments;
+        QueryTreeNodes sort_expressions;
+        for (auto & sort_node : order_by_nodes)
+            sort_expressions.push_back(sort_node->as<SortNode &>().getExpression());
+        args_nodes.insert(args_nodes.begin() + sort_keys_position, sort_expressions.begin(), sort_expressions.end());
+        arguments_projection_names.insert(
+            arguments_projection_names.begin() + sort_keys_position,
+            sort_expressions_projection_names.begin(), sort_expressions_projection_names.end());
 
         /// 7. Clear the combinator markers so subsequent passes don't try to re-process them.
         function_node.clearOrderByCombinator();

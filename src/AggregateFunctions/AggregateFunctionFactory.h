@@ -117,9 +117,13 @@ public:
     /// except the outermost `State` and `SimpleState` combinators, which stay outside of it, e.g. `sumOrderByState` for `sumState`.
     /// Otherwise a state would be produced from the rows ordered and limited in each part of the data separately,
     /// and merging such states would give a result different from the result of the function over all the rows.
-    /// Throws if `State` or `SimpleState` is under another combinator, e.g. in `sumStateIf`, because `OrderBy`
+    /// The outermost `If` combinators stay outside as well, e.g. `groupArrayOrderByIf` for `groupArrayIf`, so the rows
+    /// are filtered before they are ordered and limited, as for `FILTER (WHERE ...)`, which is parsed as the `If` combinator.
+    /// `outer_trailing_arguments` is set to the number of the trailing arguments of these combinators (the conditions):
+    /// the sort keys must be passed before them.
+    /// Throws if `State` or `SimpleState` is under another combinator, e.g. in `sumStateArray`, because `OrderBy`
     /// cannot be applied inside it without moving the arguments of the outer combinators.
-    [[nodiscard]] String getNameWithOrderByCombinator(const String & name) const;
+    [[nodiscard]] String getNameWithOrderByCombinator(const String & name, size_t & outer_trailing_arguments) const;
 
 private:
     /// The argument types after the conversion of the `Variant` arguments that the function, or the outermost combinator,
@@ -134,9 +138,9 @@ private:
     /// Whether there is the `OrderBy` combinator among the combinators of the function, e.g. in `groupArrayOrderByIf`.
     [[nodiscard]] bool hasOrderByCombinator(const String & name) const;
 
-    /// For a function with the `OrderBy` combinator under another combinator, which has Nullable trailing arguments of its own,
-    /// e.g. `groupArrayOrderByArgMin('0 ASC')(v, k, m)` with a Nullable `m`: skips the rows where only these arguments are NULL.
-    /// Returns nullptr if it is not the case.
+    /// For a function with the `OrderBy` combinator under a combinator with trailing arguments of its own,
+    /// e.g. `groupArrayOrderByArgMin('0 ASC')(v, k, m)`: skips the rows where an argument other than a sort key of `OrderBy`
+    /// is NULL, e.g. `v` or `m`. Returns nullptr if it is not the case, or if there are no such Nullable arguments.
     [[nodiscard]] AggregateFunctionPtr tryGetWithNullableOwnArgumentsOfOuterCombinator(
         const String & name,
         NullsAction action,

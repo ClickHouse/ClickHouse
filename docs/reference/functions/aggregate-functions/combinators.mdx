@@ -275,7 +275,9 @@ SELECT uniqUpTo(3)(x ORDER BY ts) FROM t;
 SELECT uniqUpToOrderBy('0 ASC', 3)(x, ts) FROM t;
 ```
 
-With the `-State` combinator as the outermost combinator, `OrderBy` is applied inside it, so the states keep the rows with their sort keys and are merged to the same result as of the function over all the rows: `sumState(x ORDER BY ts LIMIT 10)` is `sumOrderByState('0 ASC LIMIT 10')(x, ts)`, and its states are merged by `sumOrderByMerge('0 ASC LIMIT 10')`. The syntax is not supported when `-State` is under another combinator, such as in `sumStateIf`. The `-SimpleState` combinator is not supported, because its state keeps only the final value and not the sort keys needed to merge the states correctly.
+With the `-If` combinator as the outermost combinator, including `FILTER (WHERE cond)`, which is parsed as `-If`, `OrderBy` is applied inside it, so the rows that do not satisfy the condition are filtered out before they are ordered and limited: `groupArray(v ORDER BY k LIMIT 2) FILTER (WHERE c)` and `groupArrayIf(v, c ORDER BY k LIMIT 2)` are `groupArrayOrderByIf('0 ASC LIMIT 2')(v, k, c)` and return the first two values among the rows where `c` is true.
+
+With the `-State` combinator as the outermost combinator, `OrderBy` is applied inside it, so the states keep the rows with their sort keys and are merged to the same result as of the function over all the rows: `sumState(x ORDER BY ts LIMIT 10)` is `sumOrderByState('0 ASC LIMIT 10')(x, ts)`, and its states are merged by `sumOrderByMerge('0 ASC LIMIT 10')`. The syntax is not supported when `-State` is under another combinator other than `-If`, such as in `sumStateArray`. The `-SimpleState` combinator is not supported, because its state keeps only the final value and not the sort keys needed to merge the states correctly.
 
 ## -OrDefault {#-ordefault}
 
