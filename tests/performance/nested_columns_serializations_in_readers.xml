@@ -1,0 +1,76 @@
+<test iceberg="0">
+    <!--
+        A reader of a wide part reads the flattened columns `stats.*` as subcolumns of one `Nested` column `stats`.
+        The part kept no serializations for that column, so for each of the N requested columns the reader built the
+        serializations of all N elements, once to find its serialization and once to check that the part has it.
+
+        No row passes `PREWHERE`, so the query does little more than create the readers of each part.
+
+        With `share_nested_offsets = 0` the same columns are not grouped into `Nested`. That is the control: the closer
+        the two queries are, the less the grouping costs.
+    -->
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>share_nested_offsets</name>
+            <values>
+                <value>1</value>
+                <value>0</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE nested_serializations_{share_nested_offsets}
+        (
+            id UInt64,
+            `stats.c00` Array(UInt8) DEFAULT [1], `stats.c01` Array(UInt8) DEFAULT [1], `stats.c02` Array(UInt8) DEFAULT [1], `stats.c03` Array(UInt8) DEFAULT [1],
+            `stats.c04` Array(UInt8) DEFAULT [1], `stats.c05` Array(UInt8) DEFAULT [1], `stats.c06` Array(UInt8) DEFAULT [1], `stats.c07` Array(UInt8) DEFAULT [1],
+            `stats.c08` Array(UInt8) DEFAULT [1], `stats.c09` Array(UInt8) DEFAULT [1], `stats.c10` Array(UInt8) DEFAULT [1], `stats.c11` Array(UInt8) DEFAULT [1],
+            `stats.c12` Array(UInt8) DEFAULT [1], `stats.c13` Array(UInt8) DEFAULT [1], `stats.c14` Array(UInt8) DEFAULT [1], `stats.c15` Array(UInt8) DEFAULT [1],
+            `stats.c16` Array(UInt8) DEFAULT [1], `stats.c17` Array(UInt8) DEFAULT [1], `stats.c18` Array(UInt8) DEFAULT [1], `stats.c19` Array(UInt8) DEFAULT [1],
+            `stats.c20` Array(UInt8) DEFAULT [1], `stats.c21` Array(UInt8) DEFAULT [1], `stats.c22` Array(UInt8) DEFAULT [1], `stats.c23` Array(UInt8) DEFAULT [1],
+            `stats.c24` Array(UInt8) DEFAULT [1], `stats.c25` Array(UInt8) DEFAULT [1], `stats.c26` Array(UInt8) DEFAULT [1], `stats.c27` Array(UInt8) DEFAULT [1],
+            `stats.c28` Array(UInt8) DEFAULT [1], `stats.c29` Array(UInt8) DEFAULT [1], `stats.c30` Array(UInt8) DEFAULT [1], `stats.c31` Array(UInt8) DEFAULT [1],
+            `stats.c32` Array(UInt8) DEFAULT [1], `stats.c33` Array(UInt8) DEFAULT [1], `stats.c34` Array(UInt8) DEFAULT [1], `stats.c35` Array(UInt8) DEFAULT [1],
+            `stats.c36` Array(UInt8) DEFAULT [1], `stats.c37` Array(UInt8) DEFAULT [1], `stats.c38` Array(UInt8) DEFAULT [1], `stats.c39` Array(UInt8) DEFAULT [1],
+            `stats.c40` Array(UInt8) DEFAULT [1], `stats.c41` Array(UInt8) DEFAULT [1], `stats.c42` Array(UInt8) DEFAULT [1], `stats.c43` Array(UInt8) DEFAULT [1],
+            `stats.c44` Array(UInt8) DEFAULT [1], `stats.c45` Array(UInt8) DEFAULT [1], `stats.c46` Array(UInt8) DEFAULT [1], `stats.c47` Array(UInt8) DEFAULT [1],
+            `stats.c48` Array(UInt8) DEFAULT [1], `stats.c49` Array(UInt8) DEFAULT [1], `stats.c50` Array(UInt8) DEFAULT [1], `stats.c51` Array(UInt8) DEFAULT [1],
+            `stats.c52` Array(UInt8) DEFAULT [1], `stats.c53` Array(UInt8) DEFAULT [1], `stats.c54` Array(UInt8) DEFAULT [1], `stats.c55` Array(UInt8) DEFAULT [1],
+            `stats.c56` Array(UInt8) DEFAULT [1], `stats.c57` Array(UInt8) DEFAULT [1], `stats.c58` Array(UInt8) DEFAULT [1], `stats.c59` Array(UInt8) DEFAULT [1],
+            `stats.c60` Array(UInt8) DEFAULT [1], `stats.c61` Array(UInt8) DEFAULT [1], `stats.c62` Array(UInt8) DEFAULT [1], `stats.c63` Array(UInt8) DEFAULT [1],
+            `stats.c64` Array(UInt8) DEFAULT [1], `stats.c65` Array(UInt8) DEFAULT [1], `stats.c66` Array(UInt8) DEFAULT [1], `stats.c67` Array(UInt8) DEFAULT [1],
+            `stats.c68` Array(UInt8) DEFAULT [1], `stats.c69` Array(UInt8) DEFAULT [1], `stats.c70` Array(UInt8) DEFAULT [1], `stats.c71` Array(UInt8) DEFAULT [1],
+            `stats.c72` Array(UInt8) DEFAULT [1], `stats.c73` Array(UInt8) DEFAULT [1], `stats.c74` Array(UInt8) DEFAULT [1], `stats.c75` Array(UInt8) DEFAULT [1],
+            `stats.c76` Array(UInt8) DEFAULT [1], `stats.c77` Array(UInt8) DEFAULT [1], `stats.c78` Array(UInt8) DEFAULT [1], `stats.c79` Array(UInt8) DEFAULT [1],
+            `stats.c80` Array(UInt8) DEFAULT [1], `stats.c81` Array(UInt8) DEFAULT [1], `stats.c82` Array(UInt8) DEFAULT [1], `stats.c83` Array(UInt8) DEFAULT [1],
+            `stats.c84` Array(UInt8) DEFAULT [1], `stats.c85` Array(UInt8) DEFAULT [1], `stats.c86` Array(UInt8) DEFAULT [1], `stats.c87` Array(UInt8) DEFAULT [1],
+            `stats.c88` Array(UInt8) DEFAULT [1], `stats.c89` Array(UInt8) DEFAULT [1], `stats.c90` Array(UInt8) DEFAULT [1], `stats.c91` Array(UInt8) DEFAULT [1],
+            `stats.c92` Array(UInt8) DEFAULT [1], `stats.c93` Array(UInt8) DEFAULT [1], `stats.c94` Array(UInt8) DEFAULT [1], `stats.c95` Array(UInt8) DEFAULT [1],
+            `stats.c96` Array(UInt8) DEFAULT [1], `stats.c97` Array(UInt8) DEFAULT [1], `stats.c98` Array(UInt8) DEFAULT [1], `stats.c99` Array(UInt8) DEFAULT [1]
+        )
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS share_nested_offsets = {share_nested_offsets}, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+            parts_to_delay_insert = 100000, parts_to_throw_insert = 100000
+    </create_query>
+
+    <!-- 200 parts of 10 rows. -->
+    <fill_query>SYSTEM STOP MERGES nested_serializations_{share_nested_offsets}</fill_query>
+    <fill_query>
+        INSERT INTO nested_serializations_{share_nested_offsets} (id) SELECT number FROM numbers(2000)
+        SETTINGS max_block_size = 10, max_insert_block_size = 10, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_insert_threads = 1
+    </fill_query>
+    <fill_query>
+        SELECT throwIf(count() != 200) FROM system.parts
+        WHERE database = currentDatabase() AND table = 'nested_serializations_{share_nested_offsets}' AND active AND part_type = 'Wide'
+    </fill_query>
+
+    <query>SELECT * FROM nested_serializations_{share_nested_offsets} PREWHERE cityHash64(id) = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS nested_serializations_{share_nested_offsets}</drop_query>
+</test>
