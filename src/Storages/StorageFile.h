@@ -81,8 +81,11 @@ public:
         static FileSource parse(const String & source, const ContextPtr & context, std::optional<bool> allow_archive_path_syntax = {});
     };
 
-    /// From file descriptor
-    StorageFile(int table_fd_, const CommonArguments & args);
+    /// From file descriptor. With `owns_table_fd_`, the storage closes the descriptor when it is destroyed,
+    /// but only if the constructor succeeds: otherwise the caller still owns it.
+    StorageFile(int table_fd_, const CommonArguments & args, bool owns_table_fd_ = false);
+
+    ~StorageFile() override;
 
     /// From user's file
     StorageFile(FileSource file_source_, const CommonArguments & args);
@@ -240,6 +243,7 @@ private:
 
     bool is_db_table = true;        /// Table is stored in real database, not user's file
     bool use_table_fd = false;      /// Use table_fd instead of path
+    bool owns_table_fd = false;     /// Close table_fd in the destructor
 
     bool supports_prewhere = false;
 
