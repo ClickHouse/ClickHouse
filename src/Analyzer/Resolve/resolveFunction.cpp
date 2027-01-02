@@ -56,6 +56,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Storages/StorageSet.h>
 #include <Interpreters/misc.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStreamColumnAccessor.h>
@@ -99,6 +100,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_function_early_short_circuit;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
@@ -1602,7 +1604,7 @@ QueryTreeNodePtr QueryAnalyzer::convertTupleToArray(
     return array_node;
 }
 
-/// casts node to target type with appropriate method (toString for strings, CAST for others)
+/// Casts `node` to the type that `CAST(node, target_type)` returns.
 QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     const QueryTreeNodePtr & node,
     const DataTypePtr & target_type,
@@ -1614,11 +1616,14 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     if (node_type->equals(*target_type) && promoteBoolForComparison(node_type, {target_type}) == node_type)
         return node;
 
-    auto cast_node = std::make_shared<FunctionNode>("CAST");
+    const auto cast_type = getCastReturnType(node_type, target_type, scope.context->getSettingsRef()[Setting::cast_keep_nullable]);
+
+    /// `CAST` checks its type against settings such as `allow_suspicious_low_cardinality_types`, `_CAST` does not.
+    auto cast_node = std::make_shared<FunctionNode>("_CAST");
     auto cast_args = std::make_shared<ListNode>();
     cast_args->getNodes().push_back(node);
     cast_args->getNodes().push_back(
-        std::make_shared<ConstantNode>(target_type->getName(), make_intrusive<DataTypeString>()));
+        std::make_shared<ConstantNode>(cast_type->getName(), make_intrusive<DataTypeString>()));
     cast_node->getArgumentsNode() = cast_args;
 
     QueryTreeNodePtr result = cast_node;

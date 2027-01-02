@@ -182,6 +182,21 @@ static String getExplicitTimeZoneOfDateTimeArgument(const DataTypePtr & source)
     return {};
 }
 
+DataTypePtr getCastReturnType(const DataTypePtr & from, const DataTypePtr & to, bool keep_nullable)
+{
+    /// CAST to `DateTime` or `DateTime64` without an explicit time zone should preserve
+    /// the time zone of the source argument when it is a `DateTime`/`DateTime64` with
+    /// an explicit time zone, matching the behavior of the `toDateTime`/`toDateTime64` functions.
+    auto type = substituteTimeZoneInDateTimeType(to, getExplicitTimeZoneOfDateTimeArgument(from));
+
+    /// Nullable(LowCardinality(T)) is not a valid type, so a LowCardinality target
+    /// carries NULL as LowCardinality(Nullable(T)) instead.
+    if (keep_nullable && canContainNull(*from))
+        return makeNullableOrLowCardinalityNullableSafe(type);
+
+    return type;
+}
+
 /** CastInternal does not preserve nullability of the data type,
   * i.e. CastInternal(toNullable(toInt8(1)) as Int32) will be Int32(1).
   *
@@ -314,17 +329,6 @@ protected:
         DataTypePtr type = DataTypeFactory::instance().get(type_col->getValue<String>());
         validateDataType(type, data_type_validation_settings);
 
-        /// CAST to `DateTime` or `DateTime64` without an explicit time zone should preserve
-        /// the time zone of the source argument when it is a `DateTime`/`DateTime64` with
-        /// an explicit time zone — matching the behavior of the `toDateTime`/`toDateTime64` functions.
-        /// Internal `_CAST` is excluded because it is used to enforce a target column's exact type.
-        if (!internal && !arguments.empty())
-        {
-            String source_timezone = getExplicitTimeZoneOfDateTimeArgument(arguments.front().type);
-            if (!source_timezone.empty())
-                type = substituteTimeZoneInDateTimeType(type, source_timezone);
-        }
-
         if (cast_type == CastType::accurateOrNull)
         {
             /// Variant handles NULLs by itself during conversions.
@@ -333,19 +337,15 @@ protected:
                 /// Reject types inside Tuple that cannot handle accurateOrNull's
                 /// ColumnNullable failure mechanism (e.g., Array, Map).
                 validateNestedTypesForAccurateCastOrNull(type);
-                return makeNullable(type);
+                type = makeNullable(type);
             }
         }
 
+        /// Internal `_CAST` is used to enforce a target column's exact type.
         if (internal)
             return type;
 
-        /// Nullable(LowCardinality(T)) is not a valid type, so a LowCardinality target
-        /// carries NULL as LowCardinality(Nullable(T)) instead.
-        if (keep_nullable && canContainNull(*arguments.front().type))
-            return makeNullableOrLowCardinalityNullableSafe(type);
-
-        return type;
+        return getCastReturnType(arguments.front().type, type, keep_nullable);
     }
 
     bool useDefaultImplementationForNulls() const override { return false; }
