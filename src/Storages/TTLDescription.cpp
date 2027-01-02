@@ -10,6 +10,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnVariant.h>
 #include <Compression/CompressionFactory.h>
+#include <Core/QualifiedTableName.h>
 #include <Core/Settings.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -25,6 +26,8 @@
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Access/Common/AccessRightsElement.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
@@ -54,6 +57,7 @@
 #include <Parsers/parseQuery.h>
 #include <Common/SipHash.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/quoteString.h>
 
 #include <optional>
 #include <unordered_set>
@@ -69,6 +73,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int BAD_ARGUMENTS;
 extern const int BAD_TTL_EXPRESSION;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
@@ -1263,6 +1268,8 @@ ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
 
 TTLDescription::TTLDescription(const TTLDescription & other)
     : mode(other.mode)
+    , destination_type(other.destination_type)
+    , if_exists(other.if_exists)
     , expression_ast(other.expression_ast ? other.expression_ast->clone() : nullptr)
     , expression_columns(other.expression_columns)
     , expression_source_columns(other.expression_source_columns)
@@ -1275,9 +1282,8 @@ TTLDescription::TTLDescription(const TTLDescription & other)
     , set_parts(other.set_parts)
     , aggregate_descriptions(other.aggregate_descriptions)
     , columns_named_like_expressions(other.columns_named_like_expressions)
-    , destination_type(other.destination_type)
     , destination_name(other.destination_name)
-    , if_exists(other.if_exists)
+    , destination_table(other.destination_table)
     , recompression_codec(other.recompression_codec)
 {
 }
@@ -1311,6 +1317,7 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
     columns_named_like_expressions = other.columns_named_like_expressions;
     destination_type = other.destination_type;
     destination_name = other.destination_name;
+    destination_table = other.destination_table;
     if_exists = other.if_exists;
 
     if (other.recompression_codec)
@@ -1609,7 +1616,10 @@ TTLDescription TTLDescription::getTTLFromAST(
     {
         result.mode = ttl_element->mode;
         result.destination_type = ttl_element->destination_type;
-        result.destination_name = ttl_element->destination_name;
+        if (result.destination_type == DataDestinationType::TABLE)
+            result.destination_table = std::make_shared<const QualifiedTableName>(ttl_element->destination_database, ttl_element->destination_name);
+        else
+            result.destination_name = ttl_element->destination_name;
         result.if_exists = ttl_element->if_exists;
 
         if (ttl_element->mode == TTLMode::DELETE)
@@ -1850,6 +1860,9 @@ TTLTableDescription TTLTableDescription::getTTLForTableFromAST(
         }
         else
         {
+            if (ttl.destination_type == DataDestinationType::TABLE && result.getTTLToTable())
+                throw Exception(ErrorCodes::BAD_TTL_EXPRESSION, "More than one TTL TO TABLE rule is not allowed");
+
             result.move_ttl.emplace_back(std::move(ttl));
         }
     }
@@ -1875,6 +1888,65 @@ TTLTableDescription TTLTableDescription::parse(
     FunctionNameNormalizer::visit(ast.get());
 
     return getTTLForTableFromAST(ast, columns, context, primary_key, validation_mode);
+}
+
+const TTLDescription * TTLTableDescription::getTTLToTable() const
+{
+    for (const auto & ttl : move_ttl)
+        if (ttl.destination_type == DataDestinationType::TABLE)
+            return &ttl;
+    return nullptr;
+}
+
+namespace
+{
+
+template <typename Element, typename Func>
+void forEachTTLToTable(Element & ttl_list, Func && func)
+{
+    for (const auto & child : ttl_list.children)
+        if (auto * element = child->template as<ASTTTLElement>(); element && element->destination_type == DataDestinationType::TABLE)
+            func(*element);
+}
+
+}
+
+bool hasTTLToTable(const IAST & ttl_list)
+{
+    bool found = false;
+    forEachTTLToTable(ttl_list, [&](const ASTTTLElement &) { found = true; });
+    return found;
+}
+
+void qualifyTTLToTableDestinations(IAST & ttl_list, const String & database)
+{
+    forEachTTLToTable(ttl_list, [&](ASTTTLElement & element)
+    {
+        if (element.destination_database.empty())
+            element.destination_database = database;
+    });
+}
+
+AccessRightsElements getTTLToTableAccess(const IAST & ttl_list, const String & database, const String & table)
+{
+    AccessRightsElements access;
+    forEachTTLToTable(ttl_list, [&](const ASTTTLElement & element)
+    {
+        access.emplace_back(AccessType::ALTER_MOVE_PARTITION | AccessType::SELECT, database, table);
+        access.emplace_back(AccessType::INSERT, element.destination_database, element.destination_name);
+    });
+    return access;
+}
+
+void checkNoRowPolicyForTTLToTable(const String & database, const String & table, const ContextPtr & context)
+{
+    auto filter = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+    if (filter && !filter->isAlwaysTrue())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot set a TTL TO TABLE rule on table {}.{} because a row policy applies to it. "
+            "The rule moves the data as it is stored, so its rows cannot be filtered",
+            backQuoteIfNeed(database), backQuoteIfNeed(table));
 }
 
 }

@@ -481,6 +481,9 @@ private:
 
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr context) override;
+    bool supportsTTLToTable() const override { return true; }
+    void movePartitionToTableByTTL(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr context, TTLMoveToTable & ttl_move) override;
+    void movePartitionToTableImpl(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr context, TTLMoveToTable * ttl_move);
 
     /// Throws if the table has a non-adaptive part, in any state or detached. Such a part takes its granule size from
     /// `index_granularity` whenever it is loaded, so the setting cannot change under it. Called under

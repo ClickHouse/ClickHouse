@@ -16,7 +16,10 @@ class ASTTTLElement : public IAST
 public:
     TTLMode mode;
     DataDestinationType destination_type;
+    /// The disk, the volume or the table.
     String destination_name;
+    /// The database of the table of `TO TABLE`: empty until the definition is qualified.
+    String destination_database;
     bool if_exists = false;
 
     /// The keys and the assignments of `GROUP BY ... SET ...` and the codec of `RECOMPRESS`.

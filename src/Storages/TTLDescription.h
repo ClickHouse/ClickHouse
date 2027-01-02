@@ -13,6 +13,8 @@ namespace DB
 
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
+class AccessRightsElements;
+struct QualifiedTableName;
 
 /// Assignment expression in TTL with GROUP BY
 struct TTLAggregateDescription
@@ -84,6 +86,14 @@ struct TTLDescription
 {
     TTLMode mode{};
 
+    /// Destination type, only valid for table TTLs.
+    /// For example DISK or VOLUME
+    DataDestinationType destination_type{};
+
+    /// If true, do nothing if DISK or VOLUME doesn't exist .
+    /// Only valid for table MOVE TTLs.
+    bool if_exists = false;
+
     /// Expression part of TTL AST:
     /// TTL d + INTERVAL 1 DAY
     ///    ^~~~~~~~~~~~~~~~~~~^
@@ -135,16 +145,12 @@ struct TTLDescription
     /// the other. Refused by `MergeTreeData::checkTTLExpressionNamesForCollision`.
     Names columns_named_like_expressions;
 
-    /// Destination type, only valid for table TTLs.
-    /// For example DISK or VOLUME
-    DataDestinationType destination_type{};
-
     /// Name of destination disk or volume
     String destination_name;
 
-    /// If true, do nothing if DISK or VOLUME doesn't exist .
-    /// Only valid for table MOVE TTLs.
-    bool if_exists = false;
+    /// Destination of `TO TABLE`, null for the other rules. Every copy of the metadata of a table has a `TTLDescription`,
+    /// so the two names are not stored in it.
+    std::shared_ptr<const QualifiedTableName> destination_table;
 
     /// Codec name which will be used to recompress data
     ASTPtr recompression_codec;
@@ -210,6 +216,21 @@ struct TTLTableDescription
         ContextPtr context,
         const KeyDescription & primary_key,
         TTLValidationMode validation_mode);
+
+    /// The `TO TABLE` rule, nullptr if there is none. A table has at most one.
+    [[nodiscard]] const TTLDescription * getTTLToTable() const;
 };
+
+bool hasTTLToTable(const IAST & ttl_list);
+
+/// Sets `database` on each `TO TABLE` destination that has none, so the rule keeps the table it named when defined.
+void qualifyTTLToTableDestinations(IAST & ttl_list, const String & database);
+
+/// The grants to define the `TO TABLE` rules of a list of TTL elements on `database.table`: those of
+/// `ALTER TABLE ... MOVE PARTITION ... TO TABLE`. An empty database is the current one.
+AccessRightsElements getTTLToTableAccess(const IAST & ttl_list, const String & database, const String & table);
+
+/// Throws if a `SELECT` row policy applies to the table for the user of `context`.
+void checkNoRowPolicyForTTLToTable(const String & database, const String & table, const ContextPtr & context);
 
 }
