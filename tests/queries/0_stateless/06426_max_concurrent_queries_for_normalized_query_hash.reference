@@ -1,0 +1,12 @@
+limit 1
+TOO_MANY_SIMULTANEOUS_QUERIES
+limit 1, short wait
+TOO_MANY_SIMULTANEOUS_QUERIES
+limit 2
+1
+different structure
+1
+secondary queries are not limited
+2
+limit 1, wait until the other query finishes
+1
