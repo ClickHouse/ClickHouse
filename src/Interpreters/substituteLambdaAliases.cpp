@@ -76,11 +76,21 @@ struct LambdaAlias
 
 using LambdaAliases = UnorderedMapWithMemoryTracking<String, LambdaAlias>;
 
+struct OuterAlias
+{
+    ASTPtr expression;
+    /// The alias is defined more than once, or also in the body of a lambda.
+    bool ambiguous = false;
+};
+
+/// The aliases defined outside lambdas.
+using OuterAliases = UnorderedMapWithMemoryTracking<String, OuterAlias>;
+
 /// Collects the aliases defined in the bodies of lambdas, skipping subqueries.
 void collectLambdaAliases(
     const ASTPtr & ast,
     LambdaAliases & aliases,
-    UnorderedSetWithMemoryTracking<String> & outer_aliases,
+    OuterAliases & outer_aliases,
     VectorWithMemoryTracking<const ASTFunction *> & lambdas,
     VectorWithMemoryTracking<String> & lambda_parameters)
 {
@@ -94,7 +104,9 @@ void collectLambdaAliases(
     {
         if (lambdas.empty())
         {
-            outer_aliases.insert(alias);
+            auto [it, inserted] = outer_aliases.try_emplace(alias, OuterAlias{ast});
+            if (!inserted)
+                it->second.ambiguous = true;
         }
         else
         {
@@ -131,11 +143,16 @@ void collectLambdaAliases(
 /// Substitutes the expression of an alias defined in the body of a lambda for the identifiers outside that lambda.
 /// `expanding` holds the aliases whose expressions are being substituted: an identifier inside such an expression that
 /// names one of them is a column (`x -> (c + 1 AS c)`), or a cycle of aliases, and is left as is.
+/// `receiving_parameters` holds, inside a substituted expression, the parameters of the lambdas around the identifier it
+/// replaced: they would capture an identifier of the expression that refers to an alias defined outside lambdas, so
+/// the expression of that alias is substituted for it as well.
 void substituteLambdaAliasesImpl(
     ASTPtr & ast,
     const LambdaAliases & aliases,
+    const OuterAliases & outer_aliases,
     VectorWithMemoryTracking<const IAST *> & lambdas,
     VectorWithMemoryTracking<String> & lambda_parameters,
+    const VectorWithMemoryTracking<String> & receiving_parameters,
     VectorWithMemoryTracking<String> & expanding,
     ExpandedASTBudget & budget)
 {
@@ -147,14 +164,34 @@ void substituteLambdaAliasesImpl(
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         const String name = identifier->name();
-        auto it = aliases.find(name);
-        if (it == aliases.end()
-            || std::find(lambdas.begin(), lambdas.end(), it->second.lambda) != lambdas.end()
-            || std::find(lambda_parameters.begin(), lambda_parameters.end(), name) != lambda_parameters.end()
+        if (std::find(lambda_parameters.begin(), lambda_parameters.end(), name) != lambda_parameters.end()
             || std::find(expanding.begin(), expanding.end(), name) != expanding.end())
             return;
 
         String alias = identifier->tryGetAlias();
+        auto it = aliases.find(name);
+        if (it == aliases.end())
+        {
+            /// In `tuple(arrayMap(x -> (a AS c) + 1, [7 AS a]), arrayMap(a -> c, [8]))` the expression of `c` is `a`,
+            /// the alias defined outside lambdas, and not the parameter of the lambda where `c` is substituted.
+            auto outer_it = outer_aliases.find(name);
+            if (outer_it == outer_aliases.end() || outer_it->second.ambiguous
+                || std::find(receiving_parameters.begin(), receiving_parameters.end(), name) == receiving_parameters.end())
+                return;
+
+            ast = budget.replace(ast, outer_it->second.expression);
+            ast->setAlias(alias);
+
+            /// The expression of an alias defined outside lambdas is not inside any lambda, so it is expanded in the same way.
+            expanding.push_back(name);
+            substituteLambdaAliasesImpl(ast, aliases, outer_aliases, lambdas, lambda_parameters, receiving_parameters, expanding, budget);
+            expanding.pop_back();
+            return;
+        }
+
+        if (std::find(lambdas.begin(), lambdas.end(), it->second.lambda) != lambdas.end())
+            return;
+
         /// A chain of aliases, each referring to the previous one twice, doubles with every alias, so the copies are counted.
         ast = budget.replace(ast, it->second.expression);
         ast->setAlias(alias);
@@ -163,10 +200,14 @@ void substituteLambdaAliasesImpl(
         /// Its identifiers mean what they meant where the alias is defined, so the lambdas around this identifier and
         /// their parameters do not shadow them: in `arrayMap(a -> c, arrayMap(x -> (7 AS a) + (a AS c), [1]))` the
         /// expression of `c` is `a`, the alias, and not the parameter of the outer lambda.
+        /// But they would capture the identifiers of the expression that refer to aliases defined outside lambdas.
         VectorWithMemoryTracking<const IAST *> defining_scope_lambdas;
         VectorWithMemoryTracking<String> defining_scope_parameters;
+        VectorWithMemoryTracking<String> new_receiving_parameters = receiving_parameters;
+        new_receiving_parameters.insert(new_receiving_parameters.end(), lambda_parameters.begin(), lambda_parameters.end());
         expanding.push_back(name);
-        substituteLambdaAliasesImpl(ast, aliases, defining_scope_lambdas, defining_scope_parameters, expanding, budget);
+        substituteLambdaAliasesImpl(
+            ast, aliases, outer_aliases, defining_scope_lambdas, defining_scope_parameters, new_receiving_parameters, expanding, budget);
         expanding.pop_back();
         return;
     }
@@ -186,7 +227,7 @@ void substituteLambdaAliasesImpl(
 
     auto & arguments = function->arguments->children;
     for (size_t i = is_lambda ? 1 : 0; i < arguments.size(); ++i)
-        substituteLambdaAliasesImpl(arguments[i], aliases, lambdas, lambda_parameters, expanding, budget);
+        substituteLambdaAliasesImpl(arguments[i], aliases, outer_aliases, lambdas, lambda_parameters, receiving_parameters, expanding, budget);
 
     if (is_lambda)
     {
@@ -377,10 +418,14 @@ void substituteLambdaAliases(
     ASTPtr & ast, size_t max_expanded_ast_elements, const NamesAndTypesList & columns, bool prefer_column_name_to_alias)
 {
     LambdaAliases aliases;
-    UnorderedSetWithMemoryTracking<String> outer_aliases;
+    OuterAliases outer_aliases;
     VectorWithMemoryTracking<const ASTFunction *> collect_lambdas;
     VectorWithMemoryTracking<String> lambda_parameters;
     collectLambdaAliases(ast, aliases, outer_aliases, collect_lambdas, lambda_parameters);
+
+    for (auto & [name, outer_alias] : outer_aliases)
+        if (aliases.contains(name) || (prefer_column_name_to_alias && isColumnName(columns, name)))
+            outer_alias.ambiguous = true;
 
     std::erase_if(aliases, [&](const auto & alias)
     {
@@ -390,9 +435,10 @@ void substituteLambdaAliases(
     if (!aliases.empty())
     {
         VectorWithMemoryTracking<const IAST *> lambdas;
+        VectorWithMemoryTracking<String> receiving_parameters;
         VectorWithMemoryTracking<String> expanding;
         ExpandedASTBudget budget(max_expanded_ast_elements, *ast, "aliases");
-        substituteLambdaAliasesImpl(ast, aliases, lambdas, lambda_parameters, expanding, budget);
+        substituteLambdaAliasesImpl(ast, aliases, outer_aliases, lambdas, lambda_parameters, receiving_parameters, expanding, budget);
     }
 
     removeAliasesOfLambdaParameterNames(ast, lambda_parameters);
