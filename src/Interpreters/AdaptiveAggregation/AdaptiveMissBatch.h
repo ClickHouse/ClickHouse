@@ -1,7 +1,7 @@
 #pragma once
 
 #include <algorithm>
-#include <span>
+#include <cstring>
 #include <string_view>
 
 #include <base/defines.h>
@@ -199,14 +199,6 @@ public:
     [[nodiscard]] const PaddedPODArray<char> & getKeys() const { return keys; }
     [[nodiscard]] const PaddedPODArray<UInt32> & getMultiplicities() const { return multiplicities; }
 
-    /// The writer records one position per retained descriptor. Open partition tails and the shared
-    /// combiner need these positions in different batches, so they can reuse the same array.
-    [[nodiscard]] std::span<char *> prepareRecordPositions()
-    {
-        positions.resize(size());
-        return {positions.data(), size()};
-    }
-
     /// Relearning, thawing and the shared combiner sample one key in this many by routing hash,
     /// so every occurrence of a key enters the same sample.
     static constexpr size_t key_sample_rate = 1 << 8;
@@ -246,11 +238,9 @@ public:
     {
         if (from == to)
             return;
-        chassert(to < from);
+        chassert(to < from && !hasMultiplicities());
         hashes[to] = hashes[from];
         source_rows[to] = source_rows[from];
-        if (!multiplicities.empty())
-            multiplicities[to] = multiplicities[from];
         if (records_with_slot_rows)
             for (auto & rows : slot_rows)
                 rows[to] = rows[from];
@@ -259,11 +249,10 @@ public:
 
     void truncateFixed(size_t records, size_t width)
     {
+        chassert(!hasMultiplicities());
         hashes.resize_assume_reserved(records);
         source_rows.resize_assume_reserved(records);
         keys.resize_assume_reserved(records * width);
-        if (!multiplicities.empty())
-            multiplicities.resize_assume_reserved(records);
         if (records_with_slot_rows)
         {
             for (auto & rows : slot_rows)
@@ -432,7 +421,6 @@ private:
     PaddedPODArray<UInt64> key_sizes;
     PaddedPODArray<char> keys;
     PaddedPODArray<UInt32> multiplicities;
-    PaddedPODArray<char *> positions;
     bool keys_are_const = false;
     size_t replaced_records = 0;
     AdaptiveStagedBytes replaced;

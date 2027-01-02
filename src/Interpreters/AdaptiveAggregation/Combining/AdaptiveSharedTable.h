@@ -9,23 +9,20 @@
 
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
+#include <base/extended_types.h>
 #include <base/memcmpSmall.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 #include <Common/PODArray.h>
-#include <Interpreters/AdaptiveAggregation/StagedRecords.h>
 
 namespace DB
 {
 
-/// One generation of the table shared by producers of an adaptive aggregation. A slot keeps one
-/// identity until the table retires. Its ranks can improve and its count can grow, but a lookup
-/// never replaces a key. Exhausting the probe or memory budget leaves a record to its own writer.
+/// A shared table records exact keys and ranks of records retained for the merge. Each slot keeps
+/// one identity until the table retires. A producer that runs out of probes or space keeps its record.
 class AdaptiveSharedTable
 {
 public:
-    static constexpr UInt32 skip = std::numeric_limits<UInt32>::max();
-
     /// The sample chooses the representation, but every lookup checks the actual key. Center the
     /// sample in the available range so that keys just outside either end fit too.
     struct KeyRange
@@ -56,7 +53,6 @@ public:
         size_t capacity;
         size_t width;
         size_t groups;
-        bool counts;
         bool compares;
 
         [[nodiscard]] bool needsKeyBytes() const { return width > sizeof(UInt64) || compares; }
@@ -66,7 +62,6 @@ public:
     {
         Word,
         Dense,
-        PackedCount,
         Wide,
         Indirect,
     };
@@ -82,33 +77,25 @@ public:
     {
         if (groups)
             ranks.resize(capacity * groups);
-        if (storage == Storage::Dense)
+        switch (storage)
         {
-            base = range.base(capacity);
-            if (!layout.counts)
-                cells.resize(capacity / 64);
-        }
-        else if (storage == Storage::Wide)
-        {
-            states.resize(capacity);
-            identities.resize(capacity * width);
-        }
-        else
-        {
-            cells.resize(capacity);
-            if (storage != Storage::Indirect)
+            case Storage::Word:
+                cells.resize(capacity);
                 fingerprints.resize(capacity);
+                break;
+            case Storage::Dense:
+                base = range.base(capacity);
+                cells.resize(capacity / 64);
+                break;
+            case Storage::Wide:
+                states.resize(capacity);
+                identities.resize(capacity * width);
+                break;
+            case Storage::Indirect:
+                cells.resize(capacity);
+                identities.resize(identity_bytes);
+                break;
         }
-        if (layout.counts)
-        {
-            if (storage == Storage::PackedCount)
-                base = range.base(packed_key_capacity);
-            else
-                counters.resize(capacity);
-            targets.resize(capacity);
-        }
-        if (storage == Storage::Indirect)
-            identities.resize(identity_bytes);
     }
 
     /// The exact identity of a record is its key and the tuple of arguments that must repeat. Every
@@ -147,16 +134,20 @@ public:
         }
     };
 
+    /// A lookup can find a key, insert it or leave it out of the table. Only the first two
+    /// outcomes have a slot where the caller can update the ranks.
     struct Lookup
     {
-        UInt32 slot = skip;
+        UInt32 slot = no_slot;
         bool found = false;
 
-        /// A dense or packed count can update the cell it matched without loading it again.
-        UInt64 word = 0;
+        [[nodiscard]] bool hasSlot() const { return slot != no_slot; }
+
+    private:
+        static constexpr UInt32 no_slot = std::numeric_limits<UInt32>::max();
     };
 
-    template <Storage layout, bool counts, bool orders>
+    template <Storage layout, bool orders>
     ALWAYS_INLINE void prefetch(UInt64 hash)
     {
         const size_t home = hash & (capacity - 1);
@@ -166,9 +157,7 @@ public:
             __builtin_prefetch(identities.data() + home * width);
         }
         else
-            __builtin_prefetch(cells.data() + home, layout == Storage::PackedCount);
-        if constexpr (counts && layout != Storage::PackedCount)
-            __builtin_prefetch(counters.data() + home, 1);
+            __builtin_prefetch(cells.data() + home);
         if constexpr (orders)
             __builtin_prefetch(ranks.data() + groups * home);
     }
@@ -181,33 +170,16 @@ public:
         __builtin_prefetch(identities.data() + offset);
     }
 
-    /// Zero marks an empty word. A packed cell uses a nonzero offset code, so its interval
-    /// can include the key zero.
-    template <Storage layout>
+    /// Zero marks an empty word, so a sparse key of zero always goes to the writer.
     ALWAYS_INLINE Lookup findOrInsert(UInt64 hash, UInt64 key, bool require_repeat = true)
     {
-        static_assert(layout == Storage::Word || layout == Storage::PackedCount);
-        UInt64 code = key;
-        if constexpr (layout == Storage::PackedCount)
-        {
-            const UInt64 offset = common::subIgnoreOverflow(key, base);
-            if (offset >= packed_key_capacity)
-                return {skip, false};
-            code = (offset + 1) << count_bits;
-        }
-        else if (!key)
-            return {skip, false};
+        if (!key)
+            return {};
 
-        return probe<layout>(
+        return probe<Storage::Word>(
             hash,
-            [&] { return (require_repeat && !seenBefore(hash)) ? 0 : code; },
-            [code](UInt64 stored)
-            {
-                if constexpr (layout == Storage::PackedCount)
-                    return (stored & ~UInt64{staged_multiplicity_max}) == code;
-                else
-                    return stored == code;
-            });
+            [&] { return (require_repeat && !seenBefore(hash)) ? 0 : key; },
+            [key](UInt64 stored) { return stored == key; });
     }
 
     /// Allocates the identity only when an empty cell can take it. The caller reuses the same
@@ -220,23 +192,13 @@ public:
             [&](UInt64 offset) { return identity.matches(identities.data() + offset); });
     }
 
-    /// A dense key identifies its slot by offset. The first producer claims the slot and writes the
-    /// record. A count acts as its own presence bit. Mark it full until the writer publishes the real
-    /// count, so concurrent producers keep their own records in the meantime.
-    template <bool counts>
+    /// The first producer to set the bit retains the record for this key.
     ALWAYS_INLINE Lookup findOrInsertDense(UInt64 key)
     {
         const UInt64 offset = common::subIgnoreOverflow(key, base);
         if (offset >= capacity)
             return {};
-        if constexpr (counts)
-        {
-            std::atomic_ref<UInt8> counter(counters[offset]);
-            UInt8 value = counter.load(std::memory_order_relaxed);
-            const bool found = value != 0
-                || !counter.compare_exchange_strong(value, staged_multiplicity_max, std::memory_order_relaxed);
-            return {static_cast<UInt32>(offset), found, value};
-        }
+
         const UInt64 bit = UInt64{1} << (offset % 64);
         std::atomic_ref<UInt64> word(cells[offset / 64]);
         const bool found = (word.load(std::memory_order_relaxed) & bit) || (word.fetch_or(bit, std::memory_order_relaxed) & bit);
@@ -262,11 +224,11 @@ public:
                 return {slot, false};
             }
             if (value == Writing)
-                return {skip, false};
+                return {};
             if (!memcmpSmallMultipleOf16(key, stored, width))
                 return {slot, true};
         }
-        return {skip, false};
+        return {};
     }
 
     /// Every stored rank comes from a record that goes to the merge. Two producers can improve the
@@ -283,53 +245,9 @@ public:
         return true;
     }
 
-    /// Only the first writer of an identity supplies a count. Until it publishes that count,
-    /// racing records go to their own buffers. A full counter also leaves further records alone.
-    template <Storage layout>
-    ALWAYS_INLINE bool addCount(Lookup lookup, UInt32 rows)
-    {
-        if constexpr (layout == Storage::PackedCount)
-        {
-            /// A carry into the key would corrupt it. Check that the entire count fits before adding it.
-            const auto count = static_cast<UInt8>(lookup.word);
-            return count && stagedMultiplicityTakes(count, rows)
-                && std::atomic_ref<UInt64>(cells[lookup.slot]).compare_exchange_strong(
-                    lookup.word, lookup.word + rows, std::memory_order_relaxed);
-        }
-
-        std::atomic_ref<UInt8> counter(counters[lookup.slot]);
-        UInt8 count = layout == Storage::Dense ? static_cast<UInt8>(lookup.word) : counter.load(std::memory_order_relaxed);
-        return count && stagedMultiplicityTakes(count, rows)
-            && counter.compare_exchange_strong(count, static_cast<UInt8>(count + rows), std::memory_order_relaxed);
-    }
-
-    void publish(UInt32 slot, char * target)
-    {
-        targets[slot] = target;
-        const auto count = readStagedMultiplicity(target);
-        if (storage == Storage::PackedCount)
-            std::atomic_ref<UInt64>(cells[slot]).fetch_or(count, std::memory_order_relaxed);
-        else
-            std::atomic_ref<UInt8>(counters[slot]).store(static_cast<UInt8>(count), std::memory_order_relaxed);
-    }
-
-    void flush()
-    {
-        for (size_t i = 0; i < targets.size(); ++i)
-            if (targets[i])
-            {
-                const auto count = storage == Storage::PackedCount ? static_cast<UInt8>(cells[i]) : counters[i];
-                writeStagedMultiplicity(targets[i], count);
-            }
-    }
-
 private:
     static constexpr size_t max_probes = 12;
     static constexpr size_t identity_bytes = 16 << 20;
-
-    /// A packed cell has a nonzero key code above the low count byte. An empty cell is zero.
-    static constexpr size_t count_bits = std::numeric_limits<UInt8>::digits;
-    static constexpr UInt64 packed_key_capacity = std::numeric_limits<UInt64>::max() >> count_bits;
 
     static Storage chooseStorage(const Layout & layout, const KeyRange & range)
     {
@@ -343,8 +261,6 @@ private:
         }
         if (range.fits(layout.capacity))
             return Storage::Dense;
-        if (layout.counts && !layout.groups && range.fits(packed_key_capacity))
-            return Storage::PackedCount;
         return Storage::Word;
     }
 
@@ -376,14 +292,14 @@ private:
             {
                 const auto code = make_code();
                 if (!code)
-                    return {skip, false};
+                    return {};
                 if (cell.compare_exchange_strong(stored, code, indirect ? std::memory_order_acq_rel : std::memory_order_relaxed))
                     return {slot, false};
             }
             if (matches(stored))
-                return {slot, true, stored};
+                return {slot, true};
         }
-        return {skip, false};
+        return {};
     }
 
     /// A producer reserves space for several identities at once. Running out of space or probes
@@ -416,8 +332,6 @@ private:
     Array<UInt64> cells;
     Array<UInt8> states;
     Array<UInt64> ranks;
-    Array<UInt8> counters;
-    Array<char *> targets;
     PODArray<char> identities;
     Array<UInt8> fingerprints;
     std::atomic<size_t> next{1};

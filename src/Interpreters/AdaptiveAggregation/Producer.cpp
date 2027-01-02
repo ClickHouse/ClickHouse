@@ -202,6 +202,25 @@ namespace
         }
         combiner.finish(end - begin);
     }
+
+    /// Stages the rows from `begin` to `end` of a block of a lone `count`: run by run when the state reads
+    /// the keys in place and they come in runs (see `adaptiveRangeHasKeyRuns`), and otherwise one by one.
+    /// Only a `count` takes runs: a repeat costs the row loop of a key-only block only a compare and a
+    /// branch, which is predicted on regular runs, and there finding the runs did not pay back.
+    template <typename RecordKey, typename LocalMethod, typename State>
+    void stageBypassedCounts(
+        LocalMethod & local_method, State & find_state, Arena & scratch_pool, AdaptiveMissBatch & misses, size_t begin, size_t end)
+    {
+        if constexpr (adaptive_reads_keys_in_place<RecordKey, LocalMethod, State>)
+        {
+            if (adaptiveRangeHasKeyRuns(find_state.getKeyData(), begin, end))
+            {
+                stageBypassedKeyRuns<RecordKey>(local_method.data, find_state.getKeyData(), misses, begin, end);
+                return;
+            }
+        }
+        stageBypassedRows<AdaptiveMissCombine::counts(), RecordKey>(local_method, find_state, scratch_pool, misses, begin, end);
+    }
 }
 
 void Aggregator::executeFrozen(
@@ -476,45 +495,35 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationDirectlyStagedBlocks);
         tails.addClosedMisses(row_end - row_begin);
 
-        const auto stage = [&]() -> AdaptiveStagedBytes
+        if constexpr (counts)
+            stageBypassedCounts<RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
+        else
         {
             if constexpr (adaptive_reads_keys_in_place<RecordKey, LocalMethod, State>)
             {
-                /// The shared combiner computes the routing hash from the column. The local table
-                /// may widen a 32-bit key, which gives the same `HashCRC32` value.
+                /// The shared combiner computes the same routing hash as the local table, even
+                /// when the table widens a 32-bit key.
                 static_assert(std::is_base_of_v<HashCRC32<RecordKey>, typename LocalMethod::Data>
                     || std::is_base_of_v<HashCRC32<UInt64>, typename LocalMethod::Data>);
-                const auto * keys = local_find_state.getKeyData();
-
-                /// Only a lone `count` benefits from the vectorized run detector. A repeat costs
-                /// the key-only loop just a compare and a branch, which regular runs make predictable.
-                if constexpr (counts)
-                {
-                    if (adaptiveRangeHasKeyRuns(keys, row_begin, row_end))
-                    {
-                        stageBypassedKeyRuns<RecordKey>(local_method.data, keys, adaptive.misses, row_begin, row_end);
-                        return appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool);
-                    }
-                }
-
-                const std::span<const RecordKey> input(keys + row_begin, row_end - row_begin);
-                const auto result = adaptive.session->combiner.tryCombineDirect(adaptive, input, row_begin, counts);
-                if (result != AdaptiveSharedCombiner::Result::Skipped)
+                const std::span<const RecordKey> input(local_find_state.getKeyData() + row_begin, row_end - row_begin);
+                auto & combiner = adaptive.session->combiner;
+                if (combiner && combiner->tryCombineDirect(adaptive, input, row_begin))
                 {
                     tails.watchClosedRuns(input, local_method.data);
-                    if (adaptive.misses.empty())
-                        return {};
-                    const auto format = stagedKeyRecordFormat<SharedMethod, counts>(adaptive_packed_key_bytes, has_nullable_keys);
-                    return adaptive.appendFixedKeyRecords(format, result);
+                    if (!adaptive.misses.empty())
+                    {
+                        const auto format = stagedKeyRecordFormat<SharedMethod, false>(adaptive_packed_key_bytes, has_nullable_keys);
+                        accountStagedBatch(columns, adaptive, adaptive.appendFixedKeyRecords(format, nullptr));
+                    }
+                    return true;
                 }
             }
+            stageBypassedRows<AdaptiveMissCombine::keys(), RecordKey>(
+                local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
+        }
 
-            constexpr auto kind = counts ? AdaptiveMissCombine::counts() : AdaptiveMissCombine::keys();
-            stageBypassedRows<kind, RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
-            return appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool);
-        };
-
-        accountStagedBatch(columns, adaptive, stage());
+        accountStagedBatch(
+            columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
         return true;
     }
 }

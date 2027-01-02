@@ -349,18 +349,18 @@ inline bool ALWAYS_INLINE addToStagedUInt(char * pos, size_t delta)
     return true;
 }
 
-/// A staged multiplicity counts the rows of an argument record (see
-/// `AdaptiveArgumentLayout::multiplicity_offset`) or a count record of a fixed-width key (see
-/// `StagedFixedKeyRecord`). It takes one byte because every record of these formats carries it,
-/// even when no rows combine. Further rows of the same key take further records.
+/// A staged multiplicity is the number of rows that an argument record stands for, when the records of the
+/// aggregation carry one (see `AdaptiveArgumentLayout::multiplicity_offset`). It takes one byte, because
+/// every record of the query carries it, also when no rows combine. So a record stands for at most this many
+/// rows, and further rows of its key take further records, as with the count of a fixed-width key's count
+/// record (see `StagedFixedKeyRecord`).
 inline constexpr UInt32 staged_multiplicity_max = std::numeric_limits<UInt8>::max();
 
-/// Whether a record that stands for `multiplicity` rows takes `rows` more. An incoming count can
-/// exceed the capacity of a single record.
+/// Whether a record that stands for `multiplicity` rows takes `rows` more. The caller guarantees that `rows`
+/// is at most `staged_multiplicity_max`.
 inline bool ALWAYS_INLINE stagedMultiplicityTakes(UInt32 multiplicity, UInt32 rows)
 {
-    chassert(multiplicity <= staged_multiplicity_max);
-    return rows <= staged_multiplicity_max - multiplicity;
+    return multiplicity <= staged_multiplicity_max - rows;
 }
 
 inline UInt32 ALWAYS_INLINE readStagedMultiplicity(const char * pos)
@@ -914,13 +914,12 @@ struct StagedRecordMultiplicity<StagedMultiplicity::every_record>
     {
     }
 
-    /// The shared combiner keeps the offset for a batch. A partition tail keeps the position in its record.
-    [[nodiscard]] size_t multiplicityOffset() const { return multiplicity_offset; }
+    /// Where the record keeps its multiplicity: the tail of a partition grows a written record there (see
+    /// `AdaptivePartitionTails`).
     [[nodiscard]] char * multiplicityPosition(char * record) const { return record + multiplicity_offset; }
     [[nodiscard]] UInt32 multiplicity(const char * record) const { return readStagedMultiplicity(record + multiplicity_offset); }
     void writeMultiplicity(char * record, UInt32 rows) const { writeStagedMultiplicity(record + multiplicity_offset, rows); }
 
-private:
     const size_t multiplicity_offset;
 };
 
@@ -1328,16 +1327,16 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
     const size_t strings;
 };
 
-/// Count and key-only records of a fixed-width key have the same size throughout the query, with
-/// an optional one-byte count before the key. The count includes every row combined into the record,
-/// even from other producers (see `AdaptiveSharedCombiner`). The writer splits counts above `max_count`
-/// across records with the same short key, and the merge adds them up.
+/// Count and key-only records of a fixed-width key: {[UInt8 count,] key}, of one size for the query. The
+/// count is the rows of one producer that combined into the record (see `AdaptivePartitionTails`); the
+/// staging splits a count above `max_count` into several records, which the merge adds up. A further record
+/// repeats the key, which is a few bytes wide.
 template <typename Key, bool with_count_>
 struct StagedFixedKeyRecord
 {
     static constexpr bool with_count = with_count_;
     static constexpr bool with_arguments = false;
-    static constexpr UInt32 max_count = staged_multiplicity_max;
+    static constexpr UInt32 max_count = std::numeric_limits<UInt8>::max();
     static constexpr size_t key_offset = with_count ? 1 : 0;
 
     explicit StagedFixedKeyRecord(size_t key_bytes)
@@ -1353,7 +1352,10 @@ struct StagedFixedKeyRecord
     static char * writeHeader(char * record, UInt64, size_t, UInt32 count)
     {
         if constexpr (with_count)
-            writeStagedMultiplicity(record, count);
+        {
+            chassert(count <= max_count);
+            record[0] = static_cast<char>(count);
+        }
         return record + key_offset;
     }
 
@@ -1371,12 +1373,15 @@ struct StagedFixedKeyRecord
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
-    static constexpr size_t multiplicityOffset() requires with_count { return 0; }
-    static UInt32 count(const char * record) requires with_count { return readStagedMultiplicity(record); }
+    static UInt32 count(const char * record) requires with_count { return static_cast<UInt8>(record[0]); }
 
     static bool addToCount(char * record, UInt32 rows) requires with_count
     {
-        return addToStagedMultiplicity(record, rows);
+        const UInt32 stored = count(record);
+        if (rows > max_count - stored)
+            return false;
+        record[0] = static_cast<char>(stored + rows);
+        return true;
     }
 
     const StagedFixedKey<Key> fixed_key;

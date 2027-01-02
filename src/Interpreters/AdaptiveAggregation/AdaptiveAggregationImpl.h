@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include <base/defines.h>
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <Columns/IColumn.h>
 #include <Common/AlignedBuffer.h>
@@ -35,7 +36,6 @@
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKPruning.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKThreshold.h>
 #include <Interpreters/AdaptiveAggregation/TopK/BucketTopK.h>
-#include <Interpreters/AggregationSettings.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 namespace DB
@@ -211,15 +211,14 @@ struct AdaptiveAggregationSession
         size_t producers_,
         AdaptivePartitionLayout layout_,
         const TemporaryDataOnDiskScopePtr & tmp_data,
-        const AggregationSettings & settings,
+        size_t max_bytes_before_external_group_by,
         const BucketTopK & top_k,
         bool starts_thawed_)
         : producers(producers_)
-        , combiner(producers_, settings)
         , layout(layout_)
         , starts_thawed(starts_thawed_)
         , top_k_pruning(top_k.prunes() ? std::make_unique<AdaptiveTopKPruning>(top_k.bound()) : nullptr)
-        , spill_streams(layout_.numPartitions(), tmp_data, settings.max_bytes_before_external_group_by)
+        , spill_streams(layout_.numPartitions(), tmp_data, max_bytes_before_external_group_by)
     {
     }
 
@@ -242,8 +241,8 @@ struct AdaptiveAggregationSession
     /// The number of producers: the pipeline's aggregation streams.
     const size_t producers;
 
-    /// Combines records that escaped the producers' local combining.
-    AdaptiveSharedCombiner combiner;
+    /// Only aggregations that can discard redundant records may share a table.
+    std::optional<AdaptiveSharedCombiner> combiner;
 
     /// Every producer uses the layout chosen for the pipeline's aggregation streams.
     const AdaptivePartitionLayout layout;
@@ -607,8 +606,18 @@ struct AdaptiveAggregationProducer
     /// Decides what to do on the next block after all misses of this frozen block have been staged.
     void finishFrozenBlock(const AggregatedDataVariants & table, bool can_relearn);
 
-    /// Shared hits count towards thawing, but only staged records can trigger relearning.
-    void sampleSharedHit(UInt64 hash, UInt32 row);
+    /// A shared hit never reaches `accountStagedBatch`. The thaw sample and the group limit still
+    /// need its key and sample it by different hashes. Only staged records can trigger relearning.
+    void ALWAYS_INLINE observeSharedHit(UInt64 hash, UInt32 row)
+    {
+        if (AdaptiveMissBatch::isSampledHash(hash)) [[unlikely]]
+            sampleSharedHit(hash, row);
+        if (distinct_key_counter)
+            distinct_key_counter->add(hash);
+    }
+
+    /// Counts shared hits once per batch to avoid accessing the frozen phase on every hit.
+    void accountSharedBatch(size_t saved, size_t local_repeats);
 
     void learnAgain() { phase = LearningState{}; }
     void standDown() { phase = BaselineState{}; }
@@ -618,9 +627,9 @@ struct AdaptiveAggregationProducer
     /// The number of the producer among the producers of the session, from 0.
     const size_t index;
 
-    /// The keys of the thread under a throw-mode `max_rows_to_group_by`, from its start: the keys that its
-    /// tables insert and those that it stages (see `Aggregator::checkEstimatedGroupLimit`). A thawed producer
-    /// drops the counter once its table holds nearly all of them (see `Aggregator::advanceAdaptiveProducer`).
+    /// Under a throw-mode `max_rows_to_group_by`, counts the keys the thread inserts, stages or shares
+    /// from its start (see `Aggregator::checkEstimatedGroupLimit`). A thawed producer drops the counter
+    /// once its table holds nearly all of them (see `Aggregator::advanceAdaptiveProducer`).
     std::unique_ptr<AdaptiveDistinctKeyCounter> distinct_key_counter;
 
     /// Keep the keys and states in their original arenas until a spill or the bucket merge.
@@ -663,13 +672,10 @@ struct AdaptiveAggregationProducer
     /// The current block's misses.
     AdaptiveMissBatch misses;
 
-    /// Writes fixed-width keys with their optional counts. Only one combiner can follow the
-    /// written records, so `sharing` determines which combiner receives their positions.
+    /// Writes fixed-width key and count records. Open tails that track records supply one position
+    /// per descriptor. The writer fills it with the address of the last record of that descriptor.
     template <typename Key, bool with_count>
-    AdaptiveStagedBytes appendFixedKeyRecords(const StagedFixedKeyRecord<Key, with_count> & format, AdaptiveSharedCombiner::Result sharing);
-
-    /// The counts this producer will publish in the session's combiner after writing the batch.
-    AdaptiveSharedCombiner::PendingCounts pending_counts;
+    AdaptiveStagedBytes appendFixedKeyRecords(const StagedFixedKeyRecord<Key, with_count> & format, char ** positions);
 
     /// The ranks of the current block's rows in each ordering column of the aggregation's row selection,
     /// filled as far as the kernel asks for them (see `AdaptiveRowSelectionRanks`).
@@ -718,6 +724,9 @@ struct AdaptiveAggregationProducer
 
     AdaptiveTopKBins top_k_bins;
     BucketTopK::Scratch top_k_scratch;
+
+private:
+    void sampleSharedHit(UInt64 hash, UInt32 row);
 };
 
 }

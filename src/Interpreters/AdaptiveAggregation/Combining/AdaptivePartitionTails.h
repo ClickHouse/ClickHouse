@@ -6,6 +6,7 @@
 
 #include <base/defines.h>
 #include <base/types.h>
+#include <Common/PODArray.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Common/ProfileEvents.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveMissBatch.h>
@@ -115,9 +116,6 @@ public:
 
     /// Whether the misses look the tails up.
     [[nodiscard]] bool isOpen() const { return gate.isOpen(); }
-
-    /// Whether the writer needs to report the positions of records that stay local.
-    [[nodiscard]] bool tracksRecords() const { return tails && isOpen(); }
 
     /// Whether the misses of the next block look the tails up: what `startBlock` will return (see
     /// `AdaptiveTailsGate::isOpenForNextBlock`).
@@ -240,13 +238,22 @@ public:
             std::fill_n(states.get(), num_partitions, State::empty);
     }
 
+    /// The writer records the positions of the records that open tails can still update.
+    [[nodiscard]] char ** prepareRecordPositions(size_t records)
+    {
+        if (!tracksRecords())
+            return nullptr;
+        positions.resize(records);
+        return positions.data();
+    }
+
     /// Turns every pending tail into the record that the writer appended for its descriptor in `format`.
     /// The positions follow staging order. A count record keeps its rows in its count, which the
     /// format grows (see `addToCount`), and the record of a row selection that counts rows in its
     /// multiplicity (see `StagedRecordMultiplicity`). The states take a byte per partition, so a pass over
     /// all of them costs less than keeping a list of the pending ones in the kernel.
     template <typename Format>
-    void recordsWritten(const Format & format, std::span<char * const> positions)
+    void recordsWritten(const Format & format)
     {
         chassert(tracksRecords());
         if constexpr (Format::with_count)
@@ -275,6 +282,9 @@ public:
     }
 
 private:
+    /// Whether the writer needs to report the positions of records that stay local.
+    [[nodiscard]] bool tracksRecords() const { return tails && isOpen(); }
+
     /// The writer supplies the storage for string-like keys and for records that a later miss can update.
     static constexpr bool needsRecord(bool key_only) { return adaptive_key_stages_bytes<RecordKey> || !key_only; }
 
@@ -299,6 +309,7 @@ private:
     std::unique_ptr<State[]> states;
     std::unique_ptr<Tail[]> tails;
     std::unique_ptr<Int64[]> ranks;
+    PaddedPODArray<char *> positions;
 
     /// The `addToCount` of the format of count records, which `recordsWritten` takes from the format.
     bool (*add_to_count)(char * record, UInt32 rows) = nullptr;

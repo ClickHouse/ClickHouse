@@ -20,6 +20,8 @@ namespace ProfileEvents
     extern const Event AdaptiveAggregationLocalFreezes;
     extern const Event AdaptiveAggregationProbeBypasses;
     extern const Event AdaptiveAggregationThaws;
+    extern const Event AdaptiveAggregationCombinedRows;
+    extern const Event AdaptiveAggregationSharedCombinerSavedRecords;
     extern const Event AdaptiveAggregationStagedRecords;
     extern const Event AdaptiveAggregationStagedBytes;
     extern const Event AdaptiveAggregationStagedRecordBytes;
@@ -119,6 +121,15 @@ void NO_INLINE AdaptiveAggregationProducer::sampleSharedHit(UInt64 hash, UInt32 
 {
     if (auto & sample = std::get<FrozenState>(phase).thaw_sample)
         sample->add(hash, row);
+}
+
+void AdaptiveAggregationProducer::accountSharedBatch(size_t saved, size_t local_repeats)
+{
+    /// A direct probe combines adjacent rows itself. The ordinary path has already counted
+    /// those repeats in the local combiner. Only the remaining records can be shared hits.
+    std::get<FrozenState>(phase).shared_hits += saved;
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCombinedRows, local_repeats + saved);
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerSavedRecords, saved);
 }
 
 void Aggregator::accountStagedBatch(
@@ -233,13 +244,20 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
     if (starts_thawed)
         LOG_TRACE(
             log, "Adaptive aggregation: the tables start thawed, because a prior run measured the staged streams as repeat-dominated");
-    return std::make_shared<AdaptiveAggregationSession>(
+    auto session = std::make_shared<AdaptiveAggregationSession>(
         producers,
         AdaptivePartitionLayout::forProducers(producers, params.settings.max_bytes_before_external_group_by, params.adaptiveMayRelearn()),
         tmp_data,
-        params.settings,
+        params.settings.max_bytes_before_external_group_by,
         params.bucket_top_k,
         starts_thawed);
+
+    /// A key alone needs one record. With aggregates, every function must allow row selection
+    /// and none may need the number of rows that a record represents. A lone `count` has no selection.
+    const bool can_skip_records = params.aggregates_size == 0 || (adaptive_row_selection && !adaptive_row_selection->countsRows());
+    if (producers > 1 && params.settings.adaptive_aggregator_combine_rows_across_threads && can_skip_records)
+        session->combiner.emplace(producers, params.settings.max_bytes_before_external_group_by / producers);
+    return session;
 }
 
 bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
@@ -731,7 +749,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// The producer stages nothing more, so it frees the arrays of its misses here, in its own thread. The transform
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
-    adaptive.pending_counts = {};
     adaptive.top_k_scratch = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
@@ -769,7 +786,7 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
         shared.spillable_handed_over_bytes.store(0, std::memory_order_relaxed);
     }
 
-    /// Applies counts from other producers before the merge reads the records.
+    /// All producers have finished, so the merge can reuse the memory of the shared table.
     shared.combiner.reset();
 
     /// Only the bucket merge can read staged records and spilled groups. With just in-memory tables,
@@ -900,8 +917,6 @@ void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adapti
 
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const
 {
-    /// A record about to go to disk can still be the target of counts from other producers.
-    shared.combiner.reset();
     AdaptiveSpillStreams::Writer writer(shared.spill_streams, partitions.allocatedChunkBytes(), params.settings.min_free_disk_space);
     partitions.finishAppending();
 
