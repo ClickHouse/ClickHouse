@@ -12,7 +12,7 @@ a subcolumn in additional_table_filters	10
 a Tuple element in additional_table_filters	30
 a JSON path in additional_table_filters	10
 a Dynamic typed subcolumn in additional_table_filters	3
-pushdown suppressed for a subcolumn filter	1
-pushdown suppressed for a direct subcolumn read	1
+pushdown suppressed for a subcolumn filter	0
+pushdown suppressed for a direct subcolumn read	0
 pushdown kept for a plain column filter	1
 directly	20	45	4	70	45

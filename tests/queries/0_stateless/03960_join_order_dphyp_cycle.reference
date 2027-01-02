@@ -1,6 +1,6 @@
 13039736836325006954
 13039736836325006954
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
     Expression ((Before GROUP BY + Post Join Actions))
       Join (JOIN FillRightFirst)
@@ -16,7 +16,7 @@ Expression ((Project names + Projection))
                   ReadFromMergeTree (default.cyc_d)
                 Expression ((Right Pre Join Actions + Change column names to column identifiers))
                   ReadFromMergeTree (default.cyc_a)
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
     Expression ((Before GROUP BY + Post Join Actions))
       Join (JOIN FillRightFirst)

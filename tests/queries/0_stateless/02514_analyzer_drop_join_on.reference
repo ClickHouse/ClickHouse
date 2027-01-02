@@ -3,12 +3,12 @@
 EXPLAIN PLAN header = 1
 SELECT count() FROM a JOIN b ON b.b1 = a.a1 JOIN c ON c.c1 = b.b1 JOIN d ON d.d1 = c.c1 GROUP BY a.a2
 ;
-Expression ((Project names + Projection))
+Expression (Projection)
 Header: count() UInt64
   Aggregating
   Header: __table1.a2 String
           count() UInt64
-    Expression ((Before GROUP BY + Post Join Actions))
+    Expression (Post Join Actions)
     Header: __table1.a2 String
       Join (JOIN FillRightFirst)
       Header: __table1.a2 String
@@ -45,7 +45,7 @@ Header: count() UInt64
 EXPLAIN PLAN header = 1
 SELECT a.a2, d.d2 FROM a JOIN b USING (k) JOIN c USING (k) JOIN d USING (k)
 ;
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
 Header: a2 String
         d2 String
   Join (JOIN FillRightFirst)
@@ -95,7 +95,7 @@ Header: bx String
   Sorting (Sorting for ORDER BY)
   Header: __table1.a2 String
           __table2.bx String
-    Expression (((Before ORDER BY + (Projection + WHERE)) + Post Join Actions))
+    Expression (Post Join Actions)
     Header: __table1.a2 String
             __table2.bx String
       Join (JOIN FillRightFirst)
@@ -133,7 +133,7 @@ Header: bx String
             Header: __table4.c1 UInt64
               ReadFromMergeTree (default.c)
               Header: c1 UInt64
-        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))
         Header: __table5.d1 UInt64
           ReadFromSystemNumbers
           Header: number UInt64

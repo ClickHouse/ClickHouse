@@ -3,7 +3,7 @@
 399	158802
 Expression (Project names)
   Filling
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression ((Before ORDER BY + Change column names to column identifiers))
       Sorting
         ReadFromMergeTree (default.t_cascades_fill)
 -- STEP 2, LIMIT
@@ -26,7 +26,7 @@ Expression (Project names)
         GatherExchange
           Limit (local top-N)
             Sorting
-              Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+              Expression ((Before ORDER BY + Change column names to column identifiers))
                 ReadFromMergeTree (ParallelRead default.t_cascades_fill)
 -- FROM 2 TO 30 STEP 3
 0
@@ -91,7 +91,7 @@ Expression (Project names)
 10	2
 Expression (Project names)
   Filling
-    Expression ((Before INTERPOLATE + (Before ORDER BY + (Projection + Change column names to column identifiers))))
+    Expression ((Before INTERPOLATE + (Before ORDER BY + Change column names to column identifiers)))
       Sorting
         ReadFromMergeTree (default.t_cascades_fill)
 -- DateTime WITH FILL STEP INTERVAL
@@ -252,7 +252,7 @@ Expression (Project names)
         MergingAggregated
           GatherExchange
             Aggregating
-              Expression ((Before GROUP BY + Change column names to column identifiers))
+              Expression (Change column names to column identifiers)
                 ReadFromMergeTree (ParallelRead default.t_cascades_fill)
 -- ORDER BY g, a WITH FILL by sorting prefix
 80	1980	7840

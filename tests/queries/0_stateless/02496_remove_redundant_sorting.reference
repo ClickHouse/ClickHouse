@@ -2,11 +2,11 @@
 -- ORDER BY clauses in subqueries are untouched
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + Project names))))
+    Expression ((Change column names to column identifiers + Project names))
       Sorting (Sorting for ORDER BY)
-        Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + Project names))))
+        Expression ((Change column names to column identifiers + Project names))
           Sorting (Sorting for ORDER BY)
-            Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+            Expression (Change column names to column identifiers)
               ReadFromSystemNumbers
 -- Enabled query_plan_remove_redundant_sorting
 -- ORDER BY removes ORDER BY clauses in subqueries
@@ -27,7 +27,7 @@ ORDER BY number ASC
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers)))))))))))
+    Expression ((Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + Change column names to column identifiers)))))
       ReadFromSystemNumbers
 -- execute
 0
@@ -51,10 +51,10 @@ ORDER BY number ASC
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + Project names))))
+    Expression ((Change column names to column identifiers + Project names))
       Filling
         Sorting (Sorting for ORDER BY)
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers)))))))
+          Expression ((Before ORDER BY + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))
             ReadFromSystemNumbers
 -- execute
 0
@@ -79,12 +79,11 @@ ORDER BY number ASC
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + Project names))))
+    Expression ((Change column names to column identifiers + Project names))
       LimitBy
-        Expression (Before LIMIT BY)
-          Sorting (Sorting for ORDER BY)
-            Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers)))))))
-              ReadFromSystemNumbers
+        Sorting (Sorting for ORDER BY)
+          Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
+            ReadFromSystemNumbers
 -- execute
 0
 1
@@ -117,11 +116,11 @@ ORDER BY t1.number, t2.number
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + Post Join Actions))
+    Expression (Post Join Actions)
       Join (JOIN FillRightFirst)
-        Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))))))))
+        Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))))
           ReadFromSystemNumbers
-        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))))))))
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))))
           ReadFromSystemNumbers
 -- execute
 0	0
@@ -161,11 +160,11 @@ ORDER BY t1.number, t2.number
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + Post Join Actions))
+    Expression (Post Join Actions)
       Join (JOIN FillRightFirst)
-        Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))))))))
+        Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))))
           ReadFromSystemNumbers
-        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))))))))
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))))
           ReadFromSystemNumbers
 -- execute
 0	0
@@ -198,7 +197,7 @@ Expression (Project names)
   Sorting (Sorting for ORDER BY)
     Expression ((Before ORDER BY + Projection))
       Aggregating
-        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))))))))
+        Expression ((Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + Change column names to column identifiers)))))
           ReadFromSystemNumbers
 -- execute
 0
@@ -226,9 +225,9 @@ Expression (Project names)
   Sorting (Sorting for ORDER BY)
     Expression ((Before ORDER BY + Projection))
       Aggregating
-        Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
+        Expression ((Change column names to column identifiers + Project names))
           Sorting (Sorting for ORDER BY)
-            Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers)))))))
+            Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
               ReadFromSystemNumbers
 -- execute
 0
@@ -244,9 +243,9 @@ FROM
     ORDER BY number DESC
 )
 -- explain
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
-    Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))))
+    Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
       ReadFromSystemNumbers
 -- execute
 45
@@ -269,9 +268,9 @@ ORDER BY a ASC
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + Projection)))))
+    Expression ((Change column names to column identifiers + (Project names + Projection)))
       Aggregating
-        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers))))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
 -- execute
 0
@@ -296,11 +295,11 @@ SETTINGS optimize_aggregators_of_group_by_keys=0 -- avoid removing any() as it d
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + Projection)))))
+    Expression ((Change column names to column identifiers + (Project names + Projection)))
       Aggregating
-        Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
+        Expression ((Change column names to column identifiers + Project names))
           Sorting (Sorting for ORDER BY)
-            Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+            Expression (Change column names to column identifiers)
               ReadFromSystemNumbers
 -- execute
 0
@@ -331,13 +330,12 @@ SETTINGS optimize_aggregators_of_group_by_keys=0, query_plan_merge_filters=1 -- 
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + Projection))
-      Filter ((WHERE + (Change column names to column identifiers + (Project names + Projection))))
-        Aggregating
-          Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
-            Sorting (Sorting for ORDER BY)
-              Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers)))))))
-                ReadFromSystemNumbers
+    Filter ((WHERE + (Change column names to column identifiers + (Project names + Projection))))
+      Aggregating
+        Expression ((Change column names to column identifiers + Project names))
+          Sorting (Sorting for ORDER BY)
+            Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
+              ReadFromSystemNumbers
 -- execute
 1
 2
@@ -360,9 +358,9 @@ ORDER BY number ASC
 -- explain
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + Projection))))))))))
+    Expression ((Change column names to column identifiers + (Project names + (Change column names to column identifiers + Project names))))
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromSystemNumbers
 -- execute
 0
@@ -389,14 +387,14 @@ FROM
 -- explain
 Expression ((Project names + Projection))
   Aggregating
-    Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
+    Expression ((Change column names to column identifiers + Project names))
       Sorting (Sorting for ORDER BY)
         Union
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
 -- execute
 Float64	9007199254740994
@@ -421,14 +419,14 @@ FROM
 -- explain
 Expression ((Project names + Projection))
   Aggregating
-    Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
+    Expression ((Change column names to column identifiers + Project names))
       Sorting (Sorting for ORDER BY)
         Union
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
 -- execute
 Nullable(Float64)	9007199254740994
@@ -456,11 +454,11 @@ Expression ((Project names + Projection))
     Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
       Sorting (Sorting for ORDER BY)
         Union
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))))
+          Expression ((Change column names to column identifiers + (Conversion before UNION + (Project names + (Projection + Change column names to column identifiers)))))
             ReadFromSystemOne
 -- execute
 Float64	9007199254740994
@@ -485,12 +483,12 @@ FROM (
   OFFSET 1
 ) t2
 -- explain
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
-    Expression ((Before GROUP BY + (Change column names to column identifiers + Project names)))
+    Expression ((Change column names to column identifiers + Project names))
       Offset
         Sorting (Sorting for ORDER BY)
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+          Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
             ReadFromStorage (Values)
 -- execute
 0

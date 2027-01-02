@@ -12,7 +12,7 @@ explicit_index_with_an_extremely_long_name_that_exceeds_the_maximum_file_name_le
 500	5000	700
 600	6000	800
 -- EXPLAIN for explicit index query:
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_long_index_name)
   Indexes:
     Skip
@@ -25,7 +25,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
 -- Result of explicit index query:
 1	10	100
 -- EXPLAIN for implicit index on Chinese column:
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_long_index_name)
   Indexes:
     Skip
@@ -38,7 +38,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
 -- Result of Chinese column query:
 1	10	100
 -- EXPLAIN for implicit index on long English column:
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_long_index_name)
   Indexes:
     Skip
@@ -57,7 +57,7 @@ another_long_column_name_that_will_create_a_very_long_implicit_index_file_name	[
 -- Part properties with different settings:
 4	1
 -- EXPLAIN with explicit index (different settings):
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_long_index_compact)
   Indexes:
     Skip
@@ -68,7 +68,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Granules: 1/2
     Ranges: 1
 -- EXPLAIN with implicit index (different settings):
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_long_index_compact)
   Indexes:
     Skip

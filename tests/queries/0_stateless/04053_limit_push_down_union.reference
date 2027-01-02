@@ -2,33 +2,33 @@ Expression (Project names)
   Limit (preliminary LIMIT)
     Union
       Limit
-        Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
       Limit
-        Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-          ReadFromSystemNumbers
----
-Expression (Project names)
-  Limit (preliminary LIMIT)
-    Union
-      Limit
-        Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-          ReadFromSystemNumbers
-      Limit
-        Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
 ---
 Expression (Project names)
   Limit (preliminary LIMIT)
     Union
       Limit
-        Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
       Limit
-        Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
+          ReadFromSystemNumbers
+---
+Expression (Project names)
+  Limit (preliminary LIMIT)
+    Union
+      Limit
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
       Limit
-        Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
+          ReadFromSystemNumbers
+      Limit
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
 ---
 5
@@ -39,9 +39,9 @@ Expression (Project names)
   Limit (LIMIT WITH TIES)
     Sorting (Sorting for ORDER BY)
       Union
-        Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
-        Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+        Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
           ReadFromSystemNumbers
 ---
 Expression (Project names)
@@ -49,17 +49,17 @@ Expression (Project names)
     Filling
       Sorting (Sorting for ORDER BY)
         Union
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+          Expression ((Before ORDER BY + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))
             ReadFromSystemNumbers
-          Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+          Expression ((Before ORDER BY + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))
             ReadFromSystemNumbers
 ---
 Expression (Project names)
   Limit (preliminary LIMIT)
     Union
-      Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+      Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
         ReadFromSystemNumbers
-      Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+      Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
         ReadFromSystemNumbers
 ---
 Expression ((Project names + Projection))
@@ -67,9 +67,9 @@ Expression ((Project names + Projection))
     TotalsHaving
       Aggregating
         Union
-          Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+          Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
             ReadFromSystemNumbers
-          Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+          Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
             ReadFromSystemNumbers
 ---
 {

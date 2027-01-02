@@ -1,4 +1,4 @@
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.t_imv_minmax_basic)
   Indexes:
     PrimaryKey
@@ -13,7 +13,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Granules: 40/40
     Ranges: 4
 
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.t_imv_minmax_basic)
   Indexes:
     PrimaryKey
@@ -28,7 +28,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Granules: 10/40
     Ranges: 1
 
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.t_imv_minmax_basic)
   Indexes:
     PrimaryKey

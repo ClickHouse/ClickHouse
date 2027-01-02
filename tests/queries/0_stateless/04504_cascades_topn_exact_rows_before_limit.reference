@@ -5,13 +5,13 @@ Expression (Project names)
       GatherExchange
         Limit (local top-N)
           Sorting
-            Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (ParallelRead default.t_topn_exact)
 -- 2. exact_rows_before_limit: one full sort instead
 Expression (Project names)
   Limit (preliminary LIMIT)
     Sorting
-      Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+      Expression (Change column names to column identifiers)
         ReadFromMergeTree (default.t_topn_exact)
 -- 3. same results in both modes
 0

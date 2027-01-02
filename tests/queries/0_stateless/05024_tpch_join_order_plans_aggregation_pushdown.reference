@@ -40,10 +40,10 @@ Expression (Project names)
                         Expression (Change column names to column identifiers)
                           ShuffleExchange
                             ReadFromMergeTree (ParallelRead default.customer)
-                    Expression ((WHERE + (Create the result of IN for the matched rows + (Project names + Projection))))
+                    Expression ((WHERE + (Create the result of IN for the matched rows + Project names)))
                       Filter (HAVING)
                         Aggregating
-                          Expression ((Before GROUP BY + Change column names to column identifiers))
+                          Expression (Change column names to column identifiers)
                             ShuffleExchange
                               ReadFromMergeTree (ParallelRead default.lineitem)
                   ShuffleExchange
@@ -51,7 +51,7 @@ Expression (Project names)
                       Expression (Change column names to column identifiers)
                         ReadFromMergeTree (ParallelRead default.lineitem)
 -- customer distribution by nation: pushed (variant A) under the same SF100 hints
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression ((Project names + Projection))
   Sorting
     Aggregating
       GatherExchange

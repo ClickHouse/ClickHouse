@@ -14,7 +14,7 @@ select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a an
 999999	999999	999999	999999	999999	999999	999999	999999
 select explain e from (explain actions = 1 select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.b + l.c = m.b * 2)
 where e like '%ReadFromMergeTree%' or e like '%Expression%' or e like '%Join%' or e like '%Clauses%' or e like '%Sharding%';
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
   Algorithm: HashJoin
   Clauses: [(multiply(__table1.a, 2_UInt8), plus(__table1.b, __table1.c)) = (plus(__table2.c, __table2.d), multiply(__table2.b, 2_UInt8))]
@@ -37,7 +37,7 @@ select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a an
 999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999
 select explain e from (explain actions = 1 select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a and l.b + l.c = m.b * 2 inner join tab_r r on l.a * 2 = r.a * 2 and l.b + l.c = r.c * 2 and l.d = r.d)
 where e like '%ReadFromMergeTree%' or e like '%Expression%' or e like '%Join%' or e like '%Clauses%' or e like '%Sharding%';
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
   Algorithm: HashJoin
   Clauses: [(multiply(__table1.a, 2_UInt8), __table1.d, plus(__table1.b, __table1.c), multiply(__table1.a, 2_UInt8), plus(__table1.b, __table1.c)) = (plus(__table2.c, __table2.d), __table2.a, multiply(__table2.b, 2_UInt8), multiply(__table3.a, 2_UInt8), multiply(__table3.c, 2_UInt8))]
@@ -66,7 +66,7 @@ select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a in
 999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999
 select explain e from (explain actions = 1 select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a inner join tab_r r on l.a * 2 = r.a * 2 and l.b + l.c = r.c * 2 and l.d = r.d)
 where e like '%ReadFromMergeTree%' or e like '%Expression%' or e like '%Join%' or e like '%Clauses%' or e like '%Sharding%';
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
   Algorithm: HashJoin
   Clauses: [(multiply(__table1.a, 2_UInt8), __table1.d, multiply(__table1.a, 2_UInt8), plus(__table1.b, __table1.c)) = (plus(__table2.c, __table2.d), __table2.a, multiply(__table3.a, 2_UInt8), multiply(__table3.c, 2_UInt8))]
@@ -95,7 +95,7 @@ select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a an
 999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999
 select explain e from (explain actions = 1 select * from tab_l l inner join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a and l.b + l.c = m.b * 2 inner join tab_r r on l.a * 2 = r.a * 2 and l.d = r.d)
 where e like '%ReadFromMergeTree%' or e like '%Expression%' or e like '%Join%' or e like '%Clauses%' or e like '%Sharding%';
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
   Algorithm: HashJoin
   Clauses: [(multiply(__table1.a, 2_UInt8), __table1.d, plus(__table1.b, __table1.c), multiply(__table1.a, 2_UInt8)) = (plus(__table2.c, __table2.d), __table2.a, multiply(__table2.b, 2_UInt8), multiply(__table3.a, 2_UInt8))]
@@ -124,7 +124,7 @@ select * from tab_l l inner join tab_m m on l.d = m.a inner join tab_r r on l.a 
 999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999
 select explain e from (explain actions = 1 select * from tab_l l inner join tab_m m on l.d = m.a inner join tab_r r on l.a * 2 = r.a * 2 and l.b + l.c = r.c * 2 and l.d = r.d)
 where e like '%ReadFromMergeTree%' or e like '%Expression%' or e like '%Join%' or e like '%Clauses%' or e like '%Sharding%';
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
   Algorithm: HashJoin
   Clauses: [(__table1.d, multiply(__table1.a, 2_UInt8), plus(__table1.b, __table1.c)) = (__table2.a, multiply(__table3.a, 2_UInt8), multiply(__table3.c, 2_UInt8))]
@@ -153,7 +153,7 @@ select * from tab_l l right join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a an
 999999	999999	999999	999999	999999	999999	999999	999999
 select explain e from (explain actions = 1 select * from tab_l l right join tab_m m on l.a * 2 = m.c + m.d and l.b + l.c = m.b * 2)
 where e like '%ReadFromMergeTree%' or e like '%Expression%' or e like '%Join%' or e like '%Clauses%' or e like '%Sharding%';
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
   Algorithm: HashJoin
   Clauses: [(multiply(__table1.a, 2_UInt8), plus(__table1.b, __table1.c)) = (plus(__table2.c, __table2.d), multiply(__table2.b, 2_UInt8))]
@@ -176,7 +176,7 @@ select * from tab_l l left join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a and
 999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999	999999
 select explain e from (explain actions = 1 select * from tab_l l left join tab_m m on l.a * 2 = m.c + m.d and l.d = m.a and l.b + l.c = m.b * 2 left join tab_r r on l.a * 2 = r.a * 2 and l.b + l.c = r.c * 2 and l.d = r.d)
 where e like '%ReadFromMergeTree%' or e like '%Expression%' or e like '%Join%' or e like '%Clauses%' or e like '%Sharding%';
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
   Algorithm: HashJoin
   Clauses: [(multiply(__table1.a, 2_UInt8), plus(__table1.b, __table1.c), __table1.d) = (multiply(__table3.a, 2_UInt8), multiply(__table3.c, 2_UInt8), toNullable(__table3.d))]

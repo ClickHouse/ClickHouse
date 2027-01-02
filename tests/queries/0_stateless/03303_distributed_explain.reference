@@ -57,12 +57,12 @@ Positions: 2
             Positions: 0 2
               ReadFromSystemNumbers
 Union
-  Expression ((Project names + (Projection + (Change column names to column identifiers + (Project names + Projection)))))
+  Expression ((Project names + (Change column names to column identifiers + Project names)))
     Filter ((WHERE + Change column names to column identifiers))
       ReadFromSystemNumbers
-  Expression ((Project names + (Projection + Change column names to column identifiers)))
+  Expression ((Project names + Change column names to column identifiers))
     ReadFromRemote (Read from remote replica)
-      Expression ((Project names + Projection))
+      Expression (Project names)
         Filter ((WHERE + Change column names to column identifiers))
           ReadFromSystemNumbers
 3	0
@@ -130,10 +130,10 @@ Positions: 2
             Positions: 1
               ReadFromTableFunction
 Union
-  Expression ((Project names + (Projection + (Change column names to column identifiers + (Project names + Projection)))))
+  Expression ((Project names + (Change column names to column identifiers + Project names)))
     Filter ((WHERE + Change column names to column identifiers))
       ReadFromSystemNumbers
-  Expression ((Project names + (Projection + Change column names to column identifiers)))
+  Expression ((Project names + Change column names to column identifiers))
     ReadFromRemote (Read from remote replica)
       Expression (Project names)
         Expression (Projection)

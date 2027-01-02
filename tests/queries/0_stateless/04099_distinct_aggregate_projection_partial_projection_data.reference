@@ -25,13 +25,12 @@ EXPLAIN SELECT DISTINCT a, b FROM test_distinct_proj_partial_projection ORDER BY
 Expression (Project names)
   Distinct (DISTINCT)
     Sorting (Sorting for ORDER BY)
-      Expression (Before ORDER BY)
-        Distinct (Preliminary DISTINCT)
-          Union
-            Expression ((Projection + Change column names to column identifiers))
-              ReadFromMergeTree (default.test_distinct_proj_partial_projection)
-            Expression
-              ReadFromMergeTree (p)
+      Distinct (Preliminary DISTINCT)
+        Union
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (default.test_distinct_proj_partial_projection)
+          Expression
+            ReadFromMergeTree (p)
 SELECT DISTINCT a, b FROM test_distinct_proj_partial_projection WHERE a <= 2 ORDER BY a, b;
 1	10
 2	20
@@ -39,13 +38,12 @@ EXPLAIN SELECT DISTINCT a, b FROM test_distinct_proj_partial_projection WHERE a 
 Expression (Project names)
   Distinct (DISTINCT)
     Sorting (Sorting for ORDER BY)
-      Expression (Before ORDER BY)
-        Distinct (Preliminary DISTINCT)
-          Union
-            Expression ((Projection + (WHERE + Change column names to column identifiers)))
-              ReadFromMergeTree (default.test_distinct_proj_partial_projection)
-            Filter
-              ReadFromPreparedSource (p)
+      Distinct (Preliminary DISTINCT)
+        Union
+          Expression ((WHERE + Change column names to column identifiers))
+            ReadFromMergeTree (default.test_distinct_proj_partial_projection)
+          Filter
+            ReadFromPreparedSource (p)
 SELECT DISTINCT a, b FROM test_distinct_proj_partial_projection WHERE a >= 4 ORDER BY a, b;
 4	40
 5	50
@@ -54,24 +52,22 @@ EXPLAIN SELECT DISTINCT a, b FROM test_distinct_proj_partial_projection WHERE a 
 Expression (Project names)
   Distinct (DISTINCT)
     Sorting (Sorting for ORDER BY)
-      Expression (Before ORDER BY)
-        Distinct (Preliminary DISTINCT)
-          Union
-            Expression ((Projection + (WHERE + Change column names to column identifiers)))
-              ReadFromMergeTree (default.test_distinct_proj_partial_projection)
-            Filter
-              ReadFromMergeTree (p)
+      Distinct (Preliminary DISTINCT)
+        Union
+          Expression ((WHERE + Change column names to column identifiers))
+            ReadFromMergeTree (default.test_distinct_proj_partial_projection)
+          Filter
+            ReadFromMergeTree (p)
 SELECT DISTINCT a, b FROM test_distinct_proj_partial_projection WHERE a = 3 ORDER BY a, b;
 3	30
 EXPLAIN SELECT DISTINCT a, b FROM test_distinct_proj_partial_projection WHERE a = 3 ORDER BY a, b SETTINGS optimize_move_to_prewhere = 1;
 Expression (Project names)
   Distinct (DISTINCT)
     Sorting (Sorting for ORDER BY)
-      Expression (Before ORDER BY)
-        Distinct (Preliminary DISTINCT)
-          Union
-            Expression ((Projection + (WHERE + Change column names to column identifiers)))
-              ReadFromMergeTree (default.test_distinct_proj_partial_projection)
-            Filter
-              ReadFromMergeTree (p)
+      Distinct (Preliminary DISTINCT)
+        Union
+          Expression ((WHERE + Change column names to column identifiers))
+            ReadFromMergeTree (default.test_distinct_proj_partial_projection)
+          Filter
+            ReadFromMergeTree (p)
 DROP TABLE test_distinct_proj_partial_projection;

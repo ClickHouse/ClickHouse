@@ -12,10 +12,9 @@ GatherSend (exchange_3)
 Query fragment 2 (stage_2) · tasks=3
 ShuffleSend (exchange_2)
   Aggregating (partial)
-    Expression (Before GROUP BY)
-      JoinLogical
-        ShuffleReceive (exchange_0)
-        ShuffleReceive (exchange_1)
+    JoinLogical
+      ShuffleReceive (exchange_0)
+      ShuffleReceive (exchange_1)
 
 Query fragment 1 (stage_1) · tasks=3
 ShuffleSend (exchange_1)
@@ -36,9 +35,8 @@ Levels: [F0, F1] -> [F2] -> [F3] -> [F4]
 -- broadcast join
 Query fragment 3 (main) · tasks=1
 GatherSend (final_result)
-  Expression ((Project names + Projection))
-    MergingAggregated (merge)
-      GatherReceive (exchange_2)
+  MergingAggregated (merge)
+    GatherReceive (exchange_2)
 
 Query fragment 2 (stage_2) · tasks=3
 GatherSend (exchange_2)
@@ -93,7 +91,7 @@ GatherSend (final_result)
 Query fragment 0 (stage_0) · tasks=3
 GatherSend (exchange_0)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression (Change column names to column identifiers)
       ReadFromMergeTree (default.big)
 
 Exchanges:

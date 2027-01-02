@@ -1,5 +1,5 @@
 -- 1. a Nullable argument between two other aggregates: their states for each value of n, then count(n) and the merges
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> sum(__table1.y) UInt64 : 0
          INPUT : 1 -> uniqExact(__table1.n) UInt64 : 1
          INPUT :: 2 -> count() UInt64 : 2
@@ -53,7 +53,7 @@ Positions: 3 0 2
                   Function: countState() → AggregateFunction(count)
                   Arguments: none
             Skip merging: 0
-              Expression ((Before GROUP BY + Change column names to column identifiers))
+              Expression (Change column names to column identifiers)
               Actions: INPUT : 0 -> y UInt64 : 0
                        INPUT : 1 -> n Nullable(Int32) : 1
                        ALIAS y :: 0 -> __table1.y UInt64 : 2
@@ -72,20 +72,20 @@ Expression ((Project names + Projection))
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression ((Before GROUP BY + Change column names to column identifiers))
+              Expression (Change column names to column identifiers)
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- min, max, a sum of floats
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression ((Before GROUP BY + Change column names to column identifiers))
+              Expression (Change column names to column identifiers)
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- -If
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
@@ -95,7 +95,7 @@ Expression ((Project names + Projection))
               Expression ((Before GROUP BY + Change column names to column identifiers))
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- -If without rows
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
@@ -105,27 +105,27 @@ Expression ((Project names + Projection))
               Expression ((Before GROUP BY + Change column names to column identifiers))
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- Nullable arguments
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression ((Before GROUP BY + Change column names to column identifiers))
+              Expression (Change column names to column identifiers)
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- min, max of Nullable and float
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression ((Before GROUP BY + Change column names to column identifiers))
+              Expression (Change column names to column identifiers)
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- Nullable argument of uniqExact
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
@@ -142,94 +142,92 @@ Expression ((Project names + Projection))
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+              Expression ((Change column names to column identifiers + (Project names + Change column names to column identifiers)))
                 ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- only the NULL row
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression (Before GROUP BY)
-                Filter ((WHERE + Change column names to column identifiers))
-                  ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
+              Filter ((WHERE + Change column names to column identifiers))
+                ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- no rows
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         MergingAggregated
           ShuffleExchange
             Aggregating
-              Expression (Before GROUP BY)
-                Filter ((WHERE + Change column names to column identifiers))
-                  ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
+              Filter ((WHERE + Change column names to column identifiers))
+                ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- 3. other aggregates that the rule does not accept: the states of uniqExact go to one node
 -- uniq
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- any
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- -OrNull
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- -State
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- only NULL
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         Expression ((Before GROUP BY + Change column names to column identifiers))
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- -If of NULL
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         Expression ((Before GROUP BY + Change column names to column identifiers))
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- max of String
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- second uniqExact
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- 4. two nodes, a narrow table, each row has its own value: the hash sets of uniqExact on one node cost more than the shuffle
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         Aggregating
-          Expression ((Before GROUP BY + Change column names to column identifiers))
+          Expression (Change column names to column identifiers)
             ShuffleExchange
               ReadFromMergeTree (ParallelRead default.t_distinct_mixed)
 -- 5. the results of the queries of case 2 and of five other queries

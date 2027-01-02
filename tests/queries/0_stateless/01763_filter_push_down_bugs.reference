@@ -6,7 +6,7 @@ String1_0	String2_0	String3_0	String4_0	1
 String1_0	String2_0	String3_0	String4_0	1
 1	[0,1,2]
 1
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter (WHERE)
     Expression (Post Join Actions)
       Join (JOIN FillRightFirst)
@@ -21,7 +21,7 @@ Expression ((Project names + Projection))
               Granules: 1/1
               Search Algorithm: binary search
             Ranges: 1
-        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + Change column names to column identifiers))))
           ReadFromMergeTree (default.t2)
           Indexes:
             PrimaryKey

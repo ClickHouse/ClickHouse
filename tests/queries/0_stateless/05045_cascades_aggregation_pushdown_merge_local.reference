@@ -1,5 +1,5 @@
 -- canary: variant A with a Local merge (gather, no shuffle)
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression ((Project names + Projection))
   Sorting
     Aggregating
       GatherExchange

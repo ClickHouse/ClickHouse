@@ -1,4 +1,4 @@
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating

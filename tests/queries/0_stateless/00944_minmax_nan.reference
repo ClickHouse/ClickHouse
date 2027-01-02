@@ -23,65 +23,55 @@ SELECT count() FROM tab WHERE col = nan;
 0
 EXPLAIN indexes=1
 SELECT count() FROM tab WHERE col = nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
 SELECT count() FROM tab WHERE col = -nan;
 0
 EXPLAIN indexes=1
 SELECT count() FROM tab WHERE col = -nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
 SELECT count() FROM tab WHERE col <> nan;
 7
 EXPLAIN indexes=1
 SELECT count() FROM tab WHERE col <> nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
-        Indexes:
-          PrimaryKey
-            Condition: true
-            Parts: 1/1
-            Granules: 7/7
-          Ranges: 1
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
+    Indexes:
+      PrimaryKey
+        Condition: true
+        Parts: 1/1
+        Granules: 7/7
+      Ranges: 1
 SELECT count() FROM tab WHERE col < nan;
 0
 EXPLAIN indexes=1
 SELECT count() FROM tab WHERE col < nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
-        Indexes:
-          PrimaryKey
-            Condition: true
-            Parts: 1/1
-            Granules: 7/7
-          Ranges: 1
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
+    Indexes:
+      PrimaryKey
+        Condition: true
+        Parts: 1/1
+        Granules: 7/7
+      Ranges: 1
 SELECT count() FROM tab WHERE col <> -nan;
 7
 EXPLAIN indexes=1
 SELECT count() FROM tab WHERE col <> -nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
-        Indexes:
-          PrimaryKey
-            Condition: true
-            Parts: 1/1
-            Granules: 7/7
-          Ranges: 1
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
+    Indexes:
+      PrimaryKey
+        Condition: true
+        Parts: 1/1
+        Granules: 7/7
+      Ranges: 1
 SELECT count() FROM tab WHERE isNaN(col);
 2
 SELECT count() FROM tab WHERE NOT isNaN(col);
@@ -108,47 +98,41 @@ SELECT count() FROM tab WHERE col = nan;
 0
 EXPLAIN indexes = 1
 SELECT count() FROM tab WHERE col = nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
-        Indexes:
-          PrimaryKey
-            Condition: true
-            Parts: 1/1
-            Granules: 8/8
-          Ranges: 1
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
+    Indexes:
+      PrimaryKey
+        Condition: true
+        Parts: 1/1
+        Granules: 8/8
+      Ranges: 1
 SELECT count() FROM tab WHERE col < nan;
 0
 EXPLAIN indexes = 1
 SELECT count() FROM tab WHERE col < nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
-        Indexes:
-          PrimaryKey
-            Condition: true
-            Parts: 1/1
-            Granules: 8/8
-          Ranges: 1
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
+    Indexes:
+      PrimaryKey
+        Condition: true
+        Parts: 1/1
+        Granules: 8/8
+      Ranges: 1
 SELECT count() FROM tab WHERE col <> nan;
 6
 EXPLAIN indexes = 1
 SELECT count() FROM tab WHERE col <> nan;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.tab)
-        Indexes:
-          PrimaryKey
-            Condition: true
-            Parts: 1/1
-            Granules: 8/8
-          Ranges: 1
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.tab)
+    Indexes:
+      PrimaryKey
+        Condition: true
+        Parts: 1/1
+        Granules: 8/8
+      Ranges: 1
 SELECT count() FROM tab WHERE col < nan;
 0
 SELECT count() FROM tab WHERE col = -nan;

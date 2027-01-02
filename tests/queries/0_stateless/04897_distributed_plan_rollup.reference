@@ -25,11 +25,11 @@ Expression (Project names)
   GatherExchange (sorted by (__table1.k1 ASC, __table1.k2 ASC))
     Sorting (Sorting for ORDER BY)
       ScatterExchange (any scatter)
-        Expression ((Before ORDER BY + Projection))
+        Expression (Projection)
           Rollup
             MergingAggregated (merge)
               GatherExchange
                 Aggregating (partial)
                   ScatterExchange (any)
-                    Expression ((Before GROUP BY + Change column names to column identifiers))
+                    Expression (Change column names to column identifiers)
                       ReadFromMergeTree (default.t_rollup_dist)

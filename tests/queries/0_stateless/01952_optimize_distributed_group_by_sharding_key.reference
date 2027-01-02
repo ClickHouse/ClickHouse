@@ -3,14 +3,14 @@ Expression (Project names)
     Union
       Expression
         Distinct (Preliminary DISTINCT)
-          Expression ((Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))))))
+          Expression ((Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
             ReadFromSystemNumbers
       ReadFromRemote (Read from remote replica)
 Union
   Expression (( + Project names))
     Distinct (DISTINCT)
       Distinct (Preliminary DISTINCT)
-        Expression ((Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))))))
+        Expression ((Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
           ReadFromSystemNumbers
   ReadFromRemote (Read from remote replica)
 Expression (Project names)
@@ -18,14 +18,14 @@ Expression (Project names)
     Union
       Expression ((Before LIMIT BY + ))
         LimitBy
-          Expression ((Before LIMIT BY + (Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))))))
+          Expression ((Before LIMIT BY + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))))
             ReadFromSystemNumbers
       Expression (Before LIMIT BY)
         ReadFromRemote (Read from remote replica)
 Union
   Expression (( + Project names))
     LimitBy
-      Expression ((Before LIMIT BY + (Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))))))
+      Expression ((Before LIMIT BY + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))))
         ReadFromSystemNumbers
   ReadFromRemote (Read from remote replica)
 Expression (Project names)
@@ -36,7 +36,7 @@ Expression (Project names)
           Sorting (Sorting for ORDER BY)
             Expression (Before ORDER BY)
               Distinct (Preliminary DISTINCT)
-                Expression ((Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))))))
+                Expression ((Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
                   ReadFromSystemNumbers
         ReadFromRemote (Read from remote replica)
 Expression (Project names)
@@ -47,7 +47,7 @@ Expression (Project names)
           Sorting (Sorting for ORDER BY)
             Expression (Before ORDER BY)
               Distinct (Preliminary DISTINCT)
-                Expression ((Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))))))
+                Expression ((Change column names to column identifiers + (Project names + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
                   ReadFromSystemNumbers
       ReadFromRemote (Read from remote replica)
 Expression (Project names)
@@ -59,7 +59,7 @@ Expression (Project names)
             LimitBy
               Expression (Before LIMIT BY)
                 Sorting (Sorting for ORDER BY)
-                  Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))))))
+                  Expression ((Before ORDER BY + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))))
                     ReadFromSystemNumbers
           ReadFromRemote (Read from remote replica)
 Expression (Project names)
@@ -69,6 +69,6 @@ Expression (Project names)
         LimitBy
           Expression (Before LIMIT BY)
             Sorting (Sorting for ORDER BY)
-              Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))))))
+              Expression ((Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))))
                 ReadFromSystemNumbers
       ReadFromRemote (Read from remote replica)

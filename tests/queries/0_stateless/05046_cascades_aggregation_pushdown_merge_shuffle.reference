@@ -2,7 +2,7 @@
 Expression (Project names)
   Sorting
     GatherExchange
-      Expression ((Before ORDER BY + Projection))
+      Expression (Projection)
         Aggregating
           JoinLogical (Shuffle HashJoin )
             ShuffleExchange

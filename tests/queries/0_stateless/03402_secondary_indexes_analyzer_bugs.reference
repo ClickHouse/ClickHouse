@@ -1,5 +1,5 @@
 index is applied while using column alias
-Expression (((Project names + Projection) + (WHERE + (Change column names to column identifiers + Compute alias columns))))
+Expression ((Project names + (WHERE + (Change column names to column identifiers + Compute alias columns))))
   ReadFromMergeTree (default.t)
   Indexes:
     PrimaryKey

@@ -1,5 +1,5 @@
 clickhouse-client --query_kind secondary_query -q explain plan header=1 select toString(dummy) as dummy from system.one group by dummy
-Expression ((Project names + Projection))
+Expression (Project names)
 Header: dummy String
   Aggregating
   Header: toString(__table1.dummy) String
@@ -8,7 +8,7 @@ Header: dummy String
       ReadFromSystemOne
       Header: dummy UInt8
 clickhouse-local --query_kind secondary_query -q explain plan header=1 select toString(dummy) as dummy from system.one group by dummy
-Expression ((Project names + Projection))
+Expression (Project names)
 Header: dummy String
   Aggregating
   Header: toString(__table1.dummy) String
@@ -21,7 +21,7 @@ Expression ((Project names + Projection))
 Header: dummy String
   Aggregating
   Header: __table1.dummy UInt8
-    Expression ((Before GROUP BY + Change column names to column identifiers))
+    Expression (Change column names to column identifiers)
     Header: __table1.dummy UInt8
       ReadFromSystemOne
       Header: dummy UInt8
@@ -30,7 +30,7 @@ Expression ((Project names + Projection))
 Header: dummy String
   Aggregating
   Header: __table1.dummy UInt8
-    Expression ((Before GROUP BY + Change column names to column identifiers))
+    Expression (Change column names to column identifiers)
     Header: __table1.dummy UInt8
       ReadFromSystemOne
       Header: dummy UInt8

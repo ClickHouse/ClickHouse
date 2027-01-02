@@ -40,7 +40,7 @@ SELECT c0 FROM test_divide_neg WHERE 0 < c0 ORDER BY c0 SETTINGS force_primary_k
 100
 EXPLAIN indexes = 1
 SELECT c0 FROM test_divide_neg WHERE c0 < 0;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_divide_neg)
     Indexes:
@@ -82,7 +82,7 @@ SELECT c0 FROM test_intdiv_neg WHERE c0 != 0 ORDER BY c0 SETTINGS force_primary_
 100
 EXPLAIN indexes = 1
 SELECT c0 FROM test_intdiv_neg WHERE c0 < 0;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_intdiv_neg)
     Indexes:
@@ -107,7 +107,7 @@ SELECT c0 FROM test_double_neg WHERE c0 > 0 ORDER BY c0 SETTINGS force_primary_k
 100
 EXPLAIN indexes = 1
 SELECT c0 FROM test_double_neg WHERE c0 < 0;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_double_neg)
     Indexes:
@@ -132,7 +132,7 @@ SELECT c0 FROM test_mixed_neg WHERE c0 > 0 ORDER BY c0 SETTINGS force_primary_ke
 100
 EXPLAIN indexes = 1
 SELECT c0 FROM test_mixed_neg WHERE c0 < 0;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_mixed_neg)
     Indexes:
@@ -158,7 +158,7 @@ SELECT c0 FROM test_negate WHERE c0 > 0 ORDER BY c0;
 100
 EXPLAIN indexes = 1
 SELECT c0 FROM test_negate WHERE c0 < 0;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_negate)
     Indexes:
@@ -181,7 +181,7 @@ SELECT c0 FROM test_multiply_neg WHERE c0 > 0 ORDER BY c0;
 100
 EXPLAIN indexes = 1
 SELECT c0 FROM test_multiply_neg WHERE c0 < 0;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_multiply_neg)
     Indexes:

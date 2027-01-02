@@ -59,20 +59,20 @@ f64	18
 f32	12
 nf	20
 -- a table sorted by an integer column, aggregation in order: the plan, the count with the setting on and off
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         Aggregating
-          Expression ((Before GROUP BY + Change column names to column identifiers))
+          Expression (Change column names to column identifiers)
             ShuffleExchange
               ReadFromMergeTree (ParallelRead default.t_distinct_values_by_int)
 100
 100
 -- the same for a float column: no split
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
-    Expression ((Before GROUP BY + Change column names to column identifiers))
+    Expression (Change column names to column identifiers)
       ReadFromMergeTree (default.t_distinct_values_by_float)
 18
 18
@@ -82,15 +82,14 @@ Expression ((Project names + Projection))
 0
 0
 -- a filter that no row passes: the plan, one row with zero, no rows with empty_result_for_aggregation_by_empty_set, the setting off
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
         Aggregating
-          Expression (Before GROUP BY)
-            Filter ((WHERE + Change column names to column identifiers))
-              ShuffleExchange
-                ReadFromMergeTree (ParallelRead default.t_distinct_values)
+          Filter ((WHERE + Change column names to column identifiers))
+            ShuffleExchange
+              ReadFromMergeTree (ParallelRead default.t_distinct_values)
 0
 0
 -- a join with a ROLLUP of one row, with a limit of 16 rows for the hash table

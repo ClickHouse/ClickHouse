@@ -3,7 +3,7 @@
 1	2
 1	3
 == explain ==
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.partition_pk_folding)
     Indexes:

@@ -37,8 +37,8 @@ QUERY id: 0
       SORT id: 18, sort_direction: ASCENDING, with_fill: 0
         EXPRESSION
           COLUMN id: 19, column_name: n.b, result_type: Int64, source_id: 3
-          ReadFromMergeTree (default.t_nested)
-          Header: n.b Array(Int64)
+      ReadFromMergeTree (default.t_nested)
+      Header: n.b Array(Int64)
 -- CTE
 3	5
 4	6
@@ -149,8 +149,8 @@ UNION id: 0, union_mode: UNION_ALL
 3
 4
 8
-          ReadFromMergeTree (default.t_nested)
-          Header: n.b Array(Int64)
+      ReadFromMergeTree (default.t_nested)
+      Header: n.b Array(Int64)
 -- numeric tupleElement index inside subquery
 3	5
 4	6

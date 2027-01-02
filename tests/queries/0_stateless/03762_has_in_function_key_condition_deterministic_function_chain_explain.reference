@@ -94,72 +94,68 @@ FROM table_intdiv_string
 WHERE has(CAST([12,95,2,33,100] AS Array(Int32)), x);
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_intdiv_string)
-        Indexes:
-          PrimaryKey
-            Keys:
-              toString(intDiv(x, 10))
-            Condition: (toString(intDiv(x, 10)) in 5-element set)
-            Parts: 1/1
-            Granules: 14/17
-            Search Algorithm: generic exclusion search
-          Ranges: 3
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_intdiv_string)
+      Indexes:
+        PrimaryKey
+          Keys:
+            toString(intDiv(x, 10))
+          Condition: (toString(intDiv(x, 10)) in 5-element set)
+          Parts: 1/1
+          Granules: 14/17
+          Search Algorithm: generic exclusion search
+        Ranges: 3
 EXPLAIN indexes = 1
 SELECT arraySort(groupArray(x))
 FROM table_intdiv_string
 WHERE x IN CAST([12,95,2,33,100] AS Array(Int32));
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_intdiv_string)
-        Indexes:
-          PrimaryKey
-            Keys:
-              toString(intDiv(x, 10))
-            Condition: (toString(intDiv(x, 10)) in 5-element set)
-            Parts: 1/1
-            Granules: 14/17
-            Search Algorithm: generic exclusion search
-          Ranges: 3
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_intdiv_string)
+      Indexes:
+        PrimaryKey
+          Keys:
+            toString(intDiv(x, 10))
+          Condition: (toString(intDiv(x, 10)) in 5-element set)
+          Parts: 1/1
+          Granules: 14/17
+          Search Algorithm: generic exclusion search
+        Ranges: 3
 EXPLAIN indexes = 1
 SELECT arraySort(groupArray(x))
 FROM table_intdiv_string
 WHERE NOT has(CAST([12,95,2,33,100] AS Array(Int32)), x);
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_intdiv_string)
-        Indexes:
-          PrimaryKey
-            Keys:
-              toString(intDiv(x, 10))
-            Condition: (toString(intDiv(x, 10)) notIn 5-element set)
-            Parts: 1/1
-            Granules: 17/17
-            Search Algorithm: generic exclusion search
-          Ranges: 1
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_intdiv_string)
+      Indexes:
+        PrimaryKey
+          Keys:
+            toString(intDiv(x, 10))
+          Condition: (toString(intDiv(x, 10)) notIn 5-element set)
+          Parts: 1/1
+          Granules: 17/17
+          Search Algorithm: generic exclusion search
+        Ranges: 1
 EXPLAIN indexes = 1
 SELECT arraySort(groupArray(x))
 FROM table_intdiv_string
 WHERE x NOT IN CAST([12,95,2,33,100] AS Array(Int32));
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_intdiv_string)
-        Indexes:
-          PrimaryKey
-            Keys:
-              toString(intDiv(x, 10))
-            Condition: (toString(intDiv(x, 10)) notIn 5-element set)
-            Parts: 1/1
-            Granules: 17/17
-            Search Algorithm: generic exclusion search
-          Ranges: 1
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_intdiv_string)
+      Indexes:
+        PrimaryKey
+          Keys:
+            toString(intDiv(x, 10))
+          Condition: (toString(intDiv(x, 10)) notIn 5-element set)
+          Parts: 1/1
+          Granules: 17/17
+          Search Algorithm: generic exclusion search
+        Ranges: 1
 DROP TABLE IF EXISTS table_str_chain;
 CREATE TABLE table_str_chain
 (
@@ -183,72 +179,68 @@ FROM table_str_chain
 WHERE has(['Abc', 'Bar', 'XYZ', 'Hello', 'AA'], s);
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_str_chain)
-        Indexes:
-          PrimaryKey
-            Keys:
-              reverse(lower(s))
-            Condition: (reverse(lower(s)) in 5-element set)
-            Parts: 1/1
-            Granules: 13/17
-            Search Algorithm: generic exclusion search
-          Ranges: 3
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_str_chain)
+      Indexes:
+        PrimaryKey
+          Keys:
+            reverse(lower(s))
+          Condition: (reverse(lower(s)) in 5-element set)
+          Parts: 1/1
+          Granules: 13/17
+          Search Algorithm: generic exclusion search
+        Ranges: 3
 EXPLAIN indexes = 1
 SELECT arraySort(groupArray(s))
 FROM table_str_chain
 WHERE s IN ['Abc', 'Bar', 'XYZ', 'Hello', 'AA'];
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_str_chain)
-        Indexes:
-          PrimaryKey
-            Keys:
-              reverse(lower(s))
-            Condition: (reverse(lower(s)) in 5-element set)
-            Parts: 1/1
-            Granules: 13/17
-            Search Algorithm: generic exclusion search
-          Ranges: 3
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_str_chain)
+      Indexes:
+        PrimaryKey
+          Keys:
+            reverse(lower(s))
+          Condition: (reverse(lower(s)) in 5-element set)
+          Parts: 1/1
+          Granules: 13/17
+          Search Algorithm: generic exclusion search
+        Ranges: 3
 EXPLAIN indexes = 1
 SELECT arraySort(groupArray(s))
 FROM table_str_chain
 WHERE NOT has(['Abc', 'Bar', 'XYZ', 'Hello', 'AA'], s);
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_str_chain)
-        Indexes:
-          PrimaryKey
-            Keys:
-              reverse(lower(s))
-            Condition: (reverse(lower(s)) notIn 5-element set)
-            Parts: 1/1
-            Granules: 17/17
-            Search Algorithm: generic exclusion search
-          Ranges: 1
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_str_chain)
+      Indexes:
+        PrimaryKey
+          Keys:
+            reverse(lower(s))
+          Condition: (reverse(lower(s)) notIn 5-element set)
+          Parts: 1/1
+          Granules: 17/17
+          Search Algorithm: generic exclusion search
+        Ranges: 1
 EXPLAIN indexes = 1
 SELECT arraySort(groupArray(s))
 FROM table_str_chain
 WHERE s NOT IN ['Abc', 'Bar', 'XYZ', 'Hello', 'AA'];
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.table_str_chain)
-        Indexes:
-          PrimaryKey
-            Keys:
-              reverse(lower(s))
-            Condition: (reverse(lower(s)) notIn 5-element set)
-            Parts: 1/1
-            Granules: 17/17
-            Search Algorithm: generic exclusion search
-          Ranges: 1
+    Filter ((WHERE + Change column names to column identifiers))
+      ReadFromMergeTree (default.table_str_chain)
+      Indexes:
+        PrimaryKey
+          Keys:
+            reverse(lower(s))
+          Condition: (reverse(lower(s)) notIn 5-element set)
+          Parts: 1/1
+          Granules: 17/17
+          Search Algorithm: generic exclusion search
+        Ranges: 1
 SET use_variant_as_common_type=1;
 DROP TABLE IF EXISTS table_json;
 -- `json.b` is a `Dynamic` path, and `has` compares it per stored type: `has(['042'], json.b)` matches a stored `42`.
@@ -260,7 +252,7 @@ EXPLAIN indexes = 1
 SELECT * FROM table_json WHERE json.a = 0 AND has(['str_0', 'str_1'], json.b) ORDER BY id;
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+    Expression ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.table_json)
       Indexes:
         PrimaryKey
@@ -275,7 +267,7 @@ EXPLAIN indexes = 1
 SELECT * FROM table_json WHERE json.a = 0 AND NOT has(['str_0', 'str_1'], json.b) ORDER BY id;
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+    Expression ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.table_json)
       Indexes:
         PrimaryKey
@@ -301,7 +293,7 @@ WHERE json.a = 0 AND has(['0', '1'], json.b)
 ORDER BY id;
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+    Expression ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.table_json_or_null)
       Indexes:
         PrimaryKey
@@ -328,7 +320,7 @@ WHERE json.a = 0 AND has(['0', '1'], json.b)
 ORDER BY id;
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+    Expression ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.table_json_nested_cast)
       Indexes:
         PrimaryKey

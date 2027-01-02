@@ -205,22 +205,27 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     if (!limit_by)
         return;
 
-    /// There is a ExpressionStep before LimitBy. Skip it.
-    QueryPlan::Node * expr_node = node.children.front();
-    auto * expr_step = typeid_cast<ExpressionStep *>(expr_node->step.get());
-    if (!expr_step || expr_node->children.size() != 1)
-        return;
+    /// There is usually an `ExpressionStep` before `LimitBy`. Skip it.
+    /// It can be absent if it was an identity and was removed from the plan.
+    QueryPlan::Node * sort_node = node.children.front();
+    if (auto * expr_step = typeid_cast<ExpressionStep *>(sort_node->step.get()))
+    {
+        if (sort_node->children.size() != 1)
+            return;
 
-    auto * sort = typeid_cast<SortingStep *>(expr_node->children.front()->step.get());
+        /// `arrayJoin` in the expression above sort changes row cardinality after the sort runs.
+        /// A per-stream `LimitByTransform` attached to the sort would truncate input rows BEFORE
+        /// `arrayJoin` expansion, silently dropping rows that should have produced output.
+        /// See issue #82279 for sibling guards in `liftUpFunctions`, `optimizeLazyMaterialization`,
+        /// `optimizeTopK`, and `topKThroughJoin`.
+        if (expr_step->getExpression().hasArrayJoin())
+            return;
+
+        sort_node = sort_node->children.front();
+    }
+
+    auto * sort = typeid_cast<SortingStep *>(sort_node->step.get());
     if (!sort)
-        return;
-
-    /// `arrayJoin` in the expression above sort changes row cardinality after the sort runs.
-    /// A per-stream `LimitByTransform` attached to the sort would truncate input rows BEFORE
-    /// `arrayJoin` expansion, silently dropping rows that should have produced output.
-    /// See issue #82279 for sibling guards in `liftUpFunctions`, `optimizeLazyMaterialization`,
-    /// `optimizeTopK`, and `topKThroughJoin`.
-    if (expr_step->getExpression().hasArrayJoin())
         return;
 
     /// Pushing down `LIMIT BY` adds a parallel pre-cap before the final single-stream

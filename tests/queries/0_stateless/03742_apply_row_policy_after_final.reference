@@ -65,7 +65,7 @@
 --- EXPLAIN indexes: x > 1 should appear in PrimaryKey condition
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression ((Projection + Change column names to column identifiers))
       ReadFromMergeTree (default.tab_compound)
       Indexes:
         PrimaryKey
@@ -84,7 +84,7 @@ Expression (Project names)
 --- EXPLAIN indexes: x > 1 should appear in PrimaryKey condition
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression ((Projection + Change column names to column identifiers))
       ReadFromMergeTree (default.tab_compound_pw)
       Indexes:
         PrimaryKey
@@ -106,7 +106,7 @@ Expression (Project names)
 --- EXPLAIN indexes: both x > 1 and x < 5 should appear in PrimaryKey condition
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression ((Projection + Change column names to column identifiers))
       ReadFromMergeTree (default.tab_nested_and)
       Indexes:
         PrimaryKey
@@ -125,7 +125,7 @@ Expression (Project names)
 --- EXPLAIN indexes: both x > 1 and x < 5 should appear in PrimaryKey condition
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression ((Projection + Change column names to column identifiers))
       ReadFromMergeTree (default.tab_nested_and_pw)
       Indexes:
         PrimaryKey

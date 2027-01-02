@@ -92,7 +92,7 @@ Header: k UInt8
           __table1.b1 String
           __table3.a2 String
           __table3.b2 String
-    Expression (((Before ORDER BY + Projection) + Post Join Actions))
+    Expression ((Projection + Post Join Actions))
     Header: firstNonDefault(__table1.k, __table3.k) UInt8
             __table1.a1 String
             __table1.b1 String
@@ -211,7 +211,7 @@ Header: k UInt8
           __table1.b1 String
           __table3.a2 String
           __table3.b2 String
-    Expression (((Before ORDER BY + Projection) + Post Join Actions))
+    Expression ((Projection + Post Join Actions))
     Header: firstNonDefault(__table1.k, __table3.k) UInt8
             __table1.a1 String
             __table1.b1 String

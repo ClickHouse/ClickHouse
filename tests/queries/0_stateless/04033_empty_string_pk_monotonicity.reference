@@ -6,7 +6,7 @@
 -- { echo }
 EXPLAIN indexes = 1
 SELECT * FROM t_empty_pk WHERE empty(s);
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t_empty_pk)
     Indexes:
@@ -20,7 +20,7 @@ Expression ((Project names + Projection))
       Ranges: 1
 EXPLAIN indexes = 1
 SELECT * FROM t_empty_pk WHERE s = '';
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t_empty_pk)
     Indexes:
@@ -34,7 +34,7 @@ Expression ((Project names + Projection))
       Ranges: 1
 EXPLAIN indexes = 1
 SELECT * FROM t_empty_pk WHERE notEmpty(s);
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t_empty_pk)
     Indexes:
@@ -48,7 +48,7 @@ Expression ((Project names + Projection))
       Ranges: 1
 EXPLAIN indexes = 1
 SELECT * FROM t_empty_pk WHERE s != '';
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t_empty_pk)
     Indexes:

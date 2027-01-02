@@ -65,7 +65,7 @@ Expression (Project names)
               Granules: 1/1
             Ranges: 1
 default_settings
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + (Change column names to column identifiers + Compute alias columns)))
     ReadFromMergeTree (default.test_alias_skip_idx)
     Indexes:

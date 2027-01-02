@@ -1,11 +1,11 @@
 -- the plan splits the grouping sets aggregation into partial and merge
 Expression (Project names)
   Sorting
-    Expression ((Before ORDER BY + Projection))
+    Expression (Projection)
       MergingAggregated
         GatherExchange
           Aggregating
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (ParallelRead default.t_gs_cascades)
 -- results
 	0	1	249500	500
@@ -28,9 +28,9 @@ k2	0	1	166500	333
 -- the split still happens under distributed_plan_force_shuffle_aggregation
 Expression (Project names)
   Sorting
-    Expression ((Before ORDER BY + Projection))
+    Expression (Projection)
       MergingAggregated
         GatherExchange
           Aggregating
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (ParallelRead default.t_gs_cascades)

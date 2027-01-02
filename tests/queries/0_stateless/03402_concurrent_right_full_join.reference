@@ -15,7 +15,7 @@ Actions: INPUT : 0 -> __table1.id Nullable(UInt32) : 0
 Positions: 4 0 1
   Sorting (Sorting for ORDER BY)
   Sort description: __table2.id ASC, __table1.id ASC
-    Expression (((Before ORDER BY + Projection) + Post Join Actions))
+    Expression ((Before ORDER BY + Post Join Actions))
     Actions: INPUT : 0 -> toNullable(__table1.id) Nullable(UInt32) : 0
              INPUT : 1 -> toNullable(__table1.value) Nullable(String) : 1
              INPUT :: 2 -> __table2.description String : 2

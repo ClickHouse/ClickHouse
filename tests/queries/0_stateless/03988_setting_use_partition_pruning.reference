@@ -21,7 +21,7 @@ SELECT *
 FROM test
 WHERE d = '2026-01-01'
 SETTINGS use_partition_pruning = 1;
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test)
   Indexes:
     Min-Max
@@ -47,7 +47,7 @@ SELECT *
 FROM test
 WHERE d = '2026-01-01'
 SETTINGS use_partition_pruning = 0, use_skip_indexes = 0;
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test)
   Indexes:
     Min-Max

@@ -2,7 +2,7 @@ Expression ((Project names + Projection))
   MergingAggregated (merge)
     GatherExchange
       Aggregating (partial)
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (default.t_bucket_order)
 0
 0
