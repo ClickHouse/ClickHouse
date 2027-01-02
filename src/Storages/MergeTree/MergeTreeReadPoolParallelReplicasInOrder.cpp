@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <base/arithmeticOverflow.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 
 namespace ProfileEvents
 {
@@ -119,7 +120,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicasInOrder::getTask(size_t ta
             /// growth of the task size: otherwise a pruned prefix would make the first
             /// surviving task much larger than the small-limit warmup intends, and with
             /// scattered matches such a task reads granules the LIMIT never needed.
-            std::lock_guard lock(mutex);
+            CPULeaseParkingLockGuard lock(mutex);
             per_part_marks_in_range[task_idx] = marks_in_range_before_cut;
             continue;
         }
@@ -133,7 +134,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicasInOrder::getTask(size_t ta
 std::optional<MarkRanges> MergeTreeReadPoolParallelReplicasInOrder::cutRangesToRead(
     size_t task_idx, MergeTreeReadTask * previous_task, size_t & marks_in_range_before_cut, MarkRangesPtr & read_request_map)
 {
-    std::lock_guard lock(mutex);
+    CPULeaseParkingLockGuard lock(mutex);
 
     if (task_idx >= per_part_infos.size())
         throw Exception(
