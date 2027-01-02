@@ -5,11 +5,8 @@
 #include <Common/SipHash.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>
-#include "config.h"
 #include <Examples/clickhouse_examples.h>
-#if USE_SSL
-#   include <openssl/md5.h>
-#endif
+#include <openssl/md5.h>
 
 
 int mainEntryExampleHashesTest(int, char **)
@@ -110,7 +107,6 @@ int mainEntryExampleHashesTest(int, char **)
             << std::endl;
     }
 
-#if USE_SSL
     {
         Stopwatch watch;
 
@@ -132,7 +128,6 @@ int mainEntryExampleHashesTest(int, char **)
             << " (" << static_cast<double>(rows) / watch.elapsedSeconds() << " rows/sec., " << static_cast<double>(bytes) / 1000000.0 / watch.elapsedSeconds() << " MB/sec.)"
             << std::endl;
     }
-#endif
 
     return 0;
 }

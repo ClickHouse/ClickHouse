@@ -43,7 +43,7 @@ struct FormatStringImpl
         const String & pattern,
         const VectorWithMemoryTracking<std::optional<ColumnString::CharsView>> & data,
         const VectorWithMemoryTracking<std::optional<ColumnString::OffsetsView>> & offsets,
-        [[maybe_unused]] /* Because sometimes !has_column_fixed_string */ const VectorWithMemoryTracking<size_t> & fixed_string_N,
+        /* Because sometimes !has_column_fixed_string */ const VectorWithMemoryTracking<size_t> & fixed_string_N,
         const VectorWithMemoryTracking<std::optional<String>> & constant_strings,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,

@@ -17,6 +17,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTDictionaryAttributeDeclaration.h>
+#include <Parsers/formatSettingValue.h>
 #include <Poco/String.h>
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySourceFactory.h>
@@ -233,7 +234,7 @@ void buildLayoutConfiguration(
         {
             AutoPtr<Element> setting_change_element(doc->createElement(toXMLString(name)));
             settings_element->appendChild(setting_change_element);
-            AutoPtr<Text> setting_value(doc->createTextNode(convertFieldToString<XMLString>(value)));
+            AutoPtr<Text> setting_value(doc->createTextNode(toXMLString(convertSettingValueToString(value))));
             setting_change_element->appendChild(setting_value);
         }
     }
@@ -422,6 +423,15 @@ void buildSingleAttribute(
     AutoPtr<Text> null_value(doc->createTextNode(null_value_str));
     null_value_element->appendChild(null_value);
     attribute_element->appendChild(null_value_element);
+
+    /// The text of `null_value` has no quotes, so it is the same for `DEFAULT NULL` and `DEFAULT 'NULL'`.
+    if (dict_attr->default_value && dict_attr->default_value->as<ASTLiteral>()->value.getType() == Field::Types::String)
+    {
+        AutoPtr<Element> null_value_is_string_element(doc->createElement("null_value_is_string"));
+        AutoPtr<Text> null_value_is_string(doc->createTextNode("true"));
+        null_value_is_string_element->appendChild(null_value_is_string);
+        attribute_element->appendChild(null_value_is_string_element);
+    }
 
     buildAttributeExpressionIfNeeded(doc, attribute_element, dict_attr);
 
@@ -704,7 +714,7 @@ void buildSourceConfiguration(
         {
             AutoPtr<Element> setting_change_element(doc->createElement(toXMLString(name)));
             settings_element->appendChild(setting_change_element);
-            AutoPtr<Text> setting_value(doc->createTextNode(convertFieldToString<XMLString>(value)));
+            AutoPtr<Text> setting_value(doc->createTextNode(toXMLString(convertSettingValueToString(value))));
             setting_change_element->appendChild(setting_value);
         }
     }

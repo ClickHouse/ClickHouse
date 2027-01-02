@@ -200,6 +200,7 @@ public:
 
     void assumeUnlocked();
     void getUnlockOps(Coordination::Requests & ops) const;
+    void getCheckLockOp(const String & partition_id, Coordination::Requests & ops) const;
     [[nodiscard]] const BlockNumbersType & getBlockNumbers() const { return block_numbers; }
 
     void reset()

@@ -327,12 +327,14 @@ private:
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
       * The merge runs on this thread for the query of `query_thread_group`, which gets the counters of the merge.
       * Returns true if merge is finished successfully.
+      * `deduplicate_metadata_snapshot` is the structure `deduplicate_by_columns` were resolved and the projections checked against.
       */
     bool merge(
             bool aggressive,
             const String & partition_id,
             bool final, bool deduplicate,
             const Names & deduplicate_by_columns,
+            const StorageMetadataPtr & deduplicate_metadata_snapshot,
             bool cleanup,
             const MergeTreeTransactionPtr & txn,
             const ThreadGroupPtr & query_thread_group,
@@ -398,11 +400,14 @@ private:
     friend class MergeTreeMergePredicate;
     friend struct PlainCommittingBlockHolder;
 
+    /// `metadata_snapshot` is re-read when the selection waits for running merges (`OPTIMIZE ... FINAL`).
+    /// If `deduplicate_metadata_snapshot` is set, no merge is selected when the columns or projections of `metadata_snapshot` differ from it.
     std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> selectPartsToMerge(
-        const StorageMetadataPtr & metadata_snapshot,
+        StorageMetadataPtr & metadata_snapshot,
         bool aggressive,
         const String & partition_id,
         bool final,
+        const StorageMetadataPtr & deduplicate_metadata_snapshot,
         TableLockHolder & table_lock_holder,
         std::unique_lock<std::mutex> & lock,
         const MergeTreeTransactionPtr & txn,
@@ -421,6 +426,9 @@ private:
     /// Returns 0 if there is no such mutation in active status.
     UInt64 getCurrentMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
     UInt64 getNextMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
+
+    /// Whether none of `mutation_ids` was removed from `current_mutations_by_version`, e.g. by `KILL MUTATION`.
+    bool areMutationsRegistered(const Strings & mutation_ids) const;
 
     /// A merge writes its result with the column names of the current metadata, so it materializes
     /// every pending metadata mutation (`RENAME COLUMN`, `DROP COLUMN`) by itself. Returns the
@@ -465,6 +473,12 @@ private:
 
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr context) override;
+
+    /// Throws if the table has a non-adaptive part, in any state or detached. Such a part takes its granule size from
+    /// `index_granularity` whenever it is loaded, so the setting cannot change under it. Called under
+    /// `lockOperationsWithParts`, which `ATTACH`, `REPLACE` and `MOVE PARTITION` hold.
+    void checkNoNonAdaptivePartsForGranularityChange() const;
+
     bool partIsAssignedToBackgroundOperation(const DataPartPtr & part) const override;
     /// Update mutation entries after part mutation execution. May reset old
     /// errors if mutation was successful. Otherwise update last_failed* fields
@@ -611,7 +625,9 @@ private:
             std::lock_guard lock(mutex);
             if (it == parts.end())
                 return nullptr;
-            return *(it++);
+            DataPartPtr res = *it;
+            ++it;
+            return res;
         }
 
         size_t size() const override

@@ -23,6 +23,7 @@ using ObjectAttributes = std::map<std::string, std::string>; // STYLE_CHECK_ALLO
 #include <IO/S3/URI.h>
 #include <IO/S3/Credentials.h>
 #include <aws/core/Aws.h>
+#include <aws/core/http/HttpResponse.h>
 #include <aws/core/utils/memory/stl/AWSMap.h>
 #include <aws/s3/S3Errors.h>
 
@@ -45,6 +46,13 @@ struct Settings;
 /// here; `Client::CompleteMultipartUpload` resolves it.
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error);
 
+/// The storage asks to reduce the request rate: `SlowDown`, `Throttling` or a `503` without an error code.
+/// A code the SDK does not know (e.g. `GetQosTokenException`) is judged by the HTTP status, so `503` and `429` count too.
+bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_status);
+
+/// Whether the error of S3 or STS may mean that it rejected the credentials, so the request can succeed with new ones.
+bool isCredentialsRejectedError(const Aws::S3::S3Error & error);
+
 class S3Exception : public Exception
 {
 public:
@@ -61,9 +69,23 @@ public:
         , code(code_)
     {}
 
+    template <typename... Args>
+    S3Exception(const Aws::S3::S3Error & error, FormatStringHelper<Args...> fmt, Args &&... args)
+        : Exception(PreformattedMessage{fmt.format(std::forward<Args>(args)...)}, ErrorCodes::S3_ERROR)
+        , code(error.GetErrorType())
+        , http_status(error.GetResponseCode())
+    {
+    }
+
     Aws::S3::S3Errors getS3ErrorCode() const
     {
         return code;
+    }
+
+    /// `REQUEST_NOT_MADE` if the exception was not made from a response.
+    Aws::Http::HttpResponseCode getHTTPStatus() const
+    {
+        return http_status;
     }
 
     bool isRetryableError() const;
@@ -74,6 +96,7 @@ public:
 
 private:
     Aws::S3::S3Errors code;
+    Aws::Http::HttpResponseCode http_status = Aws::Http::HttpResponseCode::REQUEST_NOT_MADE;
 };
 
 namespace S3

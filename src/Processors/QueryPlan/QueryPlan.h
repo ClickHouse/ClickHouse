@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
@@ -29,6 +30,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 class AnalyzeStepsStats;
 struct ExplainFormatSettings;
@@ -166,7 +172,10 @@ public:
     /// complete values is an error, because a `SubqueryPlan` record would make every task re-run
     /// the subquery.
     void serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const;
-    static QueryPlanAndSets deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false);
+    /// `external_data`: the plan is from an untrusted source, e.g. a client, so a step header mismatch is `INCORRECT_DATA`,
+    /// not `LOGICAL_ERROR`.
+    static QueryPlanAndSets deserialize(
+        ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false, bool external_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
     static void serializeReadySets(SerializedSetsRegistry & registry, WriteBuffer & out);
@@ -270,6 +279,8 @@ public:
     /// into this one (set sources, materialized CTEs, correlated subqueries), so they stay alive and
     /// follow this plan's distributed-plan decision.
     void takeContextsFrom(const QueryPlan & kept_aside_plan);
+    /// Shares all the resources of a plan that is kept aside, including its table locks.
+    void takeResourcesFrom(const QueryPlan & kept_aside_plan) { resources.append(kept_aside_plan.resources); }
     void addStorageHolder(StoragePtr storage) { resources.storage_holders.emplace_back(std::move(storage)); }
 
     void addResources(QueryPlanResourceHolder resources_) { resources = std::move(resources_); }
@@ -324,7 +335,8 @@ public:
     /// A copy of the subtree that is only serialized, never optimized or executed: a plan of an `IN` subquery that
     /// a parallel replicas fragment ships after the plan itself was consumed to build the set. It leaves out the
     /// steps that serialization skips, `DelayedCreatingSetsStep` and `DelayedMaterializingCTEsStep`: their sets
-    /// and CTEs can be built only once, by the plan that owns them.
+    /// and CTEs can be built only once, by the plan that owns them. It also leaves out the join runtime filters, which
+    /// cannot work in another server's query: the receiver adds its own.
     static QueryPlan cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan);
 
     /// `skip_node_predicate`: the clone leaves out a node with one child for which it returns true, and takes its child instead.
@@ -339,6 +351,8 @@ private:
         /// The plan format of the stream, set on deserialize from the field after the version.
         QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
         bool skip_data = false;
+        /// The error code of a step header mismatch, `INCORRECT_DATA` for a plan from an untrusted source.
+        int header_mismatch_error_code = ErrorCodes::LOGICAL_ERROR;
         /// See `serializeForDistributedTask`.
         bool sets_must_be_ready = false;
         SizeLimits sets_transfer_limits = {};
@@ -524,6 +538,8 @@ struct DistributedQueryPlan
     /// Maps exchange_id to exchange description
     ExchangeDescriptions exchange_descriptions;
     String final_result_stream_name;
+    /// The version of the formats of the data its tasks and the initiator exchange (see `DistributedExecutionFormatsVersion`).
+    UInt64 formats_version = DistributedExecutionFormatsVersion::max;
 };
 
 class FutureSetFromSubquery;

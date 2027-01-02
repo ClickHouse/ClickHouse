@@ -49,19 +49,19 @@ function same_as_owner()
 }
 
 echo "--- SHOW TABLES"
-as_user "DESCRIBE TABLE prometheusQuery(ts, 'up', 0)"
-as_user "DESCRIBE TABLE prometheusQueryRange(ts, 'up', 0, 60, 15)"
+as_user "DESCRIBE TABLE prometheusQuery(ts, 'up', time = 0)"
+as_user "DESCRIBE TABLE prometheusQuery(ts, 'up', start_time = 0, end_time = 60, step = 15)"
 # The query reads no samples, but its result columns still follow the table.
-as_user "SELECT * FROM prometheusQuery(ts, 'vector(1)', 0)"
+as_user "SELECT * FROM prometheusQuery(ts, 'vector(1)', time = 0)"
 
 # A missing table must look the same as an existing one without access.
 echo "--- missing table"
-as_user "DESCRIBE TABLE prometheusQuery(no_such_table, 'up', 0)"
+as_user "DESCRIBE TABLE prometheusQuery(no_such_table, 'up', time = 0)"
 
 echo "--- SHOW COLUMNS"
 ${CLICKHOUSE_CLIENT} --query "GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.ts TO ${username}"
-same_as_owner "DESCRIBE TABLE prometheusQuery(ts, 'up', 0)"
-same_as_owner "DESCRIBE TABLE prometheusQueryRange(ts, 'up', 0, 60, 15)"
+same_as_owner "DESCRIBE TABLE prometheusQuery(ts, 'up', time = 0)"
+same_as_owner "DESCRIBE TABLE prometheusQuery(ts, 'up', start_time = 0, end_time = 60, step = 15)"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER ${username};

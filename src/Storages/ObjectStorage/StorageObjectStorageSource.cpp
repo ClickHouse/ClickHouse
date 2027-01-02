@@ -20,9 +20,12 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageParallelListingIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ParallelListingGlobPredicate.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <Functions/IFunctionAdaptors.h>
+#include <Functions/tuple.h>
 #include <Functions/indexHint.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/createArchiveReader.h>
@@ -79,6 +82,9 @@
 #if USE_AWS_S3
 #include <IO/S3/Client.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
+#endif
+#if USE_HDFS
+#include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>
 #endif
 #if USE_AZURE_BLOB_STORAGE
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
@@ -218,6 +224,11 @@ namespace
         return configuration.getType() == ObjectStorageType::Web && read_from_format_info.requested_virtual_columns.contains("_headers");
     }
 
+    bool inputFormatDoesNotReadFile(const String & format_name)
+    {
+        return Poco::toLower(format_name) == "one";
+    }
+
     String getPathComponentForGlobMatching(const String & path)
     {
         return String(stripQueryAndFragment(path));
@@ -302,61 +313,6 @@ namespace
     {
         return query_settings.skip_hidden_files
             || configuration.partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE;
-    }
-
-    String getObjectStorageHash(const IObjectStorage & object_storage)
-    {
-        const String description = object_storage.getDescription();
-        return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
-    }
-
-    /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
-    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
-    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
-    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
-    std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
-    {
-        switch (object_storage.getType())
-        {
-            case ObjectStorageType::Local:
-                /// Read with the permissions of the server.
-                return String{};
-            case ObjectStorageType::S3:
-            {
-#if USE_AWS_S3
-                auto client = object_storage.tryGetS3StorageClient();
-                if (!client)
-                    return std::nullopt;
-                const auto & client_configuration = client->getClientConfiguration();
-                /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
-                /// (with a bearer token), so the identity is not known.
-                if (!client_configuration.http_client.empty())
-                    return std::nullopt;
-                /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
-                /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
-                const auto credentials = client->getCredentials();
-                SipHash hash;
-                hash.update(credentials.GetAWSAccessKeyId());
-                hash.update('\0');
-                hash.update(credentials.GetAWSSecretKey());
-                hash.update('\0');
-                hash.update(credentials.GetSessionToken());
-                hash.update('\0');
-                for (const auto & header : client_configuration.extra_headers)
-                {
-                    hash.update(header.name);
-                    hash.update('\0');
-                    hash.update(header.value);
-                    hash.update('\0');
-                }
-                return toString(hash.get128());
-#else
-                return std::nullopt;
-#endif
-            }
-            default:
-                return std::nullopt;
-        }
     }
 
     /// Whether `object_storage` reads a version of an object other than the current one (`?versionId=` of `S3`,
@@ -486,7 +442,7 @@ namespace
         const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
     {
         if (object_storage->getType() != ObjectStorageType::Web)
-            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
+            return fmt::format("s3:{}:{}:{}", object_storage->getStorageInfoHash(), credentials_identity, object_info.getPath());
         return getWebObjectIdentity(object_info, assert_cast<const WebObjectStorage &>(*object_storage));
     }
 
@@ -508,11 +464,7 @@ namespace
 
 FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token)
 {
-    SipHash hash;
-    hash.update(getObjectStorageHash(object_storage));
-    hash.update(path);
-    hash.update(content_token);
-    return FileCacheKey::fromKey(hash.get128());
+    return FileCacheKey::fromObject(object_storage.getStorageInfoHash(), path, content_token);
 }
 
 namespace Setting
@@ -670,6 +622,74 @@ static void addRequestedSubcolumns(
     }
 }
 
+/// Identity values to inject into one column, each with its tuple element path (empty = the whole column).
+using IdentitySubstitutions = std::vector<std::pair<const Names *, const Field *>>;
+
+/// Whether `path` addresses a named tuple element at every level of `type`.
+static bool identityPathIsAddressable(const IDataType & type, const Names & path)
+{
+    const IDataType * current = &type;
+    for (const auto & segment : path)
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(current);
+        if (!tuple_type || !tuple_type->hasExplicitNames())
+            return false;
+        const auto position = tuple_type->tryGetPositionByName(segment);
+        if (!position)
+            return false;
+        current = tuple_type->getElement(*position).get();
+    }
+    return true;
+}
+
+/// Match identity values to available columns; `find_column_type` returns nullptr for an absent one.
+static std::unordered_map<std::string_view, IdentitySubstitutions> collectIdentitySubstitutions(
+    const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns,
+    const std::function<const DataTypePtr *(const String &)> & find_column_type)
+{
+    std::unordered_map<std::string_view, IdentitySubstitutions> by_column;
+    for (const auto & column : identity_partition_columns)
+    {
+        for (const auto & [column_name, path] : column.injection_sites)
+        {
+            const DataTypePtr * type = find_column_type(column_name);
+            if (type && identityPathIsAddressable(**type, path))
+                by_column[column_name].emplace_back(&path, &column.value);
+        }
+    }
+    return by_column;
+}
+
+/// Rebuild `node` with the element at `path` replaced by `value`; `path` must be addressable.
+static const ActionsDAG::Node & addIdentityElementReplacement(
+    ActionsDAG & dag, const ActionsDAG::Node & node, const Names & path, const Field & value)
+{
+    if (path.empty())
+        return dag.addColumn(node.result_type->createColumnConst(1, value), node.result_type, node.result_name);
+
+    const auto & tuple_type = assert_cast<const DataTypeTuple &>(*node.result_type);
+    const size_t position = tuple_type.getPositionByName(path.front());
+    const Names deeper(path.begin() + 1, path.end());
+    auto tuple_element_builder = FunctionFactory::instance().get("tupleElement", nullptr);
+
+    ActionsDAG::NodeRawConstPtrs elements;
+    elements.reserve(tuple_type.getElements().size());
+    for (size_t i = 0; i != tuple_type.getElements().size(); ++i)
+    {
+        const auto & element_name = tuple_type.getElementNames()[i];
+        auto element_name_type = make_intrusive<DataTypeString>();
+        const auto & element_name_constant
+            = dag.addColumn(element_name_type->createColumnConst(1, element_name), element_name_type, "'" + element_name + "'");
+        const auto & element = dag.addFunction(tuple_element_builder, {&node, &element_name_constant}, {});
+        elements.push_back(i == position ? &addIdentityElementReplacement(dag, element, deeper, value) : &element);
+    }
+
+    /// A directly constructed `FunctionTuple` yields an unnamed tuple, so this cast matches elements by position.
+    FunctionOverloadResolverPtr tuple_builder = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
+    const auto & rebuilt = dag.addFunction(tuple_builder, std::move(elements), {});
+    return dag.addCast(rebuilt, node.result_type, node.result_name, nullptr);
+}
+
 /// The name mapping belongs to the table state the query reads, not to the schema a file was written with.
 static void setNameMappingOfQuery(ColumnMapper & mapper, const FormatFilterInfo & query_filter_info)
 {
@@ -681,38 +701,66 @@ static void setNameMappingOfQuery(ColumnMapper & mapper, const FormatFilterInfo 
 }
 
 static bool readsIdentityPartitionColumn(
-    const ActionsDAG & dag, const std::vector<std::pair<String, Field>> & identity_partition_columns)
+    const ActionsDAG & dag, const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns)
 {
     if (identity_partition_columns.empty())
         return false;
 
-    for (const auto & required : dag.getRequiredColumns())
-        for (const auto & [name, _] : identity_partition_columns)
-            if (name == required.name)
-                return true;
-    return false;
+    const auto required = dag.getRequiredColumns();
+    auto find_required = [&](const String & name) -> const DataTypePtr *
+    {
+        auto it = std::ranges::find_if(required, [&](const auto & column) { return column.name == name; });
+        return it == required.end() ? nullptr : &it->type;
+    };
+    return !collectIdentitySubstitutions(identity_partition_columns, find_required).empty();
 }
 
 static ActionsDAG substituteIdentityPartitionColumns(
-    const ActionsDAG & dag, const std::vector<std::pair<String, Field>> & identity_partition_columns)
+    const ActionsDAG & dag, const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns)
 {
-    std::unordered_map<std::string_view, const Field *> values_by_name;
-    for (const auto & [name, value] : identity_partition_columns)
-        values_by_name.emplace(name, &value);
+    const auto required = dag.getRequiredColumns();
+    auto find_required = [&](const String & name) -> const DataTypePtr *
+    {
+        auto it = std::ranges::find_if(required, [&](const auto & column) { return column.name == name; });
+        return it == required.end() ? nullptr : &it->type;
+    };
 
     ActionsDAG substitution;
-    for (const auto & required : dag.getRequiredColumns())
+    std::unordered_set<String> read_columns;
+    for (const auto & [column_name, sites] : collectIdentitySubstitutions(identity_partition_columns, find_required))
     {
-        auto it = values_by_name.find(required.name);
-        if (it == values_by_name.end())
-            continue;
+        const DataTypePtr & type = *find_required(String(column_name));
 
-        const auto & constant
-            = substitution.addColumn(required.type->createColumnConst(0, *it->second), required.type, required.name);
-        substitution.getOutputs().push_back(&substitution.materializeNode(constant));
+        /// A whole-column site stays a bare constant: the file need not store that column.
+        const bool reads_column = std::ranges::any_of(sites, [](const auto & site) { return !site.first->empty(); });
+        const ActionsDAG::Node * node = reads_column
+            ? &substitution.addInput(String(column_name), type)
+            : &substitution.addColumn(type->createColumnConst(0, *sites.front().second), type, String(column_name));
+
+        if (reads_column)
+        {
+            read_columns.emplace(column_name);
+            for (const auto & [path, value] : sites)
+                node = &addIdentityElementReplacement(substitution, *node, *path, *value);
+        }
+        substitution.getOutputs().push_back(&substitution.materializeNode(*node));
     }
 
-    return ActionsDAG::merge(std::move(substitution), dag.clone());
+    auto result = ActionsDAG::merge(std::move(substitution), dag.clone());
+
+    /// A read column passed through stays the input: the reader does not read a column the filter outputs.
+    for (size_t i = 0; i < dag.getOutputs().size(); ++i)
+    {
+        const auto * output = dag.getOutputs()[i];
+        if (output->type != ActionsDAG::ActionType::INPUT || !read_columns.contains(output->result_name))
+            continue;
+        const auto & inputs = result.getInputs();
+        auto input = std::ranges::find_if(inputs, [&](const auto * node) { return node->result_name == output->result_name; });
+        if (input != inputs.end())
+            result.getOutputs()[i] = *input;
+    }
+    result.removeUnusedActions(false);
+    return result;
 }
 
 /// Returns `filter` rewritten to read the columns `schema_transform` reads (the data file's own), or nullptr
@@ -837,30 +885,30 @@ static size_t bytesPerRowOfMaterializedConstants(const ActionsDAG & dag)
 }
 
 static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
-    const Block & header, const std::vector<std::pair<String, Field>> & identity_partition_columns)
+    const Block & header, const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns)
 {
-    std::unordered_map<std::string_view, const Field *> values_by_name;
-    for (const auto & [name, value] : identity_partition_columns)
-        if (header.has(name))
-            values_by_name.emplace(name, &value);
+    auto find_in_header = [&](const String & name) -> const DataTypePtr *
+    { return header.has(name) ? &header.getByName(name).type : nullptr; };
 
-    if (values_by_name.empty())
+    const auto by_column = collectIdentitySubstitutions(identity_partition_columns, find_in_header);
+    if (by_column.empty())
         return {};
 
     ActionsDAG dag;
     auto & outputs = dag.getOutputs();
     for (const auto & column : header)
     {
-        const auto & input = dag.addInput(column.name, column.type);
-        auto it = values_by_name.find(column.name);
-        if (it == values_by_name.end())
+        const ActionsDAG::Node * node = &dag.addInput(column.name, column.type);
+        auto it = by_column.find(column.name);
+        if (it == by_column.end())
         {
-            outputs.push_back(&input);
+            outputs.push_back(node);
             continue;
         }
 
-        const auto & constant = dag.addColumn(column.type->createColumnConst(1, *it->second), column.type, column.name);
-        outputs.push_back(&dag.materializeNode(constant));
+        for (const auto & [path, value] : it->second)
+            node = &addIdentityElementReplacement(dag, *node, *path, *value);
+        outputs.push_back(&dag.materializeNode(*node));
     }
     return dag;
 }
@@ -883,7 +931,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_,
-    ReadersAheadPtr readers_ahead_)
+    ReadersAheadPtr readers_ahead_,
+    RowsToReadTotalPtr rows_to_read_total_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , storage_id(storage_id_)
     , name(std::move(name_))
@@ -912,6 +961,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , schema_cache(StorageObjectStorage::getSchemaCache(context_, configuration->getTypeName()))
     , create_reader_scheduler(threadPoolCallbackRunnerUnsafe<ReaderHolder>(*create_reader_pool, ThreadName::READER_POOL))
     , readers_ahead(readers_ahead_ ? std::move(readers_ahead_) : std::make_shared<ReadersAhead>())
+    , rows_to_read_total(std::move(rows_to_read_total_))
+    , rows_to_read_counter(*this, rows_to_read_total)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
     if (format_filter_info && format_filter_info->condition_hash)
@@ -1269,7 +1320,8 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
             local_context->getSettingsRef()[Setting::max_threads],
             /*is_archive_=*/is_archive && !expect_whole_archive,
             object_storage,
-            local_context);
+            local_context,
+            inputFormatDoesNotReadFile(configuration->format));
 
         if (is_archive && expect_whole_archive)
         {
@@ -1672,6 +1724,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeNextRea
     /// of the iterator.
     if (!result)
         result = takeReaderCreatedAhead();
+    rows_to_read_counter.nextFile(static_cast<bool>(result));
     return result;
 }
 
@@ -1751,6 +1804,7 @@ Chunk StorageObjectStorageSource::generate()
     while (true)
     {
         addScanTotalsFromIterator();
+        rows_to_read_counter.reportTotal();
 
         if (isCancelled() || !reader)
         {
@@ -1762,7 +1816,10 @@ Chunk StorageObjectStorageSource::generate()
         createReaderAhead();
 
         Chunk chunk;
-        if (reader.pull(chunk))
+        const bool has_chunk = reader.pull(chunk);
+        rows_to_read_counter.countFile(reader.getApproxTotalRowsToRead());
+
+        if (has_chunk)
         {
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
@@ -2054,8 +2111,18 @@ Chunk StorageObjectStorageSource::generate()
             && !hasAttachedDeletes(*reader.getObjectInfo())
             && !reader.getObjectInfo()->rows_to_read
             && !reader.getObjectInfo()->file_bucket_info
-            && !reader.getObjectInfo()->read_bounded_by_listed_size)
+            && !reader.getObjectInfo()->read_bounded_by_listed_size
+            && !reader.getInputFormat()->isMinMaxFromStatisticsApplied())
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
+
+        /// This marks the end of a reader, not of a distributed task: a task skipped before a reader is
+        /// created (e.g. an empty file with `skip_empty_files`) logs nothing here, and an archive task
+        /// expanded into several entries logs once per entry. The row count is after filtering.
+        LOG_TRACE(
+            log,
+            "Finished reading object {} ({} rows after filtering)",
+            reader.getObjectInfo()->getIdentifier(),
+            total_rows_in_file);
 
         total_rows_in_file = 0;
         addFinishedObjectBytes(*reader.getObjectInfo());
@@ -2077,6 +2144,7 @@ Chunk StorageObjectStorageSource::generate()
     stopReading();
     /// The iterator knows the totals at the latest when it has returned its last object.
     addScanTotalsFromIterator();
+    rows_to_read_counter.reportTotal();
     return {};
 }
 
@@ -2216,6 +2284,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 {
     /// One at a time: a task of the source may be creating a reader ahead, with the same members.
     std::lock_guard lock(create_reader_mutex);
+    if (rows_to_read_total)
+        rows_to_read_total->startFile();
     auto result = createReader(
         0,
         storage_id,
@@ -2237,7 +2307,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         prefetch_input_format);
 
     if (!result)
+    {
+        if (rows_to_read_total)
+            rows_to_read_total->takeBackStartFileAtEnd();
         readers_ahead->no_more_files.store(true, std::memory_order_relaxed);
+    }
     return result;
 }
 
@@ -2295,8 +2369,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         {
             const auto & sort_column = format_filter_info->top_k_filter->column_name;
             for (const auto & column : iceberg_info->info.identity_partition_columns)
-                if (column.first == sort_column)
-                    return false;
+                for (const auto & site : column.injection_sites)
+                    if (site.first == sort_column)
+                        return false;
         }
 #endif
         return true;
@@ -2346,7 +2421,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 && !query_settings.ignore_non_existent_file)
                 metadata_from_table = tryMakeObjectMetadataFromTableRecords(*configuration, *object_info, storage_id);
 
-            if (metadata_from_table)
+            /// The iterator already has the metadata of the archive it opened. Reuse it for every entry
+            /// instead of sending a `HEAD` per match. A listing may lack tags and response headers.
+            if (object_info->isArchive() && !with_tags && !responseHeadersRequested(*configuration, read_from_format_info))
+            {
+                const auto & entry = assert_cast<const ArchiveIterator::ObjectInfoInArchive &>(*object_info);
+                object_info->relative_path_with_metadata.metadata = entry.archive_object->getObjectMetadata();
+            }
+            else if (metadata_from_table)
             {
                 object_info->setObjectMetadata(*metadata_from_table);
                 letPositionDeletesUseTableRecords(*object_info, configuration, storage_id);
@@ -2591,8 +2673,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     else
     {
         const auto format_name = object_info->getFileFormat().value_or(configuration->format);
-        const bool input_format_does_not_read_file = Poco::toLower(format_name) == "one";
-
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
         CompressionMethod compression_method = {};
@@ -2600,7 +2680,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         object_info->relative_path_with_metadata.read_pinned_to_etag = false;
         auto open_object = [&]
         {
-            if (input_format_does_not_read_file)
+            if (inputFormatDoesNotReadFile(format_name))
             {
                 /// `One` produces a single row per object without consuming the underlying `ReadBuffer`.
                 read_buf = std::make_unique<EmptyReadBuffer>();
@@ -2643,7 +2723,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                  && (format_filter_info->prewhere_info || format_filter_info->row_level_filter || format_filter_info->top_k_filter
                      || format_filter_info->need_row_numbers))
             /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
-            && getCredentialsIdentity(*object_storage).has_value();
+            && object_storage->getCredentialsIdentityForCacheKey().has_value();
         if (!may_read_from_caches_only)
             open_object();
 
@@ -2666,7 +2746,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (!initial_header.has(column_name))
                 initial_header.insert({rowLineageColumnType()->createColumn(), rowLineageColumnType(), column_name});
         }
-        std::vector<std::pair<String, Field>> identity_partition_columns;
+        std::vector<Iceberg::IdentityPartitionColumn> identity_partition_columns;
 #if USE_AVRO
         if (const auto * iceberg_info = dynamic_cast<const IcebergDataObjectInfo *>(object_info.get()))
             identity_partition_columns = iceberg_info->info.identity_partition_columns;
@@ -2813,7 +2893,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             else if (std::any_of(
                          identity_partition_columns.begin(),
                          identity_partition_columns.end(),
-                         [&](const auto & column) { return column_mapper->getIcebergInitialDefault(column.first) != nullptr; }))
+                         [&](const auto & column)
+                         {
+                             /// The mapper of the file has no default for the partition source, and it has the defaults of
+                             /// the structs that a non-NULL partition value in them makes present.
+                             return column_mapper->getIcebergInitialDefaultsOfName(column.name) != nullptr
+                                 || (column_mapper->hasIcebergInitialDefaults() && !column.value.isNull()
+                                     && std::ranges::any_of(
+                                         column.injection_sites, [](const auto & site) { return !site.second.empty(); }));
+                         }))
             {
                 if (auto per_file_mapper = configuration->getColumnMapperForObject(object_info))
                 {
@@ -3109,12 +3197,12 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
             if (object_storage->getType() != ObjectStorageType::Web)
                 object_with_metadata->path_for_content_cache
-                    = getObjectStorageHash(*object_storage) + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
+                    = object_storage->getStorageInfoHash() + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
             else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
                      !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
                 object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
             /// The metadata from a listing proves only the permission to list the objects, not to read them.
-            auto credentials_identity = getCredentialsIdentity(*object_storage);
+            auto credentials_identity = object_storage->getCredentialsIdentityForCacheKey();
             if (!credentials_identity && object_read_authorized)
                 credentials_identity = String{};
             object_with_metadata->credentials_identity_for_content_cache = std::move(credentials_identity);
@@ -3395,7 +3483,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
             row_level_outputs.insert(row_level_outputs.end(), row_level_dag.getInputs().begin(), row_level_dag.getInputs().end());
 
-            auto row_level_actions = std::make_shared<ExpressionActions>(std::move(row_level_dag));
+            auto row_level_actions = std::make_shared<ExpressionActions>(std::move(row_level_dag), ExpressionActionsSettings(context_));
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
                 return std::make_shared<FilterTransform>(
@@ -3419,7 +3507,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     prewhere_outputs.push_back(input);
             }
 
-            auto prewhere_actions = std::make_shared<ExpressionActions>(std::move(prewhere_dag));
+            auto prewhere_actions = std::make_shared<ExpressionActions>(std::move(prewhere_dag), ExpressionActionsSettings(context_));
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
                 return std::make_shared<FilterTransform>(
@@ -3465,7 +3553,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     ProfileEvents::increment(ProfileEvents::EngineFileLikeReadFiles);
 
-    ReaderHolder result(object_info, std::move(read_buf), std::move(source), std::move(pipeline), std::move(current_reader));
+    ReaderHolder result(
+        object_info, std::move(read_buf), std::move(source), std::move(pipeline), std::move(current_reader), num_rows_from_cache);
     result.use_top_k_query_condition_cache_key = use_top_k_query_condition_cache_key;
     result.skipped_row_groups_by_top_k_entry = skipped_row_groups_by_top_k_entry;
     return result;
@@ -3546,14 +3635,15 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (!use_distributed_cache)
     {
         filesystem_cache_name = settings[Setting::filesystem_cache_name].value;
-        /// The cache key is `hash(path, etag)`, so any backend with a strong etag can be cached.
-        /// The native GCS one is the object generation, which changes on every overwrite.
+        /// The cache key includes the path and content token. For HDFS, enabling the filesystem cache
+        /// requires immutable files whose paths are never reused; its `(mtime, size)` token is not strong.
         use_filesystem_cache = !reads_explicit_object_version
             && effective_read_settings.enable_filesystem_cache
             && !filesystem_cache_name.empty()
             && (object_storage->getType() == ObjectStorageType::Azure
                 || object_storage->getType() == ObjectStorageType::S3
-                || object_storage->getType() == ObjectStorageType::GCS);
+                || object_storage->getType() == ObjectStorageType::GCS
+                || object_storage->getType() == ObjectStorageType::HDFS);
     }
 
     /// The page cache goes on top of the distributed cache as for `MergeTree` (with `use_page_cache_with_distributed_cache`),
@@ -3592,7 +3682,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         object_info.metadata = getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
         metadata_is_fetched_by_this_read = true;
     }
-    else if (!object_info.metadata->is_fetched && !object_info.metadata->is_from_table_records && validate_etag_on_read)
+    else if (!object_info.metadata->is_fetched && !object_info.metadata->is_from_table_records
+        && (validate_etag_on_read || (use_filesystem_cache && object_storage->getType() == ObjectStorageType::HDFS)))
     {
         /// Refresh the cluster function's skip_object_metadata placeholder to obtain its size + ETag for
         /// read-time validation (it carries no tags, so the with_tags=false HEAD drops nothing). A real fetch
@@ -3618,7 +3709,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     String page_cache_credentials_identity;
     if (use_page_cache && object_storage->getType() != ObjectStorageType::Web)
     {
-        if (auto credentials_identity = getCredentialsIdentity(*object_storage))
+        if (auto credentials_identity = object_storage->getCredentialsIdentityForCacheKey())
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }
@@ -3635,6 +3726,13 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// columns caches) can answer without a request of this reader. See `authorizeObjectRead`.
     if (!read_is_authorized && !metadata_is_fetched_by_this_read)
         authorizeObjectRead(*object_storage, object_info, /* must_exist */ true);
+
+#if USE_HDFS
+    /// HDFS status/listing checks traversal permissions, not permission to read the file. Open it before
+    /// serving cached bytes, even when this read has fetched metadata, so a warm cache cannot bypass an ACL.
+    if (use_filesystem_cache && object_storage->getType() == ObjectStorageType::HDFS)
+        assert_cast<const HDFSObjectStorage &>(*object_storage).checkReadAccess(object_info.getPath());
+#endif
 
     if (use_page_cache && !object_info.metadata->getContentCacheToken())
     {
@@ -3766,7 +3864,15 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (use_filesystem_cache)
     {
         chassert(object_info.metadata.has_value());
-        const auto content_token = object_info.metadata->getContentCacheToken();
+        auto content_token = object_info.metadata->getContentCacheToken();
+        if (object_storage->getType() == ObjectStorageType::HDFS && !content_token
+            && object_info.metadata->is_fetched && object_info.metadata->is_last_modified_known)
+        {
+            /// Only the filesystem cache opts into the HDFS immutability contract. Do not mark the weak
+            /// `ETag` strong or expose this token to the page, Parquet metadata or distributed caches.
+            content_token = fmt::format("hdfs-immutable:{}:{}",
+                object_info.metadata->last_modified.epochTime(), object_info.metadata->size_bytes);
+        }
         if (!content_token)
         {
             LOG_WARNING(log, "Cannot use filesystem cache, etag is missing or not a strong content identifier");
@@ -4276,7 +4382,9 @@ ObjectInfoPtr StorageObjectStorageSource::GlobIterator::nextUnlocked(size_t /* p
             index, object_infos.size());
     }
 
-    return object_infos[index++];
+    const size_t old_index = index;
+    ++index;
+    return object_infos[old_index];
 }
 
 StorageObjectStorageSource::KeysIterator::KeysIterator(
@@ -4388,12 +4496,14 @@ StorageObjectStorageSource::ReaderHolder::ReaderHolder(
     std::unique_ptr<ReadBuffer> read_buf_,
     std::shared_ptr<ISource> source_,
     std::unique_ptr<QueryPipeline> pipeline_,
-    std::unique_ptr<PullingPipelineExecutor> reader_)
+    std::unique_ptr<PullingPipelineExecutor> reader_,
+    std::optional<size_t> num_rows_from_cache_)
     : object_info(std::move(object_info_))
     , read_buf(std::move(read_buf_))
     , source(std::move(source_))
     , pipeline(std::move(pipeline_))
     , reader(std::move(reader_))
+    , num_rows_from_cache(num_rows_from_cache_)
 {
 }
 
@@ -4418,7 +4528,15 @@ StorageObjectStorageSource::ReaderHolder::operator=(ReaderHolder && other) noexc
     columns_to_extract = std::move(other.columns_to_extract);
     use_top_k_query_condition_cache_key = other.use_top_k_query_condition_cache_key;
     skipped_row_groups_by_top_k_entry = other.skipped_row_groups_by_top_k_entry;
+    num_rows_from_cache = other.num_rows_from_cache;
     return *this;
+}
+
+std::optional<size_t> StorageObjectStorageSource::ReaderHolder::getApproxTotalRowsToRead() const
+{
+    if (const auto * input_format = getInputFormat())
+        return input_format->getApproxTotalRowsToRead();
+    return num_rows_from_cache;
 }
 
 bool StorageObjectStorageSource::ReaderHolder::pull(Chunk & chunk)
@@ -4444,10 +4562,12 @@ StorageObjectStorageSource::ReadTaskIterator::ReadTaskIterator(
     size_t max_threads_count,
     bool is_archive_,
     ObjectStoragePtr object_storage_,
-    ContextPtr context_)
+    ContextPtr context_,
+    bool list_archive_only_)
     : WithContext(context_)
     , callback(callback_)
     , is_archive(is_archive_)
+    , list_archive_only(list_archive_only_)
     , object_storage(object_storage_)
 {
     ThreadPool pool(
@@ -4502,14 +4622,31 @@ static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
 /// An `ObjectInfoInArchive` holds its archive reader and can outlive the iterator that made it (lazy
 /// materialization reads it again), so the read function must not refer to the iterator.
 static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
-    ObjectInfoPtr archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
+    const RelativePathWithMetadata & archive_object_,
+    ObjectStoragePtr object_storage_,
+    ContextWeakPtr context_,
+    LoggerPtr log_,
+    bool list_archive_only)
 {
-    return [archive_object = std::move(archive_object_),
+    return [archive_object = archive_object_,
             object_storage = std::move(object_storage_),
             context_holder = WithContext(std::move(context_)),
-            log = std::move(log_)]
+            log = std::move(log_),
+            list_archive_only]
     {
-        return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, context_holder.getContext(), log);
+        /// A copy, because `createReadBuffer` writes to its object, and several threads open the streams of one archive.
+        auto object = archive_object;
+        const auto context = context_holder.getContext();
+        auto read_settings = context->getReadSettings();
+        /// `ZipArchiveReader` seeks to the central directory at the end. Prefetch from the start only
+        /// if it covers the whole archive and we will also read the contents of its entries.
+        if (hasSupportedZipExtension(object.getPath()))
+        {
+            read_settings.remote_fs_settings.random_access = true;
+            if (list_archive_only)
+                read_settings.remote_fs_settings.prefetch = false;
+        }
+        return createReadBuffer(object, object_storage, context, log, read_settings);
     };
 }
 
@@ -4555,6 +4692,10 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
     {
         object_info =  buffer[current_index];
     }
+
+    /// Log the same identifier the initiator uses in `StorageObjectStorageStableTaskDistributor`,
+    /// so that tasks sharing one path (different file buckets or read sources) can be told apart.
+    LOG_TRACE(log, "Received task {}", object_info->getIdentifier());
 
     if (!is_archive)
         return object_info;
@@ -4613,7 +4754,7 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInAr
             const auto archive_size = getKnownArchiveSize(archive_object);
             archive_reader = DB::createArchiveReader(
                 path_to_archive,
-                makeArchiveReadFunction(archive_object, object_storage, context, log),
+                makeArchiveReadFunction(archive_object->relative_path_with_metadata, object_storage, context, log, list_archive_only),
                 archive_size);
 
             archive_readers.emplace(archive_reader_key, archive_reader);
@@ -4669,6 +4810,7 @@ StorageObjectStorageSource::ArchiveIterator::ArchiveIterator(
     : WithContext(context_)
     , object_storage(object_storage_)
     , is_path_in_archive_with_globs(configuration_->isPathInArchiveWithGlobs())
+    , list_archive_only(inputFormatDoesNotReadFile(configuration_->format))
     , archives_iterator(std::move(archives_iterator_))
     , filter(is_path_in_archive_with_globs ? createArchivePathFilter(configuration_->getPathInArchive()) : IArchiveReader::NameFilter{})
     , log(getLogger("ArchiveIterator"))
@@ -4683,10 +4825,9 @@ StorageObjectStorageSource::ArchiveIterator::createArchiveReader(ObjectInfoPtr o
 {
     const auto size = getKnownArchiveSize(object_info);
     return DB::createArchiveReader(
-        /* path_to_archive */
         object_info->getPath(),
-        /* archive_read_function */ makeArchiveReadFunction(object_info, object_storage, context, log),
-        /* archive_size */ size);
+        makeArchiveReadFunction(object_info->relative_path_with_metadata, object_storage, context, log, list_archive_only),
+        size);
 }
 
 ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor)

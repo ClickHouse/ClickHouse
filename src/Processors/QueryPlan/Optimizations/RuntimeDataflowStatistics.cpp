@@ -70,11 +70,24 @@ void RuntimeDataflowStatisticsCache::forgetUndecided(UInt64 root_key)
     undecided_query_cache->remove(root_key);
 }
 
+void RuntimeDataflowStatisticsCache::clear()
+{
+    stats_cache->clear();
+    boundary_cache->clear();
+    undecided_query_cache->clear();
+}
+
 void RuntimeDataflowStatisticsCache::update(size_t key, RuntimeDataflowStatistics stats)
 {
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsInputBytes, stats.input_bytes);
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsOutputBytes, stats.output_bytes);
     stats_cache->set(key, std::make_shared<RuntimeDataflowStatistics>(stats));
+}
+
+bool RuntimeDataflowStatisticsCache::addReceived(size_t key, RuntimeDataflowStatistics stats)
+{
+    /// Not `getOrSet`: it releases the lock around the loader and then stores over what `update` set meanwhile.
+    return stats_cache->setIfAbsent(key, std::make_shared<RuntimeDataflowStatistics>(stats));
 }
 
 void RuntimeDataflowStatisticsBlock::addReadRangesRegistry(ReadRangesRegistry * registry)
