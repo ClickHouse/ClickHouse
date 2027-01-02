@@ -1,0 +1,25 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: the setup asserts one part, and the test measures the MergeTree lazy read. -->
+    <settings>
+        <max_threads>16</max_threads>
+        <max_threads_min_free_memory_per_thread>0</max_threads_min_free_memory_per_thread>
+    </settings>
+
+    <!-- The setting does not exist on the reference binary of the PR that adds it, so the whole test runs on the new binary only in that PR. -->
+    <create_query do_not_check_in_pr="146486">SELECT 1 SETTINGS lazy_materialization_async_read_of_marks = 1</create_query>
+
+    <create_query>
+        CREATE TABLE lazy_async_marks (id UInt64, text String)
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS index_granularity = 8192
+    </create_query>
+
+    <fill_query>INSERT INTO lazy_async_marks SELECT number, arrayStringConcat(arrayMap(i -> hex(cityHash64(number, i)), range(63))) FROM numbers(2000000) SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 10000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>SELECT throwIf(count() != 1, 'lazy_materialization_async_read_of_marks: expected 1 active part') FROM system.parts WHERE database = currentDatabase() AND table = 'lazy_async_marks' AND active</fill_query>
+
+    <!-- The main read of 10 granules runs in one stream, and the 10 rows are in 10 granules, with the setting off (default) and on. -->
+    <query>SELECT id, text FROM lazy_async_marks WHERE id IN (17, 200017, 400017, 600017, 800017, 1000017, 1200017, 1400017, 1600017, 1800017) ORDER BY cityHash64(id) LIMIT 10 FORMAT Null</query>
+    <query>SELECT id, text FROM lazy_async_marks WHERE id IN (17, 200017, 400017, 600017, 800017, 1000017, 1200017, 1400017, 1600017, 1800017) ORDER BY cityHash64(id) LIMIT 10 SETTINGS lazy_materialization_async_read_of_marks = 1 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS lazy_async_marks</drop_query>
+</test>
