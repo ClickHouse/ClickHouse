@@ -26,17 +26,34 @@ void CachedCompressedReadBuffer::initInput()
 
         if (profile_callback)
             file_in->setProfileCallback(profile_callback, clock_type);
+
+        if (has_pending_read_until)
+        {
+            has_pending_read_until = false;
+            if (read_until_position)
+                file_in->setReadUntilPosition(*read_until_position);
+            else
+                file_in->setReadUntilEnd();
+        }
+
+        if (pending_request_map)
+        {
+            auto ranges = std::move(pending_request_map);
+            file_in->setRequestMap(std::move(*ranges));
+        }
     }
 }
 
 
 void CachedCompressedReadBuffer::prefetch(Priority priority)
 {
-    /// The next block is served from the cache without touching the file, see `nextImpl`.
-    if (!(read_until_position && file_pos >= *read_until_position) && cache->contains(UncompressedCache::hash(path, file_pos)))
+    if ((read_until_position && file_pos >= *read_until_position) || cache->contains(UncompressedCache::hash(path, file_pos)))
         return;
 
+    /// `seek` is lazy, so move `file_in` to the block that the next `nextImpl` reads,
+    /// otherwise the prefetch reads at a stale position and is discarded by that seek.
     initInput();
+    file_in->seek(file_pos, SEEK_SET);
     file_in->prefetch(priority);
 }
 
@@ -103,6 +120,8 @@ CachedCompressedReadBuffer::CachedCompressedReadBuffer(
     allow_different_codecs = allow_different_codecs_;
 }
 
+CachedCompressedReadBuffer::~CachedCompressedReadBuffer() = default;
+
 void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t offset_in_decompressed_block)
 {
     /// Nothing to do if we already at required position
@@ -120,7 +139,7 @@ void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t o
     }
     else
     {
-        /// Remember position in compressed file (will be moved in nextImpl)
+        /// Defer the file seek until a cache miss in `prefetch` or `nextImpl`.
         file_pos = offset_in_compressed_file;
         /// We will discard our working_buffer, but have to account rest bytes
         bytes += offset();
@@ -137,8 +156,15 @@ void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t o
 
 void CachedCompressedReadBuffer::setRequestMap(ByteRangeSet ranges)
 {
-    initInput();
-    file_in->setRequestMap(std::move(ranges));
+    if (file_in)
+    {
+        pending_request_map.reset();
+        file_in->setRequestMap(std::move(ranges));
+    }
+    else
+    {
+        pending_request_map = std::make_unique<ByteRangeSet>(std::move(ranges));
+    }
 }
 
 }

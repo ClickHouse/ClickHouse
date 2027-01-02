@@ -19,7 +19,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 class DataTypeArray;
 class ColumnArray;
 boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type);
-const ColumnArray * getArrayJoinColumnRawPtr(const ColumnPtr & column);
+const ColumnArray * getArrayJoinColumnRawPtr(const ColumnPtr & column [[clang::lifetimebound]]);
 
 /// If input array join column has map type, convert it to array type.
 /// Otherwise do nothing.
@@ -32,6 +32,7 @@ class ArrayJoinAction
 {
 public:
     NameSet columns;
+    NameSet only_sizes_columns;
     bool is_left = false;
     bool is_unaligned = false;
     size_t max_block_size = DEFAULT_BLOCK_SIZE;

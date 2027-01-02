@@ -4,12 +4,17 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/TypeTree.h>
 
+#include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/typeid_cast.h>
 
 #include <Core/Field.h>
 #include <Columns/IColumn.h>
@@ -20,13 +25,56 @@
 
 #include <Parsers/SecretArguments.h>
 
+#include <algorithm>
+
 /// No engine is registered, so the secrets of their arguments are shown.
 [[maybe_unused]] static const bool secret_arguments_finder_installed
     = (DB::setSecretArgumentsFinder(&DB::NoSecretArgumentsFinder::instance()), true);
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
+
+static bool nameGivesAnotherType(const IDataType & type)
+{
+    /// `Set` is also a MySQL alias of `UInt64`.
+    if (type.getTypeId() == TypeIndex::Set)
+        return true;
+
+    /// The regexps of a `JSON` type are sorted only when it is created from a name.
+    if (const auto * object = typeid_cast<const DataTypeObject *>(&type))
+        return !std::ranges::is_sorted(object->getPathsToSkip()->getRegexps());
+
+    return false;
+}
+
+/// Types are often looked up by name, so a decoded type must be the same as the one its name gives.
+static void checkTypeMatchesItsName(const IDataType & type)
+{
+    const String name = type.getName();
+
+    /// The name does not keep the exact type of the parameters of an aggregate function, and `equals` compares them.
+    if (name.contains("AggregateFunction("))
+        return;
+
+    if (anyInTypeTree(type, nameGivesAnotherType))
+        return;
+
+    DataTypePtr type_from_name;
+    try
+    {
+        type_from_name = DataTypeFactory::instance().get(name);
+    }
+    catch (...)
+    {
+        /// Ok: some types, such as `Function`, cannot be created from a name.
+        return;
+    }
+
+    if (!type.equals(*type_from_name))
+        abortOnFailedAssertion("The decoded type differs from the type created from its name " + name);
+}
+
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -82,6 +130,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         DB::ReadBufferFromMemory in(data + 1, size - 1);
 
         DataTypePtr type = decodeDataType(in, max_binary_type_complexity);
+
+        checkTypeMatchesItsName(*type);
 
         /// Exercise the type's default serialization to increase coverage.
         auto serialization = type->getDefaultSerialization();

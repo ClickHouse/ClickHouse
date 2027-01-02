@@ -280,6 +280,16 @@ public:
         return false;
     }
 
+    /// The type of the indexes depends on the size of the dictionary of each block and does not change the set of
+    /// streams of the column. Otherwise a writer would rebuild every block of a `JSON` column with a `LowCardinality`
+    /// typed path to the structure of its first block, see `MergeTreeDataPartWriterOnDisk::prepareBlockForWriting`.
+    bool dynamicStructureEquals(const IColumn & rhs) const override
+    {
+        if (const auto * rhs_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&rhs))
+            return dictionary.getColumnUnique().dynamicStructureEquals(rhs_low_cardinality->dictionary.getColumnUnique());
+        return false;
+    }
+
     double getRatioOfDefaultRows(double sample_ratio) const override
     {
         return getIndexes().getRatioOfDefaultRows(sample_ratio);
@@ -358,6 +368,10 @@ public:
     /// The distinct dictionary positions used by rows [offset, offset + limit) of
     /// getIndexes(), in unspecified order. Requires offset + limit <= getIndexes().size().
     PaddedPODArray<UInt64> getDistinctIndexes(size_t offset, size_t limit) const;
+
+    /// Filters the rows of this column as the elements of arrays delimited by `offsets`, in place, as
+    /// `ColumnArray::filter` does, and `offsets` too. The dictionary does not change.
+    void filterArrayElements(IColumn::Offsets & offsets, FilterView filt);
 
     ///void setIndexes(MutableColumnPtr && indexes_) { indexes = std::move(indexes_); }
 

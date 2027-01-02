@@ -75,6 +75,11 @@ if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 23)
     # False positives: it does not understand a field that is deliberately cleared before the
     # captured local dies (e.g. via SCOPE_EXIT), see `after_fuzz_reconnect` in `FuzzLoop.cpp`.
     no_warning(lifetime-safety-dangling-field)
+    # The libc++ of Emscripten does not annotate its smart pointers, so clang cannot verify a
+    # `lifetimebound` getter that returns `*ptr`. All other targets verify it.
+    if (OS_WASM)
+        no_warning(lifetime-safety-lifetimebound-violation)
+    endif ()
     # Without AVX, passing a 32-byte vector by value changes the ABI. From clang 23 on, it is
     # reported at every such definition, including `ALWAYS_INLINE` helpers whose calls never
     # use that ABI, e.g. in `sliceHasImplAnyAll.h`.

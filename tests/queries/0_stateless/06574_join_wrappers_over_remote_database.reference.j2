@@ -1,0 +1,13 @@
+{% for wrapper in ['alias_table', 'buffer_table', 'mv_over_alias'] -%}
+-- {{ wrapper }}
+4
+4
+5
+7
+{% endfor -%}
+{% for wrapper in ['refreshable_mv', 'merge_table', 'plain_view', 'view_over_alias'] -%}
+-- {{ wrapper }}
+4
+{% endfor -%}
+-- GLOBAL IN
+4

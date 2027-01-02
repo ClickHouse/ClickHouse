@@ -172,8 +172,10 @@ public:
             /// attribute). After rewriting to a single-attribute call only the selected element is
             /// cast, so such exceptions are suppressed. Bail out unless element types match exactly
             /// (names may differ — they don't affect cast semantics).
-            const auto * default_tuple_type = typeid_cast<const DataTypeTuple *>(default_arg->getResultType().get());
-            const auto * result_tuple_type = typeid_cast<const DataTypeTuple *>(dict_get_function->getResultType().get());
+            const auto default_type = default_arg->getResultType();
+            const auto result_type = dict_get_function->getResultType();
+            const auto * default_tuple_type = typeid_cast<const DataTypeTuple *>(default_type.get());
+            const auto * result_tuple_type = typeid_cast<const DataTypeTuple *>(result_type.get());
             if (!default_tuple_type || !result_tuple_type)
                 return;
 
@@ -251,8 +253,12 @@ public:
         /// key argument, while the tuple-attribute form drops it (a tuple cannot be `LowCardinality`).
         /// If the result types differ, the rewrite would change the type observed by the parent
         /// node and break the surrounding query tree. Bail out in that case.
-        if (!new_dict_get_function.getResultType()->equals(*tuple_element_function->getResultType()))
+        if (!new_dict_get_function.getResultType()->equals(*tuple_element_function->getFunctionOrThrow()->getResultType()))
             return;
+
+        /// A `group_by_use_nulls` copy of a `GROUP BY` key is the key made `Nullable`: rewrite it like the key and keep it `Nullable`.
+        if (tuple_element_function->isConvertedToNullable())
+            new_dict_get_function.convertToNullable();
 
         node = std::move(new_dict_get_node);
     }

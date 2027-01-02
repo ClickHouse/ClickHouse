@@ -1,0 +1,64 @@
+<!-- Inserts into a `UNIQUE KEY` table, by the number of parts that hold the replaced rows. The table starts with 300 parts. Every
+     `INSERT` adds 16 parts of 300 rows, and each of them replaces rows of 10, 100 or 300 of the first 300 parts. Merges are off,
+     so the parts add up and every run is a little slower than the one before, the same on both servers. -->
+<test max_query_seconds="60">
+
+<tags><tag>long</tag></tags>
+
+<settings>
+    <enable_unique_key>1</enable_unique_key>
+    <async_insert>0</async_insert>
+    <max_execution_time>0</max_execution_time>
+</settings>
+
+<substitutions>
+    <substitution>
+        <name>parts</name>
+        <values>
+            <value>10</value>
+            <value>100</value>
+            <value>300</value>
+        </values>
+    </substitution>
+</substitutions>
+
+<create_query>CREATE TABLE replaced_parts_{parts} (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k UNIQUE KEY (k) SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0</create_query>
+
+<!-- One part per block; part `p` holds the keys with `k % 300 = p`. -->
+<fill_query>INSERT INTO replaced_parts_{parts} SELECT 300 * (number % 5760) + intDiv(number, 5760), number FROM numbers(1728000) SETTINGS max_block_size = 5760, min_insert_block_size_rows = 5760</fill_query>
+<fill_query>SELECT throwIf((count(), countIf(rows = 5760)) != (300, 300)) FROM system.parts WHERE database = 'default' AND table = 'replaced_parts_{parts}' AND active</fill_query>
+
+<!-- `i` is the number of the inserted row, counted over all runs. Every run takes keys that no run took before; the check fails when
+     they are used up. With 10 parts they last for 12 runs, with 100 and 300 for more. The three scripts are written out because
+     substitutions do not apply to shell queries. -->
+
+<!-- 10 parts: every 30th -->
+<query type="shell"><![CDATA[
+    ${CLICKHOUSE_CLIENT} --async_insert 0 --max_block_size 300 --min_insert_block_size_rows 300 --query "
+        INSERT INTO replaced_parts_10
+            WITH (SELECT 300 * (count() - 300) FROM system.parts WHERE database = 'default' AND table = 'replaced_parts_10' AND active) + number AS i
+            SELECT 300 * intDiv(i, 10) + 30 * (i % 10), i FROM numbers(4800);
+        SELECT throwIf(count() != 1728000) FROM replaced_parts_10"
+]]></query>
+
+<!-- 100 parts: every 3rd -->
+<query type="shell"><![CDATA[
+    ${CLICKHOUSE_CLIENT} --async_insert 0 --max_block_size 300 --min_insert_block_size_rows 300 --query "
+        INSERT INTO replaced_parts_100
+            WITH (SELECT 300 * (count() - 300) FROM system.parts WHERE database = 'default' AND table = 'replaced_parts_100' AND active) + number AS i
+            SELECT 300 * intDiv(i, 100) + 3 * (i % 100), i FROM numbers(4800);
+        SELECT throwIf(count() != 1728000) FROM replaced_parts_100"
+]]></query>
+
+<!-- All 300 parts -->
+<query type="shell"><![CDATA[
+    ${CLICKHOUSE_CLIENT} --async_insert 0 --max_block_size 300 --min_insert_block_size_rows 300 --query "
+        INSERT INTO replaced_parts_300
+            WITH (SELECT 300 * (count() - 300) FROM system.parts WHERE database = 'default' AND table = 'replaced_parts_300' AND active) + number AS i
+            SELECT i, i FROM numbers(4800);
+        SELECT throwIf(count() != 1728000) FROM replaced_parts_300"
+]]></query>
+
+<drop_query>DROP TABLE IF EXISTS replaced_parts_{parts} SYNC</drop_query>
+
+</test>

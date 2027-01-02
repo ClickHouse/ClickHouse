@@ -1,14 +1,17 @@
 #pragma once
 #include <Core/Block_fwd.h>
 #include <Core/Names.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregationCellIndex.h>
 #include <Interpreters/AggregationMethod.h>
 #include <Common/PODArray.h>
 
 #include <atomic>
+#include <concepts>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <boost/noncopyable.hpp>
 
 
@@ -340,7 +343,9 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(low_cardinality_key_string_two_level, true) \
         M(low_cardinality_key_fixed_string_two_level, true) \
 
-    #define APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+    /// Only these variants need the adaptive producer and merge kernels. The planner requires a two-level
+    /// form and rejects `LowCardinality` keys (see `AggregatingStep::adaptiveAggregatorRejectionReason`).
+    #define APPLY_FOR_ADAPTIVE_VARIANTS(M) \
         M(key32)            \
         M(key64)            \
         M(key32_void)       \
@@ -379,7 +384,10 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys128) \
         M(nullable_keys256) \
         M(nullable_keys128_void) \
-        M(nullable_keys256_void) \
+        M(nullable_keys256_void)
+
+    #define APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+        APPLY_FOR_ADAPTIVE_VARIANTS(M) \
         M(low_cardinality_key32) \
         M(low_cardinality_key64) \
         M(low_cardinality_keys128) \
@@ -466,8 +474,9 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(keys64_packed_string) \
         M(keys128_packed_string) \
 
+    /// The two-level forms of `APPLY_FOR_ADAPTIVE_VARIANTS`.
     /// NOLINTNEXTLINE
-    #define APPLY_FOR_VARIANTS_TWO_LEVEL(M) \
+    #define APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M) \
         M(key32_two_level)            \
         M(key64_two_level)            \
         M(key32_void_two_level)       \
@@ -506,7 +515,10 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys128_two_level) \
         M(nullable_keys256_two_level) \
         M(nullable_keys128_void_two_level) \
-        M(nullable_keys256_void_two_level) \
+        M(nullable_keys256_void_two_level)
+
+    #define APPLY_FOR_VARIANTS_TWO_LEVEL(M) \
+        APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M) \
         M(low_cardinality_key32_two_level) \
         M(low_cardinality_key64_two_level) \
         M(low_cardinality_keys128_two_level) \
@@ -590,7 +602,7 @@ struct AggregatedDataVariants : private boost::noncopyable
         std::optional<size_t> keys_with_empty_string = std::nullopt;
     };
 
-    void init(Type type_, std::optional<SizeHint> size_hint = std::nullopt);
+    void init(Type type_, const std::optional<SizeHint> & size_hint = std::nullopt);
     /// Number of rows (different keys).
     size_t size() const;
     /// The number of keys with an empty string in a table of fixed-width keys and one `String` (see
@@ -634,6 +646,12 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// `keys64_packed_string`, `keys128_packed_string`, their key-only forms (`_void`) or a two-level form of
     /// them.
     static bool isKeysAndPackedString(Type type);
+    /// The serialized method that replaces the single-level method `type` of fixed-width keys and one
+    /// `String` key: `nullable_prealloc_serialized` when a key is nullable, which serializes the null maps,
+    /// `prealloc_serialized` otherwise, and their key-only forms for a key-only `type`. The caller passes
+    /// whether a key is nullable, because one method of the family serves both (see
+    /// `AggregationMethodKeysAndPackedString`).
+    static Type serializedMethodOfKeysAndPackedString(Type type, bool has_nullable_keys);
     void convertToTwoLevel();
     /// Builds the cell index of the single-level table (see `AggregationCellIndex`): its cells grouped by
     /// `partition_of(hash)`, so that a merge reads the cells of any run of consecutive partitions without
@@ -650,9 +668,10 @@ struct AggregatedDataVariants : private boost::noncopyable
     AggregationCellIndex & cellIndex() { return *cell_index; }
     /// Drops the cell index before an insertion into the table, which may move the cells it points to.
     void dropCellIndex() { cell_index.reset(); }
-    /// Replaces an empty two-level table with an empty single-level table of the same method: the reverse of
-    /// `convertToTwoLevel` for a table whose data was written to disk.
-    void resetToSingleLevel();
+    /// Replaces the table and its arenas with an empty table of the same type and a fresh arena, which frees the
+    /// memory of a table that was written to disk. The caller guarantees that the table has no states left to
+    /// destroy.
+    void replaceWithEmpty();
     bool isLowCardinality() const;
     /// Serialized hash methods; `Aggregator` passes non-nullable `LowCardinality` key columns
     /// to them without materializing full columns first.
@@ -667,7 +686,7 @@ struct AggregatedDataVariants : private boost::noncopyable
     bool topKHeapInactive() const;
 
     /** Select the aggregation method based on the number and types of keys. */
-    static Type chooseMethod(const Block & header, const Names & keys, Sizes & out_key_sizes);
+    static Type chooseMethod(const DataTypes & key_types, Sizes & out_key_sizes);
 
 private:
     /// The index of the cells of the single-level table (see `indexCells`). It points into the table's
@@ -685,10 +704,10 @@ private:
 template <typename PartitionOf>
 void AggregatedDataVariants::indexCells(size_t num_partitions, PartitionOf && partition_of)
 {
-    auto index_table = [&]<typename TwoLevelTable>(std::type_identity<TwoLevelTable>, auto & table)
+    auto index_table = [&]<typename TwoLevelTable, typename Table>(std::type_identity<TwoLevelTable>, Table & table)
     {
-        /// The merges read the cells of either kind of table as the cells of a bucket of the two-level table.
-        static_assert(cellsReadableAs<std::decay_t<decltype(table)>, typename TwoLevelTable::Impl>());
+        /// Spills and merges read the indexed cells as cells of a two-level bucket.
+        static_assert(std::same_as<typename Table::CellsByKeyClass, typename TwoLevelTable::Impl::CellsByKeyClass>);
         setCellIndex(AggregationCellIndex(table, num_partitions, partition_of));
     };
 
@@ -710,6 +729,10 @@ void AggregatedDataVariants::indexCells(size_t num_partitions, PartitionOf && pa
 using AggregatedDataVariantsPtr = std::shared_ptr<AggregatedDataVariants>;
 using ManyAggregatedDataVariants = std::vector<AggregatedDataVariantsPtr>;
 using ManyAggregatedDataVariantsPtr = std::shared_ptr<ManyAggregatedDataVariants>;
+
+/// Whether a merge can iterate the table's cells directly, as it can for `HashTable`.
+template <typename Table>
+concept IterableCells = requires (Table & table) { table.begin(); table.end(); };
 
 /// The dispatch over the variants is generated for every variant, so a code path is compiled even for the variants
 /// that never take it. These concepts name such variants: the code path gets an overload or a branch for them that

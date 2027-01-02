@@ -254,6 +254,7 @@ public:
     }
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
+    const IAggregateFunction * getNestedFunctionPtr() const [[clang::lifetimebound]] { return nested_func.get(); }
 };
 
 }

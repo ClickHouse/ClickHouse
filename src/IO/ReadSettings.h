@@ -63,6 +63,10 @@ struct RemoteFSReadSettings
     /// is reported as a corrupt part on reads that validate or load parts, so only readers
     /// whose caller tolerates a cancellation exception may set it.
     bool interruptible_reads = false;
+
+    /// Read a file until the end of its object, not until the size known from the metadata. For files that can be
+    /// replaced under the same object key: the object can be newer than that size.
+    bool ignore_object_size = false;
 };
 
 /// Settings controlling reads from the local filesystem.
@@ -82,7 +86,7 @@ struct LocalFSReadSettings
 
     /// For 'mmap' method.
     size_t mmap_threshold = 0;
-    MMappedFileCache * mmap_cache = nullptr;
+    std::shared_ptr<MMappedFileCache> mmap_cache;
 };
 
 /// Settings controlling HTTP transport retry/backoff and behavior.

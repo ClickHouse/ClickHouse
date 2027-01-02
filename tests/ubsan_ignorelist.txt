@@ -58,3 +58,8 @@ src:*/IO/LZMA/*
 # a whole table entry), CRC-32 and Adler-32 - all of it is arithmetic modulo 2^16, 2^32 or 2^64
 # by construction, in almost every function of the library.
 src:*/IO/Deflate/*
+
+# The decoder of the pco format: the latents are unsigned numbers modulo 2^8, 2^16, 2^32 or 2^64 by the format,
+# and the offsets inside of the bins, the sums of the delta encodings and the joins of the modes all wrap around
+# by construction, in almost every function of the file.
+src:*/Compression/PcoDecoder.cpp

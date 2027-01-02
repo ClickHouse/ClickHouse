@@ -64,13 +64,12 @@ ClientEmbeddedRunner::~ClientEmbeddedRunner()
     LOG_DEBUG(log, "Embedded client has finished");
 }
 
-void ClientEmbeddedRunner::clientRoutine(NameToNameMap envs, String starting_query)
+void ClientEmbeddedRunner::clientRoutine(const NameToNameMap & envs, const String & starting_query)
 {
     try
     {
         auto descr = client_descriptors->getDescriptorsForClient();
-        auto stre = client_descriptors->getStreamsForClient();
-        ClientEmbedded client(std::move(db_session), descr.in, descr.out, descr.err, stre.in, stre.out, stre.err);
+        ClientEmbedded client(std::move(db_session), descr.in, descr.out, descr.err);
         client.setWaitingForQueryInputCallback([this](bool waiting)
         {
             if (waiting)

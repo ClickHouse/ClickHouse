@@ -141,11 +141,22 @@ ContextPtr CurrentThread::tryGetQueryContext()
     return current_thread->tryGetQueryContext();
 }
 
-MemoryPressureMonitor & CurrentThread::getMemoryPressureMonitor()
+bool CurrentThread::isQueryContext(const ContextWeakPtr & context)
+{
+    if (unlikely(!current_thread))
+    {
+        const ContextWeakPtr no_context;
+        return !context.owner_before(no_context) && !no_context.owner_before(context);
+    }
+
+    return current_thread->isQueryContext(context);
+}
+
+MemoryPressureLevel CurrentThread::getMemoryPressureLevel()
 {
     if (auto group = getGroup())
-        return group->memory_pressure_monitor;
-    return getGlobalMemoryPressureMonitor();
+        return group->memory_pressure_monitor.currentLevel();
+    return getGlobalMemoryPressureMonitor().currentLevel();
 }
 
 void CurrentThread::checkIfNotCancelled()

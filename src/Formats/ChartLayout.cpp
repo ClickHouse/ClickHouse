@@ -1,6 +1,7 @@
 #include <Formats/ChartLayout.h>
 
 #include <Formats/ChartAxis.h>
+#include <Formats/ChartColor.h>
 #include <Formats/ChartData.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -22,6 +23,7 @@ namespace
 {
 
 using Anchor = ChartScene::Anchor;
+using Band = ChartScene::Band;
 using TextRole = ChartScene::TextRole;
 using ChartType = FormatSettings::ChartType;
 
@@ -58,6 +60,14 @@ constexpr Float64 MAX_DEVIATION_FROM_UNEVEN_LATTICE = 0.1;
 constexpr Float64 MIN_STEPS_IN_BIN_TO_SPLIT_STEP = 16;
 /// The differences of the whole numbers below 2^53 are exact.
 constexpr Float64 MAX_EXACT_WHOLE_NUMBER = 9007199254740992.0;
+/// A line is broken where the distance between its adjacent points along X is larger than its usual step that many times:
+/// a missing value of a regular series is a gap rather than a straight segment. The usual step is the median of the distances.
+/// The series is regular if at least `MIN_SHARE_OF_REGULAR_STEPS` of the distances are about whole numbers of the steps:
+/// not farther from them than `MAX_DEVIATION_OF_REGULAR_STEP` of the step (the beginnings of the months are).
+/// Otherwise the distances are a part of the data, and the line is drawn through them.
+constexpr Float64 GAP_RATIO = 1.5;
+constexpr Float64 MIN_SHARE_OF_REGULAR_STEPS = 0.9;
+constexpr Float64 MAX_DEVIATION_OF_REGULAR_STEP = 0.15;
 
 /// The tolerance for comparing with a whole number a distance between two values that is measured in `unit`,
 /// where the values are up to `magnitude`: the share of the unit that is lost in the precision of the values.
@@ -254,6 +264,38 @@ Float64 uniformStep(const VectorWithMemoryTracking<ChartTick> & ticks)
     return uniformStep(values);
 }
 
+/// The indices of the points of a line (ordered by X) that begin a new piece of it after a gap, see `GAP_RATIO`.
+VectorWithMemoryTracking<size_t> findGaps(const VectorWithMemoryTracking<Float64> & x)
+{
+    VectorWithMemoryTracking<Float64> steps;
+    steps.reserve(x.size());
+    for (size_t i = 1; i < x.size(); ++i)
+        if (x[i] > x[i - 1])
+            steps.push_back(x[i] - x[i - 1]);
+
+    VectorWithMemoryTracking<size_t> gaps;
+    /// The usual step of two or three distances says nothing.
+    if (steps.size() < 4)
+        return gaps;
+
+    auto middle = steps.begin() + steps.size() / 2;
+    std::nth_element(steps.begin(), middle, steps.end());
+    Float64 step = *middle;
+
+    size_t regular = std::ranges::count_if(steps, [&](Float64 value)
+    {
+        Float64 ratio = value / step;
+        return ratio >= 1 - MAX_DEVIATION_OF_REGULAR_STEP && std::abs(ratio - std::round(ratio)) <= MAX_DEVIATION_OF_REGULAR_STEP;
+    });
+    if (static_cast<Float64>(regular) < static_cast<Float64>(steps.size()) * MIN_SHARE_OF_REGULAR_STEPS)
+        return gaps;
+
+    for (size_t i = 1; i < x.size(); ++i)
+        if (x[i] - x[i - 1] > step * GAP_RATIO)
+            gaps.push_back(i);
+    return gaps;
+}
+
 /// Leaves at most four points for every unit of the width: the first, the lowest, the highest and the last one.
 /// The line through them looks the same. The points are ordered by X.
 void decimate(VectorWithMemoryTracking<ChartScene::Point> & points, Float64 width)
@@ -345,11 +387,11 @@ private:
         return truncateText(text, max_width, m.ascii);
     }
 
-    void addText(Float64 x, Float64 y, String text, Anchor anchor, TextRole role)
+    void addText(Float64 x, Float64 y, String text, Anchor anchor, TextRole role, std::optional<size_t> series = {})
     {
         if (text.empty())
             return;
-        scene.texts.push_back({.x = x, .y = y, .text = std::move(text), .anchor = anchor, .role = role});
+        scene.texts.push_back({.x = x, .y = y, .text = std::move(text), .anchor = anchor, .role = role, .series = series});
     }
 
     [[nodiscard]] String formatX(Float64 x) const
@@ -393,6 +435,10 @@ private:
             y += m.title_height;
         }
 
+        /// The names of the series are next to their rows.
+        if (chartHasSeriesRows(data.type))
+            return y > m.padding ? y + m.caption_gap : y;
+
         if (data.series.size() >= 2)
         {
             /// A legend: the items go one after another and wrap to the next line.
@@ -409,7 +455,7 @@ private:
                 }
 
                 scene.keys.push_back({.x = x, .y = y, .series = i});
-                addText(x + m.legend_key_width, y, std::move(name), Anchor::Start, TextRole::Label);
+                addText(x + m.legend_key_width, y, std::move(name), Anchor::Start, TextRole::Label, i);
                 x += item_width + m.legend_item_gap;
             }
             y += m.line_height;
@@ -567,9 +613,9 @@ private:
                         tip = value < 0 ? std::floor(tip) : std::ceil(tip);
 
                     if (value < 0)
-                        addText(tip - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value);
+                        addText(tip - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value, bar.series);
                     else
-                        addText(tip + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value);
+                        addText(tip + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value, bar.series);
                 }
 
                 scene.bars.push_back(std::move(bar));
@@ -1198,11 +1244,176 @@ private:
         scene.height = bottom + m.padding;
     }
 
-    /// Lines, points and vertical bars: X goes to the right, Y goes up, with an axis for each.
+    /// The key shows the bands in order of value, with zero between the two signs.
+    Float64 layoutBandKey(Float64 top, Float64 magnitude, bool negative, bool positive)
+    {
+        Float64 x = m.padding;
+        auto label = [&](Float64 value)
+        {
+            String text = formatChartNumber(value);
+            addText(x, top, text, Anchor::Start, TextRole::Label);
+            x += textWidth(text);
+        };
+        auto samples = [&](bool below_zero)
+        {
+            x += m.label_gap;
+            Float64 size = m.legend_key_width - m.label_gap;
+            Float64 y = top + (m.line_height - size) / 2;
+            for (size_t i = 0; i < ChartBandColors::count; ++i)
+            {
+                scene.bands.push_back({
+                    .series = {}, .negative = below_zero, .level = below_zero ? ChartBandColors::count - 1 - i : i,
+                    .base = y + size, .points = {{x, y}, {x + size, y}}});
+                x += size;
+            }
+            x += m.label_gap;
+        };
+
+        if (negative)
+        {
+            label(-magnitude);
+            samples(true);
+        }
+        label(0);
+        if (positive)
+        {
+            samples(false);
+            label(magnitude);
+        }
+        scene.width = std::max(scene.width, x + m.padding);
+        return top + m.line_height + m.caption_gap;
+    }
+
+    /// The heights of the points are signed numbers of bands. Cut the area between the line and zero
+    /// into bands of unit height, reflect the negative ones and draw them all on the same baseline.
+    void layoutBands(const ChartScene::Polyline & line, Float64 base, Float64 height)
+    {
+        for (bool negative : {false, true})
+        {
+            for (size_t level = 0; level < ChartBandColors::count; ++level)
+            {
+                Band band{.series = line.series, .negative = negative, .level = level, .base = base, .points = {}};
+                auto add = [&](Float64 x, Float64 y)
+                {
+                    /// Keep just the ends of a run along an edge of the band.
+                    Float64 position = base - height * std::clamp(y, 0.0, 1.0);
+                    auto & points = band.points;
+                    if (points.size() >= 2 && points.back().y == position && points[points.size() - 2].y == position)
+                        points.back().x = x;
+                    else
+                        points.push_back({x, position});
+                };
+                auto offset = [&](Float64 y) { return (negative ? -y : y) - static_cast<Float64>(level); };
+                Float64 previous = offset(line.points.front().y);
+                add(line.points.front().x, previous);
+                bool visible = previous > 0;
+                for (size_t i = 1; i < line.points.size(); ++i)
+                {
+                    const auto & point = line.points[i];
+                    Float64 current = offset(point.y);
+                    /// Clamping just the ends of a segment would move the crossings of the band edges.
+                    for (Float64 edge : {0.0, 1.0})
+                    {
+                        Float64 boundary = current > previous ? edge : 1 - edge;
+                        if ((previous < boundary && current > boundary) || (previous > boundary && current < boundary))
+                            add(std::lerp(line.points[i - 1].x, point.x, (boundary - previous) / (current - previous)), boundary);
+                    }
+                    add(point.x, current);
+                    visible = visible || current > 0;
+                    previous = current;
+                }
+                if (!visible)
+                    break;
+                scene.bands.push_back(std::move(band));
+            }
+        }
+    }
+
+    /// Break a line at gaps in X before thinning it or filling the area under it.
+    void layoutLine(size_t series_index, const VectorWithMemoryTracking<ChartScene::Point> & points, Float64 base, Float64 row_height)
+    {
+        const auto & series = data.series[series_index];
+        const bool horizon = data.type == ChartType::Horizon;
+
+        /// A line of a single point is a point.
+        if (!horizon && series.x.size() == 1)
+        {
+            scene.dots.push_back({
+                .series = series_index, .x = points[0].x, .y = points[0].y,
+                .visible = true, .tooltip = makeTooltip(series, 0)});
+            return;
+        }
+
+        /// The points of the line show their values when pointed at.
+        if (with_tooltips)
+            for (size_t i = 0; i < series.x.size(); ++i)
+            {
+                Float64 y = points[i].y;
+                if (horizon)
+                {
+                    Float64 value = std::abs(y);
+                    y = base - row_height * (value - std::max(std::ceil(value) - 1, 0.0));
+                }
+                scene.dots.push_back({
+                    .series = series_index, .x = points[i].x, .y = y,
+                    .visible = false, .tooltip = makeTooltip(series, i)});
+            }
+
+        /// The line is not drawn across the gaps along X. A piece of a single point is a point.
+        auto gaps = findGaps(series.x);
+        gaps.push_back(series.x.size());
+        /// The length along X of the pieces of the line, and the number of the distances between their adjacent points.
+        Float64 drawn_length = 0;
+        size_t drawn_steps = 0;
+        size_t begin = 0;
+        for (size_t end : gaps)
+        {
+            /// Its tooltip is of the invisible point above.
+            if (end - begin == 1 && !horizon)
+                scene.dots.push_back({.series = series_index, .x = points[begin].x, .y = points[begin].y, .visible = true, .tooltip = {}});
+            else
+            {
+                drawn_length += points[end - 1].x - points[begin].x;
+                drawn_steps += end - begin - 1;
+
+                ChartScene::Polyline polyline;
+                polyline.series = series_index;
+                polyline.points.assign(points.begin() + begin, points.begin() + end);
+                /// Lines in text are drawn with pairs of dots per cell. A band has one height per cell.
+                if (!m.cells || horizon)
+                    decimate(polyline.points, scene.plot_right - scene.plot_left);
+                if (horizon)
+                {
+                    /// An isolated observation needs a width for its area to be visible. If several
+                    /// observations coincide, keep the one farthest from zero.
+                    if (polyline.points.front().x == polyline.points.back().x)
+                    {
+                        auto peak = std::ranges::max_element(polyline.points, {}, [](const auto & point) { return std::abs(point.y); });
+                        Float64 x = m.cells ? std::floor(peak->x) : std::clamp(peak->x - 0.5, scene.plot_left, scene.plot_right - 1);
+                        polyline.points = {{x, peak->y}, {x + 1, peak->y}};
+                    }
+                    layoutBands(polyline, base, row_height);
+                }
+                else
+                    scene.polylines.push_back(std::move(polyline));
+            }
+            begin = end;
+        }
+
+        /// The gaps do not count: nothing is drawn there, so a wide gap does not make the pieces of the line less dense.
+        if (drawn_steps)
+            scene.line_point_spacing = std::min(scene.line_point_spacing, drawn_length / static_cast<Float64>(drawn_steps));
+    }
+
+    /// Lines, points and vertical bars share the horizontal axis. Sparklines and horizon charts
+    /// have a row for every series in place of the vertical scale.
     void layoutCartesian(Float64 top, size_t num_points)
     {
         const bool bars = data.type == ChartType::Bar;
         const bool scatter = data.type == ChartType::Scatter;
+        const bool rows = chartHasSeriesRows(data.type);
+        const bool horizon = data.type == ChartType::Horizon;
+        const bool single_sparkline = data.type == ChartType::Sparkline && data.series.size() == 1;
 
         Float64 x_min = std::numeric_limits<Float64>::infinity();
         Float64 x_max = -std::numeric_limits<Float64>::infinity();
@@ -1248,6 +1459,10 @@ private:
             x_max += margin;
         }
 
+        const Float64 magnitude = std::max(std::abs(y_min), std::abs(y_max));
+        if (horizon)
+            top = layoutBandKey(top, magnitude, y_min < 0, y_max > 0);
+
         /// The range of Y. Bars grow from zero. A single value is shown against zero as well.
         if (bars)
         {
@@ -1276,6 +1491,19 @@ private:
         Float64 left_margin = m.padding + m.char_width + m.label_gap + m.axis_thickness;
         size_t x_label_lines = 1;
 
+        VectorWithMemoryTracking<String> row_labels;
+        if (rows)
+        {
+            auto max_characters = std::min(
+                MAX_LABEL_WIDTH, static_cast<size_t>(std::max((m.width - 2 * m.padding) * 0.4 / m.char_width, 1.0)));
+            for (const auto & series : data.series)
+            {
+                row_labels.push_back(truncate(series.name, max_characters));
+                left_margin = std::max(left_margin, m.padding + textWidth(row_labels.back()) + m.label_gap + m.axis_thickness);
+            }
+        }
+        Float64 row_gap = m.cells ? 0 : m.label_gap;
+        Float64 row_height = 0;
         Float64 plot_left = 0;
         Float64 plot_right = 0;
         Float64 plot_bottom = 0;
@@ -1305,20 +1533,40 @@ private:
 
             Float64 below = m.axis_thickness + m.tick_length + m.axis_label_gap
                 + m.line_height * static_cast<Float64>(x_label_lines + has_x_title) + m.padding;
-            /// At least two ticks with their labels, and three if the values are of both signs: see `chooseLinearScale`.
-            /// If the requested height is not enough for that, the chart gets higher.
-            Float64 usable = std::max(m.height - top - below, 2 * m.line_height) - (centered ? 1 : 0);
-
-            y_scale = chooseLinearScale(y_min, y_max, static_cast<size_t>(usable / m.min_tick_spacing) + 1);
-            y_spacing = usable / static_cast<Float64>(y_scale.count - 1);
-            if (m.cells)
-                y_spacing = std::max(std::floor(y_spacing), 1.0);
-            plot_bottom = top + y_spacing * static_cast<Float64>(y_scale.count - 1) + (centered ? 1 : 0);
-            y_ticks = makeLinearTicks(y_scale);
+            if (rows)
+            {
+                if (single_sparkline)
+                    below = m.padding;
+                auto count = static_cast<Float64>(data.series.size());
+                /// Leave a blank line between filled rows if the requested height allows two lines per row.
+                if (m.cells && horizon && !m.auto_height)
+                    row_gap = m.height - top - below >= 3 * count - 1 ? 1 : 0;
+                if (m.auto_height)
+                    row_height = m.cells && !horizon ? 1 : 2 * m.line_height;
+                else
+                    row_height = std::max((m.height - top - below + row_gap) / count - row_gap, m.line_height);
+                if (m.cells)
+                    row_height = std::floor(row_height);
+                plot_bottom = top + count * (row_height + row_gap) - row_gap;
+            }
+            else
+            {
+                /// At least two ticks with their labels, and three if the values are of both signs: see `chooseLinearScale`.
+                /// If the requested height is not enough for that, the chart gets higher.
+                Float64 usable = std::max(m.height - top - below, 2 * m.line_height) - (centered ? 1 : 0);
+                y_scale = chooseLinearScale(y_min, y_max, static_cast<size_t>(usable / m.min_tick_spacing) + 1);
+                y_spacing = usable / static_cast<Float64>(y_scale.count - 1);
+                if (m.cells)
+                    y_spacing = std::max(std::floor(y_spacing), 1.0);
+                plot_bottom = top + y_spacing * static_cast<Float64>(y_scale.count - 1) + (centered ? 1 : 0);
+                y_ticks = makeLinearTicks(y_scale);
+            }
 
             auto max_x_ticks = static_cast<size_t>((plot_right - plot_left) / (x_label_characters * m.char_width));
             x_domain_min = x_min;
             x_domain_max = x_max;
+            if (single_sparkline)
+                break;
             x_ticks.clear();
             switch (data.x_kind)
             {
@@ -1451,7 +1699,8 @@ private:
                 plot_left - m.axis_thickness - m.label_gap, m.cells ? std::floor(y) : y - m.line_height / 2,
                 tick.label, Anchor::End, TextRole::Label);
         }
-        scene.axes.push_back(std::move(y_axis));
+        if (!rows || m.cells)
+            scene.axes.push_back(std::move(y_axis));
 
         /// The horizontal axis.
         VectorWithMemoryTracking<Float64> x_tick_positions;
@@ -1464,7 +1713,13 @@ private:
                 ? map_x(x_ticks.front().value) + tick_distance * static_cast<Float64>(i)
                 : map_x(x_ticks[i].value));
         }
-        Float64 bottom = layoutHorizontalAxis(x_ticks, x_tick_positions, plot_left, plot_right, plot_bottom, x_label_lines, has_x_title);
+        Float64 bottom = single_sparkline ? plot_bottom
+            : layoutHorizontalAxis(x_ticks, x_tick_positions, plot_left, plot_right, plot_bottom, x_label_lines, has_x_title);
+
+        scene.plot_left = plot_left;
+        scene.plot_top = top;
+        scene.plot_right = plot_right;
+        scene.plot_bottom = plot_bottom;
 
         /// The marks.
         if (bars)
@@ -1536,43 +1791,38 @@ private:
             for (size_t series_index = 0; series_index < data.series.size(); ++series_index)
             {
                 const auto & series = data.series[series_index];
+                Float64 row_top = top + (row_height + row_gap) * static_cast<Float64>(series_index);
+                if (rows)
+                    addText(plot_left - m.axis_thickness - m.label_gap, row_top + (row_height - m.line_height) / 2,
+                        row_labels[series_index], Anchor::End, TextRole::Label, series_index);
                 if (series.x.empty())
                     continue;
 
-                /// A line of a single point is a point.
-                if (series.x.size() == 1)
+                /// A sparkline uses the range of its own row. A horizon chart uses the same band height in every row.
+                std::ranges::minmax_result<Float64> range{};
+                if (data.type == ChartType::Sparkline)
+                    range = std::ranges::minmax(series.y);
+                auto ordinate = [&](Float64 y)
                 {
-                    scene.dots.push_back({
-                        .series = series_index, .x = map_x(series.x[0]), .y = map_y(series.y[0]),
-                        .visible = true, .tooltip = makeTooltip(series, 0)});
-                    continue;
-                }
-
-                ChartScene::Polyline polyline;
-                polyline.series = series_index;
-                polyline.points.reserve(series.x.size());
+                    if (horizon)
+                        return magnitude > 0 ? y / magnitude * ChartBandColors::count : 0.0;
+                    if (!rows)
+                        return map_y(y);
+                    Float64 share = range.min == range.max ? 0.5 : shareOfRange(y, range.min, range.max);
+                    Float64 inset = m.cells ? 0.125 : 0;
+                    return row_top + inset + (1 - share) * (row_height - 2 * inset);
+                };
+                Float64 base = row_top + row_height;
+                VectorWithMemoryTracking<ChartScene::Point> points;
+                points.reserve(series.x.size());
                 for (size_t i = 0; i < series.x.size(); ++i)
-                    polyline.points.push_back({.x = map_x(series.x[i]), .y = map_y(series.y[i])});
+                    points.push_back({.x = map_x(series.x[i]), .y = ordinate(series.y[i])});
 
-                /// The points of the line show their values when pointed at.
-                if (with_tooltips)
-                    for (size_t i = 0; i < series.x.size(); ++i)
-                        scene.dots.push_back({
-                            .series = series_index, .x = polyline.points[i].x, .y = polyline.points[i].y,
-                            .visible = false, .tooltip = makeTooltip(series, i)});
-
-                /// In a grid of cells every point costs nothing, and the width is counted in pairs of dots.
-                if (!m.cells)
-                    decimate(polyline.points, plot_width);
-                scene.polylines.push_back(std::move(polyline));
+                layoutLine(series_index, points, base, row_height);
             }
         }
 
-        scene.plot_left = plot_left;
-        scene.plot_top = top;
-        scene.plot_right = plot_right;
-        scene.plot_bottom = plot_bottom;
-        scene.width = std::max({m.width, plot_right + m.padding, x_labels_right + m.padding});
+        scene.width = std::max({scene.width, plot_right + m.padding, x_labels_right + m.padding});
         scene.height = bottom + m.padding;
     }
 };

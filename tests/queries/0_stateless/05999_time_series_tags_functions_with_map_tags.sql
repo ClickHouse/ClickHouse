@@ -9,7 +9,9 @@ SELECT timeSeriesCopyTags(map('__name__', 'up', 'env', 'dev'), map('__name__', '
 SELECT timeSeriesJoinTags(map('__name__', 'up', 'a', '1', 'b', '2'), 'joined', '-', ['a', 'nonexistent', 'b']);
 SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*');
 SELECT timeSeriesExtractTag(map('__name__', 'up', 'env', 'dev'), 'env') AS res, toTypeName(res), timeSeriesExtractTag(map('__name__', 'up'), 'env');
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'));
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'));
+-- The tags can also be passed as separate arguments, a tag with a NULL value is ignored.
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count', 'job', NULL);
 SELECT timeSeriesThrowDuplicateSeriesIf(0, map('__name__', 'up'));
 SELECT timeSeriesThrowDuplicateSeriesIf(number = 2, map('instance', toString(number))) FROM numbers(4); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
@@ -32,7 +34,7 @@ SELECT count(),
        countIf(timeSeriesJoinTags(tags, 'd', '/', ['c', 'a']) = timeSeriesGroupToTags(timeSeriesJoinTags(group, 'd', '/', ['c', 'a']))),
        countIf(timeSeriesReplaceTag(tags, 'd', 'x$1', 'c', '(.*)[05]') = timeSeriesGroupToTags(timeSeriesReplaceTag(group, 'd', 'x$1', 'c', '(.*)[05]'))),
        countIf(timeSeriesExtractTag(tags, 'b') = timeSeriesExtractTag(group, 'b')),
-       countIf(timeSeriesGroupToSamplingKey(tags) = timeSeriesGroupToSamplingKey(group))
+       countIf(timeSeriesTagsToSamplingKey(tags) = timeSeriesGroupToSamplingKey(group))
 FROM
 (
     SELECT map('a', toString(number % 2), 'b', toString(number % 3), 'c', toString(number)) AS tags,
@@ -47,7 +49,7 @@ SELECT isConstant(timeSeriesRemoveTag(map('a', '1', 'b', '2'), 'a'));
 
 -- They are also deterministic, so they can be used in the key of a table.
 DROP TABLE IF EXISTS tags_table;
-CREATE TABLE tags_table (tags Map(String, String)) ENGINE = MergeTree ORDER BY timeSeriesGroupToSamplingKey(tags);
+CREATE TABLE tags_table (tags Map(String, String)) ENGINE = MergeTree ORDER BY timeSeriesTagsToSamplingKey(tags);
 INSERT INTO tags_table VALUES (map('job', 'api')), (map('job', 'db'));
 SELECT tags FROM tags_table ORDER BY toString(tags);
 DROP TABLE tags_table;

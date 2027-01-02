@@ -1,0 +1,40 @@
+EmbeddedRocksDB
+1	one	0	10	0	nullable	0	plain	0
+2	\N	1	\N	1	\N	1	\N	1
+1	one	0	10	0	nullable	0	plain	0
+2	\N	1	\N	1	\N	1	\N	1
+EmbeddedRocksDB, hash
+1	one	0	10	0	nullable	0	plain	0
+2	\N	1	\N	1	\N	1	\N	1
+1	one	0	10	0	nullable	0	plain	0
+2	\N	1	\N	1	\N	1	\N	1
+MergeTree
+1	one	0	10	0	nullable	0	plain	0
+1	one	0	10	0	nullable	0	plain	0
+2	\N	1	\N	1	\N	1	\N	1
+MergeTree, hash
+1	one	0	10	0	nullable	0	plain	0
+1	one	0	10	0	nullable	0	plain	0
+2	\N	1	\N	1	\N	1	\N	1
+no key matches
+7	\N	\N	\N	\N
+8	\N	\N	\N	\N
+7	\N	\N	\N	\N
+8	\N	\N	\N	\N
+filter
+1
+1
+left anti
+2	\N	\N
+2	\N	\N
+right key
+a	a	0	1
+b	\N	1	\N
+a	a	0	1
+b	\N	1	\N
+join_use_nulls = 0
+1	one	10	nullable	plain
+2		0	\N	
+1	one	10	nullable	plain
+1	one	10	nullable	plain
+2		0	\N	

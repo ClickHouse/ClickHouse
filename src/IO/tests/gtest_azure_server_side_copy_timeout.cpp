@@ -15,11 +15,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 
 #include <azure/storage/blobs/blob_container_client.hpp>
@@ -40,8 +36,7 @@ class ServerSideCopyStubServer
 public:
     explicit ServerSideCopyStubServer(std::chrono::milliseconds copy_delay_)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
-        , factory(new Factory(*this))
-        , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeServerParams()))
+        , server(std::make_unique<DB::TestHTTPServer>(std::make_shared<Factory>(*this), *server_socket, makeServerParams()))
         , copy_delay(copy_delay_)
     {
         server->start();
@@ -63,12 +58,12 @@ private:
         return params;
     }
 
-    class Handler : public Poco::Net::HTTPRequestHandler
+    class Handler : public DB::HTTPRequestHandler
     {
     public:
         explicit Handler(ServerSideCopyStubServer & stub_) : stub(stub_), copy_delay(stub_.copy_delay) {}
 
-        void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
         {
             const bool is_copy = request.getMethod() == Poco::Net::HTTPRequest::HTTP_PUT && request.has("x-ms-copy-source");
             if (!is_copy)
@@ -76,7 +71,7 @@ private:
                 ++stub.other_requests;
                 response.setStatus(Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
                 response.setContentLength(0);
-                response.send();
+                DB::sendResponse(response);
                 return;
             }
 
@@ -91,7 +86,7 @@ private:
             response.set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT");
             response.set("x-ms-copy-id", "copy-id");
             response.set("x-ms-copy-status", "success");
-            response.send();
+            DB::sendResponse(response);
         }
 
     private:
@@ -99,14 +94,14 @@ private:
         const std::chrono::milliseconds copy_delay;
     };
 
-    class Factory : public Poco::Net::HTTPRequestHandlerFactory
+    class Factory : public DB::HTTPRequestHandlerFactory
     {
     public:
         explicit Factory(ServerSideCopyStubServer & stub_) : stub(stub_) {}
 
-        Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
         {
-            return new Handler(stub);
+            return std::make_unique<Handler>(stub);
         }
 
     private:
@@ -114,7 +109,6 @@ private:
     };
 
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<Factory> factory;
     std::unique_ptr<DB::TestHTTPServer> server;
     const std::chrono::milliseconds copy_delay;
 };
