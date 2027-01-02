@@ -53,6 +53,12 @@ struct AggregateFunctionTimeseriesSortedValues
         if (other.values.empty())
             return;
 
+        if (isMuchLargerThan(other))
+        {
+            mergeByBlocks(other);
+            return;
+        }
+
         const size_t old_size = values.size();
         values.insert(values.end(), other.values.begin(), other.values.end());
         std::inplace_merge(values.begin(), values.begin() + old_size, values.end(), less);
@@ -61,6 +67,12 @@ struct AggregateFunctionTimeseriesSortedValues
     /// Removes the values of `leaving`, which was merged before: every value of `leaving` drops one equivalent value.
     void unmerge(const AggregateFunctionTimeseriesSortedValues & leaving, const AggregateFunctionTimeseriesSortedValues * /*new_first*/)
     {
+        if (isMuchLargerThan(leaving))
+        {
+            unmergeByBlocks(leaving);
+            return;
+        }
+
         size_t kept = 0;
         size_t leaving_index = 0;
         for (size_t i = 0; i < values.size(); ++i)
@@ -75,9 +87,70 @@ struct AggregateFunctionTimeseriesSortedValues
         }
 
         if (leaving_index != leaving.values.size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove values from the sorted values of a time series window: they were not added");
+            throwValuesWereNotAdded();
 
         values.resize(kept);
+    }
+
+private:
+    /// Moving blocks of values is faster than comparing every value from this ratio of the sizes.
+    static constexpr size_t MIN_SIZE_RATIO_TO_MOVE_BLOCKS = 48;
+
+    [[nodiscard]] bool isMuchLargerThan(const AggregateFunctionTimeseriesSortedValues & other) const
+    {
+        return values.size() / MIN_SIZE_RATIO_TO_MOVE_BLOCKS >= other.values.size();
+    }
+
+    /// Goes from the largest value to the smallest one, so every block moves right once, to its final position.
+    void mergeByBlocks(const AggregateFunctionTimeseriesSortedValues & other)
+    {
+        size_t block_end = values.size();
+        values.resize(block_end + other.values.size());
+        const auto begin = values.begin();
+
+        for (size_t i = other.values.size(); i > 0; --i)
+        {
+            const ValueType value = other.values[i - 1];
+            /// The new value goes after the values equivalent to it, like in `std::inplace_merge`.
+            auto block = begin + block_end;
+            if (block != begin && less(value, *(block - 1)))
+                block = std::upper_bound(begin, block - 1, value, less);
+            std::copy_backward(block, begin + block_end, begin + block_end + i);
+            block_end = block - begin;
+            values[block_end + i - 1] = value;
+        }
+    }
+
+    void unmergeByBlocks(const AggregateFunctionTimeseriesSortedValues & leaving)
+    {
+        auto block = values.begin();
+        auto kept_end = values.begin();
+
+        auto keep_until = [&](auto block_end)
+        {
+            /// Nothing is dropped before the first block, so it stays in place.
+            kept_end = (kept_end == block) ? block_end : std::copy(block, block_end, kept_end);
+        };
+
+        for (const ValueType value : leaving.values)
+        {
+            /// The first of the equivalent values is dropped, like in `unmerge`.
+            auto dropped = block;
+            if (dropped != values.end() && less(*dropped, value))
+                dropped = std::lower_bound(dropped + 1, values.end(), value, less);
+            if (dropped == values.end())
+                throwValuesWereNotAdded();
+
+            keep_until(dropped);
+            block = dropped + 1;
+        }
+        keep_until(values.end());
+        values.erase(kept_end, values.end());
+    }
+
+    [[noreturn]] static void throwValuesWereNotAdded()
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove values from the sorted values of a time series window: they were not added");
     }
 };
 
