@@ -149,7 +149,11 @@ bool atomCanPruneTarget(
 }
 
 /// result_names of atoms the target filter already has, for dedup
-UnorderedSetWithMemoryTracking<std::string> collectTargetAtoms(const QueryPlan::Node * target_root)
+/// The conjuncts of the target's filter, named as a copy names them: over the columns of the join. The filter itself can
+/// name them otherwise, below the step that renames the columns of the table to the identifiers of the planner, as a copy
+/// made by an earlier pass is once the plan is optimized again (the fragment of plan-based parallel replicas). A copy
+/// compared by those names would be made again, back to the side it came from.
+UnorderedSetWithMemoryTracking<std::string> collectTargetAtoms(const QueryPlan::Node * target_root, const SubstitutionMap & substitution)
 {
     UnorderedSetWithMemoryTracking<std::string> result;
     const auto * target_filter = findFilterBelow(target_root);
@@ -159,7 +163,21 @@ UnorderedSetWithMemoryTracking<std::string> collectTargetAtoms(const QueryPlan::
     const auto * filter_root = dag.tryFindInOutputs(target_filter->getFilterColumnName());
     if (!filter_root)
         return result;
-    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(filter_root))
+    const auto atoms = ActionsDAG::extractConjunctionAtoms(filter_root);
+    for (const auto * atom : atoms)
+        result.insert(atom->result_name);
+
+    SubstitutionMap filter_to_join;
+    for (const auto & [_, target_column] : substitution)
+        if (auto filter_name = resolveDown(target_root, target_column.name, /*stop_at_filter=*/true); filter_name && *filter_name != target_column.name)
+            filter_to_join[*filter_name] = target_column;
+    if (filter_to_join.empty())
+        return result;
+
+    auto renamed = ActionsDAG::buildFilterActionsDAG(atoms, filter_to_join, /*single_output_condition_node=*/true);
+    if (!renamed || renamed->getOutputs().size() != 1)
+        return result;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(renamed->getOutputs().front()))
         result.insert(atom->result_name);
     return result;
 }
@@ -292,7 +310,7 @@ size_t tryPropagateToSide(
         return 0;
 
     /// Drop conjuncts the target already has: equal result_name means structurally equal atom
-    auto existing_target_atoms = collectTargetAtoms(target_root);
+    auto existing_target_atoms = collectTargetAtoms(target_root, substitution);
     if (!existing_target_atoms.empty())
     {
         const auto * propagated_root = propagated_dag->getOutputs().front();

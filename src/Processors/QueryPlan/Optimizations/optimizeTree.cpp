@@ -352,9 +352,11 @@ void optimizeTreeSecondPass(
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/false);
 
     /// Before index analysis, so the copied conjuncts take part in it, and before the runtime
-    /// filters, which would hide the source filters
+    /// filters, which would hide the source filters. Without an index analysis of its own a plan copies them only if its
+    /// reads take over the analysis of a plan that copied them.
     bool predicates_were_propagated = false;
-    if (optimization_settings.propagate_predicate_across_join && optimization_settings.query_plan_optimize_primary_key)
+    if (optimization_settings.propagate_predicate_across_join
+        && (optimization_settings.query_plan_optimize_primary_key || optimization_settings.reads_take_single_node_index_analysis))
     {
         traverseQueryPlan(stack, root, NoOp{}, [&](auto & frame_node)
         {
