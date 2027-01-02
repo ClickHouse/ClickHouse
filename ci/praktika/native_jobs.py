@@ -587,9 +587,10 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
     # - the original commit messages before GitHub's ephemeral merge commit
     if workflow.ext.get("enable_git_history"):
         commands = [
-            # Ask for the checked-out commit, not for the remote HEAD: once the default branch has
-            # moved past the checkout, GitHub takes about 10 minutes to prepare the pack.
-            "! git rev-parse --is-shallow-repository | grep -q true || timeout --verbose 300 git fetch --unshallow --prune --no-recurse-submodules --filter=tree:0 origin $(git rev-parse HEAD)",
+            # Not the remote HEAD: once the default branch has moved past the checkout, GitHub takes about
+            # 10 minutes to prepare the pack. Not the local HEAD: on the native engine it can be a merge
+            # commit that exists only in the repo snapshot.
+            f"! git rev-parse --is-shallow-repository | grep -q true || timeout --verbose 300 git fetch --unshallow --prune --no-recurse-submodules --filter=tree:0 origin {env.SHA}",
         ]
         if env.BASE_BRANCH and env.PR_NUMBER:
             commands.append(
