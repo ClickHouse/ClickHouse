@@ -37,6 +37,7 @@ struct ServerSettingsImpl;
     M(CLASS_NAME, UInt64Auto) \
     M(CLASS_NAME, SeccompMode) \
     M(CLASS_NAME, FilesystemIsolationMode) \
+    M(CLASS_NAME, NormalizeQueriesInLogsMode) \
 
 
 SERVER_SETTINGS_SUPPORTED_TYPES(ServerSettings, DECLARE_SETTING_TRAIT)

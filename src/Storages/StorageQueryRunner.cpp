@@ -671,7 +671,7 @@ private:
 
         const auto event_time = std::chrono::system_clock::now();
 
-        const String query_for_logging = formatQueryForLogging(job.query, settings);
+        const String query_for_logging = formatQueryForLogging(job.query, job_context);
 
         query_log->add([&](QueryLogElement & element)
         {

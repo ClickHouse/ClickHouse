@@ -1361,6 +1361,25 @@ Possible values:
 - `0` — Disabled.
 - `1` — Enabled.
 )", 0) \
+    DECLARE(NormalizeQueriesInLogsMode, normalize_queries_in_logs_mode, NormalizeQueriesInLogsMode::Disabled, R"(
+Whether the literals of queries are replaced with `?` in the texts that the logs store and hidden in the messages of the queries, as the setting [`normalize_queries_in_logs`](/reference/settings/session-settings/other#normalize_queries_in_logs) describes.
+
+Possible values:
+
+- `false` - The texts are not normalized, and the setting `normalize_queries_in_logs` is ignored.
+- `per_query` - The setting `normalize_queries_in_logs` decides for each query.
+- `true` - The texts of all queries are normalized, including internal queries.
+
+It is read at server start. With `per_query`, a `const` [constraint](/concepts/features/configuration/settings/constraints-on-settings) in a settings profile keeps users from changing `normalize_queries_in_logs`.
+
+Available since version 27.1.
+
+**Example**
+
+```xml
+<normalize_queries_in_logs_mode>per_query</normalize_queries_in_logs_mode>
+```
+)", 0) \
     DECLARE(Seconds, http_shutdown_poll_interval, 1, R"(
 How often, in seconds, an idle HTTP connection checks whether the server is shutting down
 while waiting for the first or next request. Smaller intervals let the server stop sooner

@@ -24,6 +24,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/FieldFromAST.h>
 #include <Parsers/IAST.h>
+#include <Parsers/Lexer.h>
 
 namespace DB
 {
@@ -322,6 +323,60 @@ void HiddenSecretsCollector::add(const IAST & hidden)
             addJSONMembersOfCast(*function);
         for (const auto & child : node->children)
             nodes.push_back(child.get());
+    }
+}
+
+void HiddenSecretsCollector::addLiterals(const IAST & ast)
+{
+    VectorWithMemoryTracking<const IAST *> nodes{&ast};
+    while (!nodes.empty())
+    {
+        const IAST * node = nodes.back();
+        nodes.pop_back();
+        if (const auto * literal = node->as<ASTLiteral>())
+            add(literal->value);
+        else if (const auto * set_query = node->as<ASTSetQuery>())
+        {
+            /// Kept outside of the children.
+            for (const auto & change : set_query->changes)
+            {
+                /// Only the literals of a value like `disk(...)`: the names in it stay visible.
+                if (const ASTPtr value_ast = tryGetAST(change.value))
+                    nodes.push_back(value_ast.get());
+                else
+                    add(change.value);
+            }
+            for (const auto & [_, value] : set_query->query_parameters)
+                add(Field(value));
+        }
+        else if (const auto * function = node->as<ASTFunction>(); function && (function->name == "_CAST" || function->name == "CAST"))
+            addJSONMembersOfCast(*function);
+        for (const auto & child : node->children)
+            nodes.push_back(child.get());
+    }
+}
+
+void HiddenSecretsCollector::addLiteralsOfText(std::string_view text)
+{
+    Lexer lexer(text.data(), text.data() + text.size());
+    for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
+    {
+        if (token.type == TokenType::StringLiteral)
+        {
+            String value;
+            ReadBufferFromMemory buf(token.begin, token.size());
+            if (tryReadQuotedStringWithSQLStyle(value, buf))
+                addEscaped(value, quoteString);
+        }
+        else if (token.type == TokenType::HereDoc)
+        {
+            const std::string_view heredoc(token.begin, token.size());
+            const size_t tag_size = heredoc.find('$', 1) + 1;
+            if (tag_size != 0 && heredoc.size() >= 2 * tag_size)
+                addValue(heredoc.substr(tag_size, heredoc.size() - 2 * tag_size));
+        }
+        else if (token.type == TokenType::Number)
+            addValue(std::string_view(token.begin, token.size()));
     }
 }
 

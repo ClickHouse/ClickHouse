@@ -18,6 +18,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/executeQuery.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
@@ -414,7 +415,8 @@ void DDLTaskBase::formatRewrittenQuery(ContextPtr context)
 {
     /// Convert rewritten AST back to string.
     query_str = query->formatWithSecretsOneLine();
-    query_for_logging = query->formatForLogging(context->getSettingsRef()[Setting::log_queries_cut_to_length]);
+    query_for_logging = prepareQueryTextForLogging(
+        *query, context->getSettingsRef()[Setting::log_queries_cut_to_length], context->shouldNormalizeQueriesInLogs()).text;
 }
 
 namespace

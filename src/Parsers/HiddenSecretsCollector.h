@@ -29,6 +29,11 @@ public:
     void add(const IAST & original, std::string_view masked);
     /// A text of the query that is hidden whole, as it is written.
     void addText(std::string_view text) { addValue(text); }
+    /// The values of the literals of `ast` and of the settings and query parameters of its `SET` / `SETTINGS`.
+    void addLiterals(const IAST & ast);
+    /// The values of the literal tokens of `text` (numbers, strings, heredocs), which `normalizeQueryKeepNames` replaces
+    /// with `?`: also the values that the parser keeps outside of literals, like the pattern of `COLUMNS`.
+    void addLiteralsOfText(std::string_view text);
     /// The placeholders of a setting value that is hidden in part, like `disk(secret_access_key = {name:String})`.
     void addParameters(const Field & partly_hidden);
 
