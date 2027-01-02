@@ -2896,6 +2896,24 @@ def run(results: List[Result], dry_run=False) -> None:
                 lambda: record(cidb, investigations) or True,
             )
         results[-1].set_info(summary(investigations))
+        unanswered = [i.failure.title for i in investigations if i.verdict == "error"]
+        if unanswered:
+            # An investigation the agent did not answer is recorded as `error`,
+            # and only the summary of a passing step says so: the row starts
+            # the cooldown of its failure like any other, and a run in which
+            # the agent answered nothing ended green. So a broken agent -- a
+            # key that expired, a CLI that changed -- looked like an hour
+            # without regressions. After the rows are recorded and without
+            # stopping what follows: the step only makes the run red. One
+            # failure per line, because the names have commas in them.
+            results.append(
+                Result(
+                    name="Agent verdicts",
+                    status=Result.Status.FAIL,
+                    info="The agent gave no verdict, after "
+                    f"{MAX_AGENT_ATTEMPTS} attempts, on:\n" + "\n".join(unanswered),
+                )
+            )
         # Last, so that no GitHub credential is minted before the agent ran.
         if dry_run:
             print("Dry run: open reverts are not added to the merge queue")
