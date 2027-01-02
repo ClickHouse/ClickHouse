@@ -13,6 +13,7 @@
 #include <Common/getHashOfLoadedBinary.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
 #include <Common/ThreadStatus.h>
+#include <Fuzzers/LogicalErrorReporter.h>
 
 #include <boost/algorithm/string/split.hpp>
 
@@ -325,6 +326,8 @@ int LLVMFuzzerInitialize(const int *argc, char ***argv)
     // Initialize as a main thread
     DB::MainThreadStatus::getInstance();
 
+    DB::LogicalErrorReporter::install();
+
     // Collect clickhouse arguments and pick up libfuzzer's `-timeout=N` so
     // the SIGALRM wrapper can match libfuzzer's own timeout condition exactly.
     bool ignore = false;
@@ -393,6 +396,7 @@ extern "C" int __wrap_main(int argc, char ** argv)
 extern "C"
 int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {
+    DB::LogicalErrorReporter::setInput(data, size);
     iteration_start_ns.store(realtimeNs(), std::memory_order_release);
     dump_started.store(false, std::memory_order_release);
 

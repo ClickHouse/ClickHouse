@@ -131,9 +131,9 @@ SETTINGS query_plan_join_shard_by_partitions = 1;
 
 SELECT 'the partitions which only one table has are not read';
 SELECT count() FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k
-SETTINGS query_plan_join_shard_by_partitions = 0, log_comment = '06001_join_by_partitions_streams_off' FORMAT Null;
+SETTINGS query_plan_join_shard_by_partitions = 0, enable_join_runtime_filters = 0, log_comment = '06001_join_by_partitions_streams_off' FORMAT Null;
 SELECT count() FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k
-SETTINGS query_plan_join_shard_by_partitions = 1, log_comment = '06001_join_by_partitions_streams_on' FORMAT Null;
+SETTINGS query_plan_join_shard_by_partitions = 1, enable_join_runtime_filters = 0, log_comment = '06001_join_by_partitions_streams_on' FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 

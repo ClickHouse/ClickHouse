@@ -51,6 +51,6 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
 --    AND foo.samples = bar.samples
 -- ORDER BY tags;
 
-SELECT * FROM prometheusQuery('prometheus', '(foo == bar)[50:10]', toDateTime64(150, 3));
+SELECT * FROM prometheusQuery('prometheus', '(foo == bar)[50:10]', time = toDateTime64(150, 3));
 
 DROP TABLE prometheus;

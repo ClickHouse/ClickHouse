@@ -32,9 +32,9 @@
         FROM numbers_mt(2000)
     </fill_query>
 
-    <query>SELECT * FROM prometheusQueryRange('promql_sum_rate_ts', 'sum by (job) (rate(requests_total[5m]))', 1000000, 1086385, 15) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_sum_rate_ts', 'rate(requests_total[5m])', 1000000, 1086385, 15) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_sum_rate_stale_ts', 'rate(requests_total[5m])', 1000000, 1086385, 15) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_sum_rate_ts', 'sum by (job) (rate(requests_total[5m]))', start_time = 1000000, end_time = 1086385, step = 15) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_sum_rate_ts', 'rate(requests_total[5m])', start_time = 1000000, end_time = 1086385, step = 15) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_sum_rate_stale_ts', 'rate(requests_total[5m])', start_time = 1000000, end_time = 1086385, step = 15) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_sum_rate_ts</drop_query>
     <drop_query>DROP TABLE IF EXISTS promql_sum_rate_stale_ts</drop_query>
