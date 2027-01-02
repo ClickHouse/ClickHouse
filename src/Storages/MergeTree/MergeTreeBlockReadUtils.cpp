@@ -279,14 +279,19 @@ String getShadowingAlias(const IAST & node)
 /// The aliases declared in the body of a nested lambda are local to it.
 void collectAliasesOfScope(const ASTPtr & node, NameSet & aliases)
 {
-    if (auto alias = getShadowingAlias(*node); !alias.empty())
-        aliases.insert(alias);
-
     if (node->as<ASTSubquery>())
+    {
+        if (auto alias = getShadowingAlias(*node); !alias.empty())
+            aliases.insert(alias);
         return;
+    }
 
+    /// The alias of a lambda, as in `(v -> v + 1) AS a`, names a callable: it does not hide the column `a`.
     if (const auto * function = node->as<ASTFunction>(); function && function->name == "lambda")
         return;
+
+    if (auto alias = getShadowingAlias(*node); !alias.empty())
+        aliases.insert(alias);
 
     for (const auto & child : node->children)
         collectAliasesOfScope(child, aliases);
