@@ -31,7 +31,7 @@ parquet/arrow-go-v18.4.1/all_nulls.parquet `u64`	ok
 parquet/arrow-go-v18.4.1/all_nulls.parquet `u8`	ok
 parquet/arrow-go-v18.4.1/all_nulls.parquet content	100	ok
 parquet/arrow-go-v18.4.1/all_nulls.parquet stress	ok
-parquet/arrow-go-v18.4.1/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/arrow-go-v18.4.1/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/arrow-go-v18.4.1/decimals.as_int.parquet WHERE `id` < 30	ok
 parquet/arrow-go-v18.4.1/decimals.as_int.parquet content	120	ok
 parquet/arrow-go-v18.4.1/decimals.as_int.parquet stress	ok
@@ -99,7 +99,7 @@ parquet/arrow-go-v18.4.1/empty.parquet `u64`	ok
 parquet/arrow-go-v18.4.1/empty.parquet `u8`	ok
 parquet/arrow-go-v18.4.1/empty.parquet content	0	ok
 parquet/arrow-go-v18.4.1/empty.parquet stress	ok
-parquet/arrow-go-v18.4.1/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/arrow-go-v18.4.1/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/arrow-go-v18.4.1/flat.bloom.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/arrow-go-v18.4.1/flat.bloom.parquet WHERE `f64` > 0.0	ok
 parquet/arrow-go-v18.4.1/flat.bloom.parquet WHERE `i64` < 0	ok
@@ -429,7 +429,7 @@ parquet/arrow-go-v18.4.1/nested.parquet `st`.`b`	ok
 parquet/arrow-go-v18.4.1/nested.parquet `st`.`c`	ok
 parquet/arrow-go-v18.4.1/nested.parquet content	100	ok
 parquet/arrow-go-v18.4.1/nested.parquet stress	ok
-parquet/arrow-go-v18.4.1/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/arrow-go-v18.4.1/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/arrow-go-v18.4.1/numbers.bss.parquet WHERE `d` < "1990-01-01"	ok
 parquet/arrow-go-v18.4.1/numbers.bss.parquet WHERE `f64` > 0.0	ok
 parquet/arrow-go-v18.4.1/numbers.bss.parquet WHERE `i32_small` = 3	ok
@@ -495,7 +495,7 @@ parquet/deltalake-1.6.6/all_nulls.parquet `ts_us_utc`	ok
 parquet/deltalake-1.6.6/all_nulls.parquet `ts_us`	ok
 parquet/deltalake-1.6.6/all_nulls.parquet content	100	ok
 parquet/deltalake-1.6.6/all_nulls.parquet stress	ok
-parquet/deltalake-1.6.6/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(Int16), Nullable(Int32), Nullable(Int64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/deltalake-1.6.6/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(Int16), Nullable(Int32), Nullable(Int64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/deltalake-1.6.6/decimals.parquet WHERE `id` < 30	ok
 parquet/deltalake-1.6.6/decimals.parquet `dec_10_3`	ok
 parquet/deltalake-1.6.6/decimals.parquet `dec_18_0`	ok
@@ -766,7 +766,7 @@ parquet/deltalake-1.6.6/nested.parquet `st`.`b`	ok
 parquet/deltalake-1.6.6/nested.parquet `st`.`c`	ok
 parquet/deltalake-1.6.6/nested.parquet content	100	ok
 parquet/deltalake-1.6.6/nested.parquet stress	ok
-parquet/deltalake-1.6.6/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/deltalake-1.6.6/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/deltalake-1.6.6/nested.small_pages.parquet WHERE `id` = 7	ok
 parquet/deltalake-1.6.6/nested.small_pages.parquet WHERE `id` >= 70	ok
 parquet/deltalake-1.6.6/nested.small_pages.parquet `id`	ok
@@ -793,7 +793,7 @@ parquet/deltalake-1.6.6/nested.small_pages.parquet `st`.`b`	ok
 parquet/deltalake-1.6.6/nested.small_pages.parquet `st`.`c`	ok
 parquet/deltalake-1.6.6/nested.small_pages.parquet content	100	ok
 parquet/deltalake-1.6.6/nested.small_pages.parquet stress	ok
-parquet/deltalake-1.6.6/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/deltalake-1.6.6/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/deltalake-1.6.6/numbers.bss.parquet WHERE `d` < "1990-01-01"	ok
 parquet/deltalake-1.6.6/numbers.bss.parquet WHERE `f64` > 0.0	ok
 parquet/deltalake-1.6.6/numbers.bss.parquet WHERE `i32_small` = 3	ok
@@ -908,7 +908,7 @@ parquet/duckdb-0.9.2/all_nulls.parquet `u64`	ok
 parquet/duckdb-0.9.2/all_nulls.parquet `u8`	ok
 parquet/duckdb-0.9.2/all_nulls.parquet content	100	ok
 parquet/duckdb-0.9.2/all_nulls.parquet stress	ok
-parquet/duckdb-0.9.2/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/duckdb-0.9.2/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/duckdb-0.9.2/decimals.parquet WHERE `id` < 30	ok
 parquet/duckdb-0.9.2/decimals.parquet `dec_10_3`	ok
 parquet/duckdb-0.9.2/decimals.parquet `dec_18_0`	ok
@@ -951,7 +951,7 @@ parquet/duckdb-0.9.2/duckdb_types.parquet `ui`	ok
 parquet/duckdb-0.9.2/duckdb_types.parquet `us`	ok
 parquet/duckdb-0.9.2/duckdb_types.parquet content	100	ok
 parquet/duckdb-0.9.2/duckdb_types.parquet stress	ok
-parquet/duckdb-0.9.2/duckdb_types.parquet types	Nullable(Int64), Nullable(UUID), Nullable(Float64), Nullable(String), Nullable(Time64(6)), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(3, \'UTC\')), Nullable(String), Tuple(k Nullable(Int64), v Array(Nullable(String)), m Map(Int64, Nullable(String))), Map(String, Array(Nullable(Int64))), Nullable(Float32), Nullable(Decimal(4, 2)), Nullable(Decimal(15, 4)), Nullable(Bool), Nullable(Int8), Nullable(UInt16), Nullable(UInt32), Nullable(UInt64), Nullable(Date32)
+parquet/duckdb-0.9.2/duckdb_types.parquet types	Nullable(Int64), Nullable(UUID), Nullable(Float64), Nullable(String), Nullable(Time64(6)), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(3, \'UTC\')), Nullable(String), Nullable(Tuple(k Nullable(Int64), v Array(Nullable(String)), m Map(Int64, Nullable(String)))), Map(String, Array(Nullable(Int64))), Nullable(Float32), Nullable(Decimal(4, 2)), Nullable(Decimal(15, 4)), Nullable(Bool), Nullable(Int8), Nullable(UInt16), Nullable(UInt32), Nullable(UInt64), Nullable(Date32)
 parquet/duckdb-0.9.2/empty.parquet `b`	ok
 parquet/duckdb-0.9.2/empty.parquet `bin`	ok
 parquet/duckdb-0.9.2/empty.parquet `d`	ok
@@ -999,7 +999,7 @@ parquet/duckdb-0.9.2/empty.parquet `u64`	ok
 parquet/duckdb-0.9.2/empty.parquet `u8`	ok
 parquet/duckdb-0.9.2/empty.parquet content	0	ok
 parquet/duckdb-0.9.2/empty.parquet stress	ok
-parquet/duckdb-0.9.2/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/duckdb-0.9.2/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/duckdb-0.9.2/flat.gzip.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/duckdb-0.9.2/flat.gzip.parquet WHERE `f64` > 0.0	ok
 parquet/duckdb-0.9.2/flat.gzip.parquet WHERE `i64` < 0	ok
@@ -1157,7 +1157,7 @@ parquet/duckdb-0.9.2/nested.parquet `st`.`b`	ok
 parquet/duckdb-0.9.2/nested.parquet `st`.`c`	ok
 parquet/duckdb-0.9.2/nested.parquet content	100	ok
 parquet/duckdb-0.9.2/nested.parquet stress	ok
-parquet/duckdb-0.9.2/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/duckdb-0.9.2/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/duckdb-0.9.2/numbers.parquet WHERE `d` < "1990-01-01"	ok
 parquet/duckdb-0.9.2/numbers.parquet WHERE `f64` > 0.0	ok
 parquet/duckdb-0.9.2/numbers.parquet WHERE `i32_small` = 3	ok
@@ -1230,7 +1230,7 @@ parquet/duckdb-1.1.3/all_nulls.parquet `u64`	ok
 parquet/duckdb-1.1.3/all_nulls.parquet `u8`	ok
 parquet/duckdb-1.1.3/all_nulls.parquet content	100	ok
 parquet/duckdb-1.1.3/all_nulls.parquet stress	ok
-parquet/duckdb-1.1.3/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/duckdb-1.1.3/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/duckdb-1.1.3/decimals.parquet WHERE `id` < 30	ok
 parquet/duckdb-1.1.3/decimals.parquet `dec_10_3`	ok
 parquet/duckdb-1.1.3/decimals.parquet `dec_18_0`	ok
@@ -1273,7 +1273,7 @@ parquet/duckdb-1.1.3/duckdb_types.parquet `ui`	ok
 parquet/duckdb-1.1.3/duckdb_types.parquet `us`	ok
 parquet/duckdb-1.1.3/duckdb_types.parquet content	100	ok
 parquet/duckdb-1.1.3/duckdb_types.parquet stress	ok
-parquet/duckdb-1.1.3/duckdb_types.parquet types	Nullable(Int64), Nullable(UUID), Nullable(Float64), Nullable(String), Nullable(Time64(6)), Nullable(DateTime64(9, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(3, \'UTC\')), Nullable(String), Tuple(k Nullable(Int64), v Array(Nullable(String)), m Map(Int64, Nullable(String))), Map(String, Array(Nullable(Int64))), Nullable(Float32), Nullable(Decimal(4, 2)), Nullable(Decimal(15, 4)), Nullable(Bool), Nullable(Int8), Nullable(UInt16), Nullable(UInt32), Nullable(UInt64), Nullable(DateTime64(6, \'UTC\'))
+parquet/duckdb-1.1.3/duckdb_types.parquet types	Nullable(Int64), Nullable(UUID), Nullable(Float64), Nullable(String), Nullable(Time64(6)), Nullable(DateTime64(9, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(3, \'UTC\')), Nullable(String), Nullable(Tuple(k Nullable(Int64), v Array(Nullable(String)), m Map(Int64, Nullable(String)))), Map(String, Array(Nullable(Int64))), Nullable(Float32), Nullable(Decimal(4, 2)), Nullable(Decimal(15, 4)), Nullable(Bool), Nullable(Int8), Nullable(UInt16), Nullable(UInt32), Nullable(UInt64), Nullable(DateTime64(6, \'UTC\'))
 parquet/duckdb-1.1.3/empty.parquet `b`	ok
 parquet/duckdb-1.1.3/empty.parquet `bin`	ok
 parquet/duckdb-1.1.3/empty.parquet `d`	ok
@@ -1321,7 +1321,7 @@ parquet/duckdb-1.1.3/empty.parquet `u64`	ok
 parquet/duckdb-1.1.3/empty.parquet `u8`	ok
 parquet/duckdb-1.1.3/empty.parquet content	0	ok
 parquet/duckdb-1.1.3/empty.parquet stress	ok
-parquet/duckdb-1.1.3/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/duckdb-1.1.3/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/duckdb-1.1.3/flat.brotli.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/duckdb-1.1.3/flat.brotli.parquet WHERE `f64` > 0.0	ok
 parquet/duckdb-1.1.3/flat.brotli.parquet WHERE `i64` < 0	ok
@@ -1527,7 +1527,7 @@ parquet/duckdb-1.1.3/nested.parquet `st`.`b`	ok
 parquet/duckdb-1.1.3/nested.parquet `st`.`c`	ok
 parquet/duckdb-1.1.3/nested.parquet content	100	ok
 parquet/duckdb-1.1.3/nested.parquet stress	ok
-parquet/duckdb-1.1.3/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/duckdb-1.1.3/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/duckdb-1.1.3/numbers.parquet WHERE `d` < "1990-01-01"	ok
 parquet/duckdb-1.1.3/numbers.parquet WHERE `f64` > 0.0	ok
 parquet/duckdb-1.1.3/numbers.parquet WHERE `i32_small` = 3	ok
@@ -1600,7 +1600,7 @@ parquet/duckdb-2.0.0/all_nulls.parquet `u64`	ok
 parquet/duckdb-2.0.0/all_nulls.parquet `u8`	ok
 parquet/duckdb-2.0.0/all_nulls.parquet content	100	ok
 parquet/duckdb-2.0.0/all_nulls.parquet stress	ok
-parquet/duckdb-2.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/duckdb-2.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/duckdb-2.0.0/decimals.parquet WHERE `id` < 30	ok
 parquet/duckdb-2.0.0/decimals.parquet `dec_10_3`	ok
 parquet/duckdb-2.0.0/decimals.parquet `dec_18_0`	ok
@@ -1679,7 +1679,7 @@ parquet/duckdb-2.0.0/duckdb_types_new.parquet `id`	ok
 parquet/duckdb-2.0.0/duckdb_types_new.parquet content	50	ok
 parquet/duckdb-2.0.0/duckdb_types_new.parquet stress	ok
 parquet/duckdb-2.0.0/duckdb_types_new.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Array(Nullable(Int32)))
-parquet/duckdb-2.0.0/duckdb_types_smoke.parquet read	50	12587341616399573353
+parquet/duckdb-2.0.0/duckdb_types_smoke.parquet read	50	3849038463400413965
 parquet/duckdb-2.0.0/empty.parquet `b`	ok
 parquet/duckdb-2.0.0/empty.parquet `bin`	ok
 parquet/duckdb-2.0.0/empty.parquet `d`	ok
@@ -1727,7 +1727,7 @@ parquet/duckdb-2.0.0/empty.parquet `u64`	ok
 parquet/duckdb-2.0.0/empty.parquet `u8`	ok
 parquet/duckdb-2.0.0/empty.parquet content	0	ok
 parquet/duckdb-2.0.0/empty.parquet stress	ok
-parquet/duckdb-2.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/duckdb-2.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/duckdb-2.0.0/flat.bloom_fpp_0.001.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/duckdb-2.0.0/flat.bloom_fpp_0.001.parquet WHERE `f64` > 0.0	ok
 parquet/duckdb-2.0.0/flat.bloom_fpp_0.001.parquet WHERE `i64` < 0	ok
@@ -1966,7 +1966,7 @@ parquet/duckdb-2.0.0/nested.parquet `st`.`b`	ok
 parquet/duckdb-2.0.0/nested.parquet `st`.`c`	ok
 parquet/duckdb-2.0.0/nested.parquet content	100	ok
 parquet/duckdb-2.0.0/nested.parquet stress	ok
-parquet/duckdb-2.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/duckdb-2.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/duckdb-2.0.0/nested.v2.parquet WHERE `id` = 7	ok
 parquet/duckdb-2.0.0/nested.v2.parquet WHERE `id` >= 70	ok
 parquet/duckdb-2.0.0/nested.v2.parquet `id`	ok
@@ -1993,7 +1993,7 @@ parquet/duckdb-2.0.0/nested.v2.parquet `st`.`b`	ok
 parquet/duckdb-2.0.0/nested.v2.parquet `st`.`c`	ok
 parquet/duckdb-2.0.0/nested.v2.parquet content	100	ok
 parquet/duckdb-2.0.0/nested.v2.parquet stress	ok
-parquet/duckdb-2.0.0/nested.v2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/duckdb-2.0.0/nested.v2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/duckdb-2.0.0/numbers.parquet WHERE `d` < "1990-01-01"	ok
 parquet/duckdb-2.0.0/numbers.parquet WHERE `f64` > 0.0	ok
 parquet/duckdb-2.0.0/numbers.parquet WHERE `i32_small` = 3	ok
@@ -2598,7 +2598,7 @@ parquet/polars-0.20.31/all_nulls.parquet `u64`	ok
 parquet/polars-0.20.31/all_nulls.parquet `u8`	ok
 parquet/polars-0.20.31/all_nulls.parquet content	100	ok
 parquet/polars-0.20.31/all_nulls.parquet stress	ok
-parquet/polars-0.20.31/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Float64), Nullable(Float64), Nullable(Float64), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/polars-0.20.31/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Float64), Nullable(Float64), Nullable(Float64), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/polars-0.20.31/decimals.parquet WHERE `id` < 30	ok
 parquet/polars-0.20.31/decimals.parquet `dec_10_3`	ok
 parquet/polars-0.20.31/decimals.parquet `dec_18_0`	ok
@@ -2655,7 +2655,7 @@ parquet/polars-0.20.31/empty.parquet `u64`	ok
 parquet/polars-0.20.31/empty.parquet `u8`	ok
 parquet/polars-0.20.31/empty.parquet content	0	ok
 parquet/polars-0.20.31/empty.parquet stress	ok
-parquet/polars-0.20.31/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Float64), Nullable(Float64), Nullable(Float64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Array(Tuple(x Nullable(Int32), y Nullable(String)))
+parquet/polars-0.20.31/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Float64), Nullable(Float64), Nullable(Float64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String))))
 parquet/polars-0.20.31/flat.brotli.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/polars-0.20.31/flat.brotli.parquet WHERE `f64` > 0.0	ok
 parquet/polars-0.20.31/flat.brotli.parquet WHERE `i64` < 0	ok
@@ -2843,7 +2843,7 @@ parquet/polars-0.20.31/nested.parquet `st`.`b`	ok
 parquet/polars-0.20.31/nested.parquet `st`.`c`	ok
 parquet/polars-0.20.31/nested.parquet content	100	ok
 parquet/polars-0.20.31/nested.parquet stress	ok
-parquet/polars-0.20.31/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Array(Tuple(x Nullable(Int32), y Nullable(String)))
+parquet/polars-0.20.31/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String))))
 parquet/polars-0.20.31/nested.small_pages.parquet WHERE `id` = 7	ok
 parquet/polars-0.20.31/nested.small_pages.parquet WHERE `id` >= 70	ok
 parquet/polars-0.20.31/nested.small_pages.parquet `id`	ok
@@ -2863,7 +2863,7 @@ parquet/polars-0.20.31/nested.small_pages.parquet `st`.`b`	ok
 parquet/polars-0.20.31/nested.small_pages.parquet `st`.`c`	ok
 parquet/polars-0.20.31/nested.small_pages.parquet content	100	ok
 parquet/polars-0.20.31/nested.small_pages.parquet stress	ok
-parquet/polars-0.20.31/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Array(Tuple(x Nullable(Int32), y Nullable(String)))
+parquet/polars-0.20.31/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String))))
 parquet/polars-0.20.31/numbers.parquet WHERE `d` < "1990-01-01"	ok
 parquet/polars-0.20.31/numbers.parquet WHERE `f64` > 0.0	ok
 parquet/polars-0.20.31/numbers.parquet WHERE `i32_small` = 3	ok
@@ -2936,7 +2936,7 @@ parquet/polars-2.1.0/all_nulls.parquet `u64`	ok
 parquet/polars-2.1.0/all_nulls.parquet `u8`	ok
 parquet/polars-2.1.0/all_nulls.parquet content	100	ok
 parquet/polars-2.1.0/all_nulls.parquet stress	ok
-parquet/polars-2.1.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/polars-2.1.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/polars-2.1.0/decimals.parquet WHERE `id` < 30	ok
 parquet/polars-2.1.0/decimals.parquet `dec_10_3`	ok
 parquet/polars-2.1.0/decimals.parquet `dec_18_0`	ok
@@ -3000,7 +3000,7 @@ parquet/polars-2.1.0/empty.parquet `u64`	ok
 parquet/polars-2.1.0/empty.parquet `u8`	ok
 parquet/polars-2.1.0/empty.parquet content	0	ok
 parquet/polars-2.1.0/empty.parquet stress	ok
-parquet/polars-2.1.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/polars-2.1.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/polars-2.1.0/flat.brotli.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/polars-2.1.0/flat.brotli.parquet WHERE `f64` > 0.0	ok
 parquet/polars-2.1.0/flat.brotli.parquet WHERE `i64` < 0	ok
@@ -3236,7 +3236,7 @@ parquet/polars-2.1.0/nested.parquet `st`.`b`	ok
 parquet/polars-2.1.0/nested.parquet `st`.`c`	ok
 parquet/polars-2.1.0/nested.parquet content	100	ok
 parquet/polars-2.1.0/nested.parquet stress	ok
-parquet/polars-2.1.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/polars-2.1.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/polars-2.1.0/nested.small_pages.parquet WHERE `id` = 7	ok
 parquet/polars-2.1.0/nested.small_pages.parquet WHERE `id` >= 70	ok
 parquet/polars-2.1.0/nested.small_pages.parquet `id`	ok
@@ -3263,7 +3263,7 @@ parquet/polars-2.1.0/nested.small_pages.parquet `st`.`b`	ok
 parquet/polars-2.1.0/nested.small_pages.parquet `st`.`c`	ok
 parquet/polars-2.1.0/nested.small_pages.parquet content	100	ok
 parquet/polars-2.1.0/nested.small_pages.parquet stress	ok
-parquet/polars-2.1.0/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/polars-2.1.0/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/polars-2.1.0/numbers.parquet WHERE `d` < "1990-01-01"	ok
 parquet/polars-2.1.0/numbers.parquet WHERE `f64` > 0.0	ok
 parquet/polars-2.1.0/numbers.parquet WHERE `i32_small` = 3	ok
@@ -3338,7 +3338,7 @@ parquet/spark-3.5.5/all_nulls.parquet `u64`	ok
 parquet/spark-3.5.5/all_nulls.parquet `u8`	ok
 parquet/spark-3.5.5/all_nulls.parquet content	100	ok
 parquet/spark-3.5.5/all_nulls.parquet stress	ok
-parquet/spark-3.5.5/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(Int16), Nullable(Int16), Nullable(Int32), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(Decimal(20, 0)), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/spark-3.5.5/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(Int16), Nullable(Int16), Nullable(Int32), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(Decimal(20, 0)), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/spark-3.5.5/decimals.legacy.parquet WHERE `id` < 30	ok
 parquet/spark-3.5.5/decimals.legacy.parquet `dec_10_3`	ok
 parquet/spark-3.5.5/decimals.legacy.parquet `dec_18_0`	ok
@@ -3417,7 +3417,7 @@ parquet/spark-3.5.5/empty.parquet `u64`	ok
 parquet/spark-3.5.5/empty.parquet `u8`	ok
 parquet/spark-3.5.5/empty.parquet content	0	ok
 parquet/spark-3.5.5/empty.parquet stress	ok
-parquet/spark-3.5.5/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(Int16), Nullable(Int16), Nullable(Int32), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(Decimal(20, 0)), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/spark-3.5.5/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(Int16), Nullable(Int16), Nullable(Int32), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(Decimal(20, 0)), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/spark-3.5.5/flat.bloom.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/spark-3.5.5/flat.bloom.parquet WHERE `f64` > 0.0	ok
 parquet/spark-3.5.5/flat.bloom.parquet WHERE `i64` < 0	ok
@@ -3776,7 +3776,7 @@ parquet/spark-3.5.5/nested.legacy.parquet `st`.`b`	ok
 parquet/spark-3.5.5/nested.legacy.parquet `st`.`c`	ok
 parquet/spark-3.5.5/nested.legacy.parquet content	100	ok
 parquet/spark-3.5.5/nested.legacy.parquet stress	ok
-parquet/spark-3.5.5/nested.legacy.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/spark-3.5.5/nested.legacy.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/spark-3.5.5/nested.parquet WHERE `id` = 7	ok
 parquet/spark-3.5.5/nested.parquet WHERE `id` >= 70	ok
 parquet/spark-3.5.5/nested.parquet `id`	ok
@@ -3803,7 +3803,7 @@ parquet/spark-3.5.5/nested.parquet `st`.`b`	ok
 parquet/spark-3.5.5/nested.parquet `st`.`c`	ok
 parquet/spark-3.5.5/nested.parquet content	100	ok
 parquet/spark-3.5.5/nested.parquet stress	ok
-parquet/spark-3.5.5/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/spark-3.5.5/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/spark-3.5.5/nested.small_pages.parquet WHERE `id` = 7	ok
 parquet/spark-3.5.5/nested.small_pages.parquet WHERE `id` >= 70	ok
 parquet/spark-3.5.5/nested.small_pages.parquet `id`	ok
@@ -3830,7 +3830,7 @@ parquet/spark-3.5.5/nested.small_pages.parquet `st`.`b`	ok
 parquet/spark-3.5.5/nested.small_pages.parquet `st`.`c`	ok
 parquet/spark-3.5.5/nested.small_pages.parquet content	100	ok
 parquet/spark-3.5.5/nested.small_pages.parquet stress	ok
-parquet/spark-3.5.5/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/spark-3.5.5/nested.small_pages.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/spark-3.5.5/nested.v2.parquet WHERE `id` = 7	ok
 parquet/spark-3.5.5/nested.v2.parquet WHERE `id` >= 70	ok
 parquet/spark-3.5.5/nested.v2.parquet `id`	ok
@@ -3857,7 +3857,7 @@ parquet/spark-3.5.5/nested.v2.parquet `st`.`b`	ok
 parquet/spark-3.5.5/nested.v2.parquet `st`.`c`	ok
 parquet/spark-3.5.5/nested.v2.parquet content	100	ok
 parquet/spark-3.5.5/nested.v2.parquet stress	ok
-parquet/spark-3.5.5/nested.v2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/spark-3.5.5/nested.v2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/spark-3.5.5/numbers.v2.no_dict.parquet WHERE `d` < "1990-01-01"	ok
 parquet/spark-3.5.5/numbers.v2.no_dict.parquet WHERE `f64` > 0.0	ok
 parquet/spark-3.5.5/numbers.v2.no_dict.parquet WHERE `i32_small` = 3	ok

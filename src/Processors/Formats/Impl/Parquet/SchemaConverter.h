@@ -53,13 +53,15 @@ struct SchemaConverter
     /// Actual recursion depth of processSubtree. Tracked unconditionally because the def-level
     /// counter only advances for OPTIONAL/REPEATED nodes, so REQUIRED-group nesting would bypass it.
     size_t recursion_depth = 0;
-    /// >0 while recursing inside a physically-nullable Tuple group (OPTIONAL group requested as
-    /// Nullable(Tuple(...)) and eligible for lossless reading). Leaves under it get
-    /// PrimitiveColumnInfo::group_nullable set: their definition-level null map equals the group
-    /// null map, so we keep it and later wrap the assembled ColumnTuple in ColumnNullable.
-    size_t nullable_tuple_group_depth = 0;
+    VectorWithMemoryTracking<UInt8> nullable_group_defs;
+
+    /// False for a ClickHouse file without `clickhouse.nullable_group_def_levels`: older versions wrote a NULL group as a present
+    /// group with a NULL element on leaves with a nullable or repeated path under it. Other writers encode the group's own level.
+    bool nullable_group_levels_trusted = true;
     /// >0 while recursing a requested group whose null map may have to be read from one of its leaves.
     size_t group_null_map_leaves_depth = 0;
+    /// The definition level of the innermost such group: a group below it at this level is NULL only where that one is.
+    UInt8 group_null_map_leaves_def = 0;
     /// Two requested columns have names that are equal case-insensitively, and there is no column_mapper.
     bool requested_case_variants = false;
 
@@ -311,6 +313,8 @@ private:
     bool processSubtreeArrayInner(TraversalNode & node);
     void processSubtreeTuple(TraversalNode & node);
     bool processSubtreeDynamic(TraversalNode & node);
+
+    void planGroupNullMapDerivation();
 
     /// The sizes of an array are stored only in the leaves under it. Adds a primitive column with
     /// PrimitiveColumnInfo::levels_only_arrays = `arrays` and no output, for one of the leaves

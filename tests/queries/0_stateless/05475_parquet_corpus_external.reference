@@ -305,12 +305,12 @@ parquet-testing/data/nullable.impala.parquet `nested_struct`.`b`	ok
 parquet-testing/data/nullable.impala.parquet `nested_struct`.`g`	ok
 parquet-testing/data/nullable.impala.parquet content	7	ok
 parquet-testing/data/nullable.impala.parquet stress	ok
-parquet-testing/data/nullable.impala.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Array(Nullable(Int32))), Map(String, Nullable(Int32)), Array(Map(String, Nullable(Int32))), Tuple(A Nullable(Int32), b Array(Nullable(Int32)), C Tuple(d Array(Array(Tuple(E Nullable(Int32), F Nullable(String))))), g Map(String, Tuple(H Tuple(i Array(Nullable(Float64))))))
+parquet-testing/data/nullable.impala.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Array(Nullable(Int32))), Map(String, Nullable(Int32)), Array(Map(String, Nullable(Int32))), Nullable(Tuple(A Nullable(Int32), b Array(Nullable(Int32)), C Nullable(Tuple(d Array(Array(Nullable(Tuple(E Nullable(Int32), F Nullable(String))))))), g Map(String, Nullable(Tuple(H Nullable(Tuple(i Array(Nullable(Float64)))))))))
 parquet-testing/data/nulls.snappy.parquet `b_struct`	ok
 parquet-testing/data/nulls.snappy.parquet `b_struct`.`b_c_int`	ok
 parquet-testing/data/nulls.snappy.parquet content	8	ok
 parquet-testing/data/nulls.snappy.parquet stress	ok
-parquet-testing/data/nulls.snappy.parquet types	Tuple(b_c_int Nullable(Int32))
+parquet-testing/data/nulls.snappy.parquet types	Nullable(Tuple(b_c_int Nullable(Int32)))
 parquet-testing/data/old_list_structure.parquet `a`	ok
 parquet-testing/data/old_list_structure.parquet `a`.size0	ok
 parquet-testing/data/old_list_structure.parquet content	1	ok
@@ -330,7 +330,7 @@ parquet-testing/data/repeated_no_annotation.parquet `phoneNumbers`	ok
 parquet-testing/data/repeated_no_annotation.parquet `phoneNumbers`.`phone`	ok
 parquet-testing/data/repeated_no_annotation.parquet content	6	ok
 parquet-testing/data/repeated_no_annotation.parquet stress	ok
-parquet-testing/data/repeated_no_annotation.parquet types	Int32, Tuple(phone Array(Tuple(number Int64, kind Nullable(String))))
+parquet-testing/data/repeated_no_annotation.parquet types	Int32, Nullable(Tuple(phone Array(Tuple(number Int64, kind Nullable(String)))))
 parquet-testing/data/repeated_primitive_no_list.parquet `Int32_list`	ok
 parquet-testing/data/repeated_primitive_no_list.parquet `Int32_list`.size0	ok
 parquet-testing/data/repeated_primitive_no_list.parquet `String_list`	ok
@@ -404,4 +404,4 @@ parquet/external/arrow-testing/generated_simple_numerics/blogs.parquet `reply`.`
 parquet/external/arrow-testing/generated_simple_numerics/blogs.parquet `reply`.`reply_id`	ok
 parquet/external/arrow-testing/generated_simple_numerics/blogs.parquet content	500	ok
 parquet/external/arrow-testing/generated_simple_numerics/blogs.parquet stress	ok
-parquet/external/arrow-testing/generated_simple_numerics/blogs.parquet types	Tuple(reply_id Nullable(Int32), next_id Nullable(Int32)), Nullable(Int64)
+parquet/external/arrow-testing/generated_simple_numerics/blogs.parquet types	Nullable(Tuple(reply_id Nullable(Int32), next_id Nullable(Int32))), Nullable(Int64)

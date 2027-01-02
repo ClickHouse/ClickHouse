@@ -422,7 +422,7 @@ def save_manifest(entries):
 
 
 def store_expected(table):
-    rows = cl.normalize_table(table)
+    rows = cl.normalize_table(table, null_struct=True)
     compressed, raw = cl.rows_to_jsonl_zst(rows)
     name = f"expected/{cl.jsonl_digest(raw)}.jsonl.zst"
     path = CORPUS / name
@@ -696,7 +696,7 @@ def cmd_external(args):
         back = pq.read_table(path)
         entry["created_by"] = pq.ParquetFile(path).metadata.created_by
         entry["readback"] = f"pyarrow {pa.__version__}"
-        rows = cl.normalize_table(back)
+        rows = cl.normalize_table(back, null_struct=True)
         compressed, raw = cl.rows_to_jsonl_zst(rows)
         if len(compressed) > ex.MAX_EXPECTED_BYTES:
             return f"reference of {len(compressed)} bytes is too large"
