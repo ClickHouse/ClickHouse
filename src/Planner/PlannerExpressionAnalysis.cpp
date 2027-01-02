@@ -1,3 +1,4 @@
+#include <Common/StringUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Planner/PlannerExpressionAnalysis.h>
 
@@ -21,6 +22,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Analyzer/WindowNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/InterpolateNode.h>
@@ -47,6 +49,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool group_by_use_nulls_with_totals;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
@@ -220,6 +223,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     auto & query_node = query_tree->as<QueryNode &>();
 
     auto aggregate_function_nodes = collectAggregateFunctionNodes(query_tree);
+    validateAggregateAndWindowFunctionArguments(aggregate_function_nodes);
     auto aggregates_descriptions = extractAggregateDescriptions(aggregate_function_nodes, *planner_context);
 
     ColumnsWithTypeAndName available_columns_after_aggregation;
@@ -520,6 +524,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
     if (window_function_nodes.empty())
         return {};
 
+    validateAggregateAndWindowFunctionArguments(window_function_nodes);
     auto window_descriptions = extractWindowDescriptions(window_function_nodes, *planner_context);
 
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);
@@ -1150,9 +1155,14 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
         auto project_names = projection_analysis_result.projection_column_names_with_display_aliases;
         const auto & interpolated_column_names = sort_analysis_result_optional->interpolated_column_names;
         /// A result column takes the interpolated values only if it is the column the target interpolates.
+        /// The target is lower-cased with `enable_case_insensitive_syntax`, a result column of `*` keeps its real name.
+        const bool ignore_case = query_node.getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
         for (auto & [name, alias] : project_names)
-            if (auto it = interpolated_column_names.find(alias); it != interpolated_column_names.end() && it->second == name)
-                name = sort_analysis_result_optional->interpolate_target_column_names.at(alias);
+        {
+            auto it = interpolated_column_names.find(ignore_case ? toLowerCopyASCII(alias) : alias);
+            if (it != interpolated_column_names.end() && it->second == name)
+                name = sort_analysis_result_optional->interpolate_target_column_names.at(it->first);
+        }
 
         project_names_actions->dag.project(project_names, keep_inputs);
     }

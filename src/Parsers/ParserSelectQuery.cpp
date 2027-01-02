@@ -2334,9 +2334,9 @@ Example:
 ```sql
 SELECT
     count(),
-    median(FetchTiming > 60 ? 60 : FetchTiming),
+    median(least(FetchTiming, 60)),
     count() - sum(Refresh)
-FROM hits
+FROM datasets.metrica_hits
 ```
 
 As opposed to MySQL (and conforming to standard SQL), you can't get some value of some column that is not in a key or aggregate function (except constant expressions). To work around this, you can use the 'any' aggregate function (get the first encountered value) or 'min/max'.
@@ -2348,8 +2348,10 @@ SELECT
     domainWithoutWWW(URL) AS domain,
     count(),
     any(Title) AS title -- getting the first occurred page header for each domain.
-FROM hits
+FROM datasets.metrica_hits
 GROUP BY domain
+ORDER BY count() DESC
+LIMIT 10
 ```
 
 For every different key value encountered, `GROUP BY` calculates a set of aggregate function values.
@@ -3724,10 +3726,10 @@ The following query returns the top 5 referrers for each `domain, device_type` p
 ```sql
 SELECT
     domainWithoutWWW(URL) AS domain,
-    domainWithoutWWW(REFERRER_URL) AS referrer,
-    device_type,
+    domainWithoutWWW(Referer) AS referrer,
+    if(IsMobile, 'mobile', 'desktop') AS device_type,
     count() cnt
-FROM hits
+FROM datasets.metrica_hits
 GROUP BY domain, referrer, device_type
 ORDER BY cnt DESC
 LIMIT 5 BY domain, device_type

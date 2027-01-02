@@ -50,7 +50,7 @@ private:
     UInt32 time_scale;
 
     NodeEvaluationRange query_range{};
-    DurationType instant_selector_window{};
+    DurationType lookback_delta{};
     DurationType default_subquery_step{};
 
     UnorderedMapWithMemoryTracking<const Node *, NodeEvaluationRange> evaluation_ranges;
