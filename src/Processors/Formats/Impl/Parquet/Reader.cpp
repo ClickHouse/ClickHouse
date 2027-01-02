@@ -263,9 +263,6 @@ static std::optional<size_t> defaultValueByteSize(const IDataType & type, const 
         return bytes + variant_type->getMaximumSizeOfValueInMemory();
     }
 
-    if (type.haveMaximumSizeOfValue())
-        return type.getMaximumSizeOfValueInMemory();
-
     auto sum_of_elements = [](const DataTypes & element_types, const FieldVector * values) -> std::optional<size_t>
     {
         size_t res = 0;
@@ -331,6 +328,12 @@ static std::optional<size_t> defaultValueByteSize(const IDataType & type, const 
             return std::nullopt;
         return res;
     }
+
+    /// A leaf type of a fixed size. Not checked before the compound types: the maximum size of a `Tuple` is the sum of
+    /// the maximum sizes of its elements, and the maximum size of a `Variant` does not include its discriminator and
+    /// offset, so a `Tuple` of `Variant` would be undercounted.
+    if (type.haveMaximumSizeOfValue())
+        return type.getMaximumSizeOfValueInMemory();
 
     /// A leaf type without a fixed size, e.g. `String`.
     auto column = type.createColumn();
@@ -6697,7 +6700,7 @@ void Reader::initColumnsCache()
                                 && estimateMaxColumnMemoryBytesOfChunk(column, row_group, primitive_columns[i]) > maxColumnsCacheChunkBytes(memory_limit)));
                     if (need_dictionary && meta.data_page_offset > meta.dictionary_page_offset)
                     {
-                        const size_t dictionary_bytes = size_t(meta.data_page_offset - meta.dictionary_page_offset);
+                        const size_t dictionary_bytes = size_t(meta.data_page_offset) - size_t(meta.dictionary_page_offset);
                         column.decode_dictionary_early = dictionary_bytes <= max_early_dictionary_bytes - early_dictionary_bytes;
                         if (column.decode_dictionary_early)
                             early_dictionary_bytes += dictionary_bytes;
