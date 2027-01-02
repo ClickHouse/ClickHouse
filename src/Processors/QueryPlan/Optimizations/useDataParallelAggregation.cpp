@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/useDataParallelAggregation.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -87,6 +88,11 @@ bool isPartitionKeyFunctionOfKeys(
     const Names & key_names)
 {
     if (key_actions.hasStatefulFunctions() || key_actions.hasNonDeterministic())
+        return false;
+
+    /// All NULLs are one key, but `assumeNotNull` gives each of them the value stored under it. The same expression in the
+    /// key does not help: a sparse column does not store that value and reads back another one.
+    if (dagReadsUnspecifiedValueUnderNull(partition_actions))
         return false;
 
     /// We are interested only in calculations required to obtain the keys (and not aggregate function arguments for example).
