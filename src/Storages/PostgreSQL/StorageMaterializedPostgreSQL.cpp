@@ -413,7 +413,8 @@ void StorageMaterializedPostgreSQL::recoverAfterRefusedCoordinatedTeardown()
         replication_handler->shutdown();
     }
 
-    replication_handler->restartCoordinatedReplicationAfterFailedTeardown();
+    /// The teardown before the data drop never removes the local nested table.
+    replication_handler->restartCoordinatedReplicationAfterFailedTeardown(/* nested_table_survived */ true);
 }
 
 
@@ -667,7 +668,8 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
                 /// clear `coordinated_teardown_done` so a retried drop re-runs the teardown - and its race-free
                 /// last-replica check - from scratch rather than reusing the now-stale earlier decision.
                 coordinated_teardown_done = false;
-                replication_handler->restartCoordinatedReplicationAfterFailedTeardown();
+                replication_handler->restartCoordinatedReplicationAfterFailedTeardown(
+                    /* nested_table_survived */ tryGetNested() != nullptr);
             }
             throw;
         }

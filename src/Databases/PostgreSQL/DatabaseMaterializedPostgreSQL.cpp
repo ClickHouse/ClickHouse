@@ -52,6 +52,7 @@ namespace Setting
 {
     extern const SettingsUInt64 postgresql_connection_attempt_timeout;
     extern const SettingsBool enable_database_materialized_postgresql;
+    extern const SettingsBool fsync_metadata;
 }
 
 namespace MaterializedPostgreSQLSetting
@@ -269,7 +270,11 @@ void DatabaseMaterializedPostgreSQL::startSynchronization()
     /// Keep the repair pending (and the marker on disk) until every table has been reloaded: a failure propagates,
     /// and `tryStartSynchronization` retries the create-style startup.
     if (recovering_from_partial_drop)
+    {
         replication_handler->requireCompleteInitialSnapshot();
+        /// In coordinated mode the tables the refused drop removed may have held the last copy of the data.
+        replication_handler->markMissingNestedTablesAsLost();
+    }
 
     for (const auto & table_name : tables_to_replicate)
     {
@@ -1660,8 +1665,23 @@ void DatabaseMaterializedPostgreSQL::persistPartialDropRecoveryMarker()
     auto component_guard = Coordination::setCurrentComponent("DatabaseMaterializedPostgreSQL::persistPartialDropRecoveryMarker");
     const auto marker_path = getPartialDropRecoveryMarkerPath();
     auto db_disk = getDisk();
+
+    /// Callers treat the return of this function as a durable boundary: right after it they truncate or
+    /// remove nested data. The marker is an empty file, so only its directory entry matters, and it must
+    /// survive a power loss together with that destructive step. Sync the parent directory explicitly
+    /// (not in the guard's destructor, which only logs a failure), so that an error propagates before any
+    /// data is touched. Like `DatabaseOnDisk::markTableDetachedPermanently`, this follows `fsync_metadata`.
+    /// The directory is synced even if the marker already exists: an earlier call may have created it
+    /// without the sync completing.
+    SyncGuardPtr dir_sync_guard;
+    if (getContext()->getSettingsRef()[Setting::fsync_metadata])
+        dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
+
     if (!db_disk->existsFile(marker_path))
         db_disk->createFile(marker_path);
+
+    if (dir_sync_guard)
+        dir_sync_guard->sync();
 }
 
 

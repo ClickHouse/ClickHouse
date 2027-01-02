@@ -2086,6 +2086,7 @@ void PostgreSQLReplicationHandler::ensureNestedTablesExist()
         /// `isShutdownCalled` (not merely read-only) so a nested table that is only transiently read-only while
         /// starting up is never dropped. If Keeper is unreachable the drop throws and the startup task retries.
         bool nested_is_shut_down = false;
+        bool nested_is_missing = false;
         UUID nested_uuid = UUIDHelpers::Nil;
         {
             /// The StoragePtr must not outlive this scope: the synchronous drop below waits until the dropped
@@ -2095,6 +2096,29 @@ void PostgreSQLReplicationHandler::ensureNestedTablesExist()
             nested_is_shut_down = replicated && replicated->isShutdownCalled();
             if (nested)
                 nested_uuid = nested->getStorageID().uuid;
+            else
+                nested_is_missing = true;
+        }
+
+        /// A refused drop can have removed the local nested table before it failed, and a peer can then drop its
+        /// own copy - the last one that holds the data - while keeping the shared slot and the `snapshot_completed`
+        /// marker, because this replica is still registered. Recreating the table below would then publish an empty
+        /// table as the completed snapshot and resume from the acknowledged slot, losing the historical rows. The
+        /// stopped-copy fence below does not cover this case, as there is no stopped copy left to find. So fence and
+        /// invalidate the completed snapshot exactly like for a stopped copy (see the explanation there), before the
+        /// table is recreated. Like there, it costs a reload of the snapshot, but only in the recovery from a refused
+        /// drop. A missing table outside of that recovery is a replica joining the shared tree, and it fetches the data.
+        if (nested_is_missing && missing_nested_tables_are_lost && coordination_enabled)
+        {
+            const auto missing_engine_spec = makeNestedEngineSpec(table_name);
+            if (missing_engine_spec.replicated)
+            {
+                recordPendingNestedRecreation();
+                invalidateInitialSnapshot(fmt::format(
+                    "The local copy of the shared nested table at {} was removed by a refused drop and is being recreated, "
+                    "and it may have been the last copy that holds the data of the completed snapshot",
+                    missing_engine_spec.zookeeper_path));
+            }
         }
 
         if (nested_is_shut_down)
@@ -3511,9 +3535,12 @@ void PostgreSQLReplicationHandler::coordinatedTeardownBeforeDataDrop()
 }
 
 
-void PostgreSQLReplicationHandler::restartCoordinatedReplicationAfterFailedTeardown()
+void PostgreSQLReplicationHandler::restartCoordinatedReplicationAfterFailedTeardown(bool nested_table_survived)
 {
     chassert(coordination_enabled);
+
+    if (!nested_table_survived)
+        markMissingNestedTablesAsLost();
 
     /// `shutdown` (run by the failed teardown) deactivated the background tasks and destroyed the consumer,
     /// all of which the retrying startup path rebuilds. Re-registration and nested-table creation are

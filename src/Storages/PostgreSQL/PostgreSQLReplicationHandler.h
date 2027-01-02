@@ -149,7 +149,9 @@ public:
     /// re-registering the replica and re-entering leader election - once Keeper/PostgreSQL are reachable
     /// again, instead of leaving the table mounted but dead until a server restart. Used by the single-table
     /// engine; the database engine instead discards the stopped handler and rebuilds one from scratch.
-    void restartCoordinatedReplicationAfterFailedTeardown();
+    /// `nested_table_survived` is false if the refused drop had already removed the local nested table (see
+    /// `markMissingNestedTablesAsLost`).
+    void restartCoordinatedReplicationAfterFailedTeardown(bool nested_table_survived);
 
     /// Recovery for the plain (non-coordinated) single-table engine's refused DROP TABLE: the handler was
     /// stopped by `flushAndShutdown`, but the nested table and the PostgreSQL slot/publication survived
@@ -167,6 +169,14 @@ public:
     /// partially applied `DROP DATABASE`: it clears the surviving tables, and the repair must not be considered
     /// complete (and its durable marker removed) while some table is left empty or partially reloaded.
     void requireCompleteInitialSnapshot() { require_complete_initial_snapshot = true; }
+
+    /// Coordinated mode: a refused drop has already removed some of this replica's nested tables, so a nested
+    /// table that is missing now is not a fresh replica joining the shared tree, but a copy that may have held
+    /// the last data of the completed snapshot (a peer can drop its own copy in the meantime, keeping the shared
+    /// slot and `snapshot_completed` marker because this replica is still registered). `ensureNestedTablesExist`
+    /// then fences and invalidates the completed snapshot before recreating such a table, exactly as it does for
+    /// a shut-down copy, so the next active worker reloads the data instead of resuming into an empty table.
+    void markMissingNestedTablesAsLost() { missing_nested_tables_are_lost = true; }
 
     /// Fetch list of tables which are going to be replicated. Used for database engine.
     /// `nested_tables_on_disk` are the tables that were already replicated before the restart (their nested tables exist).
@@ -540,6 +550,8 @@ private:
     const bool user_managed_slot;
     /// See `requireCompleteInitialSnapshot`.
     bool require_complete_initial_snapshot = false;
+    /// See `markMissingNestedTablesAsLost`. Set by the thread that recovers a refused drop, read by the startup task.
+    std::atomic<bool> missing_nested_tables_are_lost = false;
     const String user_provided_snapshot;
     /// Not const: adoptLegacyReplicationIdentityIfNeeded() switches these to the legacy names once, on
     /// attach of a deployment created before the generated names became schema-aware. They are never
