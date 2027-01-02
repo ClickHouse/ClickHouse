@@ -121,6 +121,7 @@
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/TypeMismatchStrictness.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -7582,9 +7583,11 @@ SharedAliases getSharedAliases(const ColumnsDescription & columns)
 
 /// Calls `callback` for every name that an expression can use for a column or for an alias of another default: an identifier
 /// `a.b.c` can be the column `a.b.c`, a subcolumn of `a.b` or of `a`, and have a name of a table before the column.
-/// Returns false if the expression can read columns that it does not name, as `*` does.
+/// Returns false if the expression can read columns that it does not name, as `*` does, or as a SQL UDF does with the columns that
+/// its body reads, either called or passed by its bare name to a higher-order function: `arrayMap(f, [id])`.
 bool forEachPossibleName(const ASTPtr & ast, const std::function<void(const String & name)> & callback)
 {
+    const auto & user_defined_functions = UserDefinedSQLFunctionFactory::instance();
     VectorWithMemoryTracking<const IAST *> to_visit{ast.get()};
     while (!to_visit.empty())
     {
@@ -7593,6 +7596,8 @@ bool forEachPossibleName(const ASTPtr & ast, const std::function<void(const Stri
         if (const auto * identifier = node->as<ASTIdentifier>())
         {
             const auto & name = identifier->name();
+            if (!identifier->compound() && user_defined_functions.has(name))
+                return false;
             for (size_t begin = 0; begin != String::npos;)
             {
                 const size_t first_dot = name.find('.', begin);
@@ -7603,7 +7608,11 @@ bool forEachPossibleName(const ASTPtr & ast, const std::function<void(const Stri
             }
         }
         else if (const auto * function = node->as<ASTFunction>())
+        {
+            if (user_defined_functions.has(function->name))
+                return false;
             callback(function->name); /// A lambda can have an alias.
+        }
         else if (!node->as<ASTLiteral>() && !node->as<ASTExpressionList>())
             return false;
 
