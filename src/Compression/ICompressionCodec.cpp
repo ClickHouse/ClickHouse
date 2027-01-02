@@ -18,17 +18,6 @@ namespace CurrentMetrics
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-}
-
-void ICompressionCodec::setAndCheckVectorDimension(size_t /*dimension*/)
-{
-    if (!needsVectorDimensionUpfront())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Can not set dimensions for a non-vector codec");
-}
-
 ASTPtr ICompressionCodec::makeCodecDescription(const String & name, const ASTs & arguments)
 {
     if (arguments.empty())

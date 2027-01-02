@@ -30,15 +30,6 @@ p	secret	1
 TOPSECRET-7	10
 TOPSECRET-77	10
 1
-lossy codec
-a	c	1
-p	c	1
-10
-0	10
-0.125	10
-0.25	10
-0	1	0
-1	1	1
-5000
+codec that interprets the values, on a column named like a system column of patch parts
 p	_part	1
 10

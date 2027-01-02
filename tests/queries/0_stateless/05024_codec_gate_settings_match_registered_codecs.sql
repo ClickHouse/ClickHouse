@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: `enable_sz3_codec` has no registered codec when the server is built without the sz3 library.
+-- no-fasttest: `enable_pco_codec` and `enable_misa77_codec` have no registered codec when the server is built without these libraries.
 
 -- Every non-obsolete builtin `enable_<family>_codec` setting must gate a registered codec of the same tier.
 SELECT s.name, s.tier, c.name, c.tier

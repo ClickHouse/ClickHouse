@@ -327,8 +327,6 @@ add_contrib (bech32)
 add_contrib (sql-console-cmake sql-console)
 add_contrib (clickstack-cmake clickstack)
 
-add_contrib (sz3-cmake sz3)
-
 # cuDF and friends. Guarded by ENABLE_GPU inside each -cmake file, and listed in
 # dependency order: cccl before cuCollections, spdlog before rapids-logger before rmm.
 add_contrib (cccl-cmake cccl)

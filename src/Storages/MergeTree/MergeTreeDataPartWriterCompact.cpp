@@ -8,7 +8,6 @@
 #include <IO/NullWriteBuffer.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
-#include <Common/SipHash.h>
 
 namespace DB
 {
@@ -101,17 +100,7 @@ void MergeTreeDataPartWriterCompact::addStreams(const NameAndTypePair & name_and
 
         auto compression_codec = getSubstreamCodec(name_and_type, substream_path);
 
-        UInt64 codec_id = compression_codec->getHash();
-        /// Codecs that need the vector dimension upfront (e.g. SZ3) keep per-stream state in the codec
-        /// object, so they must not be shared between streams. Make the key unique per stream so that
-        /// every such stream gets its own codec instance, while still being tracked for finalize/cancel.
-        if (compression_codec->needsVectorDimensionUpfront())
-        {
-            SipHash codec_hash;
-            codec_hash.update(codec_id);
-            codec_hash.update(stream_name.data(), stream_name.size());
-            codec_id = codec_hash.get64();
-        }
+        const UInt64 codec_id = compression_codec->getHash();
         /// Exception safety: if `make_shared` throws, the map is not modified, avoiding null entries in `cancel`.
         auto it = streams_by_codec.find(codec_id);
         if (it == streams_by_codec.end())
@@ -349,19 +338,6 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const Block & block, const G
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Stream {} for column {} not found", stream_name, name_and_type->name);
 
                 auto & result_stream = stream_it->second;
-
-                /// Some vector codecs (e.g., SZ3) used for compressing arrays like Array<Float>
-                /// require specifying the array dimensions before compression starts.
-                /// For 1D arrays, it's simply the length. The dimension is a property of the whole column
-                /// and `setAndCheckVectorDimension` accumulates it monotonically, so it only needs to be
-                /// computed once per block: rescanning the full column on every granule would make SZ3
-                /// writes O(rows * granules) in the insert/merge hot path. Do it while writing the first
-                /// granule, before its data is compressed.
-                if (&granule == &granules.front())
-                {
-                    auto compression_codec = result_stream->compressed_buf.getCodec();
-                    setVectorDimensionsIfNeeded(compression_codec, block.getColumnOrSubcolumnByName(name_and_type->name).column.get());
-                }
 
                 /// Write one compressed block per column in granule for more optimal reading.
                 if (prev_stream && prev_stream != result_stream)

@@ -552,8 +552,6 @@ def generate_lzma(seeds: Seeds, target: str) -> None:
 # The header is the `AuxiliaryRandomData` of the fuzzer, without `decompressed_size`, which
 # is added per block: `B7x` is a `UInt8` field padded to the alignment of `size_t`.
 CODEC_COLUMNS = [
-    ("sz3_decompress_fuzzer", "Float32", "SZ3", struct.pack("<B7x", 0)),
-    ("sz3_decompress_fuzzer", "Float64", "SZ3", struct.pack("<B7x", 1)),
     ("wallaby_decompress_fuzzer", "Float32", "Wallaby", struct.pack("<B7x", 0)),
     ("wallaby_decompress_fuzzer", "Float64", "Wallaby", struct.pack("<B7x", 1)),
     ("alp_decompress_fuzzer", "Float32", "ALP", struct.pack("<B7x", 4)),
@@ -622,7 +620,7 @@ def generate_codecs(seeds: Seeds, clickhouse, cache: Path) -> None:
                 patterns = CODEC_INT_PATTERNS
             table = f"t{index}"
             queries = [
-                "SET allow_experimental_codecs = 1, allow_suspicious_codecs = 1, enable_sz3_codec = 1, enable_wallaby_codec = 1",
+                "SET allow_experimental_codecs = 1, allow_suspicious_codecs = 1, enable_wallaby_codec = 1",
                 f"CREATE TABLE {table} (c {type_name} CODEC({codec})) ENGINE = MergeTree ORDER BY tuple() "
                 # A wide part with a full column file, not a sparse one.
                 f"SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1, "

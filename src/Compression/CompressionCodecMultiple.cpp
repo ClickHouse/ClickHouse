@@ -314,14 +314,6 @@ bool CompressionCodecMultiple::isEncryption() const
     return false;
 }
 
-bool CompressionCodecMultiple::isLossyCompression() const
-{
-    for (const auto & codec : getCodecs())
-        if (codec->isLossyCompression())
-            return true;
-    return false;
-}
-
 bool CompressionCodecMultiple::dependsOnDataType() const
 {
     return std::ranges::any_of(getCodecs(), [](const auto & codec) { return codec->dependsOnDataType(); });

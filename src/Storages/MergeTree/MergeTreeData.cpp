@@ -653,14 +653,6 @@ static bool hasColumnsWithDynamicSubcolumns(const Block & block)
     return false;
 }
 
-static bool isLossyStream(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column)
-{
-    if (!ISerialization::isSpecialCompressionAllowed(substream_path))
-        return false;
-    auto codec = getSubstreamCodecDescription(substream_path, column);
-    return codec && CompressionCodecFactory::instance().get(codec, substream_path.back().data.type.get())->isLossyCompression();
-}
-
 /// A textual signature of the `Quantized(...)` codec of a column, or an empty string if the column has no such codec.
 /// Two columns with the same signature write the same companion codes stream.
 static String getQuantizedCodecSignature(const ASTPtr & codec)
@@ -669,28 +661,6 @@ static String getQuantizedCodecSignature(const ASTPtr & codec)
     if (!params)
         return {};
     return fmt::format("{}:{}:{}:{}", params->method, params->dimensions, params->bits, params->m);
-}
-
-/// The dictionary stream of `LowCardinality` also stores its version and sizes, which a lossy codec would corrupt.
-void MergeTreeData::checkLossyCodecOnLowCardinality(const ColumnsDescription & columns)
-{
-    for (const auto & column : columns)
-    {
-        if ((!column.codec && column.subcolumn_codecs.empty()) || !columns.hasPhysical(column.name))
-            continue;
-
-        bool is_lossy = false;
-        ISerialization::StreamCallback callback = [&](const auto & substream_path)
-        {
-            if (!is_lossy && ISerialization::isLowCardinalityDictionarySubcolumn(substream_path))
-                is_lossy = isLossyStream(substream_path, column);
-        };
-        column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
-
-        if (is_lossy)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Column {} contains a LowCardinality type, so it cannot be compressed with a lossy codec", backQuoteIfNeed(column.name));
-    }
 }
 
 void MergeTreeData::checkVectorSimilarityIndexIsAllowed(const MergingParams & merging_params, const MergeTreeSettings & settings)
@@ -1752,8 +1722,7 @@ void MergeTreeData::checkProperties(
     bool allow_empty_sorting_key,
     bool allow_nullable_key_,
     ContextPtr local_context,
-    const MergeTreeSettings * alter_effective_settings,
-    bool is_projection) const
+    const MergeTreeSettings * alter_effective_settings) const
 {
     const auto current_settings = getSettings();
 
@@ -1785,48 +1754,6 @@ void MergeTreeData::checkProperties(
     if (!allow_suspicious_indices && !is_stored_definition)
         if (const auto * index_function = typeid_cast<ASTFunction *>(new_sorting_key.definition_ast.get()))
             checkSuspiciousIndices(index_function);
-
-    /// The sorting key, the partition id and the part minmax index are computed from the block before
-    /// compression, so a lossy codec (e.g. SZ3) on a column backing either key leaves them describing values
-    /// the data on disk no longer holds. Not on attach, so a table stored by an earlier version stays loadable.
-    /// A projection part does not apply lossy codecs, see `MergeTreeDataPartWriterOnDisk::getSubstreamCodec`.
-    if (!is_stored_definition && !is_projection)
-    {
-        Names key_columns = new_metadata.getColumnsRequiredForSortingKey();
-        const Names partition_key_columns = new_metadata.getColumnsRequiredForPartitionKey();
-        key_columns.insert(key_columns.end(), partition_key_columns.begin(), partition_key_columns.end());
-
-        for (const auto & name : key_columns)
-        {
-            /// A key may use a subcolumn, whose streams are a part of the streams of its column.
-            const auto written_column = new_metadata.columns.tryGetColumn(
-                GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns(), name);
-            const auto * column = written_column ? new_metadata.columns.tryGet(written_column->getNameInStorage()) : nullptr;
-            if (!column || (!column->codec && column->subcolumn_codecs.empty()))
-                continue;
-
-            /// A codec applies to `Array(Float64)` through its float substream, not through the outer type,
-            /// so lossiness is resolved per substream the way the part writer resolves it.
-            bool is_lossy = false;
-            ISerialization::StreamCallback callback = [&](const auto & substream_path)
-            {
-                if (!is_lossy)
-                    is_lossy = isLossyStream(substream_path, *column);
-            };
-            /// The serialization of a subcolumn enumerates its streams with the full path from the column, as the writer does.
-            const auto & type_in_storage = written_column->getTypeInStorage();
-            auto serialization = written_column->isSubcolumn()
-                ? type_in_storage->getSubcolumnSerialization(written_column->getSubcolumnName(), type_in_storage->getDefaultSerialization())
-                : type_in_storage->getDefaultSerialization();
-            serialization->enumerateStreams(callback, written_column->type);
-
-            if (is_lossy)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Column {} is used in the sorting key or the partition key, so it cannot be compressed "
-                    "with a lossy codec",
-                    backQuoteIfNeed(name));
-        }
-    }
 
     for (size_t i = 0; i < sorting_key_size; ++i)
     {
@@ -2043,8 +1970,7 @@ void MergeTreeData::checkProperties(
                 is_aggregate,
                 true /* allow_nullable_key */,
                 local_context,
-                alter_effective_settings,
-                /*is_projection=*/ true);
+                alter_effective_settings);
 
             projections_names.insert(projection.name);
         }
@@ -9387,9 +9313,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
-    /// Not in `checkProperties`, which also runs when a replica applies an already committed ALTER.
-    if (!is_secondary_replay)
-        checkLossyCodecOnLowCardinality(new_metadata.columns);
     if (!is_secondary_replay)
     {
         for (const auto & index_name : commands.getAddedIndexNames(old_metadata.secondary_indices))

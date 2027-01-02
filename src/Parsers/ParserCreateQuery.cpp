@@ -3124,6 +3124,23 @@ This codec is experimental and requires `SET enable_gdeflate_codec = 1` to use.
 
 <CloudNotSupportedBadge/>
 
+### Obsolete: SZ3 {#sz3}
+
+The experimental `SZ3` codec was removed in version 27.1.
+Version 27.1 and later do not read data compressed with it, including detached parts and backups.
+They also do not load a table or a view that declares it.
+
+Before you upgrade:
+
+1. Find the tables that declare the codec: `SELECT database, name FROM system.tables WHERE create_table_query ILIKE '%SZ3%'`.
+2. Add the tables that used the codec in the past, because a change of the codec does not rewrite the existing parts. If you do not know which tables did, add every `MergeTree` table that stores `Float32` or `Float64` values. The codec accepted no other types.
+3. Where the codec is still declared, change it with `ALTER TABLE ... MODIFY COLUMN ... CODEC(...)`. If a `TTL ... RECOMPRESS` clause names the codec, change it with `ALTER TABLE ... MODIFY TTL`.
+4. Rewrite the existing parts of all these tables with `OPTIMIZE TABLE ... FINAL SETTINGS optimize_skip_merged_partitions = 0, optimize_throw_if_noop = 1`.
+
+For replicated tables, run `SET alter_sync = 2` before these queries, so that they wait for all replicas.
+
+If a table or a view does not support these `ALTER` and `OPTIMIZE` queries, create it again without the codec and copy its data. This applies to `Log`, `TinyLog` and `StripeLog` tables, and to materialized views that declare the codec in their own columns. Do this before the upgrade: the new version cannot detach or drop such a view.
+
 ### Choosing between LZ4, ZXC and ZSTD {#choosing-between-lz4-zxc-and-zstd}
 
 - `LZ4` compresses and decompresses fast, with a moderate compression ratio. It is used by default for small `MergeTree` parts.
@@ -3297,17 +3314,6 @@ This codec is experimental and requires `SET enable_wallaby_codec = 1` to use.
 ### FPC {#fpc}
 
 `FPC(level, float_size)` - Repeatedly predicts the next floating point value in the sequence using the better of two predictors, then XORs the actual with the predicted value, and leading-zero compresses the result. Similar to Gorilla, this is efficient when storing a series of floating point values that change slowly. For 64-bit values (double), FPC is faster than Gorilla, for 32-bit values your mileage may vary. Possible `level` values: 1-28, the default value is 12.  Possible `float_size` values: 4, 8, the default value is `sizeof(type)` if type is Float. In all other cases, it's 4. For a detailed description of the algorithm see [High Throughput Compression of Double-Precision Floating-Point Data](https://userweb.cs.txstate.edu/~burtscher/papers/dcc07a.pdf).
-
-### SZ3 {#sz3}
-
-<ExperimentalBadge/>
-
-`SZ3` or `SZ3(algorithm, error_bound_mode, error_bound)` - A lossy but error-bound codec ([SZ3 Lossy Compressor](https://szcompressor.org/)) for columns of type Float32, Float64, Array(Float32), or Array(Float64). For array columns, compression is most effective when all arrays have the same length (they are then compressed as fixed-width vectors); arrays of different lengths are still supported and are compressed as a flat sequence of values. The codec is not applicable to Map columns, because its keys would be corrupted by lossy compression. Supported values for 'algorithm' are `ALGO_LORENZO_REG`, `ALGO_INTERP_LORENZO` and `ALGO_INTERP`. Supported values for 'error_bound_mode' are `ABS`, `REL`, `PSNR` and `ABS_AND_REL`. Argument 'error_bound' is the maximum error and of type Float64.
-The codec is also not applicable to LowCardinality columns of MergeTree tables (also inside Array, Tuple or Nested), because their dictionaries would be corrupted.
-
-<Note>
-This codec is experimental and requires `SET enable_sz3_codec = 1` to use.
-</Note>
 
 ### T64 {#t64}
 

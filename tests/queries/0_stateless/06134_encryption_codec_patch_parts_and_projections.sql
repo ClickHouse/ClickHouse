@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: AES_128_GCM_SIV depends on OpenSSL, SZ3 on the sz3 library.
+-- no-fasttest: AES_128_GCM_SIV depends on OpenSSL.
 -- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- force_primary_key_reverse_order: the patch partition ids below hash the sorting key of the table.
 
@@ -8,13 +8,12 @@
 
 SET enable_lightweight_update = 1;
 SET mutations_sync = 1, alter_sync = 1;
-SET enable_subcolumn_codecs = 1, enable_sz3_codec = 1;
+SET enable_subcolumn_codecs = 1;
 
 DROP TABLE IF EXISTS t_patch SYNC;
 DROP TABLE IF EXISTS t_patch_rename SYNC;
 DROP TABLE IF EXISTS t_proj SYNC;
-DROP TABLE IF EXISTS t_sz3 SYNC;
-DROP TABLE IF EXISTS t_sz3_reserved SYNC;
+DROP TABLE IF EXISTS t_proj_reserved SYNC;
 
 SELECT 'patch parts, written and merged';
 
@@ -114,70 +113,30 @@ SELECT secret, count() FROM t_proj WHERE secret IN ('TOPSECRET-7', 'TOPSECRET-77
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 CHECK TABLE t_proj SETTINGS check_query_single_value_result = 1;
 
-SELECT 'lossy codec';
+SELECT 'codec that interprets the values, on a column named like a system column of patch parts';
 
--- A lossy codec is not allowed on a key column, so the projections and the patches must not apply it.
-CREATE TABLE t_sz3
-(
-    id UInt64,
-    c Float64 CODEC(SZ3, AES_128_GCM_SIV),
-    PROJECTION p (SELECT c, id ORDER BY c),
-    PROJECTION a (SELECT c, count() GROUP BY c)
-)
-ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4', enable_adaptive_codec_selection = 0,
-         enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
-         max_bytes_to_merge_at_max_space_in_pool = 1;
-
-INSERT INTO t_sz3 SELECT number, (number % 1000) / 8 FROM numbers(10000);
-
-SELECT name AS projection, column, min(column_data_compressed_bytes >= column_data_uncompressed_bytes) AS not_compressed
-FROM system.projection_parts_columns
-WHERE database = currentDatabase() AND table = 't_sz3' AND active AND column = 'c'
-GROUP BY projection, column ORDER BY projection, column;
-
-SELECT count() FROM t_sz3 WHERE c = 12.5 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
-SELECT c, count() FROM t_sz3 GROUP BY c ORDER BY c LIMIT 3 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
-
-UPDATE t_sz3 SET c = id / 3 WHERE id % 2 = 0;
-
--- The patch is encrypted, without `SZ3`, so it keeps the exact values.
-SELECT startsWith(part_name, 'patch-') AS is_patch,
-    min(notEmpty(codec_block_counts) AND arrayAll(k -> position(k, 'AES') > 0, mapKeys(codec_block_counts))) AS encrypted,
-    min(arrayAll(k -> position(k, 'SZ3') = 0, mapKeys(codec_block_counts))) AS no_sz3
-FROM mergeTreeCodecBlockCounts(currentDatabase(), t_sz3)
-WHERE column = 'c'
-GROUP BY is_patch ORDER BY is_patch;
-
-SELECT countIf(c = id / 3) FROM t_sz3 WHERE id % 2 = 0 SETTINGS apply_patch_parts = 1;
-
--- No CHECK TABLE: it reports a checksum mismatch for every part with `SZ3`, see #111139.
-ALTER TABLE t_sz3 ADD COLUMN x UInt8;
-ALTER TABLE t_sz3 ADD PROJECTION q (SELECT c, id ORDER BY c);
-
--- A column named like a system column of patch parts keeps no lossy codec in a projection either.
 SET allow_reserved_column_names = 1;
-CREATE TABLE t_sz3_reserved
+CREATE TABLE t_proj_reserved
 (
     id UInt64,
-    _part Float64 CODEC(SZ3, AES_128_GCM_SIV),
+    _part Float64 CODEC(Gorilla, AES_128_GCM_SIV),
     PROJECTION p (SELECT _part, id ORDER BY _part)
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4', enable_adaptive_codec_selection = 0;
 SET allow_reserved_column_names = 0;
 
-INSERT INTO t_sz3_reserved SELECT number, (number % 1000) / 8 FROM numbers(10000);
+INSERT INTO t_proj_reserved SELECT number, (number % 1000) / 8 FROM numbers(10000);
 
+-- If the projection kept `Gorilla`, the sorted values would compress.
 SELECT name AS projection, column, min(column_data_compressed_bytes >= column_data_uncompressed_bytes) AS not_compressed
 FROM system.projection_parts_columns
-WHERE database = currentDatabase() AND table = 't_sz3_reserved' AND active AND column = '_part'
+WHERE database = currentDatabase() AND table = 't_proj_reserved' AND active AND column = '_part'
 GROUP BY projection, column;
 
-SELECT count() FROM t_sz3_reserved WHERE _part = 12.5 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+SELECT count() FROM t_proj_reserved WHERE _part = 12.5 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_patch SYNC;
 DROP TABLE t_patch_rename SYNC;
 DROP TABLE t_proj SYNC;
-DROP TABLE t_sz3 SYNC;
-DROP TABLE t_sz3_reserved SYNC;
+DROP TABLE t_proj_reserved SYNC;
