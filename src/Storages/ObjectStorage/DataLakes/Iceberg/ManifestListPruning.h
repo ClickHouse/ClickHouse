@@ -43,6 +43,8 @@ private:
         std::vector<Int32TruncateWraparound> int32_truncate_wraparounds;
         /// Index-aligned with the spec fields: the source column is one the name mapping leaves unbound.
         std::vector<bool> unbound_fields;
+        /// Index-aligned with the spec fields: the source column is inside a struct.
+        std::vector<bool> fields_in_struct;
     };
 
     std::unordered_map<Int32, SpecCondition> conditions_by_spec_id;

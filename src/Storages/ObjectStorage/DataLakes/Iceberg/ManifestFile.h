@@ -130,6 +130,9 @@ struct ParsedManifestFileEntry : boost::noncopyable
 
     [[nodiscard]] bool isDeletionVector() const;
 
+    /// Iceberg's ORC writer counts neither a value nor a NULL for a field in the rows where its struct is NULL.
+    [[nodiscard]] bool hasValueInEveryRow(Int32 field_id, bool is_in_struct) const;
+
     ParsedManifestFileEntry(
         FileContentType content_type_,
         IcebergPathFromMetadata file_path_key_,

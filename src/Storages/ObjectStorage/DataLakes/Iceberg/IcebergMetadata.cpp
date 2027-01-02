@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
@@ -39,6 +40,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -261,6 +263,36 @@ VectorWithMemoryTracking<Int32> getSourceIdsOfTruncateOverLong(const Poco::JSON:
         if (transform && transform->transform_name == "icebergTruncate" && type != types.end()
             && (type->second == f_long || type->second == f_bigint))
             result.push_back(field->getValue<Int32>(f_source_id));
+    }
+    return result;
+}
+
+/// Where an optional struct is NULL, its required fields are read as defaults, but a sorted file has the row where the NULLs are.
+VectorWithMemoryTracking<Int32> getSourceIdsRequiredInOptionalStruct(
+    const Poco::JSON::Object::Ptr & metadata_object, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+{
+    const auto optional_paths
+        = IcebergSchemaProcessor::collectIcebergOptionalPaths(schema_processor.getIcebergTableSchemaById(schema_id)->getArray(f_fields));
+    auto sort_fields = getDefaultSortOrderFields(metadata_object);
+    VectorWithMemoryTracking<Int32> result;
+    for (UInt32 i = 0; sort_fields && i < sort_fields->size(); ++i)
+    {
+        const auto source_id = sort_fields->getObject(i)->getValue<Int32>(f_source_id);
+        const auto field = schema_processor.tryGetFieldCharacteristics(schema_id, source_id);
+        const auto path = schema_processor.tryGetFieldPath(schema_id, source_id);
+        if (!path || (field && canContainNull(*field->type)))
+            continue;
+
+        String enclosing_path;
+        for (size_t depth = 0; depth + 1 < path->size(); ++depth)
+        {
+            enclosing_path = Nested::concatenateName(enclosing_path, (*path)[depth]);
+            if (optional_paths.contains(enclosing_path))
+            {
+                result.push_back(source_id);
+                break;
+            }
+        }
     }
     return result;
 }
@@ -1829,7 +1861,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     /// are only in that order if they have no NULLs.
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
     const auto & schema_processor = *persistent_components.schema_processor;
-    UnorderedSetWithMemoryTracking<Int32> ordered_schema_ids;
+    UnorderedMapWithMemoryTracking<Int32, VectorWithMemoryTracking<Int32>> ordered_schemas;
     /// Iceberg truncates an `int` in 32 bits, so a file written before its column was promoted to `long` is in another order.
     /// Its bounds keep the width of the type it was written with: 8 bytes for a `long`, 4 for an `int`.
     const auto truncate_over_long_source_ids
@@ -1852,12 +1884,15 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
                 return false;
 
             /// A tagged file is in Iceberg's order of the sort key over the types it was written with, which is ClickHouse's order only for some types and transforms.
-            if (!ordered_schema_ids.contains(file->resolved_schema_id))
+            auto ordered_schema = ordered_schemas.find(file->resolved_schema_id);
+            if (ordered_schema == ordered_schemas.end())
             {
                 if (!schema_processor.hasClickHouseTableSchemaById(file->resolved_schema_id)
                     || !isDefaultSortOrderOrderedAsInIceberg(metadata_object, schema_processor.getIcebergTableSchemaById(file->resolved_schema_id)))
                     return false;
-                ordered_schema_ids.insert(file->resolved_schema_id);
+                ordered_schema = ordered_schemas.emplace(
+                    file->resolved_schema_id,
+                    getSourceIdsRequiredInOptionalStruct(metadata_object, schema_processor, file->resolved_schema_id)).first;
             }
 
             for (Int32 source_id : mismatched_null_order_source_ids)
@@ -1866,6 +1901,10 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
                 if (info == file->parsed_entry->columns_infos.end() || info->second.nulls_count.value_or(1) != 0)
                     return false;
             }
+
+            for (Int32 source_id : ordered_schema->second)
+                if (!file->parsed_entry->hasValueInEveryRow(source_id, /*is_in_struct=*/ true))
+                    return false;
 
             for (Int32 source_id : truncate_over_long_source_ids)
             {

@@ -159,6 +159,13 @@ ManifestListPruner::ManifestListPruner(
             }
         }
 
+        std::vector<bool> fields_in_struct(fields->size(), false);
+        for (const auto & field : partition_key.partition_specification)
+        {
+            const auto path = schema_processor_.tryGetFieldPath(partition_schema_id_, field.source_id);
+            fields_in_struct[field.tuple_index] = path && path->size() > 1;
+        }
+
         ActionsDAGWithInversionPushDown inverted_dag(transformed_dag->getOutputs().front(), context, /* boolean_context */ true);
         DB::KeyCondition condition(
             inverted_dag,
@@ -173,7 +180,11 @@ ManifestListPruner::ManifestListPruner(
         conditions_by_spec_id.emplace(
             spec_id,
             SpecCondition{
-                *partition_key.key_description, std::move(condition), std::move(int32_truncate_wraparounds), std::move(unbound_fields)});
+                *partition_key.key_description,
+                std::move(condition),
+                std::move(int32_truncate_wraparounds),
+                std::move(unbound_fields),
+                std::move(fields_in_struct)});
     }
 }
 
@@ -204,7 +215,8 @@ bool ManifestListPruner::canBePruned(Int32 partition_spec_id, const PartitionFie
 
         const auto & summary = partition_summaries[i];
         auto bounds = boundsOfPartitionFieldSummary(summary, partition_key.data_types.at(i), partition_spec_id, i);
-        if (!bounds)
+        /// The NULL may be a NULL struct, whose required fields are read as defaults. The manifest list has no schema of the files.
+        if (!bounds || (summary.contains_null && condition_it->second.fields_in_struct[i]))
             hyperrectangle.push_back(Range::createWholeUniverse());
         else if (summary.contains_null)
             /// NULL sorts after every value.

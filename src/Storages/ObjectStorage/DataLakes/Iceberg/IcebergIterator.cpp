@@ -198,10 +198,13 @@ struct IcebergIterator::TopKFileOrder
         Field bound;
         /// The file may hold NULLs of the sort column, which its bounds do not cover.
         bool may_have_nulls = true;
+        /// The field is required in the schema of the file, so where its struct is NULL it is read as the default.
+        bool nulls_are_read_as_defaults = false;
     };
 
     std::shared_ptr<const FormatTopKFilterInfo> filter;
     Int32 field_id = 0;
+    bool field_is_in_struct = false;
     DataTypePtr column_type;
     /// `Field::operator<` orders by the Field type first, so a bound is used only if it has the type of the values.
     Field::Types::Which expected_field_type = Field::Types::Null;
@@ -227,7 +230,7 @@ struct IcebergIterator::TopKFileOrder
     bool stopped = false;
     std::exception_ptr exception;
 
-    [[nodiscard]] File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry) const
+    [[nodiscard]] File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry, const IcebergSchemaProcessor & schema_processor) const
     {
         File file{std::move(entry), Field(), true};
         /// The statistics of a file matched by unconfirmed names may describe other columns.
@@ -239,8 +242,12 @@ struct IcebergIterator::TopKFileOrder
                 if (partition_field.source_id == field_id && Poco::toLower(partition_field.transform_name) == "identity")
                     return file;
         const auto & parsed_entry = *file.entry->parsed_entry;
-        if (auto info = parsed_entry.columns_infos.find(field_id); info != parsed_entry.columns_infos.end())
-            file.may_have_nulls = !info->second.nulls_count.has_value() || *info->second.nulls_count != 0;
+        file.may_have_nulls = !parsed_entry.hasValueInEveryRow(field_id, field_is_in_struct);
+        if (field_is_in_struct)
+        {
+            const auto file_field = schema_processor.tryGetFieldCharacteristics(file.entry->resolved_schema_id, field_id);
+            file.nulls_are_read_as_defaults = !file_field || !canContainNull(*file_field->type);
+        }
         const auto bounds = Iceberg::getDataFileHyperrectangles(
             *file.entry, {{field_id, column_type}}, Iceberg::IcebergPathFromMetadata::deserialize(file.entry->manifest_file_path));
         auto it = bounds.find(field_id);
@@ -257,7 +264,7 @@ struct IcebergIterator::TopKFileOrder
 
     [[nodiscard]] bool canBeSkipped(const File & file) const
     {
-        if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable)))
+        if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable || file.nulls_are_read_as_defaults)))
             return false;
         const auto & tracker = *filter->threshold_tracker;
         /// A value equal to the threshold may still enter the heap by the other sort columns.
@@ -697,6 +704,8 @@ void IcebergIterator::setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> 
     auto order = std::make_unique<TopKFileOrder>();
     order->filter = std::move(top_k_filter);
     order->field_id = *field_id;
+    const auto path = schema_processor.tryGetFieldPath(table_state_snapshot->schema_id, *field_id);
+    order->field_is_in_struct = path && path->size() > 1;
     order->column_type = field->type;
     order->expected_field_type = removeNullable(tracker.getDataType())->getDefault().getType();
     order->ascending = tracker.getDirection() == 1;
@@ -761,7 +770,7 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntryInTopKO
             if (order.query_status && !order.query_status->checkTimeLimit())
                 time_limit_reached = true;
             else if (auto entry = nextDataFileEntry())
-                file = order.makeFile(std::move(entry));
+                file = order.makeFile(std::move(entry), *persistent_components.schema_processor);
         }
         catch (...)
         {

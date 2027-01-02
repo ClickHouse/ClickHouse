@@ -1,0 +1,42 @@
+1	
+2	us
+3	fr
+5	
+identity: s.x = ''	pruning 1	[1,5]
+identity: s.x = ''	pruning 0	[1,5]
+identity: s.x = 'us'	pruning 1	[2]
+identity: s.x = 'us'	pruning 0	[2]
+days: s.d < '2000-01-01'	pruning 1	[1,5]
+days: s.d < '2000-01-01'	pruning 0	[1,5]
+days: s.d > '2020-06-01'	pruning 1	[3,9]
+days: s.d > '2020-06-01'	pruning 0	[3,9]
+days: id_mod = 0 AND s.d < '2000-01-01'	pruning 1	[]
+days: id_mod = 0 AND s.d < '2000-01-01'	pruning 0	[]
+days, first snapshot: s.d < '2000-01-01'	pruning 1	[1,5]
+days, first snapshot: s.d < '2000-01-01'	pruning 0	[1,5]
+orc: s.x = ''	pruning 1	[1,5]
+orc: s.x = ''	pruning 0	[1,5]
+orc: id = 100	pruning 1	[]
+orc: id = 100	pruning 0	[]
+orc_top_k v2: ORDER BY s.n, id LIMIT 2	pruning 1	[1,5]
+orc_top_k v2: ORDER BY s.n, id LIMIT 2	pruning 0	[1,5]
+orc_top_k v2: ORDER BY s.n DESC, id LIMIT 1	pruning 1	[3]
+orc_top_k v2: ORDER BY s.n DESC, id LIMIT 1	pruning 0	[3]
+orc_top_k v3: ORDER BY s.n, id LIMIT 2	pruning 1	[1,5]
+orc_top_k v3: ORDER BY s.n, id LIMIT 2	pruning 0	[1,5]
+orc_top_k v3: ORDER BY s.n DESC, id LIMIT 1	pruning 1	[3]
+orc_top_k v3: ORDER BY s.n DESC, id LIMIT 1	pruning 0	[3]
+sorted: ORDER BY s.n	read in order 1	[-50,-5,0,0,700]
+sorted: ORDER BY s.n	read in order 0	[-50,-5,0,0,700]
+files pruned by partition, files pruned by min/max, manifests pruned
+pruning 1, days, first snapshot: s.d < '2000-01-01'	2	0	0
+pruning 1, days: id_mod = 0 AND s.d < '2000-01-01'	4	0	1
+pruning 1, days: s.d < '2000-01-01'	3	0	1
+pruning 1, days: s.d > '2020-06-01'	1	0	0
+pruning 1, identity: s.x = ''	2	0	0
+pruning 1, identity: s.x = 'us'	1	0	0
+pruning 1, orc: id = 100	0	1	0
+pruning 1, orc: s.x = ''	0	0	0
+files skipped by ORDER BY ... LIMIT
+top k v2, pruning 1: s.n, id LIMIT 2	1
+top k v3, pruning 1: s.n, id LIMIT 2	1
