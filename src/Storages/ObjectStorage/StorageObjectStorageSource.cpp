@@ -10,6 +10,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Common/HTTPConnectionPool.h>
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
@@ -932,7 +933,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_,
     ReadersAheadPtr readers_ahead_,
-    RowsToReadTotalPtr rows_to_read_total_)
+    RowsToReadTotalPtr rows_to_read_total_,
+    bool may_read_only_footers_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , storage_id(storage_id_)
     , name(std::move(name_))
@@ -948,6 +950,8 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , format_filter_info(std::move(format_filter_info_))
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
     , read_from_format_info(info)
+    , footer_read_ahead_depth(footerReadAheadDepth(may_read_only_footers_, shared_create_reader_pool_ != nullptr))
+    , readers_ahead_per_source(std::max<size_t>(footer_read_ahead_depth, 1))
     , create_reader_pool(
           shared_create_reader_pool_
               ? shared_create_reader_pool_
@@ -955,7 +959,9 @@ StorageObjectStorageSource::StorageObjectStorageSource(
                   CurrentMetrics::StorageObjectStorageThreads,
                   CurrentMetrics::StorageObjectStorageThreadsActive,
                   CurrentMetrics::StorageObjectStorageThreadsScheduled,
-                  1 /* max_threads */))
+                  readers_ahead_per_source /* max_threads */,
+                  readers_ahead_per_source /* max_free_threads */,
+                  0 /* queue_size: the source keeps at most that many jobs */))
     , owns_create_reader_pool(shared_create_reader_pool_ == nullptr)
     , file_iterator(file_iterator_)
     , schema_cache(StorageObjectStorage::getSchemaCache(context_, configuration->getTypeName()))
@@ -1640,7 +1646,7 @@ void StorageObjectStorageSource::lazyInitialize()
         startReading();
         ++total_files_read;
         addTotalRowsApproxFromMetadata(*reader.getObjectInfo());
-        createReaderAhead();
+        createReadersAhead();
     }
     initialized = true;
 }
@@ -1665,26 +1671,28 @@ void StorageObjectStorageSource::stopReading()
     is_counted_as_reading = false;
 }
 
-void StorageObjectStorageSource::createReaderAhead()
+bool StorageObjectStorageSource::createReaderAhead()
 {
     /// Called for every chunk, so it is checked without the mutex first.
     if (readers_ahead->no_more_files.load(std::memory_order_relaxed)
-        || is_creating_reader_ahead.load(std::memory_order_relaxed)
-        || readers_ahead->num_readers.load(std::memory_order_relaxed) >= readers_ahead->sources_reading.load(std::memory_order_relaxed))
-        return;
+        || num_readers_being_created_ahead.load(std::memory_order_relaxed) >= readers_ahead_per_source
+        || readers_ahead->num_readers.load(std::memory_order_relaxed)
+            >= readers_ahead->sources_reading.load(std::memory_order_relaxed) * readers_ahead_per_source)
+        return false;
 
     /// Even if task is finished the thread may be not freed in pool.
     /// So wait until it will be freed before scheduling a new task.
     /// Skipped for a shared pool: that would serialize the other sources using it.
-    if (owns_create_reader_pool)
+    /// Skipped with several readers per source: that would wait for all of them.
+    if (owns_create_reader_pool && readers_ahead_per_source == 1)
         create_reader_pool->wait();
 
     std::promise<std::future<ReaderHolder>> scheduled;
     auto scheduled_future = scheduled.get_future();
     {
         std::lock_guard lock(readers_ahead->mutex);
-        if (readers_ahead->readers.size() >= readers_ahead->sources_reading.load(std::memory_order_relaxed))
-            return;
+        if (readers_ahead->readers.size() >= readers_ahead->sources_reading.load(std::memory_order_relaxed) * readers_ahead_per_source)
+            return false;
 
         /// The place for the reader is made before the task is scheduled: a source that finds no file in
         /// the iterator after the task has taken the last one finds the reader here, and a task whose
@@ -1695,7 +1703,7 @@ void StorageObjectStorageSource::createReaderAhead()
 
     /// The task is scheduled without the mutex. Scheduling may start a thread, and the sources of a read
     /// get their first readers at the same time: under the mutex they would start to read one after another.
-    is_creating_reader_ahead.store(true, std::memory_order_relaxed);
+    num_readers_being_created_ahead.fetch_add(1, std::memory_order_relaxed);
     std::future<ReaderHolder> task;
     try
     {
@@ -1703,7 +1711,7 @@ void StorageObjectStorageSource::createReaderAhead()
     }
     catch (...)
     {
-        is_creating_reader_ahead.store(false, std::memory_order_relaxed);
+        num_readers_being_created_ahead.fetch_sub(1, std::memory_order_relaxed);
         /// The place stays, because another source may have taken it already: that source gets the exception as well.
         scheduled.set_exception(std::current_exception());
         throw;
@@ -1711,6 +1719,14 @@ void StorageObjectStorageSource::createReaderAhead()
     /// Nothing may throw between the scheduling and this line: `removeReadersCreatedAhead` takes an exception
     /// in `scheduled` to mean that there is no task to wait for.
     scheduled.set_value(std::move(task));
+    return true;
+}
+
+void StorageObjectStorageSource::createReadersAhead()
+{
+    for (size_t i = 0; i < readers_ahead_per_source; ++i)
+        if (!createReaderAhead())
+            break;
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::takeNextReader(bool created_ahead_first)
@@ -1813,7 +1829,7 @@ Chunk StorageObjectStorageSource::generate()
             break;
         }
 
-        createReaderAhead();
+        createReadersAhead();
 
         Chunk chunk;
         const bool has_chunk = reader.pull(chunk);
@@ -2138,7 +2154,7 @@ Chunk StorageObjectStorageSource::generate()
 
         ++total_files_read;
         addTotalRowsApproxFromMetadata(*reader.getObjectInfo());
-        createReaderAhead();
+        createReadersAhead();
     }
 
     stopReading();
@@ -2280,10 +2296,8 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
             read_context));
 }
 
-StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
+StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format, bool prefetch_row_count)
 {
-    /// One at a time: a task of the source may be creating a reader ahead, with the same members.
-    std::lock_guard lock(create_reader_mutex);
     if (rows_to_read_total)
         rows_to_read_total->startFile();
     auto result = createReader(
@@ -2304,7 +2318,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         need_only_count,
         count_in_one_chunk,
         top_k_query_condition_cache_key,
-        prefetch_input_format);
+        prefetch_input_format,
+        prefetch_row_count);
 
     if (!result)
     {
@@ -2322,7 +2337,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     const std::shared_ptr<IObjectIterator> & file_iterator,
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage,
-    ReadFromFormatInfo & read_from_format_info,
+    const ReadFromFormatInfo & read_from_format_info,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context_,
     SchemaCache * schema_cache,
@@ -2333,7 +2348,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     bool need_only_count,
     bool count_in_one_chunk,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key,
-    bool prefetch_input_format)
+    bool prefetch_input_format,
+    bool prefetch_row_count)
 {
     ObjectInfoPtr object_info;
     /// Replaced by `format_filter_info_tracking_best_values` of the TopK key for a file that uses the key.
@@ -3367,7 +3383,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (schema_transform)
             input_format->setBytesPerRowAddedAfterReading(bytesPerRowOfMaterializedConstants(*schema_transform));
 
-        if (prefetch_input_format)
+        /// The buckets of a file share its footer, see `ParquetV3BlockInputFormat::prefetch`.
+        if (prefetch_input_format && (!need_only_count || prefetch_row_count || object_info->file_bucket_info))
             input_format->prefetch();
 
         if (schema_transform.has_value())
@@ -3564,9 +3581,49 @@ std::future<StorageObjectStorageSource::ReaderHolder> StorageObjectStorageSource
 {
     return create_reader_scheduler([=, this]
     {
-        SCOPE_EXIT({ is_creating_reader_ahead.store(false, std::memory_order_relaxed); });
-        return createReader(/* prefetch_input_format */ true);
+        SCOPE_EXIT({ num_readers_being_created_ahead.fetch_sub(1, std::memory_order_relaxed); });
+        return createReader(/* prefetch_input_format */ true, /* prefetch_row_count */ footer_read_ahead_depth > 0);
     }, Priority{});
+}
+
+namespace
+{
+
+/// A key matched by a path ending with `.parquet` gets its compression method from that suffix or the hint, as the path does.
+bool allFilesHaveRandomAccess(
+    const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const std::optional<FormatSettings> & format_settings)
+{
+    if (configuration.isArchive() || !FormatFactory::instance().checkIfFormatIsRandomAccessInput(configuration.format, context, format_settings))
+        return false;
+
+    auto is_uncompressed_parquet = [&](const StorageObjectStorageConfiguration::Path & path)
+    {
+        return boost::algorithm::iends_with(path.path, ".parquet")
+            && chooseCompressionMethod(path.path, configuration.compression_method) == CompressionMethod::None;
+    };
+    return is_uncompressed_parquet(configuration.getPathForRead()) && std::ranges::all_of(configuration.getPaths(), is_uncompressed_parquet);
+}
+
+/// The object storages whose requests take connections of the `STORAGE` group.
+bool usesStorageConnections(const IObjectStorage & object_storage)
+{
+    const auto type = object_storage.getType();
+    return type == ObjectStorageType::S3 || type == ObjectStorageType::GCS || type == ObjectStorageType::Azure;
+}
+
+}
+
+size_t StorageObjectStorageSource::footerReadAheadDepth(bool may_read_only_footers, bool shared_create_reader_pool) const
+{
+    if (!may_read_only_footers || shared_create_reader_pool || !usesStorageConnections(*object_storage) || configuration->isDataLakeConfiguration()
+        || Poco::toLower(configuration->format) != "parquet" || !allFilesHaveRandomAccess(*configuration, read_context, format_settings))
+        return 0;
+
+    /// All streams' reads in flight stay within half of the soft limit (idle connections expire early above it) or of a lower hard limit.
+    const auto limits = HTTPConnectionPools::instance().getLimits(HTTPConnectionGroupType::STORAGE);
+    const size_t connections = limits.hard_limit ? std::min(limits.soft_limit, limits.hard_limit) : limits.soft_limit;
+    const size_t requests_per_stream = connections / 2 / std::max<size_t>(parser_shared_resources->num_streams.load(), 1);
+    return requests_per_stream ? std::min<size_t>(requests_per_stream - 1, 4) : 0;
 }
 
 ObjectMetadata getObjectMetadataForRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool with_tags)

@@ -157,7 +157,8 @@ public:
         /// that have it, which take the files of the same iterator, see `createReaderAhead`.
         ReadersAheadPtr readers_ahead_ = nullptr,
         /// Unset if the sources don't take all objects of the read, or the total comes from the metadata of a data lake.
-        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr,
+        bool may_read_only_footers_ = false);
 
     ~StorageObjectStorageSource() override;
 
@@ -255,6 +256,9 @@ protected:
     std::vector<PendingTopKQueryConditionCacheEntry> pending_top_k_query_condition_cache_entries;
 
     ReadFromFormatInfo read_from_format_info;
+    /// How many readers per source are created ahead to read the footers of the next files; 0 if no footer is read ahead.
+    const size_t footer_read_ahead_depth;
+    const size_t readers_ahead_per_source;
     const std::shared_ptr<ThreadPool> create_reader_pool;
     /// A shared pool is owned elsewhere, so this source must not wait on it in its destructor.
     const bool owns_create_reader_pool;
@@ -343,10 +347,8 @@ protected:
     RowsToReadCounter rows_to_read_counter;
     /// Whether the source is counted in `ReadersAhead::sources_reading`.
     bool is_counted_as_reading = false;
-    /// A task of this source is creating a reader ahead. Set by the source, unset by the task.
-    std::atomic<bool> is_creating_reader_ahead{false};
-    /// A reader may be created ahead by a task of the source while the source creates another one itself.
-    std::mutex create_reader_mutex;
+    /// The tasks of this source that are creating a reader ahead. Incremented by the source, decremented by the task.
+    std::atomic<size_t> num_readers_being_created_ahead{0};
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk
     /// (the header must contain it), and every file is registered in the registry so that the
@@ -363,7 +365,7 @@ protected:
         const std::shared_ptr<IObjectIterator> & file_iterator,
         const StorageObjectStorageConfigurationPtr & configuration,
         const ObjectStoragePtr & object_storage,
-        ReadFromFormatInfo & read_from_format_info,
+        const ReadFromFormatInfo & read_from_format_info,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context_,
         SchemaCache * schema_cache,
@@ -374,14 +376,16 @@ protected:
         bool need_only_count,
         bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
-        bool prefetch_input_format = false);
+        bool prefetch_input_format = false,
+        bool prefetch_row_count = false);
 
-    ReaderHolder createReader(bool prefetch_input_format = false);
+    ReaderHolder createReader(bool prefetch_input_format = false, bool prefetch_row_count = false);
 
     /// Writes `pending_top_k_query_condition_cache_entries` to the query condition cache.
     void writePendingTopKQueryConditionCacheEntries();
 
     std::future<ReaderHolder> createReaderAsync();
+    size_t footerReadAheadDepth(bool may_read_only_footers, bool shared_create_reader_pool) const;
 
     /// Adds the matching row groups of a split object's bucket; the source finishing the last bucket writes the cache entry.
     void finishReadingSplitObjectBucket(
@@ -397,8 +401,11 @@ protected:
     /// nothing, and the longest of these pairs sets the time of the query.
     ///
     /// There are at most as many of these readers as there are sources with a reader, as if every source
-    /// had the reader of its own next file, and a source creates one at a time.
-    void createReaderAhead();
+    /// had the reader of its own next file, and a source creates one at a time. Both limits are
+    /// `readers_ahead_per_source` times higher if the readers read footers ahead.
+    /// Returns false if no reader may be created ahead now.
+    bool createReaderAhead();
+    void createReadersAhead();
     /// Takes the first of the readers created ahead that has a file. Waits for it to be created.
     /// Returns an empty holder if there is none.
     ReaderHolder takeReaderCreatedAhead();

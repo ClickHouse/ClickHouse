@@ -19,6 +19,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/VarInt.h>
+#include <IO/WithFileName.h>
 #include <IO/copyData.h>
 #include <Interpreters/Context.h>
 #include <Core/ProtocolDefines.h>
@@ -193,14 +194,30 @@ void ParquetV3BlockInputFormat::prefetch()
     /// Without random access, reading the footer reads the whole file, while the previous file may still be in memory.
     if (!Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
         return;
-    if (need_only_count)
+    try
     {
-        /// Holds the footer while the previous bucket of the file is still read.
-        if (buckets_to_read && usesSharedFooter())
-            acquireSharedFileFooter();
-        return;
+        if (!need_only_count)
+            readFileFooterIfNeeded();
+        else if (buckets_to_read)
+        {
+            /// Holds the footer while the previous bucket of the file is still read.
+            if (usesSharedFooter())
+                acquireSharedFileFooter();
+        }
+        else if (!prefetched_count)
+        {
+            const size_t max_footer_bytes = getSharedResourcesExt().max_footer_bytes.load(std::memory_order_relaxed);
+            prefetched_count = readCount(std::max<size_t>(max_footer_bytes, 64 << 10));
+        }
     }
-    readFileFooterIfNeeded();
+    catch (Exception & e)
+    {
+        /// Rethrown outside of `IInputFormat::generate`, which would otherwise name the file.
+        auto file_name = getFileNameFromReadBuffer(getReadBuffer());
+        if (!file_name.empty())
+            e.addMessage(fmt::format("(in file/uri {})", file_name));
+        throw;
+    }
 }
 
 void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
@@ -227,17 +244,9 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
                     parser_shared_resources->parsing_runner.initThreadPool(
                         getFormatParsingThreadPool().get(), parser_shared_resources->max_parsing_threads, ThreadName::PARQUET_DECODER, CurrentThread::getGroup());
             });
-        parser_shared_resources->initOpaqueOnce([&]
-            {
-                auto ext = std::make_shared<Parquet::SharedResourcesExt>();
-
-                ext->total_memory_low_watermark = format_settings.parquet.memory_low_watermark;
-                ext->total_memory_high_watermark = format_settings.parquet.memory_high_watermark;
-                parser_shared_resources->opaque = ext;
-            });
+        auto & ext = getSharedResourcesExt();
 
         auto new_reader = std::make_unique<Parquet::ReadManager>();
-        auto & ext = *static_cast<Parquet::SharedResourcesExt *>(parser_shared_resources->opaque.get());
         new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources, /*is_cancelled=*/ nullptr, &ext.remote_read_cost_model);
         /// The code that split the file into buckets may have parsed the footer already.
         const bool has_bucket_footer = buckets_to_read && buckets_to_read->file_footer;
@@ -364,25 +373,111 @@ bool ParquetV3BlockInputFormat::usesSharedFooter() const
         && object_with_metadata->metadata->getContentCacheToken() && !(buckets_to_read && buckets_to_read->file_footer);
 }
 
-void ParquetV3BlockInputFormat::acquireSharedFileFooter()
+void ParquetV3BlockInputFormat::acquireSharedFileFooter(size_t max_adaptive_read_size)
 {
     if (shared_file_footer)
         return;
     Parquet::Prefetcher temp_prefetcher;
     temp_prefetcher.init(in, read_options, parser_shared_resources);
-    shared_file_footer = std::get<2>(metadata_cache->getOrSetSharedFooter(*getMetadataCacheKey(), [&] { return readFileFooter(temp_prefetcher); }));
+    shared_file_footer = std::get<2>(metadata_cache->getOrSetSharedFooter(
+        *getMetadataCacheKey(), [&] { return readFileFooter(temp_prefetcher, max_adaptive_read_size); }));
 }
 
-std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::readFileFooter(Parquet::Prefetcher & prefetcher) const
+std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::readFileFooter(
+    Parquet::Prefetcher & prefetcher, size_t max_adaptive_read_size) const
 {
-    return Parquet::Reader::readFileFooter(prefetcher, read_options.format.parquet.footer_read_size);
+    return Parquet::Reader::readFileFooter(prefetcher, read_options.format.parquet.footer_read_size, max_adaptive_read_size);
 }
 
-std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::getFileFooter(Parquet::Prefetcher & prefetcher) const
+std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::getFileFooter(
+    Parquet::Prefetcher & prefetcher, size_t max_adaptive_read_size) const
 {
+    auto read_footer = [&] { return readFileFooter(prefetcher, max_adaptive_read_size); };
     if (auto cache_key = getMetadataCacheKey())
-        return metadata_cache->getOrSetMetadata(*cache_key, [&] { return readFileFooter(prefetcher); }).first->footer;
-    return readFileFooter(prefetcher);
+        return metadata_cache->getOrSetMetadata(*cache_key, read_footer).first->footer;
+    return read_footer();
+}
+
+Parquet::SharedResourcesExt & ParquetV3BlockInputFormat::getSharedResourcesExt() const
+{
+    parser_shared_resources->initOpaqueOnce([&]
+        {
+            auto ext = std::make_shared<Parquet::SharedResourcesExt>();
+
+            ext->total_memory_low_watermark = format_settings.parquet.memory_low_watermark;
+            ext->total_memory_high_watermark = format_settings.parquet.memory_high_watermark;
+            parser_shared_resources->opaque = ext;
+        });
+    return *static_cast<Parquet::SharedResourcesExt *>(parser_shared_resources->opaque.get());
+}
+
+std::pair<size_t, size_t> ParquetV3BlockInputFormat::readCount(size_t max_adaptive_read_size)
+{
+    /// Don't init Reader and ReadManager if we only need file metadata.
+    std::shared_ptr<const Parquet::FileFooter> footer;
+    if (usesSharedFooter())
+    {
+        acquireSharedFileFooter(max_adaptive_read_size);
+        footer = shared_file_footer->footer;
+    }
+    else
+    {
+        Parquet::Prefetcher temp_prefetcher;
+        temp_prefetcher.init(in, read_options, parser_shared_resources);
+        footer = getFileFooter(temp_prefetcher, max_adaptive_read_size);
+    }
+
+    auto & max_footer_bytes = getSharedResourcesExt().max_footer_bytes;
+    const size_t footer_bytes = footer->serialized.size() + 8;
+    size_t seen = max_footer_bytes.load(std::memory_order_relaxed);
+    while (seen < footer_bytes && !max_footer_bytes.compare_exchange_weak(seen, footer_bytes, std::memory_order_relaxed))
+    {
+    }
+
+    size_t num_rows = size_t(footer->metadata.num_rows);
+    size_t first_row = 0;
+    const auto row_group_selection = rowGroupSelection();
+    if (shared_file_footer && !std::holds_alternative<std::monostate>(row_group_selection))
+    {
+        auto & shared = *shared_file_footer->column_chunks;
+        const auto * range = std::get_if<Parquet::RowGroupByteRange>(&row_group_selection);
+        const auto selected_row_groups = range
+            ? Parquet::Reader::selectByteRange(*Parquet::Reader::getRowGroupStarts(*footer, shared), *range)
+            : std::get<UnorderedSetWithMemoryTracking<UInt64>>(row_group_selection);
+        const auto first_rows = Parquet::Reader::getFirstRows(*footer, shared);
+        const size_t num_row_groups = footer->metadata.row_groups.size();
+        num_rows = 0;
+        std::optional<size_t> first_selected_row;
+        for (UInt64 row_group_idx : selected_row_groups)
+        {
+            if (row_group_idx >= num_row_groups)
+                continue;
+            const size_t row_group_first_row = (*first_rows)[row_group_idx];
+            num_rows += (*first_rows)[row_group_idx + 1] - row_group_first_row;
+            if (!first_selected_row || row_group_first_row < *first_selected_row)
+                first_selected_row = row_group_first_row;
+        }
+        first_row = first_selected_row.value_or(0);
+    }
+    else if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, row_group_selection, nullptr))
+    {
+        num_rows = 0;
+        std::optional<size_t> first_selected_row;
+        size_t row = 0;
+        for (size_t row_group_idx = 0; row_group_idx < footer->metadata.row_groups.size(); ++row_group_idx)
+        {
+            const size_t row_group_rows = size_t(footer->metadata.row_groups[row_group_idx].num_rows);
+            if (selected_row_groups->contains(row_group_idx))
+            {
+                if (!first_selected_row)
+                    first_selected_row = row;
+                num_rows += row_group_rows;
+            }
+            row += row_group_rows;
+        }
+        first_row = first_selected_row.value_or(0);
+    }
+    return {num_rows, first_row};
 }
 
 void ParquetV3BlockInputFormat::cacheFilterColumnStatistics()
@@ -502,63 +597,8 @@ Chunk ParquetV3BlockInputFormat::read()
         if (reported_count)
             return {};
 
-        /// Don't init Reader and ReadManager if we only need file metadata.
-        std::shared_ptr<const Parquet::FileFooter> footer;
-        if (usesSharedFooter())
-        {
-            acquireSharedFileFooter();
-            footer = shared_file_footer->footer;
-        }
-        else
-        {
-            Parquet::Prefetcher temp_prefetcher;
-            temp_prefetcher.init(in, read_options, parser_shared_resources);
-            footer = getFileFooter(temp_prefetcher);
-        }
-
-        size_t num_rows = size_t(footer->metadata.num_rows);
-        size_t first_row = 0;
-        const auto row_group_selection = rowGroupSelection();
-        if (shared_file_footer && !std::holds_alternative<std::monostate>(row_group_selection))
-        {
-            auto & shared = *shared_file_footer->column_chunks;
-            const auto * range = std::get_if<Parquet::RowGroupByteRange>(&row_group_selection);
-            const auto selected_row_groups = range
-                ? Parquet::Reader::selectByteRange(*Parquet::Reader::getRowGroupStarts(*footer, shared), *range)
-                : std::get<UnorderedSetWithMemoryTracking<UInt64>>(row_group_selection);
-            const auto first_rows = Parquet::Reader::getFirstRows(*footer, shared);
-            const size_t num_row_groups = footer->metadata.row_groups.size();
-            num_rows = 0;
-            std::optional<size_t> first_selected_row;
-            for (UInt64 row_group_idx : selected_row_groups)
-            {
-                if (row_group_idx >= num_row_groups)
-                    continue;
-                const size_t row_group_first_row = (*first_rows)[row_group_idx];
-                num_rows += (*first_rows)[row_group_idx + 1] - row_group_first_row;
-                if (!first_selected_row || row_group_first_row < *first_selected_row)
-                    first_selected_row = row_group_first_row;
-            }
-            first_row = first_selected_row.value_or(0);
-        }
-        else if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, row_group_selection, nullptr))
-        {
-            num_rows = 0;
-            std::optional<size_t> first_selected_row;
-            size_t row = 0;
-            for (size_t row_group_idx = 0; row_group_idx < footer->metadata.row_groups.size(); ++row_group_idx)
-            {
-                const size_t row_group_rows = size_t(footer->metadata.row_groups[row_group_idx].num_rows);
-                if (selected_row_groups->contains(row_group_idx))
-                {
-                    if (!first_selected_row)
-                        first_selected_row = row;
-                    num_rows += row_group_rows;
-                }
-                row += row_group_rows;
-            }
-            first_row = first_selected_row.value_or(0);
-        }
+        const auto [num_rows, first_row] = prefetched_count ? *prefetched_count : readCount();
+        prefetched_count.reset();
 
         auto chunk = getChunkForCount(num_rows);
         if (format_filter_info && format_filter_info->need_row_numbers)
@@ -731,6 +771,7 @@ void ParquetV3BlockInputFormat::resetParser()
         footer_cache_cell.reset();
         footer_cache_hit = false;
         shared_file_footer.reset();
+        prefetched_count.reset();
         min_max_from_statistics = false;
         metadata_cache_cell.reset();
         metadata_cache_key.reset();

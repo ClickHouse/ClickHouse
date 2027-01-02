@@ -125,6 +125,7 @@ public:
     /// the soft limit the pool economizes connections: idle ones expire sooner, and readers that
     /// consult this stop keeping a connection open between reads.
     [[nodiscard]] bool isSoftLimitReached(HTTPConnectionGroupType type) const;
+    [[nodiscard]] Limits getLimits(HTTPConnectionGroupType type) const;
     void setSocketBufferSizes(SocketBufferSizes disk, SocketBufferSizes storage, SocketBufferSizes http, SocketBufferSizes amber);
     [[nodiscard]] SocketBufferSizes getSocketBufferSizes(HTTPConnectionGroupType type) const;
     void dropCache();

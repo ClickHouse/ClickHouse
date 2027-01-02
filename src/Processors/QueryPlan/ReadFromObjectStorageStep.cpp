@@ -242,7 +242,8 @@ bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics() const
     return boost::iequals(configuration->format, "Parquet") && !need_only_count
         && !configuration->isDataLakeConfiguration() && !configuration->isArchive()
         && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
-        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader())
+        && std::ranges::all_of(*getOutputHeader(), [](const auto & column) { return FormatFilterInfo::canTakeMinMaxFromStatistics(column.type); });
 }
 
 void ReadFromObjectStorageStep::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
@@ -542,6 +543,11 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     if (deferred_object_split)
         deferred_object_split->rows_to_read_total = rows_to_read_total;
 
+    /// A filter also returns rows of the files that it does not prune: one stream keeps their order
+    /// (see `input_format_parquet_preserve_order`), and replicas keep an even share of the files.
+    const bool may_read_only_footers = count_in_one_chunk || format_filter_info->min_max_from_statistics
+        || (format_filter_info->filter_actions_dag && reads_all_objects && num_streams > 1);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         ObjectIterator source_file_iterator = deferred_object_split ? deferred_object_split : file_iterator;
@@ -565,7 +571,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             top_k_query_condition_cache_key,
             /*shared_create_reader_pool_=*/ nullptr,
             readers_ahead,
-            rows_to_read_total);
+            rows_to_read_total,
+            may_read_only_footers);
 
         pipes.emplace_back(std::move(source));
     }

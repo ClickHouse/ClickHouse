@@ -120,6 +120,9 @@ struct SharedResourcesExt
     size_t total_memory_low_watermark = 0;
     size_t total_memory_high_watermark = 0;
 
+    /// The longest footer read so far, with its 8-byte trailer. The files of one table usually have similar footers.
+    std::atomic<size_t> max_footer_bytes{0};
+
     RemoteReadCostModel remote_read_cost_model;
 
     struct Limits

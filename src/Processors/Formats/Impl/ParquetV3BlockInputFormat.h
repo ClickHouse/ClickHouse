@@ -160,6 +160,8 @@ private:
     /// Shared with the other readers of the file on the server; held while the reader exists.
     Parquet::SharedFileFooterPtr shared_file_footer;
     bool reported_count = false; // if need_only_count
+    /// If need_only_count: the number of rows of the file and the number of its first row, read by `prefetch`.
+    std::optional<std::pair<size_t, size_t>> prefetched_count;
 
     /// The rows were replaced by min / max from column chunk statistics; no row groups were read.
     bool min_max_from_statistics = false;
@@ -184,10 +186,13 @@ private:
     /// of the file, whose readers share its column chunks.
     bool usesSharedFooter() const;
     /// For count(): sets `shared_file_footer` if it is not set.
-    void acquireSharedFileFooter();
-    std::shared_ptr<const Parquet::FileFooter> readFileFooter(Parquet::Prefetcher & prefetcher) const;
+    void acquireSharedFileFooter(size_t max_adaptive_read_size = 0);
+    std::shared_ptr<const Parquet::FileFooter> readFileFooter(Parquet::Prefetcher & prefetcher, size_t max_adaptive_read_size = 0) const;
     /// For count(), which needs no column chunks.
-    std::shared_ptr<const Parquet::FileFooter> getFileFooter(Parquet::Prefetcher & prefetcher) const;
+    std::shared_ptr<const Parquet::FileFooter> getFileFooter(Parquet::Prefetcher & prefetcher, size_t max_adaptive_read_size) const;
+    /// For count(): the number of rows to report and the number of the first of them.
+    std::pair<size_t, size_t> readCount(size_t max_adaptive_read_size = 0);
+    Parquet::SharedResourcesExt & getSharedResourcesExt() const;
 
     /// Only a cell found in the cache keeps statistics: counting them moves the cell, which only a hit may do.
     ParquetMetadataCache::MappedPtr metadata_cache_cell;

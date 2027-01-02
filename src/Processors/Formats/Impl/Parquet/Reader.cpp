@@ -416,7 +416,7 @@ const parq::FileMetaData Reader::empty_file_metadata{};
 /// The largest adaptive footer read, and the most bytes before the footer that `readFileFooter` keeps for the prefetcher.
 static constexpr size_t max_kept_bytes_before_footer = 2ul << 20;
 
-std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher, size_t footer_read_size)
+std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher, size_t footer_read_size, size_t max_adaptive_read_size)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParquetFooterReadMicroseconds);
 
@@ -433,7 +433,9 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// cheap) usually covers the footer.
     if (footer_read_size == 0)
     {
-        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, max_kept_bytes_before_footer));
+        size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, max_kept_bytes_before_footer));
+        if (max_adaptive_read_size)
+            adaptive_read_size = std::min(adaptive_read_size, max_adaptive_read_size);
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
         footer_read_size = second_read_is_cheap ? 64ul << 10 : prefetcher.remoteFooterReadSize(adaptive_read_size);
