@@ -1436,6 +1436,33 @@ void MutationsInterpreter::prepare(bool dry_run)
         ? (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::alter_column_secondary_index_mode]
         : AlterColumnSecondaryIndexMode::REBUILD;
 
+    const auto & source_part = source.getMergeTreeDataPart();
+    const bool part_shares_nested_offsets = source_part && source.getMergeTreeData()
+        && (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::share_nested_offsets];
+
+    auto get_nested_sizes_sources = [&](const NameSet & nested_tables)
+    {
+        std::vector<NestedSizesSource> sources;
+        if (part_shares_nested_offsets)
+            sources = getNestedSizesSourcesInPart(
+                nested_tables, columns_desc, source_part->getColumnsDescription(), source.getAlterConversions().get(),
+                /*share_nested_offsets=*/ true);
+        std::erase_if(sources, [&](const auto & sizes_source) { return clear_column_names.contains(sizes_source.name); });
+        return sources;
+    };
+
+    auto get_name_in_part = [&](const String & name)
+    {
+        const auto & alter_conversions = source.getAlterConversions();
+        return alter_conversions && alter_conversions->isColumnRenamed(name) ? alter_conversions->getColumnOldName(name) : name;
+    };
+
+    /// With `skip_empty_columns_on_insert` the part records the name of such a member only: its value is `[]`.
+    auto is_stored_as_empty_arrays = [&](const String & name)
+    {
+        return source_part->getSerializationInfos().isMissingColumn(get_name_in_part(name)) && !clear_column_names.contains(name);
+    };
+
     /// First, break a sequence of commands into stages.
     for (const auto & command : commands)
     {
@@ -1540,10 +1567,25 @@ void MutationsInterpreter::prepare(bool dry_run)
                     auto nested_update_exprs = getExpressionsOfUpdatedNestedSubcolumns(column_name, affected_materialized, all_columns, column_to_update);
                     if (!nested_update_exprs)
                     {
-                        function = makeASTFunction("validateNestedArraySizes",
-                            validation_condition,
-                            update_expr->clone(),
-                            make_intrusive<ASTIdentifier>(column_name));
+                        std::optional<String> column_with_sizes = column_name;
+
+                        /// A member that the part does not store reads as its default, which can have other sizes than its table.
+                        /// A mutation checks the new value in `nested_arrays_to_check`.
+                        const auto sizes_sources = get_nested_sizes_sources({Nested::extractTableName(column_name)});
+                        if (part_shares_nested_offsets && !is_stored_as_empty_arrays(column_name)
+                            && !std::ranges::contains(sizes_sources, column_name, &NestedSizesSource::name))
+                        {
+                            auto it = settings.apply_on_fly_for_read
+                                ? std::ranges::find_if(sizes_sources, [&](const auto & sizes_source) { return available_columns_set.contains(sizes_source.name); })
+                                : sizes_sources.end();
+                            column_with_sizes = it == sizes_sources.end() ? std::nullopt : std::make_optional(it->name);
+                        }
+
+                        if (column_with_sizes)
+                            function = makeASTFunction("validateNestedArraySizes",
+                                validation_condition,
+                                update_expr->clone(),
+                                make_intrusive<ASTIdentifier>(*column_with_sizes));
                     }
                     else if (nested_update_exprs->size() > 1)
                     {
@@ -2082,13 +2124,8 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// A Nested member the part does not store reads as defaults sized by the offsets of another member of its table.
     auto find_nested_sizes_source = [&](const String & name) -> std::optional<String>
     {
-        const auto * data = source.getMergeTreeData();
-        const auto & part = source.getMergeTreeDataPart();
-        if (!data || !part || !(*data->getSettings())[MergeTreeSetting::share_nested_offsets])
-            return {};
-
         const auto table = Nested::extractTableName(name);
-        if (table == name)
+        if (!part_shares_nested_offsets || table == name)
             return {};
 
         /// Only Array columns share the offsets of their nested table: a `Map` there is either rejected by
@@ -2101,37 +2138,22 @@ void MutationsInterpreter::prepare(bool dry_run)
             return !column_in_metadata || isArray(column_in_metadata->type);
         };
 
-        /// `TTLTransform` runs after every stage. It may resize a member through a GROUP BY TTL or a column TTL of a member
-        /// with a default expression (without one the member keeps its sizes); it does not recompute members.
-        if (std::ranges::any_of(dependencies, is_ttl_target))
-        {
-            if (metadata_snapshot->hasAnyGroupByTTL())
-                return {};
-
-            for (const auto & [column, _] : metadata_snapshot->getColumnTTLs())
-            {
-                auto column_default = metadata_snapshot->getColumns().getDefault(column);
-                if (shares_offsets_of_table(column) && column_default && column_default->expression)
-                    return {};
-            }
-        }
-
-        /// A member recomputed after the readonly stage rewrites the sizes of the whole group.
-        if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
+        /// `TTLTransform` runs after every stage, and a GROUP BY TTL may resize a member. A column TTL
+        /// may do it only in all arrays of the part at once.
+        if (std::ranges::any_of(dependencies, is_ttl_target) && metadata_snapshot->hasAnyGroupByTTL())
             return {};
 
-        for (const auto & sizes_source : getNestedSizesSourcesInPart(
-                 {table}, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
-                 /*share_nested_offsets=*/ true))
+        /// A member recomputed from the cleared value gets its sizes after the readonly stage.
+        for (const auto & sizes_source : get_nested_sizes_sources({table}))
         {
-            if (!clear_column_names.contains(sizes_source.name))
+            if (!clear_affected_materialized.contains(sizes_source.name))
                 return sizes_source.name;
         }
 
         for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
         {
             if (columns_written_before_readonly_stage.contains(column.name) && !clear_column_names.contains(column.name)
-                && shares_offsets_of_table(column.name))
+                && !clear_affected_materialized.contains(column.name) && shares_offsets_of_table(column.name))
                 return column.name;
         }
 
@@ -2209,7 +2231,10 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// The cleared column entered the readonly stage above with its current DEFAULT value, so these
     /// level-ordered stages evaluate each hop against the freshly written value of the previous one.
     if (need_recalculate_materialized_for_clear)
+    {
+        mutation_kind.set(MutationKind::MUTATE_OTHER);
         emit_materialized_recompute_stages(clear_affected_materialized, std::nullopt);
+    }
 
     for (const auto & index : metadata_snapshot->getSecondaryIndices())
     {
@@ -2281,7 +2306,6 @@ void MutationsInterpreter::prepare(bool dry_run)
 
     /// A mutation that does not rewrite the whole part keeps the lightweight-deleted rows in it,
     /// so a rebuilt projection needs `_row_exists` to leave them out.
-    const auto & source_part = source.getMergeTreeDataPart();
     const bool projections_see_deleted_mask = settings.return_all_columns
         || std::ranges::any_of(stages, [](const Stage & stage)
             { return stage.affects_all_columns || stage.column_to_updated.contains(RowExistsColumn::name); });
@@ -2306,6 +2330,96 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         for (const auto & [column_name, _] : stage.column_to_updated)
             columns_written_by_stages.insert(column_name);
+    }
+
+    /// The arrays of a `Nested` table share their sizes in a part. An array copied from the source part already has them.
+    if (part_shares_nested_offsets && !settings.apply_on_fly_for_read)
+    {
+        const bool writes_all_columns = settings.return_all_columns || std::ranges::any_of(stages, &Stage::affects_all_columns);
+        auto is_written = [&](const String & name) { return writes_all_columns || columns_written_by_stages.contains(name); };
+
+        NameSet recomputed_columns = all_affected_materialized;
+        recomputed_columns.insert(patch_updated_columns.begin(), patch_updated_columns.end());
+        for (const auto & command : commands)
+            if (command.type == MutationCommand::MATERIALIZE_COLUMN)
+                recomputed_columns.insert(command.column_name);
+
+        NamesAndTypesList members;
+        NameSet written_tables;
+        for (const auto & column : columns_desc.getAllPhysical())
+        {
+            const auto table = Nested::extractTableName(column.name);
+            if (!isArray(column.type) || table == column.name)
+                continue;
+
+            members.push_back(column);
+            if (is_written(column.name))
+                written_tables.insert(table);
+        }
+
+        /// Table -> the array to compare with and the cost of reading it.
+        std::unordered_map<String, std::pair<size_t, String>> references;
+        NameSet copied_columns;
+        for (const auto & sizes_source : get_nested_sizes_sources(written_tables))
+        {
+            if (recomputed_columns.contains(sizes_source.name))
+                continue;
+
+            copied_columns.insert(sizes_source.name);
+            const size_t cost = is_written(sizes_source.name) ? 0 : 1 + source_part->getColumnSize(sizes_source.name_in_part).data_compressed;
+            auto [it, inserted] = references.try_emplace(Nested::extractTableName(sizes_source.name), cost, sizes_source.name);
+            if (!inserted && cost < it->second.first)
+                it->second = {cost, sizes_source.name};
+        }
+
+        NameSet tables_to_check;
+        for (const auto & [name, _] : members)
+        {
+            const auto table = Nested::extractTableName(name);
+            if (!is_written(name) || copied_columns.contains(name)
+                || (is_stored_as_empty_arrays(name) && !recomputed_columns.contains(name) && !references.contains(table)))
+                continue;
+
+            /// The reader gives a member that is not in the part and has no default expression the sizes of its table.
+            const auto column_default = columns_desc.getDefault(name);
+            const bool has_value_of_its_own = updated_columns.contains(name) || recomputed_columns.contains(name)
+                || (column_default && column_default->expression)
+                || (source_part->getColumnsDescription().has(get_name_in_part(name)) && !clear_column_names.contains(name));
+            if (!has_value_of_its_own && references.contains(table))
+                continue;
+
+            nested_arrays_to_check.push_back(name);
+            tables_to_check.insert(table);
+        }
+
+        /// Without such an array in the part, the members that are not written read as `[]`, and a key column has to keep that value.
+        const auto key_columns = metadata_snapshot->getStorageColumnsRequiredForKeys();
+        for (const auto & [name, _] : members)
+        {
+            if (!recomputed_columns.contains(name)
+                && (is_stored_as_empty_arrays(name) || (key_columns.contains(name) && !is_written(name))))
+                references.try_emplace(Nested::extractTableName(name), 1, name);
+        }
+
+        std::unordered_map<String, ASTPtr> references_to_read;
+        for (const auto & table : tables_to_check)
+        {
+            auto it = references.find(table);
+            if (it == references.end())
+                continue;
+
+            const auto & name = it->second.second;
+            nested_arrays_to_check.push_back(name);
+            if (!is_written(name))
+                references_to_read.emplace(name, make_intrusive<ASTIdentifier>(name));
+        }
+
+        if (!references_to_read.empty())
+        {
+            auto & stage = stages.emplace_back(context);
+            stage.is_readonly = true;
+            stage.column_to_updated = std::move(references_to_read);
+        }
     }
 
     for (const auto & column : metadata_snapshot->getColumns())

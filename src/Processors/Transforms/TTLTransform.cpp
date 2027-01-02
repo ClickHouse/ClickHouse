@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -28,6 +29,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
 namespace MergeTreeSetting
@@ -208,10 +210,12 @@ TTLTransform::TTLTransform(
     time_t current_time_,
     bool apply_ttl_,
     bool force_,
-    std::shared_ptr<WriteBuffer> ttl_skip_flags_)
+    std::shared_ptr<WriteBuffer> ttl_skip_flags_,
+    std::optional<NameSet> rewritten_columns_)
     : IAccumulatingTransform(header_, addExpiredColumnsToBlock(header_, expired_columns_))
     , apply_ttl(apply_ttl_)
     , ttl_skip_flags(std::move(ttl_skip_flags_))
+    , rewritten_columns(std::move(rewritten_columns_))
     , data_part(data_part_)
     , expired_columns(expired_columns_)
     , log(getLogger(storage_.getLogName() + " (TTLTransform)"))
@@ -288,6 +292,16 @@ TTLTransform::TTLTransform(
                 "Cannot apply the TTL of column {} because a table key reads it. Remove the TTL with ALTER TABLE ... MODIFY COLUMN {} REMOVE TTL",
                 backQuote(name), backQuote(name));
 
+    for (const auto & column : data_part->getColumns())
+        if (shares_nested_offsets(column))
+            nested_arrays_of_part.insert(column.name);
+    for (const auto & missing : data_part->getSerializationInfos().getMissingColumns())
+        if (auto column = storage_columns.tryGetPhysical(missing.name); column && shares_nested_offsets(*column))
+            nested_arrays_stored_as_empty.insert(missing.name);
+    for (const auto & name : key_columns)
+        if (auto column = storage_columns.tryGetPhysical(name); column && shares_nested_offsets(*column))
+            nested_arrays_of_part.insert(name);
+
     const auto expired_columns_map = expired_columns.getNameToTypeMap();
 
     /// The columns this transform resets to their default.
@@ -319,6 +333,19 @@ TTLTransform::TTLTransform(
             return;
 
         auto physical_column = storage_columns.tryGetPhysical(name);
+        const bool is_nested_array = physical_column && shares_nested_offsets(*physical_column);
+
+        /// The mutation only reads this array, for example to compare its sizes, and may not read the inputs of its TTL.
+        if (is_nested_array && rewritten_columns && !rewritten_columns->contains(name))
+        {
+            if (auto it = old_ttl_infos.columns_ttl.find(name); it != old_ttl_infos.columns_ttl.end())
+                ttl_infos_of_kept_arrays.insert(*it);
+            return;
+        }
+
+        if (is_nested_array)
+            nested_arrays_with_ttl.emplace(algorithms.size(), name);
+
         algorithms.emplace_back(std::make_unique<TTLColumnAlgorithm>(
             getExpressions(description, subqueries_for_sets, context),
             description,
@@ -328,7 +355,7 @@ TTLTransform::TTLTransform(
             name,
             [build_default_expr, name] { return build_default_expr(name); },
             isCompactPart(data_part),
-            physical_column && shares_nested_offsets(*physical_column)));
+            is_nested_array));
     };
 
     /// The TTL of a column that nothing recomputes goes first: a dependent has to read the value that
@@ -397,21 +424,84 @@ void TTLTransform::recomputeDependentColumns(Block & block, const VectorWithMemo
     }
 }
 
+static bool haveEqualArraySizes(const IColumn & lhs, const IColumn & rhs)
+{
+    const auto lhs_array = lhs.convertToFullIfWrapped();
+    const auto rhs_array = rhs.convertToFullIfWrapped();
+    return assert_cast<const ColumnArray &>(*lhs_array).hasEqualOffsets(assert_cast<const ColumnArray &>(*rhs_array));
+}
+
+static bool hasOnlyEmptyArrays(const IColumn & column)
+{
+    const auto array = column.convertToFullIfWrapped();
+    return assert_cast<const ColumnArray &>(*array).getData().empty();
+}
+
 /// `TTLAggregationAlgorithm` flushes the rows it accumulated from `generate`, and the column TTL
 /// algorithms reset their columns in that block too, so both entrypoints go through here.
 void TTLTransform::executeAlgorithms(Block & block)
 {
     size_t next_stage = 0;
+    Names resized_arrays;
     for (size_t i = 0; i < algorithms.size(); ++i)
     {
         for (; next_stage < recompute_stages.size() && recompute_stages[next_stage].before_algorithm == i; ++next_stage)
             recomputeDependentColumns(block, recompute_stages[next_stage].columns);
 
+        const auto nested_array = nested_arrays_with_ttl.find(i);
+        const auto * array = nested_array == nested_arrays_with_ttl.end() ? nullptr : block.findByName(nested_array->second);
+        const ColumnPtr old_column = array ? array->column : nullptr;
+
         algorithms[i]->execute(block);
+
+        if (old_column && !haveEqualArraySizes(*old_column, *block.getByName(nested_array->second).column))
+            resized_arrays.push_back(nested_array->second);
     }
 
     for (; next_stage < recompute_stages.size(); ++next_stage)
         recomputeDependentColumns(block, recompute_stages[next_stage].columns);
+
+    /// The sizes are final only after every column TTL.
+    if (!resized_arrays.empty())
+        checkResizedArrays(block, resized_arrays);
+}
+
+void TTLTransform::checkResizedArrays(const Block & block, const Names & resized_arrays) const
+{
+    auto throw_sizes_dont_match = [](const String & name, const String & other)
+    {
+        throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+            "The TTL of column {} resets it to other array sizes than column {} has. Arrays of one Nested structure share their sizes in a "
+            "data part, so the part is not written. Remove the DEFAULT with ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT, "
+            "or use an expression that takes the sizes of another array of the structure",
+            backQuote(name), backQuote(other));
+    };
+
+    for (const auto & name : resized_arrays)
+    {
+        /// The block of a mutation also has the arrays that it clears. The new part does not store them.
+        if (!nested_arrays_of_part.contains(name))
+            continue;
+
+        const auto table = Nested::extractTableName(name);
+        const auto & column = *block.getByName(name).column;
+
+        for (const auto & other : nested_arrays_of_part)
+        {
+            if (other == name || Nested::extractTableName(other) != table)
+                continue;
+
+            /// An array that the mutation does not write keeps the old sizes.
+            const bool is_written = !rewritten_columns || rewritten_columns->contains(other);
+            const auto * other_column = is_written ? block.findByName(other) : nullptr;
+            if (!other_column || !haveEqualArraySizes(column, *other_column->column))
+                throw_sizes_dont_match(name, other);
+        }
+
+        for (const auto & other : nested_arrays_stored_as_empty)
+            if (Nested::extractTableName(other) == table && !hasOnlyEmptyArrays(column))
+                throw_sizes_dont_match(name, other);
+    }
 }
 
 void TTLTransform::consume(Chunk chunk)
@@ -507,6 +597,12 @@ void TTLTransform::finalize()
     data_part->ttl_infos.resetBounds();
     for (const auto & algorithm : algorithms)
         algorithm->finalize(data_part);
+
+    for (const auto & [name, ttl_info] : ttl_infos_of_kept_arrays)
+    {
+        data_part->ttl_infos.columns_ttl[name] = ttl_info;
+        data_part->ttl_infos.updatePartMinMaxColumnTTL(ttl_info);
+    }
 
     if (delete_algorithm)
     {
