@@ -20,6 +20,11 @@ SETTINGS max_rows_to_group_by = 1000, group_by_overflow_mode = 'any', max_block_
 SELECT sum(a), countIf(a != b) FROM (SELECT intDiv(x, 4) AS key, countIf(c) AS a, countIf(materialize(c)) AS b
     FROM sparse_flag GROUP BY key)
 SETTINGS enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 10000, optimize_aggregation_in_order = 0,
-    collect_hash_table_stats_during_aggregation = 0, max_block_size = 65536, max_threads = 1;
+    collect_hash_table_stats_during_aggregation = 0, max_block_size = 65536, max_threads = 1, enable_parallel_replicas = 0,
+    log_comment = '06580_adaptive';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT 'frozen', ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0 FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment = '06580_adaptive';
 
 DROP TABLE sparse_flag;
