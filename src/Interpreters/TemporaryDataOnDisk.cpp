@@ -71,6 +71,7 @@ namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_USE_DISTRIBUTED_CACHE;
+    extern const int CORRUPTED_DATA;
     extern const int INVALID_STATE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_ENOUGH_SPACE;
@@ -839,6 +840,13 @@ TemporaryDataReadBuffer::TemporaryDataReadBuffer(std::unique_ptr<SeekableReadBuf
     BufferBase::set(compressed_buf->buffer().begin(), compressed_buf->buffer().size(), compressed_buf->offset());
 }
 
+TemporaryDataReadBuffer::TemporaryDataReadBuffer(std::unique_ptr<SeekableReadBuffer> in_, size_t expected_size_, String file_path_)
+    : TemporaryDataReadBuffer(std::move(in_))
+{
+    expected_size = expected_size_;
+    file_path = std::move(file_path_);
+}
+
 void TemporaryDataReadBuffer::seekToBlock(size_t position)
 {
     if (!seekable_in)
@@ -857,6 +865,11 @@ bool TemporaryDataReadBuffer::nextImpl()
     if (!compressed_buf->next())
     {
         set(compressed_buf->position(), 0);
+        /// A file cut between two compressed blocks ends like a complete one.
+        if (expected_size && count() != *expected_size)
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Temporary file {} has {} bytes of uncompressed data, but {} bytes were written to it",
+                file_path, count(), *expected_size);
         return false;
     }
     setWorkingBuffer(compressed_buf->buffer(), compressed_buf->offset());
@@ -1029,7 +1042,8 @@ TemporaryDataBuffer::Stat TemporaryDataBuffer::getStat() const
 
 std::unique_ptr<ReadBuffer> TemporaryDataBuffer::read()
 {
-    return std::make_unique<TemporaryDataReadBuffer>(readRaw());
+    auto in = readRaw(); /// Finishes the writing, so `stat` is final
+    return std::make_unique<TemporaryDataReadBuffer>(std::move(in), stat.uncompressed_size, describeFilePath());
 }
 
 std::unique_ptr<SeekableReadBuffer> TemporaryDataBuffer::readRaw(size_t buffer_size)
