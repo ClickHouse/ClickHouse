@@ -284,7 +284,13 @@ bool URI::checkRemoteHostFilter(const RemoteHostFilter & filter, bool throw_on_e
 void URI::addRegionToURI(std::string_view region)
 {
     if (auto pos = endpoint.find(".amazonaws.com"); pos != std::string::npos)
-        endpoint = fmt::format("{}.{}{}", std::string_view(endpoint).substr(0, pos), region, std::string_view(endpoint).substr(pos));
+    {
+        endpoint.insert(pos, fmt::format(".{}", region));
+
+        auto authority = uri.getAuthority();
+        authority.insert(authority.find(".amazonaws.com"), fmt::format(".{}", region));
+        uri.setAuthority(authority);
+    }
 }
 
 void URI::validateBucket(const String & bucket, const Poco::URI & uri)

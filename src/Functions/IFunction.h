@@ -62,10 +62,13 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable` or `LowCardinality`.
+    /// Only the result type can differ, e.g. `x % toNullable(19)` and `x % 19`, but not `byteSize(x, toNullable(19))`.
+    /// It is true for the default implementations for `Nullable` and `LowCardinality`. Index analysis uses it to match expressions,
+    /// and the filter push down uses it to remove the `Nullable` casts of `join_use_nulls`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// Cancel current execution if possible
@@ -148,8 +151,8 @@ protected:
       *
       * Also used when executing on Nullable columns: `createBlockWithNestedColumns` leaves the rows
       * behind a NULL untouched, so a function that declines this contract is not executed on them
-      * either - they are filtered out first, and their result is masked out as NULL anyway. This
-      * means the nested value under a NULL is not observable for such a function, e.g.:
+      * either - they are filtered out first and get NULL, or the default if the result type cannot be
+      * `Nullable`. This means the nested value under a NULL is not observable for such a function, e.g.:
       *   select assumeNotNull(materialize(null::Nullable(Int32)) + 42) as x
       *   ┌──x─┐
       *   │ 42 │
@@ -347,6 +350,24 @@ public:
       */
     virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
 
+    /** Function is called "idempotent" if f(f(x, c...), c...) = f(x, c...), and an "involution" if f(f(x, c...), c...) = x,
+      * for every value of the first argument `x`, where the other arguments `c...` are the same constants.
+      * Examples: `lower`, `toDate` and `floor` are idempotent, `reverse` and `bitNot` are involutions.
+      *
+      * If the result has the type of `x`, a function with one of these properties does not throw for any value of this type,
+      * except for a value that is too large for the function.
+      *
+      * sample_columns are the same as for `isInjective`.
+      */
+    virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+
+    /** For an idempotent function whose result has the type of the first argument: a `UInt8` column that tells which of the values
+      * in the first argument the function can return. nullptr means exactly the values that the function does not change.
+      * A function that is not exactly idempotent because of rounding errors must override it.
+      */
+    virtual ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & /*arguments*/, size_t /*input_rows_count*/) const { return nullptr; }
+
     /** Return the shared ordering used by this resolved comparison.
       * An invalid domain means that composing this comparison transitively is not proven safe.
       */
@@ -380,6 +401,19 @@ public:
       * Examples are: "__getScalar" and every function from serverConstants.cpp
       */
     virtual bool isServerConstant() const { return false; }
+
+    /** The result depends on the names of the argument columns, not only on their values and types.
+      * Example: `formatRow('JSONEachRow', x)` writes the name of the column `x`.
+      * The names of the same expression can differ, e.g. between a query and a table key, so expressions
+      * with such a function must not be matched by name or by structure (index analysis, projections).
+      */
+    virtual bool dependsOnArgumentNames() const { return false; }
+
+    /** The names of the arguments that the result depends on, if the function knows them (see `dependsOnArgumentNames`).
+      * Two such functions with the same names give the same result for the same arguments, so their expressions
+      * can be matched by structure, e.g. a lambda body with `formatRow` in a projection and in a query.
+      */
+    virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
 
     /** Lets you know if the function is monotonic in a range of values.
       * This is used to work with the index in a sorted chunk of data.
@@ -498,6 +532,10 @@ private:
 
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
 
+/// True if `lhs` and `rhs` give the same result for the same arguments as far as the names of the arguments are concerned:
+/// none of them depends on the names, or both use the same names. See `IFunctionBase::dependsOnArgumentNames`.
+bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs);
+
 
 /** Creates IFunctionBase from argument types list (chooses one function overload).
   * Warning: One instance of IFunctionOverloadResolver can only be used to resolve one overload.
@@ -566,7 +604,7 @@ public:
     /// For higher-order functions (functions, that have lambda expression as at least one argument).
     /// You pass data types with empty DataTypeFunction for lambda arguments.
     /// This function will replace it with DataTypeFunction containing actual types.
-    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments [[maybe_unused]]) const;
+    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments) const;
 
     /// Returns indexes of arguments, that must be ColumnConst
     virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }
@@ -756,10 +794,10 @@ public:
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// See `IExecutableFunction::isResultIndependentOfNullability`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
@@ -835,6 +873,10 @@ public:
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
     [[nodiscard]] virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
     [[nodiscard]] virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    /// The function states only the property itself: the conditions that all functions share are in `FunctionToFunctionBaseAdaptor`.
+    [[nodiscard]] virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    [[nodiscard]] virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    [[nodiscard]] virtual ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & /*arguments*/, size_t /*input_rows_count*/) const { return nullptr; }
     [[nodiscard]] virtual ComparisonOrderDomain getComparisonOrderDomain(const DataTypes & /*arguments*/) const
     {
         return {};
@@ -842,6 +884,10 @@ public:
     [[nodiscard]] virtual bool isDeterministic() const { return true; }
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
+    /// See `IFunctionBase::dependsOnArgumentNames`.
+    [[nodiscard]] virtual bool dependsOnArgumentNames() const { return false; }
+    /// See `IFunctionBase::getUsedArgumentNames`.
+    [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }

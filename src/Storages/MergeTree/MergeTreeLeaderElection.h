@@ -190,6 +190,13 @@ public:
     /// progress. Used by user-facing write entry points (`assertNotReadonly`).
     void assertIsLeaderAndWritable() const;
 
+    /// Waits until the heartbeat task has finished an attempt of the election without an error: this node has
+    /// acquired the lease and finished the takeover, or it has found the lease held by another node. The election
+    /// starts in the background (`start`), so a command that writes into a table that has just been created, such as
+    /// a `RESTORE` that has created it, would otherwise be rejected only because the first attempt is still running.
+    /// The wait is bounded. Returns `isLeaderAndWritable`. The caller must not hold the locks that the takeover takes.
+    bool waitForElectionAttempt();
+
     /// A monotonically increasing counter incremented on every leadership acquisition (each
     /// follower -> leader transition). A write path captures this value when it is admitted /
     /// allocates block numbers and re-checks it before publishing the part: if leadership was
@@ -431,6 +438,9 @@ private:
     /// leadership from one instant with writability from another.
     std::atomic<LeadershipState> leadership_state{LeadershipState::Follower};
     std::atomic<bool> stopped{false};
+
+    /// Whether an attempt of the election has finished without an error, see `waitForElectionAttempt`.
+    std::atomic<bool> election_attempt_finished{false};
 
     /// Incremented under `leadership_change_mutex` on every follower -> leader transition.
     /// See `leadershipEpoch`.

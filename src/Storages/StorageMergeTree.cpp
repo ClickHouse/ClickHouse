@@ -151,6 +151,7 @@ namespace FailPoints
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
     extern const char merge_tree_leader_election_no_lease_renewal_after_mutation_published[];
+    extern const char merge_tree_leader_election_no_lease_renewal_after_mutation_killed[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
     extern const char kill_mutation_pause_after_transaction_resolve[];
@@ -647,7 +648,7 @@ StorageMergeTree::StorageMergeTree(
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
 
-    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+    const auto broken_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -665,6 +666,17 @@ StorageMergeTree::StorageMergeTree(
 
     loadMutations();
     loadDeduplicationLog();
+
+    /// The entries go first, durably: if the load stops in between, the next one finds the part again.
+    for (const auto & part : broken_rolled_back_parts)
+    {
+        LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+            part->getDataPartStorage().getFullPath());
+        if (deduplication_log)
+            deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+        part->remove();
+    }
+
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
@@ -2727,7 +2739,8 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
             const auto & earlier_mutation = it->second;
             if (earlier_mutation.tid == mutation_entry.tid)
             {
-                if (++it != current_mutation_it)
+                ++it;
+                if (it != current_mutation_it)
                 {
                     result.latest_failed_part = "";
                     result.latest_fail_reason = fmt::format(
@@ -3047,6 +3060,13 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         mutation_wait_event.notify_all();
     }
 
+    /// The removal can reach the storage after the lease of this node has expired and the next leader has listed
+    /// the mutations of the table: that leader has the mutation and executes it, although the file is gone, and
+    /// it does not list the mutations again while it leads. So the cancellation is reported only after a renewal
+    /// of the lease that has started after the removal, as the acceptance of a mutation is
+    /// (`confirmLeaseAfterMutationFilePublished`).
+    confirmLeaseAfterKilledMutationFileRemoved(mutation_id, admission_epoch);
+
     /// Maybe there is another mutation that was blocked by the killed one. Try to execute it immediately.
     background_operations_assignee.trigger();
 
@@ -3118,18 +3138,43 @@ void StorageMergeTree::loadDeduplicationLog()
         /// The removal must be durable: otherwise the tombstone cleanup (`dropPartsSelectedByCleanup`) could remove the covering
         /// part while the `DROP` records are lost, and the next leader would load the surviving `ADD` records with nothing
         /// left to reconcile them against. A failure aborts the takeover, which is retried on the next heartbeat.
+        ///
+        /// The same holds for a block id whose part is not covered by any active part at all: its data is gone. A former
+        /// leader may publish a log after it has lost the lease (the upload was in flight), with `ADD` records that the
+        /// leaders after it have never loaded, so they have not written `DROP` records when they removed the data, and
+        /// the covering empty part may have been removed too. Such a record must not deduplicate a retry of the insert.
         if ((*settings)[MergeTreeSetting::leader_election])
         {
-            for (const auto & part : getDataPartsVectorForInternalUsage())
+            const auto active_parts = getDataPartsVectorForInternalUsage();
+            for (const auto & part : active_parts)
                 if (part->rows_count == 0)
                     new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+
+            std::unordered_map<String, std::vector<MergeTreePartInfo>> non_empty_parts_by_partition;
+            for (const auto & part : active_parts)
+                if (part->rows_count != 0)
+                    non_empty_parts_by_partition[part->info.getPartitionId()].push_back(part->info);
+
+            for (const auto & logged_part : new_deduplication_log->getPartInfos())
+            {
+                bool covered = false;
+                if (auto it = non_empty_parts_by_partition.find(logged_part.getPartitionId()); it != non_empty_parts_by_partition.end())
+                    covered = std::ranges::any_of(it->second, [&](const MergeTreePartInfo & info) { return info.contains(logged_part); });
+
+                if (!covered)
+                {
+                    LOG_INFO(log, "Removing the block ids of part {} from the deduplication log: no active part covers it (leader_election)",
+                        logged_part.getPartNameForLogs());
+                    new_deduplication_log->dropPart(logged_part, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+                }
+            }
         }
 
         /// An INSERT whose transaction was unresolved at shutdown keeps its entries, and the part loads rolled back
         /// if the transaction never committed.
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-                dropDeduplicationOfRolledBackPartFromLog(*new_deduplication_log, *part);
+                new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
 
         if (!leader_election_state)
         {
@@ -3443,9 +3488,10 @@ void StorageMergeTree::loadMutations(bool reloading)
 
                 incrementMutationsCounters(mutation_counters, *entry_it->second.commands);
             }
-            else if (startsWith(name, "tmp_mutation_"))
+            else if (startsWith(name, "tmp_mutation_") && !disk->isReadOnly())
             {
                 /// A record repaired earlier in this pass may have consumed its temporary file.
+                /// A readonly disk does not own the temporary file: it may be the entry the owner is committing now.
                 if (mayMutateSharedStorage())
                     disk->removeFileIfExists(path);
             }
@@ -3505,10 +3551,11 @@ void StorageMergeTree::loadMutations(bool reloading)
 }
 
 std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree::selectPartsToMerge(
-    const StorageMetadataPtr & metadata_snapshot,
+    StorageMetadataPtr & metadata_snapshot,
     bool aggressive,
     const String & partition_id,
     bool final,
+    const StorageMetadataPtr & deduplicate_metadata_snapshot,
     TableLockHolder & /* table_lock_holder */,
     std::unique_lock<std::mutex> & lock,
     const MergeTreeTransactionPtr & txn,
@@ -3610,13 +3657,26 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint mt_fail_selected_merge_before_start_once is triggered");
         });
 
-        uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts, true);
+        uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpaceForMerge(future_part->parts, true);
         auto tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, needed_disk_space, *this, metadata_snapshot, false);
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
         entry->ttl_merge_slot = std::move(ttl_merge_slot);
         entry->leadership_epoch = leadership_epoch;
         return entry;
+    };
+
+    const auto check_structure_for_deduplicate = [&](FutureMergedMutatedPartPtr future_part) -> std::expected<FutureMergedMutatedPartPtr, SelectMergeFailure>
+    {
+        if (deduplicate_metadata_snapshot && metadata_snapshot != deduplicate_metadata_snapshot
+            && (metadata_snapshot->getColumns() != deduplicate_metadata_snapshot->getColumns()
+                || metadata_snapshot->getProjections() != deduplicate_metadata_snapshot->getProjections()))
+            return std::unexpected(SelectMergeFailure{
+                .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                .explanation = PreformattedMessage::create("The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running"),
+            });
+
+        return future_part;
     };
 
     const auto select_without_hint = [&]() -> std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure>
@@ -3676,7 +3736,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
         try
         {
-            auto entry = construct_future_part(std::move(*select_result)).and_then(construct_merge_select_entry);
+            auto entry = construct_future_part(std::move(*select_result)).and_then(check_structure_for_deduplicate).and_then(construct_merge_select_entry);
             if (!entry.has_value())
                 rollback_ttl_merge_time();
             return entry;
@@ -3780,6 +3840,12 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                             .explanation = PreformattedMessage::create("Timeout ({} ms) while waiting for already running merges before running OPTIMIZE with FINAL.", timeout_ms),
                         });
 
+                    /// The wait released `lock`: select again from the metadata, mutations and parts as they are now.
+                    auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
+                    metadata_snapshot = metadata_snapshot_handle;
+                    merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
+                    parts_collector = std::make_shared<MergeTreePartsCollector>(*this, txn, merge_predicate);
+
                     continue;
                 }
                 else
@@ -3793,7 +3859,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     if (partition_id.empty())
         return select_without_hint();
     else
-        return select_in_partition().and_then(construct_merge_select_entry);
+        return select_in_partition().and_then(check_structure_for_deduplicate).and_then(construct_merge_select_entry);
 }
 
 bool StorageMergeTree::merge(
@@ -3802,6 +3868,7 @@ bool StorageMergeTree::merge(
     bool final,
     bool deduplicate,
     const Names & deduplicate_by_columns,
+    const StorageMetadataPtr & deduplicate_metadata_snapshot,
     bool cleanup,
     const MergeTreeTransactionPtr & txn,
     const ThreadGroupPtr & query_thread_group,
@@ -3859,6 +3926,7 @@ bool StorageMergeTree::merge(
                 aggressive,
                 partition_id,
                 final,
+                deduplicate ? deduplicate_metadata_snapshot : StorageMetadataPtr{},
                 table_lock_holder,
                 lock,
                 txn,
@@ -4127,7 +4195,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             /// Mutate visible parts only (similar to mutation with transaction)
             /// NOTE Do not mutate parts in an active transaction.
             /// Mutation without transaction should wait for the transaction to commit or rollback.
-            if (!part->version->isVisible(Tx::MaxCommittedCSN, Tx::EmptyTID))
+            if (!part->version->isVisibleByLatestSnapshot())
             {
                 LOG_DEBUG(log, "Cannot mutate part {} because it's not visible (outdated, being created or removed "
                           "in an active transaction) to mutation {}.",
@@ -4277,7 +4345,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             future_part->name = part->getNewName(new_part_info);
             future_part->part_format = part->getFormat();
 
-            tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, CompactionStatistics::estimateNeededDiskSpace({part}, false), *this, metadata_snapshot, true);
+            tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, CompactionStatistics::estimateNeededDiskSpaceForMutation(part), *this, metadata_snapshot, true);
             auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), commands, txn, mutation_ids);
             entry->leadership_epoch = leadership_epoch;
             return entry;
@@ -4302,7 +4370,7 @@ std::pair<UInt32, Int64> StorageMergeTree::getMaxLevelMutationInBetween(const Pa
     UInt32 level = 0;
     Int64 mutation = 0;
 
-    for (auto it = begin++; it != end; ++it)
+    for (auto it = begin; it != end; ++it)
     {
         if (it == data_parts_by_info.end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "left and right parts in the wrong order, left part {}, right part {}. It's a bug", left.name, right.name);
@@ -4373,7 +4441,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         }
         else
         {
-            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, shared_lock, lock, txn))
+            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, /*deduplicate_metadata_snapshot=*/ nullptr, shared_lock, lock, txn))
                 merge_entry = std::move(merge_select_result.value());
             else
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start merge: {}", merge_select_result.error().explanation.text);
@@ -5003,7 +5071,7 @@ size_t StorageMergeTree::clearOldPartsFromFilesystem(bool force, bool with_pause
 
 bool StorageMergeTree::optimize(
     const ASTPtr & /*query*/,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & query_metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -5033,6 +5101,20 @@ bool StorageMergeTree::optimize(
             LOG_DEBUG(log, "DEDUPLICATE BY all columns");
         else
             LOG_DEBUG(log, "DEDUPLICATE BY ('{}')", fmt::join(deduplicate_by_columns, "', '"));
+    }
+
+    /// `deduplicate_by_columns` were resolved against `query_metadata_snapshot`, an earlier read without `enable_shared_storage_snapshot_in_query`.
+    if (deduplicate && !deduplicate_by_columns.empty() && query_metadata_snapshot
+        && query_metadata_snapshot->getColumns().getNamesOfPhysical() != metadata_snapshot->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(log, message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
     }
 
     auto txn = local_context->getCurrentTransaction();
@@ -5107,7 +5189,7 @@ bool StorageMergeTree::optimize(
                 /// requires callbacks not to reference stack locals). `this` (the storage) and the
                 /// merge inputs outlive any such task.
                 runner.enqueueAndKeepTrack(
-                    [this, results, shared_partition_ids, next_partition_index, deduplicate, deduplicate_by_columns, cleanup, txn,
+                    [this, results, shared_partition_ids, next_partition_index, deduplicate, deduplicate_by_columns, metadata_snapshot, cleanup, txn,
                      query_thread_group, optimize_skip_merged_partitions]
                     {
                         while (true)
@@ -5123,6 +5205,7 @@ bool StorageMergeTree::optimize(
                                     true,
                                     deduplicate,
                                     deduplicate_by_columns,
+                                    metadata_snapshot,
                                     cleanup,
                                     txn,
                                     query_thread_group,
@@ -5148,7 +5231,7 @@ bool StorageMergeTree::optimize(
             for (const String & partition_id : partition_ids)
             {
                 PreformattedMessage partition_reason;
-                if (!merge(true, partition_id, true, deduplicate, deduplicate_by_columns, cleanup, txn, query_thread_group, partition_reason,
+                if (!merge(true, partition_id, true, deduplicate, deduplicate_by_columns, metadata_snapshot, cleanup, txn, query_thread_group, partition_reason,
                            optimize_skip_merged_partitions))
                 {
                     failure_reason = std::move(partition_reason);
@@ -5180,6 +5263,7 @@ bool StorageMergeTree::optimize(
                 final,
                 deduplicate,
                 deduplicate_by_columns,
+                metadata_snapshot,
                 cleanup,
                 txn,
                 query_thread_group,
@@ -5432,9 +5516,12 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UI
             /// empty part is dropped right away, as before: keeping it active until the
             /// covered parts are gone would change the long-standing visible behavior of
             /// ordinary tables (an extra active part lingering after TRUNCATE or DETACH).
-            if (hasCoveredRetiredParts(part, parts_lock))
+            /// The outdated parts that are still being loaded after a restart are not known yet, as in `grabOldParts`:
+            /// a covered part among them would become active again on a follower that has loaded this part as
+            /// `Outdated` before (`loadNewlyAppearedParts` looks below an outdated covering part).
+            if (!outdated_data_parts_loading_finished.load() || hasCoveredRetiredParts(part, parts_lock))
             {
-                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed yet", part->name);
+                LOG_TRACE(log, "Not dropping empty part {}: it still covers outdated parts that were not removed or not loaded yet", part->name);
                 return Verdict::Skip;
             }
         }
@@ -6261,8 +6348,11 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     /// `attaching_` directories, so it has to run before `renamed_parts` renames them back.
     /// Armed only under `leader_election`; for every other table it records nothing.
     DetachedNamespaceRollback detached_rollback(*this, leader_election_ptr != nullptr, admission_epoch);
-    MutableDataPartsVector loaded_parts
-        = tryLoadPartsToAttach(command, local_context, renamed_parts, admission_epoch, &detached_rollback);
+    /// An attached part gets a data version newer than every mutation, so no pending mutation applies to it.
+    /// That is why a `RENAME COLUMN` made while the part was detached is lost (#123956); fixing it means passing `true` here.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true,
+        /* pending_metadata_mutations_apply */ false, admission_epoch, &detached_rollback);
 
     if (loaded_parts.empty())
     {
@@ -7526,6 +7616,13 @@ BackupEntries StorageMergeTree::backupMutations(UInt64 version, const String & d
 
 void StorageMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
+    /// The election of a table that the `RESTORE` has just created (or that was created right before it) runs in the
+    /// background, started by `startup`. Without the wait, the `RESTORE` would be rejected below while the first
+    /// attempt is still running, and would leave the table empty. If another server holds the lease of the table, the
+    /// check below rejects the `RESTORE` as before.
+    if (leader_election_ptr)
+        leader_election_ptr->waitForElectionAttempt();
+
     /// Capture the leadership epoch BEFORE the admission gate, like `write` does: sampled after
     /// the gate, a `RESTORE` admitted under one lease that survives a lose-and-reacquire window
     /// and only then samples the epoch would inherit the new epoch without ever passing the new
@@ -7901,6 +7998,167 @@ bool StorageMergeTree::hasLeaderElection() const
     return leader_election_ptr != nullptr;
 }
 
+void StorageMergeTree::onRefreshedFromSharedStorage()
+{
+    /// The leader has its mutations from its own commands and from its takeover. A follower has loaded them when the
+    /// table was loaded, and the leader may have killed some since then, or finished and removed them: such an entry
+    /// would stay in memory here, and a query with `apply_mutations_on_fly` would keep applying a killed mutation.
+    /// The file of a killed mutation is removed, while the periodic refresh of the disk may keep listing it (it does
+    /// not list the files of a directory again), so the objects of the files are looked at. Without the lock of the
+    /// mutations: this is a request to the object storage per mutation.
+    /// The entries of mutations that the leader has added since then are loaded too: otherwise a query with
+    /// `apply_mutations_on_fly` would not see a mutation until it is materialized. The disk lists the files of the
+    /// table directory again on every refresh (see `registerPathSharedWithOtherServers`), so a new entry is listed.
+    if (!leader_election_ptr || mayMutateSharedStorage())
+        return;
+
+    /// A failure is retried on the next refresh, and must not stop the rest of it (the report of the parts to keep).
+    bool changed = false;
+    try
+    {
+        changed = loadMutationsAddedByLeader();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "While loading the mutations that the leader has added");
+    }
+
+    struct LoadedEntry
+    {
+        UInt64 version;
+        DiskPtr disk;
+        String file_name;
+    };
+    std::vector<LoadedEntry> loaded_entries;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & [version, entry] : current_mutations_by_version)
+            if (entry.disk)
+                loaded_entries.push_back({version, entry.disk, entry.file_name});
+    }
+
+    std::vector<LoadedEntry> removed_entries;
+    for (auto & loaded_entry : loaded_entries)
+    {
+        const String path = pathToGenericString(fs::path(relative_data_path) / loaded_entry.file_name);
+        bool object_exists = true;
+        try
+        {
+            object_exists = loaded_entry.disk->checkUniqueId(loaded_entry.disk->getUniqueId(path));
+        }
+        catch (...)
+        {
+            if (getCurrentExceptionCode() == ErrorCodes::FILE_DOESNT_EXIST)
+                object_exists = false;
+            else
+                tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", loaded_entry.file_name));
+        }
+
+        if (!object_exists)
+            removed_entries.push_back(std::move(loaded_entry));
+    }
+
+    if (!removed_entries.empty())
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & removed_entry : removed_entries)
+        {
+            auto it = current_mutations_by_version.find(removed_entry.version);
+            /// The entry may have been replaced meanwhile by a takeover (this node became the leader).
+            if (it == current_mutations_by_version.end() || it->second.file_name != removed_entry.file_name || mayMutateSharedStorage())
+                continue;
+
+            LOG_INFO(log, "Mutation {} is no longer present on shared storage (killed or cleaned up by the leader); "
+                "removing its in-memory entry", removed_entry.file_name);
+            if (!it->second.is_done)
+                decrementMutationsCounters(mutation_counters, *it->second.commands);
+            current_mutations_by_version.erase(it);
+            changed = true;
+        }
+    }
+
+    if (!changed)
+        return;
+
+    /// As in `loadMutations`, after the lock of the mutations is released.
+    std::lock_guard wait_lock(mutation_wait_mutex);
+    mutation_wait_event.notify_all();
+}
+
+bool StorageMergeTree::loadMutationsAddedByLeader()
+{
+    /// The versions that are in memory already: their entries are not read again on every refresh.
+    std::unordered_set<UInt64> loaded_versions;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & [version, entry] : current_mutations_by_version)
+            loaded_versions.insert(version);
+    }
+
+    /// Read without the lock of the mutations: this is a request to the object storage per new entry.
+    std::vector<MergeTreeMutationEntry> new_entries;
+    for (const auto & disk : getDisks())
+    {
+        std::vector<String> names;
+        for (auto it = disk->iterateDirectory(relative_data_path); it->isValid(); it->next())
+            names.push_back(it->name());
+
+        for (const auto & name : names)
+        {
+            if (!startsWith(name, "mutation_"))
+                continue;
+
+            const UInt64 version = MergeTreeMutationEntry::tryParseFileName(name);
+            if (!version || loaded_versions.contains(version))
+                continue;
+
+            /// Skips an entry that the leader has removed meanwhile.
+            auto loaded_entry = loadMutationEntry(disk, name);
+            if (!loaded_entry)
+                continue;
+
+            /// A transactional mutation is applied only after its transaction is committed. Without the `csn:`
+            /// in the file and in the log of transactions, the leader has not resolved it yet: it is looked at
+            /// again on the next refresh, and this node does not remove the file, as `loadMutations` would.
+            if (!loaded_entry->tid.isNonTransactional() && !loaded_entry->csn && !TransactionManager::getCSN(loaded_entry->tid))
+                continue;
+
+            resolvePartitionIdsOfScopedCommands(*loaded_entry->commands, getContext(), /* only_pinned = */ true);
+            new_entries.push_back(std::move(*loaded_entry));
+        }
+    }
+
+    if (new_entries.empty())
+        return false;
+
+    bool added = false;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        /// The node may have become the leader meanwhile: then the takeover (`loadMutations`) has loaded the entries.
+        if (mayMutateSharedStorage())
+            return false;
+
+        for (auto & entry : new_entries)
+        {
+            const UInt64 version = entry.block_number;
+            LOG_INFO(log, "Loading mutation {} that the leader has added, commands size: {}", entry.file_name, entry.commands->size());
+            auto [entry_it, inserted] = current_mutations_by_version.try_emplace(version, std::move(entry));
+            if (!inserted)
+                continue;
+
+            incrementMutationsCounters(mutation_counters, *entry_it->second.commands);
+            increment.value = std::max(increment.value.load(), version);
+            added = true;
+        }
+
+        /// A mutation that the leader has finished meanwhile is in the parts already.
+        if (added)
+            markFinishedMutations();
+    }
+
+    return added;
+}
+
 void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep)
 {
     if (leader_election_ptr)
@@ -8088,6 +8346,27 @@ void StorageMergeTree::confirmLeaseAfterMutationFilePublished(const String & fil
             "before it could renew the lease after the file of the mutation was published, so it does not know whether "
             "the leader of the table has the mutation (leader_election)",
             file_name, epoch);
+}
+
+void StorageMergeTree::confirmLeaseAfterKilledMutationFileRemoved(const String & mutation_id, UInt64 epoch)
+{
+    if (!leader_election_ptr)
+        return;
+
+    bool confirmed = leader_election_ptr->waitForLeaseRenewalStartedAfterNow(epoch);
+
+    /// For testing: as if this node has stopped being the leader while the file was being removed.
+    fiu_do_on(FailPoints::merge_tree_leader_election_no_lease_renewal_after_mutation_killed,
+    {
+        confirmed = false;
+    });
+
+    if (!confirmed)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The cancellation of the mutation {} is not confirmed: this node has stopped being the writable leader of the "
+            "leadership epoch {} before it could renew the lease after the file of the mutation was removed, so the "
+            "leader of the table may still execute the mutation (leader_election)",
+            mutation_id, epoch);
 }
 
 void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const

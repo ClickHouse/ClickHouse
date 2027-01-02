@@ -1146,7 +1146,8 @@ bool FillingTransform::generateSuffixIfNeeded(
         if (!filling_row.next(next_row, filling_row_changed))
             break;
 
-        if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+        ++rows_since_last_cancel_check;
+        if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
         {
             rows_since_last_cancel_check = 0;
             if (isCancelledOrTimeLimitExceeded())
@@ -1324,7 +1325,8 @@ void FillingTransform::transformRange(
             if (!filling_row.next(next_row, filling_row_changed))
                 break;
 
-            if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+            ++rows_since_last_cancel_check;
+            if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
             {
                 rows_since_last_cancel_check = 0;
                 if (isCancelledOrTimeLimitExceeded())
@@ -1351,7 +1353,8 @@ void FillingTransform::transformRange(
                 {
                     logDebug("inserting prefix filling_row", filling_row);
 
-                    if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+                    ++rows_since_last_cancel_check;
+                    if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
                     {
                         rows_since_last_cancel_check = 0;
                         if (isCancelledOrTimeLimitExceeded())

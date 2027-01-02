@@ -2,7 +2,7 @@
 
 #include <Processors/ISimpleTransform.h>
 
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 
 namespace DB
 {

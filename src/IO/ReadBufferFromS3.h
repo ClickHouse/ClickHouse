@@ -125,6 +125,11 @@ private:
     /// Returns true if the error looks retriable.
     bool processException(size_t read_offset, size_t attempt) const;
 
+    /// Call inside catch() block if GetObject fails. Calls `processException` and counts
+    /// `ReadBufferFromS3RequestsFailed` when the read will not be retried, including when
+    /// `processException` throws. Returns true if the read should be retried.
+    bool shouldRetryAfterException(size_t read_offset, size_t attempt, bool last_attempt) const;
+
     size_t getObjectSizeFromS3() const;
 
     Aws::S3::Model::GetObjectResult sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const;

@@ -441,12 +441,14 @@ private:
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
       * The merge runs on this thread for the query of `query_thread_group`, which gets the counters of the merge.
       * Returns true if merge is finished successfully.
+      * `deduplicate_metadata_snapshot` is the structure `deduplicate_by_columns` were resolved and the projections checked against.
       */
     bool merge(
             bool aggressive,
             const String & partition_id,
             bool final, bool deduplicate,
             const Names & deduplicate_by_columns,
+            const StorageMetadataPtr & deduplicate_metadata_snapshot,
             bool cleanup,
             const MergeTreeTransactionPtr & txn,
             const ThreadGroupPtr & query_thread_group,
@@ -545,6 +547,11 @@ private:
     /// file is left to that leader.
     void confirmLeaseAfterMutationFilePublished(const String & file_name, UInt64 epoch);
 
+    /// Under `leader_election`, after `KILL MUTATION` has removed the file of the mutation and before the cancellation
+    /// is reported, for the same reason as `confirmLeaseAfterMutationFilePublished`: a removal that reaches the
+    /// storage after the next leader has listed the mutations does not cancel the mutation on that leader.
+    void confirmLeaseAfterKilledMutationFileRemoved(const String & mutation_id, UInt64 epoch);
+
     /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
     /// and wake up the merge-mutation task. Returns the mutation version.
     Int64 startMutation(PreparedMutationEntry prepared, ContextPtr query_context);
@@ -558,11 +565,14 @@ private:
     friend class MergeTreeMergePredicate;
     friend struct PlainCommittingBlockHolder;
 
+    /// `metadata_snapshot` is re-read when the selection waits for running merges (`OPTIMIZE ... FINAL`).
+    /// If `deduplicate_metadata_snapshot` is set, no merge is selected when the columns or projections of `metadata_snapshot` differ from it.
     std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> selectPartsToMerge(
-        const StorageMetadataPtr & metadata_snapshot,
+        StorageMetadataPtr & metadata_snapshot,
         bool aggressive,
         const String & partition_id,
         bool final,
+        const StorageMetadataPtr & deduplicate_metadata_snapshot,
         TableLockHolder & table_lock_holder,
         std::unique_lock<std::mutex> & lock,
         const MergeTreeTransactionPtr & txn,
@@ -639,6 +649,12 @@ private:
     /// Forgets the parts that `onSourceOfMovedPartReplaced` keeps. Their directories stay on the storage unless this
     /// server is still the leader in the leadership epoch of the move (`IMergeTreeDataPart::removeIfNeeded`).
     void dropSourcesOfMovedParts();
+
+    /// Under `leader_election`: a follower forgets the mutations whose files the leader has removed.
+    void onRefreshedFromSharedStorage() override;
+    /// For a `leader_election` follower: loads the entries of the mutations that the leader has added since they were loaded.
+    /// Returns whether an entry was added.
+    bool loadMutationsAddedByLeader();
 
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
@@ -800,7 +816,9 @@ private:
             std::lock_guard lock(mutex);
             if (it == parts.end())
                 return nullptr;
-            return *(it++);
+            DataPartPtr res = *it;
+            ++it;
+            return res;
         }
 
         size_t size() const override

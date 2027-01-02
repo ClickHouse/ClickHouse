@@ -1,0 +1,8 @@
+-- an insert and its retry
+3
+3
+-- a retry after a takeover
+3
+-- the same block after its partition was dropped and after a takeover
+0
+3

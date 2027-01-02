@@ -266,9 +266,19 @@ size_t MergeTreeDeduplicationLog::loadSingleLog(const std::string & path)
         MergeTreeDeduplicationLogRecord record;
         readRecord(record, *read_buf);
         if (record.operation == MergeTreeDeduplicationOp::DROP)
+        {
             deduplication_map.erase(record.block_id);
+        }
         else
+        {
+            /// The logs are replayed in the order of their numbers, so a later `ADD` of the same block id is the newer
+            /// one, and it replaces the earlier: the part of the earlier one may be gone without a `DROP` record for it.
+            /// Under `leader_election` a former leader may upload its log after its successor has dropped that part
+            /// without knowing the block id and inserted the block again: the log of the former leader has a smaller
+            /// number, and keeping its `ADD` would bind the block id to the dropped part instead of the live one.
+            deduplication_map.erase(record.block_id);
             deduplication_map.insert(record.block_id, MergeTreePartInfo::fromPartName(record.part_name, format_version));
+        }
         total_entries++;
     }
     return total_entries;
@@ -538,6 +548,17 @@ std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog:
     return {};
 }
 
+std::vector<MergeTreePartInfo> MergeTreeDeduplicationLog::getPartInfos() const
+{
+    std::lock_guard lock(state_mutex);
+    std::vector<MergeTreePartInfo> part_infos;
+    for (const auto & entry : deduplication_map)
+        part_infos.push_back(entry.value);
+    std::sort(part_infos.begin(), part_infos.end());
+    part_infos.erase(std::unique(part_infos.begin(), part_infos.end()), part_infos.end());
+    return part_infos;
+}
+
 void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk, bool include_covered_parts)
 {
     ServerOwnedMemoryScope table_state_not_charged_to_the_query;
@@ -667,7 +688,7 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
 
     /// `load` replays the logs with the new window, which can bring back block ids that are no longer in memory,
     /// so the block ids that stay in the window are written to a new log, and all the older logs are dropped.
-    if (deduplication_window != 0 && deduplication_window != deduplication_window_)
+    if (deduplication_window != deduplication_window_ && (deduplication_window != 0 || !existing_logs.empty()))
     {
         size_t evicted = deduplication_map.size() > deduplication_window_ ? deduplication_map.size() - deduplication_window_ : 0;
         size_t snapshot_log_number = current_log_number + 1;

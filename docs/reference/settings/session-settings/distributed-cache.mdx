@@ -34,6 +34,26 @@ Only has an effect in ClickHouse Cloud. A setting for testing purposes, do not c
 
 Only has an effect in ClickHouse Cloud. Allow to bypass distributed cache connection pool
 
+## distributed_cache_clear_cache_progress_interval_ms {#distributed_cache_clear_cache_progress_interval_ms}
+
+<CloudOnlyBadge/>
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1000"},{"label": "New setting"}]}]}/>
+
+Only has an effect in ClickHouse Cloud. Interval in milliseconds at which a distributed cache server reports the progress of the drop to `SYSTEM CLEAR DISTRIBUTED CACHE`. The statement fails when a server reports nothing for this interval plus `distributed_cache_receive_timeout_milliseconds`, which is the time allowed for the network. A server stops the drop when it cannot report the progress, which is how a cancelled or timed out statement stops the drop. Minimum: 1.
+
+## distributed_cache_clear_cache_timeout_sec {#distributed_cache_clear_cache_timeout_sec}
+
+<CloudOnlyBadge/>
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="600" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "600"},{"label": "New setting"}]}]}/>
+
+Only has an effect in ClickHouse Cloud. Maximum time in seconds which `SYSTEM CLEAR DISTRIBUTED CACHE` waits for a distributed cache server to drop its cache. The drop takes time proportional to the size of the cache, so this wait is not limited by `distributed_cache_receive_timeout_milliseconds`. A server which stops reporting the progress of the drop ends the wait earlier, see `distributed_cache_clear_cache_progress_interval_ms`. Minimum: 1.
+
 ## distributed_cache_client_id {#distributed_cache_client_id}
 
 <CloudOnlyBadge/>

@@ -143,7 +143,7 @@ void MergePlainMergeTreeTask::prepare()
     if (metadata_snapshot->hasUniqueKey())
     {
         const MergeTreeTransactionPtr query_txn = txn_holder.getTransaction() ? nullptr : txn;
-        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE", future_part->parts);
+        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE");
         txn = txn_holder.getTransaction();
     }
 
