@@ -14,4 +14,8 @@
     <query>SELECT toNullable(SearchPhrase) AS p, count() AS c FROM hits_100m_single WHERE SearchPhrase != '' GROUP BY p ORDER BY c DESC LIMIT 10 FORMAT Null</query>
     <!-- A single long Nullable string key. -->
     <query>SELECT toNullable(URL) AS url, count() AS c FROM hits_100m_single GROUP BY url ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <!-- A Nullable number key holding real NULLs next to a number key, 16 bytes of values (nullable_keys128_split). -->
+    <query>SELECT if(UserID % 10 = 0, NULL, UserID) AS u, toUInt64(RegionID) AS r, count() FROM hits_100m_single GROUP BY u, r FORMAT Null</query>
+    <!-- The same key shape without aggregate functions, about 10k groups at one thread (nullable_keys128_split_void). -->
+    <query>SELECT count() FROM (SELECT if(WatchID % 20 = 0, NULL, toUInt64(CounterID % 1000)) AS k, toUInt64(RegionID % 10) AS r FROM hits_10m_single GROUP BY k, r) SETTINGS max_threads = 1 FORMAT Null</query>
 </test>

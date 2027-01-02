@@ -63,6 +63,15 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
     const auto packed_key = stagedKeyRecordFormat<PackedMethod, /*with_count=*/false>(sizeof(UInt16), false);
     const SpilledGroupRecord packed_format{packed_key, {/*with_rank=*/false}};
     EXPECT_THROW((void)packed_format.checkedEnd("\x01"), DB::Exception);
+
+    /// The byte after the narrow key selects one of two sub-tables.
+    using NullableMethod = decltype(AggregatedDataVariants::nullable_keys128_split_two_level)::element_type;
+    const auto nullable_key = stagedKeyRecordFormat<NullableMethod, /*with_count=*/false>(sizeof(UInt128), true);
+    const SpilledGroupRecord nullable_format{nullable_key, {/*with_rank=*/false}};
+    const std::string narrow(sizeof(UInt128), '\0');
+    EXPECT_NO_THROW((void)nullable_format.checkedEnd(narrow + '\0' + '\0'));
+    EXPECT_NO_THROW((void)nullable_format.checkedEnd(narrow + '\1' + '\0'));
+    EXPECT_THROW((void)nullable_format.checkedEnd(narrow + '\2' + '\0'), DB::Exception);
 }
 
 TEST(AdaptiveSpillStreams, RejectsMalformedStagedRecords)
@@ -100,6 +109,16 @@ TEST(AdaptiveSpillStreams, RejectsMalformedStagedRecords)
     EXPECT_NO_THROW(checkStagedRecords(number_key, key + key));
     expect_corrupted("A part of a fixed-size record", [&] { checkStagedRecords(number_key, key + key + "x"); });
 
+    /// The byte after the narrow key selects one of two sub-tables.
+    using NullableMethod = decltype(AggregatedDataVariants::nullable_keys128_split_two_level)::element_type;
+    const std::string narrow(sizeof(UInt128), '\0');
+    const auto nullable_key = stagedKeyRecordFormat<NullableMethod, /*with_count=*/false>(sizeof(UInt128), true);
+    EXPECT_NO_THROW(checkStagedRecords(nullable_key, narrow + '\0' + narrow + '\1'));
+    expect_corrupted("A null flag of 2", [&] { checkStagedRecords(nullable_key, narrow + '\0' + narrow + '\2'); }, "Invalid key");
+    const auto nullable_count = stagedKeyRecordFormat<NullableMethod, /*with_count=*/true>(sizeof(UInt128), true);
+    EXPECT_NO_THROW(checkStagedRecords(nullable_count, '\5' + narrow + '\1'));
+    expect_corrupted("A null flag of 255", [&] { checkStagedRecords(nullable_count, '\5' + narrow + '\xff'); }, "Invalid key");
+
     const auto number = DB::make_intrusive<DataTypeUInt64>();
     const auto string = DB::make_intrusive<DataTypeString>();
     const auto build_layout = [](const Block & header, const ColumnNumbersList & positions, std::span<const std::optional<size_t>> slots)
@@ -111,6 +130,11 @@ TEST(AdaptiveSpillStreams, RejectsMalformedStagedRecords)
     const StagedFixedKeyStringArgumentRecord<UInt64, StagedMultiplicity::from_layout, NoStagedRecordSlots> string_argument(*strings, key.size());
     EXPECT_NO_THROW(checkStagedRecords(string_argument, key + "\x01x"));
     expect_corrupted("A `String` argument past the end", [&] { checkStagedRecords(string_argument, key + "\x02x"); });
+
+    const StagedFixedKeyStringArgumentRecord<NullableFixedKey<UInt128>, StagedMultiplicity::from_layout, NoStagedRecordSlots> nullable_argument(
+        *strings, sizeof(UInt128) + 1);
+    EXPECT_NO_THROW(checkStagedRecords(nullable_argument, narrow + '\1' + "\x01x"));
+    expect_corrupted("A null flag of 2 before an argument", [&] { checkStagedRecords(nullable_argument, narrow + '\2' + "\x01x"); }, "Invalid key");
 
     /// The record stores its size, because an `Array` follows the key: an empty one, and then a `String`.
     const auto general = build_layout({{number, "k"}, {DB::make_intrusive<DataTypeArray>(number), "a"}, {string, "s"}}, {{1}, {2}}, {});
