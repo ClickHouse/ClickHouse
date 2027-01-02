@@ -4,6 +4,7 @@
 
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace DB
@@ -31,6 +32,19 @@ namespace DB
   * (a hard link to a file of another directory), and the blobs stored under the prefix but absent from the list
   * do not belong to the directory. The explicit form is used only for directories that have (or had) hard links,
   * so a disk without hard links keeps the implicit form everywhere and stays readable by older versions.
+  *
+  * A removal under a path shared with other servers moves the directory under a removed name with the list of only
+  * the files whose blobs it is going to delete, so that whoever finishes the removal deletes exactly these. The files
+  * whose blobs stay (they have links outside of the removed subtree) are listed after them:
+  *
+  *     /__removed.abcdefgh/world/
+  *     files: 1
+  *     upyachka.bin  aaealinyzgdzycgcnpgaapdssrjirnnr/upyachka.bin  567
+  *     kept: 1
+  *     hello.json    gfkoqxvyhaasroiodbeurnftnwieiihy/hello.json    1234
+  *
+  * If the removal is not committed, the directory gets its path back with the files of both lists: without the second
+  * one the files that the removal would have kept would be lost for the directory.
   */
 struct PrefixPathContents
 {
@@ -44,9 +58,13 @@ struct PrefixPathContents
     std::string logical_path;
     bool has_explicit_file_list = false;
     std::vector<File> files;
+    /// The files of the directory that a removal in progress keeps, see above.
+    std::vector<File> kept_files;
 };
 
-std::string serializePrefixPath(const std::string & logical_path, const DirectoryRemoteInfo & directory);
+/// `kept_files` are the files of `directory` that a removal in progress keeps (see above): they are not in `directory.files`.
+std::string serializePrefixPath(
+    const std::string & logical_path, const DirectoryRemoteInfo & directory, const std::unordered_map<std::string, FileRemoteInfo> & kept_files = {});
 PrefixPathContents parsePrefixPath(std::string_view contents);
 
 }

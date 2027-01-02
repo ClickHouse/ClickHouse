@@ -1,0 +1,7 @@
+reader files of a new table: 1
+reader files of the leader: 1
+the leader has kept its file
+reader files after the table is attached again: 1
+it is the file of the new instance
+100	4950
+reader files after the table is dropped: 0
