@@ -857,8 +857,7 @@ void filterPartsAndCollectProjectionCandidates(
 {
     /// The analysis evaluates the filter on the projection part's own rows.
     for (const auto & name : ActionsDAG::cloneSubDAG({filter_node}, /*remove_aliases=*/ false).getRequiredColumnsNames())
-        if (projection.metadata->virtuals.has(name) && !projection.sample_block.findColumnOrSubcolumnByName(name)
-            && !projection.providesVirtualColumn(name))
+        if (projection.metadata->virtuals.has(name) && !projection.providesColumn(name, reading.getStorageMetadata()->getColumns()))
             return;
 
     RangesInDataParts projection_parts;
