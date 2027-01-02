@@ -217,9 +217,11 @@ elseif (ARCH_S390X)
 
 endif()
 
-# Every x86_64 `memchr` / `strlen` tier of str_functions.cpp under its own name,
-# for the unit tests, which otherwise reach at most the one tier the CPU selects
-# and none at all under sanitizers (where str_functions.cpp is not built).
+# Every x86_64 `memchr` / `strlen` tier of str_functions.cpp and the AVX2
+# `memcmp` / `bcmp` of x86_64_cmp_impl.h under their own names, for the unit
+# tests, which otherwise reach at most the one tier the CPU selects and none at
+# all under sanitizers (where str_functions.cpp is not built and the
+# interceptors replace `memcmp` / `bcmp`).
 # Uninstrumented in every build: the bodies read whole vectors past the end of
 # the object within its page.
 if (ARCH_AMD64)
