@@ -1,0 +1,6 @@
+--- the columns of the table behind a lazy Alias table are not compared before the grants on it are checked
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- an asynchronous insert is not queued when a lazy Merge table further in the chain chooses the table to write
+dst_1	1
+dst_2	0
