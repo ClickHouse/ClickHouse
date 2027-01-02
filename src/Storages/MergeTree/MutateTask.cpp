@@ -5215,10 +5215,9 @@ static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const 
 }
 
 /// A write is discarded if a later drop of the same task removes its column and no current column or subcolumn has its name.
-static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands & commands, const StorageMetadataPtr & metadata_snapshot)
+static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands & commands, const ColumnsDescription & columns)
 {
     std::vector<bool> discarded(commands.size(), false);
-    const auto & columns = metadata_snapshot->getColumns();
     NameSet dropped_later;
     auto is_dropped = [&](const String & name)
     { return dropped_later.contains(name) && !columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name); };
@@ -5243,32 +5242,65 @@ static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands 
     return discarded;
 }
 
-/// Dropping the data of a column turned into `ALIAS` or `EPHEMERAL` must not leave the part without columns. Such a part keeps the
-/// data, which is not read while the column is not physical.
-static bool canSkipDropOfLastColumn(
+/// A part cannot be left without columns. If the commands drop the last column of the part that the table stores, the new part gets
+/// the default values of another one.
+static void addColumnIfAllAreDropped(
     const MergeTreeDataPartPtr & part,
     const StorageMetadataPtr & metadata_snapshot,
     const AlterConversions & alter_conversions,
-    const MutationCommand & command)
+    MutationCommands & commands)
 {
-    const auto & columns = metadata_snapshot->getColumns();
-    if (command.type != MutationCommand::DROP_COLUMN || command.clear
-        || !columns.has(command.column_name) || columns.hasPhysical(command.column_name))
-        return false;
+    if (std::ranges::none_of(commands, [](const auto & command) { return command.type == MutationCommand::DROP_COLUMN; }))
+        return;
 
-    return std::ranges::none_of(part->getColumns(), [&](const auto & column)
+    const auto & columns = metadata_snapshot->getColumns();
+    const bool share_nested_offsets = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+    bool stores_column_of_table = false;
+    for (const auto & column : part->getColumns())
     {
-        auto name = alter_conversions.columnHasNewName(column.name) ? alter_conversions.getColumnNewName(column.name) : column.name;
-        return columns.hasPhysical(name) || metadata_snapshot->virtuals.has(name);
+        if (alter_conversions.isColumnDropped(column.name, share_nested_offsets))
+        {
+            stores_column_of_table = true;
+            continue;
+        }
+
+        const auto name = alter_conversions.columnHasNewName(column.name) ? alter_conversions.getColumnNewName(column.name) : column.name;
+        if (columns.hasPhysical(name))
+            return;
+        stores_column_of_table |= columns.has(name);
+    }
+
+    /// A mutation fails on a part that stores only columns unknown to the table, because adding them back recovers its data.
+    if (!stores_column_of_table)
+        return;
+
+    auto candidates = columns.getAllPhysical();
+    std::erase_if(candidates, [&](const auto & column) { return alter_conversions.isColumnDropped(column.name, share_nested_offsets); });
+    const bool all_columns_are_added_again = candidates.empty();
+    auto new_column = ExpressionActions::getSmallestColumn(all_columns_are_added_again ? columns.getAllPhysical() : candidates);
+
+    if (all_columns_are_added_again)
+    {
+        /// The new part stores a dropped column, so the drop is replaced by not applying the writes before it. The values stored in the
+        /// source part are not read, see `AlterConversions::isColumnDropped`.
+        const auto discarded = getCommandsDiscardedByLaterDrop(commands, /*columns=*/ {});
+        MutationCommands remaining_commands;
+        for (size_t i = 0; i < commands.size(); ++i)
+            if (!discarded[i] && !(commands[i].type == MutationCommand::DROP_COLUMN && commands[i].column_name == new_column.name))
+                remaining_commands.push_back(commands[i]);
+        commands = std::move(remaining_commands);
+    }
+
+    commands.push_back(MutationCommand
+    {
+        .type = MutationCommand::READ_COLUMN,
+        .column_name = new_column.name,
+        .data_type = new_column.type,
+        .read_for_patch = true,
     });
 }
 
-static bool canSkipMutationCommandForPart(
-    const MergeTreeDataPartPtr & part,
-    const StorageMetadataPtr & metadata_snapshot,
-    const AlterConversions & alter_conversions,
-    const MutationCommand & command,
-    const ContextPtr & context)
+static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
 {
     /// The partition ids of a command scoped with `IN PARTITION` are resolved once, when the mutation
     /// entry is created or loaded (`MergeTreeData::resolvePartitionIdsOfScopedCommands`), and they are
@@ -5320,9 +5352,6 @@ static bool canSkipMutationCommandForPart(
         return true;
 
     if (canSkipConversionToVariant(part, metadata_snapshot, command))
-        return true;
-
-    if (canSkipDropOfLastColumn(part, metadata_snapshot, alter_conversions, command))
         return true;
 
     return false;
@@ -5651,11 +5680,11 @@ bool MutateTask::prepare()
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
     context_for_reading->setSetting("make_distributed_plan", false);
 
-    const auto discarded_by_later_drop = getCommandsDiscardedByLaterDrop(*ctx->commands, ctx->metadata_snapshot);
+    const auto discarded_by_later_drop = getCommandsDiscardedByLaterDrop(*ctx->commands, ctx->metadata_snapshot->getColumns());
     for (size_t i = 0; i < ctx->commands->size(); ++i)
     {
         const auto & command = (*ctx->commands)[i];
-        if (!discarded_by_later_drop[i] && !canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, *alter_conversions, command, context_for_reading))
+        if (!discarded_by_later_drop[i] && !canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }
 
@@ -5680,6 +5709,8 @@ bool MutateTask::prepare()
             .read_for_patch = true,
         });
     }
+
+    addColumnIfAllAreDropped(ctx->source_part, ctx->metadata_snapshot, *alter_conversions, ctx->commands_for_part);
 
     /// Coalesce before splitting so a `DROP` or `RENAME` that the split omits
     /// remains a grouping barrier. Keep file-rename planning based on the

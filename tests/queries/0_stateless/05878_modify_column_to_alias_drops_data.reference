@@ -17,11 +17,24 @@ replicated	1	0
 indexed mutations	0
 pending update	1	7	7
 pending update mutations	0	0
-only q	0	42
-only q mutations	0
-only q drop index	0	42
-only q add index	0	100
-only q index mutations	0
-only two	0	7	52
-only two mutations	0	0
+only q	5	abc	12
+only q	5	abc	12
+only q stores	['id']
+only q remove alias	5	abc	0
+only q remove alias	5	abc	0
+only q after merge	5	abc	0
+only q after merge	5	abc	0
+only q ephemeral	5	6
+only q replicated	0	0
+only q block columns	0	7
+only q block columns stores	['id']
+only q pending	0	0
+only q pending done	0	0
+only q added again	5	0
+only q added again done	5	0
+only two	0	7	8
+only two stores	['id']
+only q attached	0	7
+drop index	1	0
+add index mutations	0
 ttl	1	0	5

@@ -9415,16 +9415,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             local_context,
             disk_setting_changed);
 
-    /// Includes the `DROP COLUMN` that `getMutationCommands` adds for a stored column turned into `ALIAS` or `EPHEMERAL`. Parts
-    /// that are not checked here (a secondary replay, parts of other replicas) keep the column, see `canSkipDropOfLastColumn`.
-    if (!is_secondary_replay)
-    {
-        for (const auto & mutation_command : commands.getMutationCommands(
-                 old_metadata, /*materialize_ttl=*/ false, local_context, /*with_alters=*/ false, share_nested_offsets))
-            if (mutation_command.type == MutationCommand::DROP_COLUMN && old_metadata.columns.has(mutation_command.column_name))
-                dropped_columns.emplace(mutation_command.column_name);
-    }
-
     if (!dropped_columns.empty())
     {
         auto parts = getDataPartsVectorForInternalUsage();
@@ -9471,9 +9461,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 /// `KILL MUTATION` of a `RENAME COLUMN`, leaves a part in that state. The condition
                 /// mirrors the one `splitAndModifyMutationCommands` applies, virtual columns included:
                 /// a part written by a lightweight delete keeps its `_row_exists` through the mutation.
-                /// A column that a pending mutation drops does not keep the part alive either.
                 if (!dropped_columns.contains(name_in_table)
-                    && !alter_conversions->isColumnDropped(column.name, share_nested_offsets)
                     && (old_metadata.columns.has(name_in_table) || old_metadata.virtuals.has(name_in_table)))
                 {
                     at_least_one_column_rest = true;

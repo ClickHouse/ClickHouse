@@ -16,9 +16,15 @@ DROP TABLE IF EXISTS t_replicated;
 DROP TABLE IF EXISTS t_indexed;
 DROP TABLE IF EXISTS t_pending_update;
 DROP TABLE IF EXISTS t_only_q;
-DROP TABLE IF EXISTS t_only_q_drop_index;
-DROP TABLE IF EXISTS t_only_q_add_index;
+DROP TABLE IF EXISTS t_only_q_ephemeral;
+DROP TABLE IF EXISTS t_only_q_replicated;
+DROP TABLE IF EXISTS t_only_q_block_columns;
+DROP TABLE IF EXISTS t_only_q_pending;
+DROP TABLE IF EXISTS t_only_q_added_again;
 DROP TABLE IF EXISTS t_only_two;
+DROP TABLE IF EXISTS t_only_q_attached;
+DROP TABLE IF EXISTS t_drop_index;
+DROP TABLE IF EXISTS t_add_index;
 DROP TABLE IF EXISTS t_ttl;
 
 CREATE TABLE t_compact (id UInt64, q UInt32) ENGINE = MergeTree ORDER BY id
@@ -119,28 +125,73 @@ SELECT 'pending update', id, q, z FROM t_pending_update;
 SELECT 'pending update mutations', countIf(NOT is_done), countIf(latest_fail_reason != '') FROM system.mutations
 WHERE database = currentDatabase() AND table = 't_pending_update';
 
--- Like DROP COLUMN, the conversion is refused when it would leave a part without columns.
+-- A part that stores only the converted column gets the default values of another one.
 CREATE TABLE t_only_q (q UInt32) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_only_q VALUES (42);
-ALTER TABLE t_only_q ADD COLUMN id UInt64;
-ALTER TABLE t_only_q MODIFY COLUMN q UInt32 ALIAS toUInt32(7); -- { serverError BAD_ARGUMENTS }
-SELECT 'only q', id, q FROM t_only_q;
-SELECT 'only q mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_only_q';
+INSERT INTO t_only_q VALUES (42), (43);
+ALTER TABLE t_only_q ADD COLUMN s String DEFAULT 'abc', ADD COLUMN id UInt64 DEFAULT 5;
+ALTER TABLE t_only_q MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7);
+SELECT 'only q', id, s, q FROM t_only_q;
+SELECT 'only q stores', groupArray(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_only_q' AND active AND column NOT LIKE '\\_%';
+ALTER TABLE t_only_q MODIFY COLUMN q REMOVE ALIAS;
+SELECT 'only q remove alias', id, s, q FROM t_only_q;
+OPTIMIZE TABLE t_only_q FINAL;
+SELECT 'only q after merge', id, s, q FROM t_only_q;
 
--- The same when an earlier clause of the ALTER drops or adds the column's only dependent.
-CREATE TABLE t_only_q_drop_index (q UInt32, INDEX i q TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_only_q_drop_index VALUES (42);
-ALTER TABLE t_only_q_drop_index ADD COLUMN id UInt64;
-ALTER TABLE t_only_q_drop_index DROP INDEX i, MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 100); -- { serverError BAD_ARGUMENTS }
-SELECT 'only q drop index', id, q FROM t_only_q_drop_index;
+CREATE TABLE t_only_q_ephemeral (q UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_only_q_ephemeral VALUES (42);
+ALTER TABLE t_only_q_ephemeral ADD COLUMN id UInt64 DEFAULT 5;
+ALTER TABLE t_only_q_ephemeral MODIFY COLUMN q UInt32 EPHEMERAL;
+ALTER TABLE t_only_q_ephemeral MODIFY COLUMN q UInt32 DEFAULT 6;
+SELECT 'only q ephemeral', id, q FROM t_only_q_ephemeral;
 
-CREATE TABLE t_only_q_add_index (q UInt32) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_only_q_add_index VALUES (42);
-ALTER TABLE t_only_q_add_index ADD COLUMN id UInt64;
-ALTER TABLE t_only_q_add_index ADD INDEX i q TYPE minmax GRANULARITY 1, MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 100);
-SELECT 'only q add index', id, q FROM t_only_q_add_index;
-SELECT 'only q index mutations', count() FROM system.mutations
-WHERE database = currentDatabase() AND table IN ('t_only_q_drop_index', 't_only_q_add_index');
+CREATE TABLE t_only_q_replicated (q UInt32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/05878_t_only_q_replicated', 'r1') ORDER BY tuple();
+INSERT INTO t_only_q_replicated VALUES (42);
+ALTER TABLE t_only_q_replicated ADD COLUMN id UInt64;
+ALTER TABLE t_only_q_replicated MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7);
+ALTER TABLE t_only_q_replicated MODIFY COLUMN q REMOVE ALIAS;
+SELECT 'only q replicated', id, q FROM t_only_q_replicated;
+
+-- The columns `_block_number` and `_block_offset` that the part stores as well can be cleared later.
+CREATE TABLE t_only_q_block_columns (q UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_only_q_block_columns VALUES (42);
+OPTIMIZE TABLE t_only_q_block_columns FINAL;
+ALTER TABLE t_only_q_block_columns ADD COLUMN id UInt64;
+ALTER TABLE t_only_q_block_columns MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7);
+ALTER TABLE t_only_q_block_columns MODIFY SETTING enable_block_number_column = 0, enable_block_offset_column = 0;
+ALTER TABLE t_only_q_block_columns CLEAR COLUMN _block_number, CLEAR COLUMN _block_offset;
+SELECT 'only q block columns', id, q FROM t_only_q_block_columns;
+SELECT 'only q block columns stores', groupArray(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_only_q_block_columns' AND active;
+
+-- The same when the part's only column is stored again before the mutation is done.
+CREATE TABLE t_only_q_pending (q UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_only_q_pending VALUES (42);
+ALTER TABLE t_only_q_pending ADD COLUMN id UInt64;
+SYSTEM STOP MERGES t_only_q_pending;
+ALTER TABLE t_only_q_pending MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7) SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_only_q_pending MODIFY COLUMN q REMOVE ALIAS;
+SELECT 'only q pending', id, q FROM t_only_q_pending;
+SYSTEM START MERGES t_only_q_pending;
+ALTER TABLE t_only_q_pending DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'only q pending done', id, q FROM t_only_q_pending;
+
+-- The same when no column is left that a pending mutation does not drop. The write queued before the drop is not applied.
+CREATE TABLE t_only_q_added_again (q UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_only_q_added_again VALUES (42);
+ALTER TABLE t_only_q_added_again ADD COLUMN id UInt64;
+SYSTEM STOP MERGES t_only_q_added_again;
+ALTER TABLE t_only_q_added_again UPDATE q = 99 WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_only_q_added_again MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7) SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t_only_q_added_again MODIFY COLUMN q REMOVE ALIAS;
+ALTER TABLE t_only_q_added_again MODIFY COLUMN id UInt64 ALIAS toUInt64(q + 5) SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT 'only q added again', id, q FROM t_only_q_added_again;
+SYSTEM START MERGES t_only_q_added_again;
+ALTER TABLE t_only_q_added_again DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'only q added again done', id, q FROM t_only_q_added_again;
 
 -- The same when the conversion of the part's other column is still pending.
 CREATE TABLE t_only_two (q UInt32, r UInt32) ENGINE = MergeTree ORDER BY tuple();
@@ -148,13 +199,34 @@ INSERT INTO t_only_two VALUES (42, 52);
 ALTER TABLE t_only_two ADD COLUMN id UInt64;
 SYSTEM STOP MERGES t_only_two;
 ALTER TABLE t_only_two MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7) SETTINGS alter_sync = 0, mutations_sync = 0;
-ALTER TABLE t_only_two MODIFY COLUMN r UInt32 ALIAS toUInt32(id + 8) SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
-ALTER TABLE t_only_two DROP COLUMN r SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_only_two MODIFY COLUMN r UInt32 ALIAS toUInt32(id + 8) SETTINGS alter_sync = 0, mutations_sync = 0;
 SYSTEM START MERGES t_only_two;
 ALTER TABLE t_only_two DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'only two', id, q, r FROM t_only_two;
-SELECT 'only two mutations', countIf(NOT is_done), countIf(latest_fail_reason != '') FROM system.mutations
-WHERE database = currentDatabase() AND table = 't_only_two';
+SELECT 'only two stores', groupArray(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_only_two' AND active AND column NOT LIKE '\\_%';
+
+-- The same when the part also stores a column that the table does not have any more.
+CREATE TABLE t_only_q_attached (q UInt32, r String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_only_q_attached VALUES (42, 'a value longer than the one of q');
+ALTER TABLE t_only_q_attached DETACH PARTITION ALL;
+ALTER TABLE t_only_q_attached DROP COLUMN r;
+ALTER TABLE t_only_q_attached ADD COLUMN id UInt64;
+ALTER TABLE t_only_q_attached ATTACH PARTITION ALL;
+ALTER TABLE t_only_q_attached MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 7);
+SELECT 'only q attached', id, q FROM t_only_q_attached;
+
+-- An earlier clause of the ALTER may drop or add the index that reads the column.
+CREATE TABLE t_drop_index (id UInt64, q UInt32, INDEX i q TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_drop_index VALUES (1, 42);
+ALTER TABLE t_drop_index DROP INDEX i, MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 100);
+ALTER TABLE t_drop_index MODIFY COLUMN q REMOVE ALIAS;
+SELECT 'drop index', id, q FROM t_drop_index;
+
+CREATE TABLE t_add_index (id UInt64, q UInt32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_add_index VALUES (1, 42);
+ALTER TABLE t_add_index ADD INDEX i q TYPE minmax GRANULARITY 1, MODIFY COLUMN q UInt32 ALIAS toUInt32(id + 100);
+SELECT 'add index mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_add_index';
 
 -- A TTL cannot read the converted column, so the ALTER that removes the TTL may convert it in the same statement.
 CREATE TABLE t_ttl (id UInt64, q DateTime, r UInt32 TTL q + INTERVAL 100 YEAR) ENGINE = MergeTree ORDER BY id;
@@ -178,7 +250,13 @@ DROP TABLE t_replicated;
 DROP TABLE t_indexed;
 DROP TABLE t_pending_update;
 DROP TABLE t_only_q;
-DROP TABLE t_only_q_drop_index;
-DROP TABLE t_only_q_add_index;
+DROP TABLE t_only_q_ephemeral;
+DROP TABLE t_only_q_replicated;
+DROP TABLE t_only_q_block_columns;
+DROP TABLE t_only_q_pending;
+DROP TABLE t_only_q_added_again;
 DROP TABLE t_only_two;
+DROP TABLE t_only_q_attached;
+DROP TABLE t_drop_index;
+DROP TABLE t_add_index;
 DROP TABLE t_ttl;
