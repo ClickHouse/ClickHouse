@@ -1,5 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is disabled under parallel replicas, and the shortlist below depends on it)
 -- The codes scan of 'int8' and 'prefix' scores several rows per step; the shortlist must not depend on how rows are
 -- grouped. 3001 rows (not a multiple of 4), the reference vector of the last row, 6 kernels (3 codecs x 2 metrics).
 

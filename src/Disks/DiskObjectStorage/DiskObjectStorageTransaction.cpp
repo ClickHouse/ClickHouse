@@ -451,7 +451,7 @@ void DiskObjectStorageTransaction::writeFileUsingBlobWritingFunction(
         blob_path.emplace_back(objects_namespace);
 
     /// We always use mode Rewrite because we simulate append using metadata and different files
-    object.bytes_size = std::move(write_blob_function)(blob_path, WriteMode::Rewrite, /*object_attributes=*/std::nullopt);
+    object.bytes_size = std::move(write_blob_function)(blob_path, WriteMode::Rewrite, /*object_attributes=*/std::nullopt, local_object_storage);
 
     LocationSet written_locations{local_location};
     for (const auto & location : cluster->getEnabledLocations())
@@ -475,7 +475,7 @@ void DiskObjectStorageTransaction::writeFileUsingBlobWritingFunction(
         runner.waitForAllToFinishAndRethrowFirstError();
     }
 
-    addOperation([object, mode, missing_locations = cluster->findComplement(std::move(written_locations))](MetadataTransactionPtr tx)
+    addOperation([object, mode, missing_locations = cluster->findComplement(written_locations)](MetadataTransactionPtr tx)
     {
         if (mode == WriteMode::Rewrite)
         {

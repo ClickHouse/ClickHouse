@@ -1,3 +1,4 @@
+#include <bit>
 #include <Common/StringUtils.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnArray.h>
@@ -22,6 +23,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/Operators.h>
+#include <DataTypes/Serializations/SerializationArray.h>
 
 
 namespace DB
@@ -223,11 +225,22 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
     const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
 
     /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
-    /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`
-    /// or in a path of a `JSON`, reads the whole Map. So does a key with a `JSON` or `Dynamic` value:
-    /// older versions put such keys into buckets by another hash of them.
+    /// so the other zero may be in another bucket. NaNs with different bits may also match each other.
+    /// A key with a float zero or NaN at any depth, e.g. in a `Tuple` or in a path of a `JSON`, reads the whole Map.
+    /// So does a key with a `JSON` or `Dynamic` value: older versions put such keys into buckets by another hash of them.
+    /// On big-endian hosts, older writers hashed the length of a `String` in native order and reversed `IPv6` bytes.
+    /// There is no hash version in the part, so check all buckets for such keys, including nested ones.
+    const auto may_have_another_bucket = [](const Field & field)
+    {
+        if constexpr (std::endian::native == std::endian::big)
+        {
+            if (field.getType() == Field::Types::String || field.getType() == Field::Types::IPv6)
+                return true;
+        }
+        return isFloatZeroField(field) || isNaNField(field);
+    };
     bool read_whole_map = map_serialization.getMapSerializationVersion() == MergeTreeMapSerializationVersion::WITH_BUCKETS
-        && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], isFloatZeroField));
+        && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], may_have_another_bucket));
 
     auto key_value_serialization = SerializationMapKeyValue::create(
         map_serialization.getValueSerialization(),

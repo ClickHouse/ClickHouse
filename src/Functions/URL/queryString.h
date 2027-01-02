@@ -18,9 +18,9 @@ struct ExtractQueryString
         res_size = 0;
 
         Pos end = data + size;
-        Pos pos = find_first_symbols<'?'>(data, end);
+        Pos pos = find_first_symbols<'?', '#'>(data, end);
 
-        if (pos != end)
+        if (pos != end && *pos == '?')
         {
             Pos fragment = find_first_symbols<'#'>(pos, end);
 

@@ -123,19 +123,27 @@ void StorageSystemQuotaUsage::fillDataImpl(
     const std::vector<QuotaUsage> & quotas_usage)
 {
     size_t column_index = 0;
-    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_quota_key = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_quota_key = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
 
     ColumnUInt8::Container * column_is_current = nullptr;
     if (add_column_is_current)
-        column_is_current = &assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    {
+        column_is_current = &assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+        ++column_index;
+    }
 
     auto & column_start_time = assert_cast<ColumnUInt32 &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_start_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_start_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_end_time = assert_cast<ColumnUInt32 &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_end_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_end_time_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_duration = assert_cast<ColumnUInt32 &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_duration_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_duration_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
 
     IColumn * column_usage[static_cast<size_t>(QuotaType::MAX)];
     NullMap * column_usage_null_map[static_cast<size_t>(QuotaType::MAX)];
@@ -145,13 +153,17 @@ void StorageSystemQuotaUsage::fillDataImpl(
     {
         auto quota_type_i = static_cast<size_t>(quota_type);
         column_usage[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn();
-        column_usage_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+        column_usage_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+        ++column_index;
         column_max[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn();
-        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+        ++column_index;
     }
 
-    auto & column_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index++]);
-    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index++]);
+    auto & column_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
 
     /// A user may be governed by several quotas at once, so `is_current` is set for every
     /// quota enforced for the current user/context, not just one.

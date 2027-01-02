@@ -142,7 +142,8 @@ namespace
             if (it == r.pools.end())
                 return;
             chassert(it->second.live_workers > 0);
-            if (--it->second.live_workers == 0)
+            --it->second.live_workers;
+            if (it->second.live_workers == 0)
                 r.pools.erase(it);
         }
         catch (...) // NOLINT(bugprone-empty-catch) Ok: diagnostic-only; swallow lock failures, see comment above
@@ -1105,6 +1106,8 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                         // Prevent new thread creation, as explained in finishNoLock.
                         parent_pool.remaining_pool_capacity.store(-MAX_THEORETICAL_THREAD_COUNT, std::memory_order_relaxed);
                     }
+                    /// If this is not the first exception, this destroys it, and `~Exception` can log it, which allocates.
+                    ALLOW_ALLOCATIONS_IN_SCOPE;
                     exception_from_job = {};
                 }
 

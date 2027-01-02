@@ -21,9 +21,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-class TableJoin;
-class IJoin;
-using JoinPtr = std::shared_ptr<IJoin>;
 struct ColumnSize;
 
 class ExpressionActions;
@@ -156,6 +153,10 @@ public:
     /// `executeOnColumns` consumes `columns` (chunk data, in `header` order) and returns the result
     /// columns in `getSampleBlock()` order. It assumes `allow_duplicates_in_input == false`.
     [[nodiscard]] VectorWithMemoryTracking<ssize_t> getInputPositions(const Block & header) const;
+    /// The same mapping for inputs that are bound already: `bound_positions[i]` is the position in `header`
+    /// that input `i` of the DAG reads, if any. Throws unless each position is a column of `header` that one input reads.
+    [[nodiscard]] VectorWithMemoryTracking<ssize_t> getInputPositions(
+        const Block & header, const ActionsDAG::InputPositions & bound_positions) const;
     Columns executeOnColumns(
         Columns columns,
         const Block & header,
@@ -189,6 +190,11 @@ public:
     /// uncompressed size> among the columns in `column_sizes`, otherwise `getSmallestColumn`.
     static NameAndTypePair getCheapestColumnToRead(
         const NamesAndTypesList & columns, const std::unordered_map<std::string, ColumnSize> & column_sizes, bool skip_subcolumns = true);
+
+    /// Nodes executed lazily (inside a short-circuit argument) that cannot be executed on all rows, see `canBeExecutedOnMoreRows`.
+    /// A DAG output is always executed on all rows, so such a node must not become one.
+    static UnorderedSetWithMemoryTracking<const Node *> findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+        const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings);
 
     [[nodiscard]] ExpressionActionsPtr clone() const;
 
@@ -290,22 +296,6 @@ struct ArrayJoinStep : public Step
     [[nodiscard]] std::string dump() const override { return "ARRAY JOIN"; }
 };
 
-struct JoinStep : public Step
-{
-    std::shared_ptr<TableJoin> analyzed_join;
-    JoinPtr join;
-
-    NamesAndTypesList required_columns;
-    ColumnsWithTypeAndName result_columns;
-
-    JoinStep(std::shared_ptr<TableJoin> analyzed_join_, JoinPtr join_, const ColumnsWithTypeAndName & required_columns_);
-    [[nodiscard]] NamesAndTypesList getRequiredColumns() const override { return required_columns; }
-    [[nodiscard]] ColumnsWithTypeAndName getResultColumns() const override { return result_columns; }
-    void finalize(const NameSet & required_output_) override;
-    void prependProjectInput() override {} /// TODO: remove unused columns before JOIN ?
-    [[nodiscard]] std::string dump() const override { return "JOIN"; }
-};
-
 }
 
 /** The sequence of transformations over the block.
@@ -326,7 +316,7 @@ struct ExpressionActionsChain : WithContext
 
     Steps steps;
 
-    void addStep(NameSet non_constant_inputs = {});
+    void addStep(const NameSet & non_constant_inputs = {});
 
     void finalize();
 

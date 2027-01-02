@@ -112,7 +112,7 @@ typename ContextPools<ContextPtr>::Holder getPooledContext(Factory && create)
 
 /// Memory of a context as the memory tracker counts it: the holder, the context from `ZSTD_createCCtx` and the workspace
 /// that `ZSTD_compress2` allocates, each rounded up by the allocator.
-Int64 trackedSize([[maybe_unused]] ZSTD_CCtx * cctx)
+Int64 trackedSize(ZSTD_CCtx * cctx)
 {
 #if USE_JEMALLOC
     static const size_t context_size = ZSTD_sizeof_CCtx(ZstdCCtxPtr(ZSTD_createCCtx()).get());
@@ -121,6 +121,7 @@ Int64 trackedSize([[maybe_unused]] ZSTD_CCtx * cctx)
     size_t workspace_size = ZSTD_sizeof_CCtx(cctx) - context_size;
     return fixed_size + (workspace_size ? ::Memory::getActualAllocationSize(workspace_size) : 0);
 #else
+    UNUSED(cctx);
     /// Without jemalloc, the allocations of `libzstd` are not tracked: only the holder from `new` is.
     return sizeof(ZstdCCtxPtr);
 #endif

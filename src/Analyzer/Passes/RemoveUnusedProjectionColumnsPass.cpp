@@ -4,16 +4,30 @@
 
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 
 #include <Analyzer/traverseQueryTree.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
+#include <Storages/IStorage.h>
+
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
+}
 
 namespace
 {
@@ -39,6 +53,8 @@ std::unordered_set<size_t> convertUsedColumnNamesToUsedProjectionIndexes(const Q
 }
 
 /// We cannot remove aggregate functions, if query does not contain GROUP BY or arrayJoin from subquery projection
+/// With empty_result_for_aggregation_by_constant_keys_on_empty_set = 0 neither with GROUP BY: when its keys are, or later
+/// passes make them, constant, the query returns a row for an empty input only while it has aggregate functions.
 void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, std::unordered_set<size_t> & used_projection_columns_indexes)
 {
     if (auto * union_node = query_or_union_node->as<UnionNode>())
@@ -86,27 +102,99 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
         return;
     }
 
+    bool keep_aggregates = !query_node.hasGroupBy()
+        || !query_node.getContext()->getSettingsRef()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set];
+
     for (size_t i = 0; i < projection_nodes_size; ++i)
     {
         const auto & projection_node = projection_nodes[i];
-        if ((!query_node.hasGroupBy() && hasAggregateFunctionNodes(projection_node)) || hasFunctionNode(projection_node, "arrayJoin"))
+        if ((keep_aggregates && hasAggregateFunctionNodes(projection_node)) || hasFunctionNode(projection_node, "arrayJoin"))
             used_projection_columns_indexes.insert(i);
     }
 }
 
+/// `ARRAY JOIN` and other storages can return different rows for different columns, `INTERPOLATE` needs its column
+bool canReplaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
+{
+    const auto sources = extractTableExpressions(static_pointer_cast<ITableExpressionNode>(query_or_union_node), /*add_array_join=*/ true, /*recursive=*/ true);
+    return std::ranges::all_of(sources, [](const auto & source)
+    {
+        if (const auto * table_node = source->template as<TableNode>())
+            return table_node->getStorage()->isMergeTree();
+        if (const auto * query_node = source->template as<QueryNode>())
+            return !query_node->hasInterpolate();
+        return source->getNodeType() == QueryTreeNodeType::UNION;
+    });
+}
+
+void replaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
+{
+    if (const auto * union_node = query_or_union_node->as<UnionNode>())
+    {
+        std::ranges::for_each(union_node->getQueries().getNodes(), replaceUnusedColumnWithConstant);
+        return;
+    }
+
+    auto & query_node = query_or_union_node->as<QueryNode &>();
+    auto constant = std::make_shared<ConstantNode>(UInt64(1));
+    /// the aliases are already in the projection names
+    query_node.setProjectionAliasesToOverride({});
+    query_node.resolveProjectionColumns({{query_node.getProjectionColumns().front().name, constant->getResultType()}});
+    query_node.getProjection().getNodes().front() = std::move(constant);
+}
+
+void setIsRemovalOfUnusedColumnsDeferred(IQueryTreeNode & query_or_union_node, bool value)
+{
+    if (auto * query_node = query_or_union_node.as<QueryNode>())
+        query_node->setIsRemovalOfUnusedColumnsDeferred(value);
+    else
+        query_or_union_node.as<UnionNode &>().setIsRemovalOfUnusedColumnsDeferred(value);
+}
+
+}
+
+QueryTreeNodePtr RemoveUnusedProjectionColumnsPass::removeDeferred(const QueryTreeNodePtr & query_or_union_node, ContextPtr context)
+{
+    const auto * query_node = query_or_union_node->as<QueryNode>();
+    const auto * union_node = query_or_union_node->as<UnionNode>();
+
+    const bool is_deferred = query_node
+        ? query_node->isRemovalOfUnusedColumnsDeferred()
+        : (union_node && union_node->isRemovalOfUnusedColumnsDeferred());
+
+    if (!is_deferred)
+        return query_or_union_node;
+
+    auto result = query_or_union_node->clone();
+    setIsRemovalOfUnusedColumnsDeferred(*result, false);
+
+    RemoveUnusedProjectionColumnsPass().run(result, std::move(context));
+    return result;
 }
 
 void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr /*context*/)
 {
-    QueryTreeNodes nodes_to_visit = { query_tree_node };
+    struct NodeToVisit
+    {
+        QueryTreeNodePtr node;
+        /// The outermost query, or one of the queries of the outermost union.
+        bool is_outermost = false;
+    };
+
+    VectorWithMemoryTracking<NodeToVisit> nodes_to_visit;
+    nodes_to_visit.push_back({.node = query_tree_node, .is_outermost = true});
 
     while (!nodes_to_visit.empty())
     {
-        auto node_to_visit = std::move(nodes_to_visit.back());
+        auto [node_to_visit, is_outermost] = std::move(nodes_to_visit.back());
         nodes_to_visit.pop_back();
 
         std::unordered_set<QueryTreeNodePtr> subqueries_nodes_to_visit;
         std::unordered_map<QueryTreeNodePtr, std::unordered_set<std::string>> node_to_used_columns;
+
+        /// The subqueries of `IN` that stay as they are, with everything inside: see the comment in the header.
+        const bool defer_subqueries_of_in = header_must_not_change && is_outermost;
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> deferred_subqueries;
 
         /// Initialize map with query and union nodes in the FROM clause
         if (auto * query_node = node_to_visit->as<QueryNode>())
@@ -118,14 +206,30 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
 
         /// Collect information about what columns are used in the query.
         traverseQueryTree(node_to_visit,
-            [&subqueries_nodes_to_visit, &node_to_used_columns](
+            [&subqueries_nodes_to_visit, &node_to_used_columns, &deferred_subqueries, defer_subqueries_of_in](
                 const QueryTreeNodePtr & /*parent*/,
                 const QueryTreeNodePtr & child
             )
             {
+                if (defer_subqueries_of_in)
+                {
+                    /// The function is visited before its arguments.
+                    const auto * function_node = child->as<FunctionNode>();
+                    if (function_node && isNameOfInFunction(function_node->getFunctionName()))
+                    {
+                        const auto & arguments = function_node->getArguments().getNodes();
+                        if (arguments.size() == 2 && isQueryOrUnionNode(arguments[1]))
+                        {
+                            setIsRemovalOfUnusedColumnsDeferred(*arguments[1], true);
+                            deferred_subqueries.insert(arguments[1].get());
+                        }
+                    }
+                }
+
                 if (isQueryOrUnionNode(child))
                 {
-                    subqueries_nodes_to_visit.insert(child);
+                    if (!deferred_subqueries.contains(child.get()))
+                        subqueries_nodes_to_visit.insert(child);
 
                     auto * query_node = child->as<QueryNode>();
                     auto * union_node = child->as<UnionNode>();
@@ -182,17 +286,25 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
             updateUsedProjectionIndexes(query_or_union_node, used_projection_indexes);
 
             /// Keep at least 1 column if used projection columns are empty
-            if (used_projection_indexes.empty())
+            const bool no_column_is_used = used_projection_indexes.empty();
+            if (no_column_is_used)
                 used_projection_indexes.insert(0);
 
             if (auto * union_node = query_or_union_node->as<UnionNode>())
                 union_node->removeUnusedProjectionColumns(used_projection_indexes);
             else if (auto * query_node = query_or_union_node->as<QueryNode>())
                 query_node->removeUnusedProjectionColumns(used_projection_indexes);
+
+            /// then the planner reads the cheapest column, as for `count()`
+            if (no_column_is_used && canReplaceUnusedColumnWithConstant(query_or_union_node))
+                replaceUnusedColumnWithConstant(query_or_union_node);
         }
 
+        /// The queries of the outermost union give the names to its columns as well.
+        const bool subqueries_are_outermost = is_outermost && node_to_visit->as<UnionNode>() != nullptr;
+
         for (const auto & subquery_node_to_visit : subqueries_nodes_to_visit)
-            nodes_to_visit.push_back(subquery_node_to_visit);
+            nodes_to_visit.push_back({.node = subquery_node_to_visit, .is_outermost = subqueries_are_outermost});
     }
 }
 
