@@ -138,12 +138,24 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         Functions/checkHyperscanRegexp.cpp
         Functions/CastOverloadResolver.cpp
         Functions/FunctionsConversion.cpp
+        Functions/FunctionsConversionCastToDateTime.cpp
+        Functions/FunctionsConversionCastToNumber.cpp
         Functions/extractTimeZoneFromFunctionArguments.cpp
         Functions/GatherUtils/createArraySource.cpp
         Functions/GatherUtils/createValueSource.cpp
         Functions/GatherUtils/createArraySink.cpp
         Functions/GatherUtils/resizeConstantSize.cpp
         Functions/GatherUtils/resizeDynamicSize.cpp
+        PROPERTIES COMPILE_FLAGS -g1)
+endif()
+
+if (OMIT_HEAVY_DEBUG_SYMBOLS AND (SANITIZE STREQUAL "memory" OR SANITIZE STREQUAL "address,undefined"))
+    # Files that need too much memory to compile under MSan or ASan with full debug info
+    set_source_files_properties(
+        Interpreters/Aggregator.cpp
+        Interpreters/AdaptiveAggregation/Merge.cpp
+        Interpreters/AdaptiveAggregation/ProducerDelayedRecords.cpp
+        Interpreters/AdaptiveAggregation/ProducerMapsWithKeyOnlyTwin.cpp
         PROPERTIES COMPILE_FLAGS -g1)
 endif()
 
@@ -232,6 +244,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage)
 add_headers_and_sources(dbms Storages/ObjectStorage/Azure)
 add_headers_and_sources(dbms Storages/ObjectStorage/S3)
 add_headers_and_sources(dbms Storages/ObjectStorage/HDFS)
+add_headers_and_sources(dbms Storages/ObjectStorage/SFTP)
 add_headers_and_sources(dbms Storages/ObjectStorage/Local)
 add_headers_and_sources(dbms Storages/ObjectStorage/Web)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes)
@@ -256,10 +269,14 @@ add_headers_and_sources(dbms Core/MSSQL)
 add_headers_and_sources(dbms Storages/MSSQL)
 
 add_headers_and_sources(dbms Core/Streaming)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots/Local)
+add_headers_and_sources(dbms Core/Streaming/Time)
 add_headers_and_sources(dbms Storages/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
-add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound/Plan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
 if (USE_RABBITMQ)
@@ -300,6 +317,10 @@ if (USE_HDFS)
     add_headers_and_sources(dbms Storages/ObjectStorage/HDFS/Client)
 endif()
 
+if (TARGET ch_contrib::ssh)
+    add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/SFTP)
+endif()
+
 add_headers_and_sources(dbms Databases/DataLake)
 
 add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/Cached)
@@ -332,11 +353,6 @@ endif ()
 list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.cpp)
 # Changes with every commit.
 clickhouse_add_no_lto_sources(clickhouse_common_io ${CONFIG_INCLUDE_PATH}/config_version.cpp)
-
-if (NOT ENABLE_SSL)
-    list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)
-    list (REMOVE_ITEM clickhouse_common_io_headers Common/OpenSSLHelpers.h)
-endif ()
 
 add_library(clickhouse_common_io ${clickhouse_common_io_headers} ${clickhouse_common_io_sources})
 
@@ -541,9 +557,7 @@ ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/schema_privileges
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/table_privileges.sql;\
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/column_privileges.sql")
 
-if (ENABLE_SSL)
-    add_object_library(clickhouse_server_acme Server/ACME)
-endif()
+add_object_library(clickhouse_server_acme Server/ACME)
 if (TARGET ch_contrib::ssh)
     add_object_library(clickhouse_server_ssh Server/SSH)
 endif()
@@ -574,6 +588,11 @@ add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
 add_object_library(clickhouse_processors_streaming_watermarks Processors/Streaming/Watermarks)
+add_object_library(clickhouse_processors_streaming_aggregation Processors/Streaming/Aggregation)
+add_object_library(clickhouse_processors_streaming_aggregation_global Processors/Streaming/Aggregation/Global)
+add_object_library(clickhouse_processors_streaming_aggregation_states Processors/Streaming/Aggregation/States)
+add_object_library(clickhouse_processors_streaming_aggregation_window Processors/Streaming/Aggregation/Window)
+add_object_library(clickhouse_processors_streaming_aggregation_window_panes Processors/Streaming/Aggregation/Window/Panes)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
 add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
@@ -584,6 +603,7 @@ add_object_library(clickhouse_processors_queryplan_profiling_analysis Processors
 add_object_library(clickhouse_processors_queryplan_profiling_render Processors/QueryPlan/Profiling/Render)
 add_object_library(clickhouse_processors_queryplan_profiling_capture Processors/QueryPlan/Profiling/Capture)
 add_object_library(clickhouse_processors_queryplan_streaming Processors/QueryPlan/Streaming)
+add_object_library(clickhouse_processors_queryplan_streaming_aggregation Processors/QueryPlan/Streaming/Aggregation)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades Processors/QueryPlan/Optimizations/Cascades)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades_rules Processors/QueryPlan/Optimizations/Cascades/Rules)
 if (TARGET ch_contrib::substrait)
@@ -757,10 +777,6 @@ if (TARGET ch_contrib::silk_fibers)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::silk_fibers)
 endif()
 
-if (TARGET ch_contrib::crc32-vpmsum)
-    target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::crc32-vpmsum)
- endif()
-
 if (TARGET ch_contrib::jwt-cpp)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::jwt-cpp)
 endif()
@@ -800,6 +816,7 @@ target_link_libraries(
         clickhouse_common_zookeeper
         clickhouse_dictionaries_embedded
         clickhouse_parsers
+        clickhouse_parsers_dialects
         ch_contrib::lz4
         Poco::JSON
     PUBLIC
@@ -820,8 +837,7 @@ target_link_libraries(
     dbms
     PUBLIC
         boost::circular_buffer
-        boost::heap
-        boost::iostreams)
+        boost::heap)
 
 target_link_libraries(clickhouse_common_io PUBLIC
     ch_contrib::pdqsort
@@ -842,6 +858,7 @@ endif()
 
 target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::zstd)
 target_link_libraries(clickhouse_common_io PUBLIC clickhouse_lzma)
+target_link_libraries(clickhouse_common_io PUBLIC clickhouse_bzip2)
 
 if (TARGET ch_contrib::pocketfft)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::pocketfft)
@@ -883,10 +900,8 @@ endif ()
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
 target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::c-ares)
 
-if (TARGET OpenSSL::Crypto)
-    target_link_libraries(dbms PRIVATE OpenSSL::Crypto)
-    target_link_libraries (clickhouse_common_io PRIVATE OpenSSL::Crypto)
-endif ()
+target_link_libraries(dbms PRIVATE OpenSSL::Crypto)
+target_link_libraries (clickhouse_common_io PRIVATE OpenSSL::Crypto)
 
 if (ENABLE_CLIENT_AI AND TARGET ch_contrib::ai-sdk-cpp)
     target_link_libraries(dbms PUBLIC ch_contrib::ai-sdk-cpp)
@@ -911,11 +926,6 @@ if (TARGET clickhouse_grpc_protos)
     target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
 endif()
 
-if (USE_HDFS)
-    # For the checksums of the HDFS data transfer protocol.
-    target_link_libraries(dbms PRIVATE ch_contrib::crc32c)
-endif()
-
 if (TARGET ch_contrib::hivemetastore)
     target_link_libraries(dbms PRIVATE ch_contrib::hivemetastore)
 endif()
@@ -926,7 +936,7 @@ if (TARGET ch_contrib::aws_s3)
 endif()
 
 if (TARGET ch_contrib::azure_sdk)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk PRIVATE clickhouse_xml Poco::XML)
     target_link_libraries(dbms PRIVATE ch_contrib::azure_sdk)
 endif()
 
@@ -945,10 +955,6 @@ endif()
 if (TARGET ch_contrib::brotli)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::brotli)
 endif()
-
-# `crc32c` is always built (see contrib/CMakeLists.txt); the snappy framing format and
-# the Kafka protocol client (Storages/Kafka/Clients) depend on it.
-target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::crc32c)
 
 if (TARGET ch_contrib::snappy)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::snappy)
@@ -971,6 +977,10 @@ target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::fast_float)
 
 if (TARGET ch_contrib::rocksdb)
     target_link_libraries(dbms PUBLIC ch_contrib::rocksdb)
+    # The UNIQUE KEY SST writer uses RocksDB's internal filter headers; `-I` finds them before vectorscan's `util/hash.h`.
+    set_source_files_properties(Storages/MergeTree/UniqueKey/SSTIndexWriter.cpp PROPERTIES
+        COMPILE_OPTIONS "-I${ClickHouse_SOURCE_DIR}/contrib/rocksdb"
+        COMPILE_DEFINITIONS "ROCKSDB_PLATFORM_POSIX;$<$<BOOL:${OS_DARWIN}>:OS_MACOSX>")
 endif()
 
 if (TARGET ch_contrib::libpqxx)
@@ -988,10 +998,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (TARGET ch_contrib::bzip2)
-    target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::bzip2)
 endif()
 
 if (TARGET ch_contrib::libarchive)
@@ -1106,6 +1112,10 @@ if (ENABLE_TESTS)
 
     target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::heks)
 
+    if (ENABLE_BUZZHOUSE)
+        target_link_libraries(unit_tests_dbms PRIVATE clickhouse_buzzhouse_proto)
+    endif()
+
     if (USE_PULSAR)
         target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)
     endif()
@@ -1121,6 +1131,10 @@ if (ENABLE_TESTS)
 
     if (TARGET ch_contrib::brotli)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::brotli)
+    endif()
+
+    if (TARGET ch_contrib::vectorscan)
+        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::vectorscan)
     endif()
 
     if (TARGET ch_contrib::simdjson)

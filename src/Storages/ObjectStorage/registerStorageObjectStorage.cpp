@@ -16,6 +16,7 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Storages/ObjectStorage/GCS/Configuration.h>
 #endif
@@ -58,7 +59,7 @@ namespace
 {
 
 // LocalObjectStorage is only supported for Iceberg Datalake operations where Avro format is required. For regular file access, use FileStorage instead.
-#if USE_AWS_S3 || USE_AZURE_BLOB_STORAGE || USE_HDFS || USE_AVRO
+#if USE_AWS_S3 || USE_AZURE_BLOB_STORAGE || USE_HDFS || USE_AVRO || USE_SSH
 
 bool hasClusterVariant(std::string_view engine_name)
 {
@@ -66,6 +67,7 @@ bool hasClusterVariant(std::string_view engine_name)
         AzureClusterDefinition::non_clustered_storage_engine_name,
         S3ClusterDefinition::non_clustered_storage_engine_name,
         HDFSClusterDefinition::non_clustered_storage_engine_name,
+        SFTPClusterDefinition::non_clustered_storage_engine_name,
         IcebergClusterDefinition::non_clustered_storage_engine_name,
         IcebergS3ClusterDefinition::non_clustered_storage_engine_name,
         IcebergAzureClusterDefinition::non_clustered_storage_engine_name,
@@ -88,7 +90,16 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
 {
     const auto context = args.getLocalContext();
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
-    StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, context, false, &args.table_id);
+    configuration->may_keep_format_unresolved = configuration->is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
+    configuration->belongs_to_table = true;
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        args.engine_args,
+        context,
+        false,
+        &args.table_id,
+        args.mode,
+        args.is_restore_from_backup);
 
     // Format settings come from the server's settings, as for `File` and `URL`, plus the SETTINGS clause. Not from the
     // session: the definition does not keep them, so the table would read differently once it is attached again, e.g.
@@ -97,10 +108,16 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
     std::optional<FormatSettings> format_settings;
     if (args.storage_def->settings)
     {
+        SettingsChanges format_changes = args.storage_def->settings->changes;
+        // `Settings` cannot check the valueless form of a data lake setting it does not have.
+        if (configuration->isDataLakeConfiguration())
+            std::erase_if(format_changes, [](const SettingChange & change)
+                { return DataLakeStorageSettings::hasBuiltin(change.name) && !Settings::hasBuiltin(change.name); });
+
         Settings settings = global_context->getSettingsCopy();
 
         // Applying the changes validates the values, not the names.
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
 
         format_settings = getFormatSettings(global_context, settings);
     }
@@ -146,7 +163,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
         configuration,
         // We only want to perform write actions (e.g. create a container in Azure) when the table is being created,
         // and we want to avoid it when we load the table after a server restart.
-        configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, std::nullopt),
+        configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, /* credentials_provider */ nullptr),
         context_copy, /// Use global context.
         args.table_id,
         args.columns,
@@ -824,6 +841,8 @@ CREATE TABLE my_s3_table(name String, value UInt32)
 ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(role_arn = 'arn:aws:iam::111111111111:role/ClickHouseAccessRole-001', external_id = 'my-external-id'), 'CSV')
 ```
 
+ClickHouse sends the `AssumeRole` request to the STS endpoint of the region, `sts.<region>.amazonaws.com`. Since version 27.1, the `AWS_ENDPOINT_URL_STS` environment variable of the server replaces this endpoint, for example for an S3-compatible store that has its own STS endpoint.
+
 ## See also {#see-also}
 
 - [s3 table function](/reference/functions/table-functions/s3)
@@ -1172,6 +1191,91 @@ up to `dfs_client_failover_max_attempts` times.
 }
 #endif
 
+#if USE_SSH
+static void registerStorageSFTP(StorageFactory & factory)
+{
+    factory.registerStorage(SFTPDefinition::storage_engine_name, [=](const StorageFactory::Arguments & args)
+    {
+        checkStorageSettingNames(args);
+        auto configuration = std::make_shared<StorageSFTPConfiguration>();
+        return createStorageObjectStorage(args, configuration);
+    },
+    sftpSecretArguments(0),
+    {
+        .supports_settings = true,
+        .supports_sort_order = true, // for partition by
+        .supports_schema_inference = true,
+        .source_access_type = AccessTypeObjects::Source::SFTP,
+        .named_collection_argument = true,
+        .has_builtin_setting_fn = StorageObjectStorageSettings::hasBuiltin,
+    },
+    Documentation{
+        .description = R"DOCS_MD(
+# SFTP table engine
+
+This engine reads files from a server over SFTP, the file transfer protocol that works on top of SSH. It is similar to the [File](/reference/engines/table-engines/special/file) and [URL](/reference/engines/table-engines/special/url) engines. The files can be read, but not written.
+
+## Usage {#usage}
+
+```sql
+CREATE TABLE sftp_table (name String, value UInt32)
+    ENGINE = SFTP(url [, format [, compression_method]] [, user = '...'] [, password = '...'] [, private_key = '...'] [, private_key_passphrase = '...'] [, host_key = '...'])
+```
+
+**Engine parameters**
+
+- `url` — The address of the files: `sftp://[user[:password]@]host[:port]/path`. The default port is 22. The path is absolute. A path that starts with `/~/` is relative to the home directory of the user. The path can contain globs: `*`, `?`, `{abc,def}`, `{N..M}` where `N` and `M` are numbers, and `**`. Repeated `/` in the path mean the same as one `/`. Starting with the component of the first glob, the path cannot have `.`, `..` or empty components, also as alternatives in `{abc,def}`: this part is compared with the listings of directories, which have none of them. A path whose only glob is one `{abc,def}` is not limited this way. Special characters in the user name and in the password have to be percent-encoded, and the characters `?`, `#` and `|` are not allowed there otherwise.
+- `format` — The [format](/reference/formats/index) of the files. By default, it is determined by the file name.
+- `compression_method` — The compression of the files. By default, it is determined by the file name.
+- `user` — The user name, if it is not in the URL.
+- `password` — The password, if it is not in the URL.
+- `private_key` — The private key for the `publickey` authentication method: the content of a key file in the OpenSSH or the PEM format, not a path to the file.
+- `private_key_passphrase` — The passphrase of the private key, if the key is encrypted.
+- `host_key` — The host key that the server must have: either its fingerprint (`SHA256:...`) or the public key as it is written in the `known_hosts` file (`ssh-ed25519 AAAA...`).
+
+The parameters can also be passed using [named collections](/concepts/features/configuration/server-config/named-collections) with the keys `url`, `filename`, `format`, `structure`, `compression_method`, `user`, `password`, `private_key`, `private_key_passphrase` and `host_key`.
+
+If the columns are not specified, the structure of the table is inferred from the data.
+
+**Example**
+
+```sql
+CREATE TABLE exports
+    ENGINE = SFTP('sftp://reader@sftp.example.com/exports/2026/*.csv.gz', 'CSVWithNames',
+        password = 'secret',
+        host_key = 'SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE');
+
+SELECT count() FROM exports;
+```
+
+## Implementation details {#implementation-details}
+
+- Reads can be parallel: a table opens up to `sftp_max_connections` connections to the server, and the files, as well as the parts of a file in a columnar format such as Parquet, are read through different connections. A connection that is not used for 30 seconds is closed.
+- Writing is not supported.
+- A table connects to the server when it is read, so creating it with a specified structure does not require the server to be available.
+- A table always verifies the host key of the server, so it needs the `host_key` argument or the server in the known hosts file. The `sftp_strict_host_key_checking` setting does not apply to tables: a table is read by other sessions, and its definition does not keep the settings of the session that has created it.
+- The timeouts (`sftp_connect_timeout_ms`, `sftp_request_timeout_ms`) and `sftp_max_connections` are the ones of the query that reads the table. The connections are shared by the queries that read the table at the same time, so the values of the query that has started last are in effect for all of them.
+
+The verification of the host key of the server, the authentication, the globs in the path and the settings are described in the documentation of the [sftp](/reference/functions/table-functions/sftp) table function.
+
+## Virtual columns {#virtual-columns}
+
+- `_path` — Path to the file. Type: `LowCardinality(String)`.
+- `_file` — Name of the file. Type: `LowCardinality(String)`.
+- `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
+- `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
+- `_etag` — SFTP has no ETag, so the value is made of the modification time of the file in seconds and its size: `<mtime>_<size>`. It is empty if one of them is unknown. Type: `LowCardinality(String)`.
+
+**See Also**
+
+- [sftp table function](/reference/functions/table-functions/sftp)
+- [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
+)DOCS_MD",
+        .syntax = "ENGINE = SFTP(url [, format] [, compression] [, user = '...'] [, password = '...'] [, private_key = '...'] [, private_key_passphrase = '...'] [, host_key = '...'])",
+        .related = {"URL", "File"}});
+}
+#endif
+
 void registerStorageObjectStorage(StorageFactory & factory);
 void registerStorageObjectStorage(StorageFactory & factory)
 {
@@ -1186,6 +1290,9 @@ void registerStorageObjectStorage(StorageFactory & factory)
 #endif
 #if USE_HDFS
     registerStorageHDFS(factory);
+#endif
+#if USE_SSH
+    registerStorageSFTP(factory);
 #endif
     UNUSED(factory);
 }
@@ -1300,22 +1407,24 @@ Without an explicit schema, the Iceberg table must already exist in storage. To 
 
 ```sql
 CREATE TABLE iceberg_table_s3
-    ENGINE = IcebergS3(url, [, NOSIGN | access_key_id, secret_access_key, [session_token]], format, [,compression], [,extra_credentials])
+    ENGINE = IcebergS3(url, [, NOSIGN | access_key_id, secret_access_key, [session_token]], format, [,extra_credentials])
 
 CREATE TABLE iceberg_table_azure
-    ENGINE = IcebergAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression])
+    ENGINE = IcebergAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format])
 
 CREATE TABLE iceberg_table_hdfs
-    ENGINE = IcebergHDFS(path_to_table, [,format] [,compression_method])
+    ENGINE = IcebergHDFS(path_to_table, [,format])
 
 CREATE TABLE iceberg_table_local
-    ENGINE = IcebergLocal(path_to_table, [,format] [,compression_method])
+    ENGINE = IcebergLocal(path_to_table, [,format])
 ```
 
 ## Engine arguments {#engine-arguments}
 
 Description of the arguments coincides with description of arguments in engines `S3`, `AzureBlobStorage`, `HDFS` and `File` correspondingly.
-`format` stands for the format of data files in the Iceberg table.
+`format` stands for the format of data files in the Iceberg table, and accepts only `Parquet`, `ORC`, `Avro` or `Vortex`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+Unlike the plain object-storage engines, data lake engines do not accept a `compression_method` (or `compression`) argument other than `auto` (the default; an empty string means the same) or `none`: the data files use the format's own internal codec, so the outer codec would be silently dropped on write and misinterpreted on read. Control file compression with the format-specific setting (for example, `output_format_parquet_compression_method`) instead.
 
 For `IcebergS3`, an optional `extra_credentials` parameter can be used to pass a `role_arn` for role-based access in ClickHouse Cloud. See [Secure S3](/products/cloud/guides/data-sources/accessing-s3-data-securely) for configuration steps.
 
@@ -1444,14 +1553,14 @@ ClickHouse supports time travel for Iceberg tables, allowing you to query histor
 Over time, frequent writes to an Iceberg table can accumulate a large number of small manifest files in the current snapshot's manifest list. A long manifest list slows down query planning, because every manifest file has to be read to discover the data files. ClickHouse can compact these manifest files into fewer, larger ones using the `OPTIMIZE TABLE ... MANIFEST` statement:
 
 ```sql
-OPTIMIZE TABLE example_table MANIFEST SETTINGS allow_experimental_iceberg_compaction = 1;
+OPTIMIZE TABLE example_table MANIFEST SETTINGS allow_iceberg_compaction = 1;
 ```
 
 This produces a new snapshot (a `replace` operation) that references the same data files through a consolidated set of manifest files. No data files are rewritten and no rows are added, deleted, or deduplicated — only the manifest layer is rearranged.
 
 ### Requirements and behavior {#manifest-compaction-behavior}
 
-- The feature is experimental and gated behind the `allow_experimental_iceberg_compaction` setting. The statement throws an exception if the setting is not enabled.
+- The feature is experimental and gated behind the `allow_iceberg_compaction` setting. The statement throws an exception if the setting is not enabled.
 - Compaction is only attempted when the number of manifest files in the current snapshot's manifest list exceeds the threshold given by the `iceberg_manifest_min_count_to_compact` setting (default `100`, the documented default of the Iceberg table property `commit.manifest.min-count-to-merge`). If the current count is less than or equal to the threshold, compaction is skipped and no new snapshot is created. Set the threshold lower to compact more eagerly.
 - `OPTIMIZE TABLE ... MANIFEST` is supported only for Iceberg tables. Running it against any other table engine throws an exception.
 - `OPTIMIZE TABLE ... MANIFEST` is supported only for Iceberg format-version 2 tables. Running it against a format-version 1 table throws an exception, and so does running it against a format-version 3 table, because the v3 row-lineage `first_row_id` metadata is not yet round-tripped through the manifest rewrite.
@@ -1713,14 +1822,14 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 The settings which are stored only in the table definition, and not in the Iceberg metadata, can be changed for an existing table with `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING`:
 
 - the lookup of the metadata file: `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field` and `iceberg_metadata_async_prefetch_period_ms`;
-- the background compaction and the cleanup after it: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (or its alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge` and `iceberg_compaction_max_rows_to_merge`.
+- the background compaction and the cleanup after it: `allow_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (or its alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge` and `iceberg_compaction_max_rows_to_merge`.
 
-The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_experimental_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not have individual table definitions, so these table-only settings cannot be modified. Only settings that the database applies to every table can be changed with `ALTER DATABASE ... MODIFY SETTING`; see [table settings](/engines/database-engines/datalakecatalog#table-settings).
+The new values take effect for subsequent queries and are stored in the table definition. The background jobs of the table are stopped while the settings are changed and started again with the new settings, so switching `allow_iceberg_compaction` off stops the background compaction of the table, and switching it on starts it. Other settings cannot be modified, and a settings change cannot be combined with other `ALTER` commands in one query. Tables of a `DataLakeCatalog` database do not have individual table definitions, so these table-only settings cannot be modified. Only settings that the database applies to every table can be changed with `ALTER DATABASE ... MODIFY SETTING`; see [table settings](/engines/database-engines/datalakecatalog#table-settings).
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;
 ALTER TABLE example_table RESET SETTING iceberg_use_version_hint;
-ALTER TABLE example_table MODIFY SETTING allow_experimental_iceberg_compaction = 0;
+ALTER TABLE example_table MODIFY SETTING allow_iceberg_compaction = 0;
 ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, iceberg_data_file_size_lower_threshold_compaction = 268435456;
 ```
 
@@ -1977,22 +2086,24 @@ Creating `Paimon*` tables is gated by `enable_paimon_storage_engine` (disabled b
 SET enable_paimon_storage_engine = 1;
 
 CREATE TABLE paimon_table_s3
-    ENGINE = PaimonS3(url, [, access_key_id, secret_access_key] [,format] [,compression])
+    ENGINE = PaimonS3(url, [, access_key_id, secret_access_key] [,format])
 
 CREATE TABLE paimon_table_azure
-    ENGINE = PaimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format] [,compression_method])
+    ENGINE = PaimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
 
 CREATE TABLE paimon_table_hdfs
-    ENGINE = PaimonHDFS(path_to_table, [,format] [,compression_method])
+    ENGINE = PaimonHDFS(path_to_table, [,format])
 
 CREATE TABLE paimon_table_local
-    ENGINE = PaimonLocal(path_to_table, [,format] [,compression_method])
+    ENGINE = PaimonLocal(path_to_table, [,format])
 ```
 
 ## Engine arguments {#engine-arguments}
 
 Description of the arguments coincides with description of arguments in engines `S3`, `AzureBlobStorage`, `HDFS` and `File` correspondingly.
-`format` stands for the format of data files in the Paimon table.
+`format` stands for the format of data files in the Paimon table, and accepts only `Parquet`, `ORC` or `Avro`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+Unlike the plain object-storage engines, data lake engines do not accept a `compression_method` (or `compression`) argument other than `auto` (the default; an empty string means the same) or `none`: the data files use the format's own internal codec, so the outer codec would be silently dropped on write and misinterpreted on read. Control file compression with the format-specific setting (for example, `output_format_parquet_compression_method`) instead.
 
 Engine parameters can be specified using [Named Collections](/concepts/features/configuration/server-config/named-collections)
 
@@ -2283,7 +2394,7 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |TIME(p),TIME     |Int64      |
 |TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
 |TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
-|CHAR(n)     |FixedString(n)      |
+|CHAR(n)     |String      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2516,9 +2627,11 @@ void registerStorageDeltaLake(StorageFactory & factory)
                         configuration = std::make_shared<StorageS3DeltaLakeConfiguration>(storage_settings);
                         break;
                     }
+#if USE_AZURE_BLOB_STORAGE
                     case ObjectStorageType::Azure:
                         configuration = std::make_shared<StorageAzureDeltaLakeConfiguration>(storage_settings);
                         break;
+#endif
                     case ObjectStorageType::Local:
                         configuration = std::make_shared<StorageLocalDeltaLakeConfiguration>(storage_settings);
                         break;
@@ -2638,11 +2751,11 @@ ENGINE = DeltaLake(gcs_creds, url = 'https://storage.googleapis.com/<bucket>/<pa
 ```sql
 -- Account key
 CREATE TABLE table_name
-ENGINE = DeltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression])
+ENGINE = DeltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format])
 
 -- Workload identity (mutually exclusive with account_name / account_key)
 CREATE TABLE table_name
-ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression])
+ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format])
 ```
 
 **Arguments**
@@ -2654,6 +2767,10 @@ ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_cre
 - `account_name` — Azure storage account name
 - `account_key` — Azure storage account key
 - `extra_credentials` — Optional alternative to `account_name` / `account_key`. Use `client_id` and `tenant_id` for Azure workload identity authentication. Cannot be combined with account credentials. This is not the S3 `role_arn` form of `extra_credentials`.
+
+`format` accepts only `Parquet`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+Data lake engines do not accept a `compression_method` (or `compression`) argument other than `auto` (the default; an empty string means the same) or `none`: the data files use the format's own internal codec, so the outer codec would be silently dropped on write and misinterpreted on read. Control file compression with the format-specific setting (for example, `output_format_parquet_compression_method`) instead.
 
 Engine parameters can be specified using [Named Collections](/concepts/features/configuration/server-config/named-collections). Named collections accept the same `client_id` and `tenant_id` keys.
 
@@ -2702,9 +2819,27 @@ Writing using the table engine is supported only through delta kernel.
 Writes work for S3 and GCS, and for Azure from version 26.9.
 </Note>
 
+Since version 26.12, an `INSERT` writes a checkpoint every `delta.checkpointInterval` commits (10 by default), so reading the table does not replay its whole log.
+
 ### Data cache {#data-cache}
 
 The `DeltaLake` table engine and table function support data caching, the same as `S3`, `AzureBlobStorage`, `HDFS` storages. See ["S3 table engine"](/reference/engines/table-engines/integrations/s3#data-cache) for more details.
+
+## Progress and estimated run time of a query {#query-progress}
+
+A query that reads a Delta Lake table finds out how much it has to read from the Delta log, before it reads the data files. The totals are in the `total_rows_approx` and `total_bytes_approx` columns of `system.processes` and in the progress sent to the client, soon after the query starts, so the run time of the query can be estimated as `elapsed * total_rows_approx / read_rows`. The `max_estimated_execution_time` and `max_rows_to_read` settings check the same total number of rows.
+
+The totals are reported once, when all the data files of the query are known, and they cover the data files left after:
+
+- pruning by the values of the partition columns;
+- pruning by the statistics of the data files recorded in the Delta log (`minValues`, `maxValues`, `nullCount`).
+
+What is skipped later, while a data file is read, is still in the totals: row groups and pages skipped by the statistics and Bloom filters of the Parquet file, rows filtered out by `PREWHERE`, row groups skipped by the query condition cache. With a selective filter `read_rows` can therefore stay below `total_rows_approx`, and the estimate of the run time is then an upper bound.
+
+- `total_rows_approx` is the sum of `numRecords` of the data files; the rows removed by deletion vectors are counted. It is reported only if every data file has `numRecords` in the Delta log. Otherwise the number of rows of the query is not known, and it is not reported at all, rather than as a sum over a part of the files.
+- `total_bytes_approx` is the total size of the data files, which the Delta log always has. Use it when `total_rows_approx` is not known. It counts whole files, while `read_bytes` counts only the columns that the query reads, so compare it with `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, the size of the data files that the query has finished reading: `elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`.
+
+If a query reads more data files than one listing batch holds (1000 by default for S3, see `s3_list_object_keys_size`), the totals take one more pass over the Delta log. The `delta_lake_report_scan_totals_upfront` setting turns this behaviour off: `total_rows_approx` then grows as the data files are opened. It also does so if the query has a filter on the `_path` or `_file` virtual columns, and if the read is distributed over a cluster.
 
 ## See also {#see-also}
 
@@ -2793,8 +2928,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
         },
         Documentation{
             .description = "Provides an integration with existing Delta Lake tables stored in Microsoft Azure Blob Storage, supporting both reads and writes (writes from version 26.9).",
-            .syntax = "ENGINE = DeltaLakeAzure(connection_string | storage_account_url, container_name, blobpath, [account_name, account_key, format, compression])\n"
-                      "ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression])",
+            .syntax = "ENGINE = DeltaLakeAzure(connection_string | storage_account_url, container_name, blobpath, [account_name, account_key, format])\n"
+                      "ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format])",
             .related = {"DeltaLake"}});
 #    endif
     factory.registerStorage(

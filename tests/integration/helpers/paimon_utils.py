@@ -71,7 +71,7 @@ TYPES_EXPECTED_SCHEMA = [
     ["f_decimal", "Nullable(Decimal(9, 1))"],
     ["f_decimal2", "Nullable(Decimal(18, 1))"],
     ["f_decimal3", "Nullable(Decimal(38, 1))"],
-    ["f_char", "Nullable(FixedString(1))"],
+    ["f_char", "Nullable(String)"],
     ["f_varchar", "Nullable(String)"],
     ["f_string", "Nullable(String)"],
     ["f_binary", "Nullable(String)"],

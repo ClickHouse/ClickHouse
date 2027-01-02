@@ -1,7 +1,7 @@
 #!/bin/bash
 # Verify that the init scripts run when the password of `default` comes from a mounted read-only `users.d`, without
 # any `CLICKHOUSE_*` user settings, and an init script passes that password itself: the entrypoint must not need
-# the credentials from the environment to see that the temporary server is ready, as `entrypoint.sh` uses `/ping`.
+# the credentials from the environment to see that the temporary server is ready: it uses `/ping`.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

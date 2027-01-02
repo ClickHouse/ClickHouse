@@ -8,6 +8,7 @@
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
+#include <DataTypes/TypeTree.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/IAST.h>
@@ -271,6 +272,11 @@ bool isVariantExtension(const DataTypePtr & from_type, const DataTypePtr & to_ty
     }
 
     return true;
+}
+
+bool hasVariantType(const DataTypePtr & type)
+{
+    return anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t); });
 }
 
 

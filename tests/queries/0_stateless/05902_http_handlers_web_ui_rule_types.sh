@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: the `acme` handler type exists only with `USE_SSL`, and the fast test build has no SSL
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -13,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # `addCommonDefaultHandlersFactory` in src/Server/HTTPHandlerFactory.cpp, which registers the same
 # handler classes on those paths. A url that no rule claims still answers, with 404.
 #
-# The section also carries a rule of type `acme`, accepted only in an SSL-enabled build. Its url is
+# The section also carries a rule of type `acme`. Its url is
 # restricted to GET and the test sends it a HEAD: the rule's own method filter rejects that request
 # and no other rule claims the url either, so the answer is 404. The url is deliberately never
 # requested with GET -- `ACME::Client::requestChallenge` (src/Server/ACME/Client.cpp) waits one

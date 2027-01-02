@@ -19,6 +19,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Poco/Util/AbstractConfiguration.h>
 
 #include <chrono>
 #include <string_view>
@@ -106,18 +107,30 @@ void QueryMetricLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_idx = 0;
 
-    columns[column_idx++]->insert(query_id);
-    columns[column_idx++]->insert(getFQDNOrHostName());
-    columns[column_idx++]->insert(VERSION_STRING);
-    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
-    columns[column_idx++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[column_idx++]->insert(event_time);
-    columns[column_idx++]->insert(event_time_microseconds);
-    columns[column_idx++]->insert(memory_usage);
-    columns[column_idx++]->insert(peak_memory_usage);
+    columns[column_idx]->insert(query_id);
+    ++column_idx;
+    columns[column_idx]->insert(getFQDNOrHostName());
+    ++column_idx;
+    columns[column_idx]->insert(VERSION_STRING);
+    ++column_idx;
+    columns[column_idx]->insert(SYSTEM_PROCESSOR);
+    ++column_idx;
+    columns[column_idx]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++column_idx;
+    columns[column_idx]->insert(event_time);
+    ++column_idx;
+    columns[column_idx]->insert(event_time_microseconds);
+    ++column_idx;
+    columns[column_idx]->insert(memory_usage);
+    ++column_idx;
+    columns[column_idx]->insert(peak_memory_usage);
+    ++column_idx;
 
     for (size_t i = 0, end = ProfileEvents::end(); i < end; ++i)
-        columns[column_idx++]->insert(profile_events[i]);
+    {
+        columns[column_idx]->insert(profile_events[i]);
+        ++column_idx;
+    }
 }
 
 void QueryMetricLog::shutdown()
@@ -170,6 +183,11 @@ void QueryMetricLog::collectMetric(const ProcessList & process_list, String quer
 /// If we locked it to make TSA happy, TSAN build would falsely complain about `lock-order-inversion (potential deadlock)`
 /// which is not a real issue since QueryMetricLogStatus's mutex cannot be locked by anything else
 /// until we add it to the queries map.
+UInt64 QueryMetricLog::parseCollectIntervalMilliseconds(const Poco::Util::AbstractConfiguration & config)
+{
+    return config.getUInt64("query_metric_log.collect_interval_milliseconds", 1000);
+}
+
 void QueryMetricLog::startQuery(const String & query_id, TimePoint start_time, UInt64 interval_milliseconds) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     QueryMetricLogStatus query_status;

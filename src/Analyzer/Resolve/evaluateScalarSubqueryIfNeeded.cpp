@@ -19,6 +19,7 @@
 
 #include <Core/Settings.h>
 #include <Columns/ColumnNullable.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -31,6 +32,7 @@
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SipHash.h>
 
 namespace ProfileEvents
 {
@@ -146,9 +148,22 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     node_without_alias->removeAlias();
 
     QueryTreeNodePtrWithHash node_with_hash(node_without_alias);
+
+    auto view_source = context->getViewSource();
+    const bool reads_view_source = view_source && subtreeHasViewSource(node_without_alias.get(), *context);
+
+    /// The same subquery has another value in a scope where `additional_table_filters` do not apply to the inserted block.
+    if (reads_view_source && context->ignoresAdditionalTableFilters(*view_source))
+    {
+        SipHash hash;
+        hash.update(node_with_hash.hash);
+        hash.update("ignores additional_table_filters");
+        node_with_hash.hash = getSipHash128AsPair(hash);
+    }
+
     auto str_hash = DB::toString(node_with_hash.hash);
 
-    bool can_use_global_scalars = !only_analyze_subquery && !(context->getViewSource() && subtreeHasViewSource(node_without_alias.get(), *context));
+    bool can_use_global_scalars = !only_analyze_subquery && !reads_view_source;
 
     auto & scalars_cache = early_short_circuit_type_inference_in_process
         ? scalar_subquery_to_scalar_value_type_only
@@ -251,10 +266,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 /// Here we wrap type to nullable if we can.
                 /// It is needed cause if subquery return no rows, it's result will be Null.
                 /// In case of many columns, do not check it cause tuple can't be nullable.
-                if (!column.type->isNullable() && column.type->canBeInsideNullable())
+                if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
                 {
-                    column.type = makeNullable(column.type);
-                    column.column = makeNullable(column.column);
+                    column.type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(column.type));
+                    column.column = makeNullableOrLowCardinalityNullable(column.column);
                 }
             } else
             {
@@ -367,14 +382,14 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                         types = {make_intrusive<DataTypeTuple>(types)};
 
                     type = types[0];
-                    if (!type->isNullable())
+                    if (!canContainNull(*type))
                     {
-                        if (!type->canBeInsideNullable())
+                        if (!removeLowCardinality(type)->canBeInsideNullable())
                             throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
                                 "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                 type->getName());
 
-                        type = makeNullable(type);
+                        type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(type));
                     }
                 }
 
