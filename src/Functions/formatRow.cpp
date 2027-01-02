@@ -1,4 +1,5 @@
 #include <Columns/ColumnString.h>
+#include <Common/SipHash.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
@@ -121,6 +122,18 @@ public:
         }
 
         return col_str;
+    }
+
+    /// The format settings and the argument names decide the result.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(format_settings.source_settings_hash.value_or(0));
+        hash.update(arguments_column_names.size());
+        for (size_t i = 1; i < arguments_column_names.size(); ++i)
+        {
+            hash.update(arguments_column_names[i].size());
+            hash.update(arguments_column_names[i]);
+        }
     }
 
 private:

@@ -5957,9 +5957,57 @@ static std::vector<const ActionsDAG::Node *> getNodesInSerializedOrder(const Act
     return ordered_nodes;
 }
 
+static bool isArgumentUsedUnderOtherName(const ActionsDAG::Node & node, const Names & names, size_t argument)
+{
+    return !names[argument].empty() && names[argument] != node.children[argument]->result_name;
+}
+
+/// The argument names of a function that uses them, if one of them is not the name of its argument node.
+static std::optional<Names> tryGetArgumentNamesToAlias(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return {};
+    auto names = node.function_base->getUsedArgumentNames();
+    if (!names || names->size() != node.children.size())
+        return {};
+    for (size_t i = 0; i < names->size(); ++i)
+        if (isArgumentUsedUnderOtherName(node, *names, i))
+            return names;
+    return {};
+}
+
+std::optional<ActionsDAG> ActionsDAG::tryCloneWithUsedArgumentNames(NodeMapping & old_to_new_nodes) const
+{
+    if (std::ranges::none_of(nodes, [](const Node & node) { return tryGetArgumentNamesToAlias(node).has_value(); }))
+        return {};
+
+    auto copy = clone(old_to_new_nodes);
+    /// The added aliases go to the end of the list: the loop reaches them and skips them.
+    for (auto & node : copy.nodes)
+    {
+        if (auto names = tryGetArgumentNamesToAlias(node))
+        {
+            for (size_t i = 0; i < names->size(); ++i)
+                if (isArgumentUsedUnderOtherName(node, *names, i))
+                    node.children[i] = &copy.addAlias(*node.children[i], (*names)[i]);
+        }
+    }
+    return copy;
+}
+
 UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> ActionsDAG::getNodeToIdMap() const
 {
     UnorderedMapWithMemoryTracking<const Node *, size_t> node_to_id;
+
+    NodeMapping old_to_new_nodes;
+    if (const auto copy = tryCloneWithUsedArgumentNames(old_to_new_nodes))
+    {
+        const auto copy_node_to_id = copy->getNodeToIdMap();
+        for (const auto & [node, copy_node] : old_to_new_nodes)
+            node_to_id.emplace(node, copy_node_to_id.at(copy_node));
+        return node_to_id;
+    }
+
     for (const auto * node : getNodesInSerializedOrder(*this))
         node_to_id.emplace(node, node_to_id.size());
 
@@ -5994,6 +6042,13 @@ void ActionsDAG::serialize(
 void ActionsDAG::serializeNodes(
     WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
 {
+    NodeMapping old_to_new_nodes;
+    if (const auto copy = tryCloneWithUsedArgumentNames(old_to_new_nodes))
+    {
+        copy->serializeNodes(out, version, registry, input_header);
+        return;
+    }
+
     size_t nodes_size = nodes.size();
     writeVarUInt(nodes_size, out);
 
