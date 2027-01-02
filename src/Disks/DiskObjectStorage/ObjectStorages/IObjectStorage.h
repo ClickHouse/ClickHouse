@@ -29,6 +29,7 @@
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/WriteMode.h>
+#include <IO/StorageCredentialsProvider.h>
 
 #include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 
@@ -676,15 +677,6 @@ public:
     }
 #endif
 
-    /// Invokes the catalog-vended credentials refresh callback (e.g. for Glue / Unity / REST
-    /// data-lake tables) and atomically swaps the internal S3 client to one signed with the
-    /// fresh credentials. Returns true if the callback was present and a new client was
-    /// installed. Used by delta-kernel's `ExpiredToken` recovery path, which bypasses the
-    /// `ReadBufferFromS3` / `getObjectMetadata` error handlers that normally invoke this.
-    virtual bool tryRefreshCredentialsViaCallback() { return false; }
-
-    [[nodiscard]] virtual bool hasCredentialsRefreshCallback() const { return false; }
-
 #if USE_AZURE_BLOB_STORAGE || USE_AWS_S3
     /// Assign tag on objects
     virtual void tagObjects( /// NOLINT
@@ -696,6 +688,15 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The method 'tagObjects' is only implemented for S3 and Azure storages");
     }
 #endif
+
+    /// The provider of the credentials that a data lake catalog vends. `nullptr` if the credentials have another origin.
+    [[nodiscard]] virtual StorageCredentialsProviderPtr getCredentialsProvider() const { return nullptr; }
+
+    /// The identity of the credentials with which this storage reads, for the keys of the caches that answer without a
+    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
+    [[nodiscard]] virtual std::optional<String> getCredentialsIdentityForCacheKey() const { return std::nullopt; }
 
     /// Returns the inner (unwrapped) object storage for decorator types such as `CachedObjectStorage`.
     /// Returns nullptr for non-decorator types, meaning this storage is already the base.
@@ -732,5 +733,13 @@ private:
 };
 
 using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
+
+/// The innermost object storage under all decorators (see `getUnderlying`), or `object_storage` itself.
+inline ObjectStoragePtr getInnermostObjectStorage(ObjectStoragePtr object_storage)
+{
+    while (auto underlying = object_storage->getUnderlying())
+        object_storage = std::move(underlying);
+    return object_storage;
+}
 
 }
