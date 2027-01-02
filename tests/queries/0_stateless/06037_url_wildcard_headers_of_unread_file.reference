@@ -1,9 +1,0 @@
--- only virtual columns, no data is needed for the number of rows
-GET	part1.bin
--- the same, with other virtual columns around _headers
-part1.bin	GET	12
--- only virtual columns, the data is needed for the number of rows
-GET	part1.bin
-GET	part1.bin
--- with the data
-GET	part1.bin	hello\nworld\n

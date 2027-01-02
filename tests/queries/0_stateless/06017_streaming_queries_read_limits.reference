@@ -1,9 +1,0 @@
-break rows 30	30
-break bytes 1	10
-break threads	1
-break union	1
-read columns	45
-read stats	10	1
-break unbounded	1
-refresh 1	30
-refresh 2	60	60

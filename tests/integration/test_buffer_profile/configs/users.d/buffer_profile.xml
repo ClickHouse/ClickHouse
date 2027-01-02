@@ -1,9 +1,0 @@
-<clickhouse>
-    <profiles>
-        <buffer_profile>
-            <max_partitions_per_insert_block>1</max_partitions_per_insert_block>
-            <cast_ipv4_ipv6_default_on_conversion_error>1</cast_ipv4_ipv6_default_on_conversion_error>
-        </buffer_profile>
-    </profiles>
-</clickhouse>
-

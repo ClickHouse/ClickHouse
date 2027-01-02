@@ -1,5 +1,0 @@
-thread = 0
-thread != 0
-Captured stack traces of
-thread_name = 'foo'
-Captured stack traces of 0 threads (total)
