@@ -694,8 +694,12 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// nested `to_unixtime` calls grow linearly, not as 6^n.
             const String variable = "__trino_to_unixtime_arg";
             ASTPtr value = make_intrusive<ASTIdentifier>(variable);
+            /// `toFloat64` of a `Variant` or `Dynamic` makes a non-nullable result, so it turns their `NULL` into 0 unless `cast_keep_nullable`
+            /// is set. `accurateCastOrNull` to `Nullable(Float64)` keeps the `NULL` whatever the setting is.
             ASTPtr seconds = makeFunctionWithArguments(
-                "toFloat64", {makeFunctionWithArguments("addSeconds", {value, make_intrusive<ASTLiteral>(UInt64(0))})});
+                "accurateCastOrNull",
+                {makeFunctionWithArguments("addSeconds", {value, make_intrusive<ASTLiteral>(UInt64(0))}),
+                 make_intrusive<ASTLiteral>(String("Nullable(Float64)"))});
             ASTPtr cast_seconds = makeFunctionWithArguments(
                 "toFloat64",
                 {makeFunctionWithArguments("accurateCastOrNull", {value, make_intrusive<ASTLiteral>(String("DateTime64(0)"))})});
