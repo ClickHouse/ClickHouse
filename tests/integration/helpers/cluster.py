@@ -296,11 +296,9 @@ KAFKA_ARM_IMAGE_TAGS = {
     "KAFKA_ZOOKEEPER_IMAGE_TAG": "3.8",
 }
 
+# Unlinking this path on import would let another worker lock a new inode
+# while the original worker still holds the network lock.
 NET_LOCK_PATH = "/tmp/docker_net.lock"
-try:
-    os.remove(NET_LOCK_PATH)
-except Exception:
-    pass
 
 
 # to create docker-compose env file
