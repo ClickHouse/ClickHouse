@@ -4,6 +4,8 @@ view_alias_constant	42
 view_alias_string	(42,'d')
 view_argument	42
 view_alias_table	6
+view_case	99
+t_case	6
 view_argument_marked	99
 mv_marked	99
 mv_marked	100

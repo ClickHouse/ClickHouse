@@ -34,6 +34,7 @@ CREATE OR REPLACE FUNCTION ${F}_argument AS x -> (WITH (y, e) -> dictGet(e, 'v',
 CREATE OR REPLACE FUNCTION ${F}_alias_lambda AS x -> arraySum(y -> if(('d' AS e) = '', 0, dictGet(e, 'v', y)), [x]);
 CREATE OR REPLACE FUNCTION ${F}_alias_string AS x -> (dictGet('d' AS s, 'v', x), s);
 CREATE OR REPLACE FUNCTION ${F}_alias_table AS () -> (SELECT max(b.v) FROM (SELECT toUInt64(6) AS v) AS src, src AS b);
+CREATE OR REPLACE FUNCTION ${F}_case AS x -> x IN (WITH SRC AS (SELECT toUInt64(6) AS v) SELECT v FROM src SETTINGS enable_case_insensitive_syntax = 1);
 
 CREATE TABLE t (id UInt64, u ALIAS length('x' AS d), v ALIAS ${F}_dict(id)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t (id) VALUES (1), (2);
@@ -61,12 +62,17 @@ CREATE VIEW ${OTHER}.view_alias_constant AS SELECT ${F}_alias_constant(toUInt64(
 CREATE VIEW ${OTHER}.view_alias_string AS SELECT ${F}_alias_string(toUInt64(1)) AS r;
 CREATE VIEW ${OTHER}.view_argument AS SELECT ${F}_argument(toUInt64(1)) AS r;
 CREATE VIEW ${OTHER}.view_alias_table AS SELECT ${F}_alias_table() AS r;
+CREATE VIEW ${OTHER}.view_case AS WITH 'e' AS D SELECT ${F}_dict(toUInt64(1)) AS r UNION ALL SELECT 1 WHERE 0 SETTINGS enable_case_insensitive_syntax = 1;
+CREATE TABLE ${OTHER}.t_case (id UInt64, CONSTRAINT c CHECK ${F}_case(id)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO ${OTHER}.t_case VALUES (6);
 SELECT 't_alias', v, w FROM ${OTHER}.t_alias;
 SELECT 'view_alias', * FROM ${OTHER}.view_alias;
 SELECT 'view_alias_constant', * FROM ${OTHER}.view_alias_constant;
 SELECT 'view_alias_string', * FROM ${OTHER}.view_alias_string;
 SELECT 'view_argument', * FROM ${OTHER}.view_argument;
 SELECT 'view_alias_table', * FROM ${OTHER}.view_alias_table;
+SELECT 'view_case', * FROM ${OTHER}.view_case;
+SELECT 't_case', id FROM ${OTHER}.t_case;
 
 -- With this setting the names in the body are marked as tables before they are inlined.
 SET skip_redundant_aliases_in_udf = 1;
@@ -118,4 +124,5 @@ DROP FUNCTION ${F}_argument;
 DROP FUNCTION ${F}_alias_lambda;
 DROP FUNCTION ${F}_alias_string;
 DROP FUNCTION ${F}_alias_table;
+DROP FUNCTION ${F}_case;
 "
