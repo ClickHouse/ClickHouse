@@ -836,7 +836,8 @@ void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
         if (existing->getSourceId() == Cluster::SourceId::CONFIG)
             throw Exception(ErrorCodes::CLUSTER_ALREADY_EXISTS, "Cluster `{}` already exists in server configuration", query.cluster_name);
 
-        throw Exception(ErrorCodes::CLUSTER_ALREADY_EXISTS, "Cluster `{}` already exists (cluster discovery)", query.cluster_name);
+        throw Exception(ErrorCodes::CLUSTER_ALREADY_EXISTS, "Cluster `{}` already exists (source: {})",
+            query.cluster_name, Cluster::formatSourceIdForSystemTable(existing->getSourceId()));
     }
 
     FailPointInjection::pauseFailPoint(FailPoints::sql_cluster_create_pause_before_database_guard);

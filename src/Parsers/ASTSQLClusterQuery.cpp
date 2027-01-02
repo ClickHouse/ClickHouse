@@ -1,7 +1,7 @@
 #include <Parsers/ASTSQLClusterQuery.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/FieldVisitorToSetting.h>
 #include <Parsers/formatSettingName.h>
+#include <Parsers/formatSettingValue.h>
 #include <IO/Operators.h>
 #include <Common/quoteString.h>
 #include <base/find_symbols.h>
@@ -49,7 +49,7 @@ void formatPropertiesAssignments(
         const bool is_secret = equalsKeywordIgnoreCase(properties[i].name, "password")
             || equalsKeywordIgnoreCase(properties[i].name, "secret");
         if (settings.show_secrets || !is_secret)
-            ostr << " = " << applyVisitor(FieldVisitorToSetting(), properties[i].value);
+            ostr << " = " << formatSettingValue(properties[i].value);
         else
             ostr << " = '[HIDDEN]'";
     }

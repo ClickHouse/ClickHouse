@@ -8,7 +8,6 @@
 #include <Core/SettingsSecrets.h>
 #include <IO/Operators.h>
 #include <Parsers/SecretArguments.h>
-#include <Parsers/FieldVisitorToSetting.h>
 #include <Parsers/formatSettingName.h>
 #include <Parsers/formatSettingValue.h>
 #include <Common/FieldVisitorHash.h>
