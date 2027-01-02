@@ -1328,3 +1328,34 @@ def test_data_lake_named_custom_disk_remote_host_filter(cluster):
 
     node.query("DROP TABLE IF EXISTS t_lake_disk SYNC")
     node.query("DROP TABLE t_old_s3 SYNC")
+
+
+def test_cached_read_only_custom_disk_remote_host_filter(cluster):
+    node = cluster.instances["node"]
+
+    def cache_disk(name, disk):
+        return f"disk(name = '{name}', type = cache, path = '{name}/', max_size = '100Mi', disk = {disk})"
+
+    read_only_disk = (
+        "disk(name = 'ro_s3', type = 's3', endpoint = 'http://minio1:9001/root/data/ro_s3/', read_only = 1, "
+        f"access_key_id = 'minio', secret_access_key = '{minio_secret_key}')"
+    )
+    # The cache over a disk from the server config is custom, but the hosts of the disk below are exempt.
+    for name, disk in (("ro_cached", read_only_disk), ("config_cached", "'s3'")):
+        node.query(
+            f"CREATE TABLE t_{name} (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {cache_disk(name, disk)}"
+        )
+
+    with ConfigManager() as cm:
+        cm.add_main_config(node, "configs/remote_url_allow_hosts.xml")
+
+        query = "CREATE TABLE t_wrapper (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {}"
+        error = node.query_and_get_error(
+            query.format(cache_disk("ro_cached_twice", "'ro_cached'"))
+        )
+        assert "UNACCEPTABLE_URL" in error, error
+
+        node.query(query.format(cache_disk("config_cached_twice", "'config_cached'")))
+
+    for table in ("t_wrapper", "t_ro_cached", "t_config_cached"):
+        node.query(f"DROP TABLE {table} SYNC")
