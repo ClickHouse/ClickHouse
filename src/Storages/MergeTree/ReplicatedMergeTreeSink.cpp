@@ -136,8 +136,7 @@ ReplicatedMergeTreeSink::ReplicatedMergeTreeSink(
         {
             /// Sync and async inserts share the unified deduplication_hashes directory;
             /// replicated_deduplication_window governs both enabling and retention.
-            const auto & mt_settings = *storage.getSettings();
-            return mt_settings[MergeTreeSetting::replicated_deduplication_window] != 0;
+            return (*storage.getSettings())[MergeTreeSetting::replicated_deduplication_window] != 0;
         }())
     , log(getLogger(storage.getLogName() + " (Replicated OutputStream)"))
     , context(context_)

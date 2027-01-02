@@ -200,7 +200,7 @@ bool guardsHold(const ReadFromMergeTree & reading)
     /// (it needs an execution-lifetime holder we cannot keep) and when the read exceeds `max_partitions_to_read`
     /// (the reader would then throw `TOO_MANY_PARTITIONS`); an under-limit read still uses the optimization.
     {
-        const auto & data_settings = *reading.getMergeTreeData().getSettings();
+        const auto & data_settings = *reading.getDataSettings();
 
         if (data_settings[MergeTreeSetting::max_concurrent_queries] > 0)
             return false;
