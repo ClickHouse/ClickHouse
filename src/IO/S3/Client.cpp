@@ -49,6 +49,7 @@
 #include <IO/S3/AWSLogger.h>
 #include <IO/S3/Credentials.h>
 #include <Common/JemallocNoDumpArenas.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Interpreters/Context.h>
 
 #include <Common/assert_cast.h>
@@ -1742,6 +1743,8 @@ ClientFactory::ClientFactory()
     /// We don't need to initialize TLS, because we use PocoHTTPClientFactory
     aws_options.ioOptions.tlsConnectionOptions_create_fn = []() { return nullptr; };
 
+    /// If `Aws::InitAPI` exits with an exception, the SDK counts as initialized, and every later call does nothing.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
     Aws::InitAPI(aws_options);
 
     cJSON_AS4CPP_Hooks cjson_hooks{.malloc_fn = cJSONMalloc, .free_fn = cJSONFree};
