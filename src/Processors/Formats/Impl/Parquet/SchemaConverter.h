@@ -126,7 +126,8 @@ private:
         std::optional<size_t> map_element_to_skip;
         /// Which of the requested columns matching the element it is read for. Not inherited by recursive calls.
         size_t match = 0;
-        bool inside_skipped_map_element = false;
+        /// The element is in a map element or a tuple element that the requested column doesn't read, so it can't be requested by its name.
+        bool inside_skipped_element = false;
         /// The element or one of its ancestors is not in the data lake schema (see useColumnMapperIfNeeded).
         bool not_in_datalake_schema = false;
         /// The element is in the place of a map key, a map value or a list element that is absent from the file (see AbsentField),
