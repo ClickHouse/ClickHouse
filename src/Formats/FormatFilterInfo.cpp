@@ -226,6 +226,21 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
     return hash.get64();
 }
 
+UInt64 ColumnMapper::getStorageColumnEncodingHash() const
+{
+    VectorWithMemoryTracking<std::pair<std::string_view, Int64>> sorted(storage_encoding.begin(), storage_encoding.end());
+    std::sort(sorted.begin(), sorted.end());
+    SipHash hash;
+    hash.update(sorted.size());
+    for (const auto & [name, field_id] : sorted)
+    {
+        hash.update(name.size());
+        hash.update(name);
+        hash.update(field_id);
+    }
+    return hash.get64();
+}
+
 const ColumnMapper::IcebergInitialDefault * ColumnMapper::findIcebergInitialDefault(const String & path, IcebergPathKind kind) const
 {
     auto it = iceberg_initial_defaults.find(path);
