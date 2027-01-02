@@ -1,0 +1,9 @@
+--- the backup is unavailable: the policy is not registered, a custom disk takes its name
+0
+--- the backup is available again: the Backup database is loaded without tables, a query cannot attach it
+view
+a	t
+7
+(BAD_ARGUMENTS)
+--- the table is dropped: the next start reads the backup
+42

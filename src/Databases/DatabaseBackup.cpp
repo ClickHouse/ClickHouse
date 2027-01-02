@@ -358,6 +358,23 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
         if (!config.pinned_backup_chain.empty())
             checkPinnedBackupChain(config.pinned_backup_chain, chain, *opened_backup);
         backup = std::move(opened_backup);
+
+        auto storage_policy_name = buildStoragePolicyName(getDatabaseName(), config);
+
+        DiskBackup::PathPrefixReplacement path_prefix_replacement;
+        path_prefix_replacement.from = data_path;
+        path_prefix_replacement.to = pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / "");
+
+        DiskBackupConfiguration disk_backup_config;
+
+        auto disk = std::make_shared<DiskBackup>(backup, std::move(path_prefix_replacement), disk_backup_config, "");
+        auto volume = std::make_shared<SingleDiskVolume>("_volume_backup_disk", disk);
+
+        static constexpr double move_factor_for_single_disk_volume = 0.0;
+        /// Replaced, not reused: a policy left by an earlier open of a database with this name wraps the backups that open
+        /// read, which can differ from the ones opened now.
+        getContext()->addOrReplaceTemporaryStoragePolicy(
+            std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume));
     }
     catch (...)
     {
@@ -366,31 +383,14 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
 
         /// It's server startup: do not prevent the server from starting if the backup or one of its
         /// base backups is unavailable (e.g. the backup files were removed or the underlying storage is
-        /// inaccessible). The database is loaded without any tables; restart the server once
-        /// the backup becomes available again to access its tables.
+        /// inaccessible), or if a custom disk of a table has taken the name of the storage policy.
+        /// The database is loaded without any tables; restart the server once the cause is gone
+        /// to access its tables.
         tryLogCurrentException(
             log,
             fmt::format("Cannot open backup for database {}, it will be loaded without tables", backQuoteIfNeed(getDatabaseName())));
         backup = nullptr;
-        return;
     }
-
-    auto storage_policy_name = buildStoragePolicyName(getDatabaseName(), config);
-
-    DiskBackup::PathPrefixReplacement path_prefix_replacement;
-    path_prefix_replacement.from = data_path;
-    path_prefix_replacement.to = pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / "");
-
-    DiskBackupConfiguration disk_backup_config;
-
-    auto disk = std::make_shared<DiskBackup>(backup, std::move(path_prefix_replacement), disk_backup_config, "");
-    auto volume = std::make_shared<SingleDiskVolume>("_volume_backup_disk", disk);
-
-    static constexpr double move_factor_for_single_disk_volume = 0.0;
-    /// Replaced, not reused: a policy left by an earlier open of a database with this name wraps the backups that open
-    /// read, which can differ from the ones opened now.
-    getContext()->addOrReplaceTemporaryStoragePolicy(
-        std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume));
 }
 
 void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup)
