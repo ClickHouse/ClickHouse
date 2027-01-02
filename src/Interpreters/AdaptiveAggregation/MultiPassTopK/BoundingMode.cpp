@@ -171,28 +171,18 @@ std::shared_ptr<ReadFromMergeTree::AnalysisResult> rangesOfValues(const MultiPas
 
 /// The hot pass of the bounding mode: the original aggregation of the rows of the values of the hot fine cells, which the
 /// first restricted pass did not take, for the groups of at least `min_rank`. `PREWHERE` filters the rows (see
-/// `FunctionTopKHotFineCells`), and the streams filter the groups, so only those that the top may take come out. The hot
-/// cells hold `hot_rows` rows.
+/// `FunctionTopKHotFineCells`), and the streams filter the groups, so only those that the top may take come out.
 QueryPlan makeHotFineCellsPlan(
     const MultiPassTopKTemplate & templ,
     std::shared_ptr<const TopKCellSet> hot_cells,
     std::shared_ptr<const UnorderedSetWithMemoryTracking<UInt64>> excluded,
-    UInt64 min_rank,
-    UInt64 hot_rows)
+    UInt64 min_rank)
 {
     auto read = cloneReadWithKeyFilter(templ, makeHotFineCellsFilter(*templ.input->bounding_key, std::move(hot_cells), std::move(excluded)));
     QueryPlan plan = makeInputPlan(templ, std::move(read));
 
-    /// When most streams have few rows, a single two-level table would make the merge split every table into
-    /// buckets. Single-level tables merge in parallel by partitions. Growing states keep both thresholds for
-    /// conversion to two-level tables so that they can spill.
-    auto settings = templ.settings;
-    if (hot_rows / std::max<size_t>(1, settings.max_threads) < settings.group_by_two_level_threshold && hasFixedSizeStates(templ.aggregates))
-    {
-        settings.group_by_two_level_threshold = 0;
-        settings.group_by_two_level_threshold_bytes = 0;
-    }
-    plan.addStep(makePassAggregation(templ, plan.getCurrentHeader(), templ.aggregates, std::move(settings), templ.hints));
+    /// Even with few rows per stream, wide grouping keys can force this pass to spill.
+    plan.addStep(makePassAggregation(templ, plan.getCurrentHeader(), templ.aggregates, templ.settings, templ.hints));
     filterByMinRank(plan, templ, min_rank);
     /// Its groups compete for the places of the top with the groups of the first restricted pass.
     keepBestGroups(plan, templ, templ.top);
@@ -330,7 +320,7 @@ private:
         return {
             .result = std::move(found),
             .next_pass = makeHotFineCellsPlan(
-                *templ, std::move(hot_cells), std::make_shared<const UnorderedSetWithMemoryTracking<UInt64>>(first_values), nth_rank, hot_rows)};
+                *templ, std::move(hot_cells), std::make_shared<const UnorderedSetWithMemoryTracking<UInt64>>(first_values), nth_rank)};
     }
 
     /// After the hot pass: emits its groups, which its filter keeps to those that may outrank the n-th best group of

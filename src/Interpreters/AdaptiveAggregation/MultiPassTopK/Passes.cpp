@@ -147,12 +147,6 @@ std::unique_ptr<AggregatingStep> makePassAggregation(
         std::move(hints));
 }
 
-bool hasFixedSizeStates(const AggregateDescriptions & aggregates)
-{
-    return std::ranges::all_of(aggregates, [](const AggregateDescription & aggregate)
-        { return aggregate.function->hasTrivialDestructor() && !aggregate.function->allocatesMemoryInArena(); });
-}
-
 std::unique_ptr<ReadFromMergeTree> cloneRead(const MultiPassTopKTemplate & templ, const ContextPtr & context)
 {
     auto read = templ.input->read->cloneWithContext(context);

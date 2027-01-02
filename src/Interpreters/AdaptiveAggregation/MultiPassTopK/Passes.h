@@ -34,9 +34,6 @@ std::unique_ptr<AggregatingStep> makePassAggregation(
     AggregationSettings settings,
     AggregationHints hints = {});
 
-/// Whether the table grows only when a new key arrives.
-bool hasFixedSizeStates(const AggregateDescriptions & aggregates);
-
 /// A copy of the read of the template for a pass, reading with the settings of `context`. The copy takes the
 /// filters the ranges of the analysis were selected by, which the reader applies as well: the skip indexes that
 /// it applies while reading and the conditions it records in the query condition cache.

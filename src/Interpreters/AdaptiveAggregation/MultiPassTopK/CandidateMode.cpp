@@ -109,24 +109,15 @@ private:
 };
 
 /// A cell bound needs the row count of each candidate. The pass adds `count` if the query has no such aggregate
-/// (see `rowsColumnOf`). With fixed-size states the few thousand candidate keys fit in a small table. Keeping it
-/// single-level avoids merging many tiny buckets. Growing states such as those of `uniqExact` keep both thresholds
-/// for conversion to two-level tables so that the pass can spill under the same conditions as the original query.
+/// (see `rowsColumnOf`). Even a few keys can hold large aggregate states, so the pass keeps the
+/// thresholds for conversion to two-level tables and spilling.
 std::unique_ptr<AggregatingStep> makeCandidateAggregation(const MultiPassTopKTemplate & templ, const SharedHeader & header)
 {
     auto aggregates = templ.aggregates;
     if (!templ.rows_index)
         aggregates.push_back(makeAggregate("count", {}, {}, candidate_rows_column));
 
-    auto settings = templ.settings;
-    if (hasFixedSizeStates(aggregates))
-    {
-        settings.group_by_two_level_threshold = 0;
-        settings.group_by_two_level_threshold_bytes = 0;
-        settings.max_bytes_before_external_group_by = 0;
-        settings.min_bytes_before_external_group_by = 0;
-    }
-    return makePassAggregation(templ, header, aggregates, std::move(settings));
+    return makePassAggregation(templ, header, aggregates, templ.settings);
 }
 
 /// The values that the rank counts when it counts distinct values (see `TopKDistinctRank`).
