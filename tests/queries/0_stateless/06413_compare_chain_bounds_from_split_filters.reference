@@ -1,0 +1,22 @@
+499
+prewhere and where	Condition: (a in (-Inf, 499])
+subquery and outer where	Condition: (a in (-Inf, 499])
+row policy and where	Condition: (a in (-Inf, 499])
+optimize_and_compare_chain = 0	Condition: true
+query_plan_enable_optimizations = 0	Condition: true
+one conjunction	Condition: (a in (-Inf, 499])
+the filter has the bound	Condition: (a in (-Inf, 499])
+the filter has the bound	Condition: (a in (-Inf, 499])
+the tightest bound	Condition: (a in (-Inf, 299])
+the tightest bound	Condition: (a in (-Inf, 299])
+constants of different types	Condition: (a in (-Inf, 300])
+constants of different types	Condition: (a in (-Inf, 300])
+both sides	Condition: and((a in [200, +Inf)), (a in (-Inf, 399]))
+equality cycle	Condition: (a in [77, 77])
+user indexHint is not evidence	Condition: true
+OR is not a chain	Condition: true
+executed bounds	0
+final, prewhere	1	2
+final, row policy	1	2
+equality without an order	0
+comparison without one order	1

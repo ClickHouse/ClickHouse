@@ -66,6 +66,7 @@
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/comparisonChains.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -459,6 +460,7 @@ namespace Setting
     extern const SettingsFloat merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability;
     extern const SettingsBool merge_tree_use_const_size_tasks_for_remote_reading;
     extern const SettingsUInt64 min_count_to_compile_sort_description;
+    extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsBool optimize_constant_columns_after_filter;
     extern const SettingsBool optimize_read_in_reverse_order_final;
     extern const SettingsOverflowMode read_overflow_mode;
@@ -469,6 +471,7 @@ namespace Setting
     extern const SettingsBool distributed_index_analysis;
     extern const SettingsBool distributed_index_analysis_for_non_shared_merge_tree;
     extern const SettingsUInt64 preferred_block_size_bytes;
+    extern const SettingsBool query_plan_enable_optimizations;
     extern const SettingsUInt64 preferred_max_column_in_block_size_bytes;
     extern const SettingsUInt64 read_in_order_two_level_merge_threshold;
     extern const SettingsBool split_parts_ranges_into_intersecting_and_non_intersecting_final;
@@ -4100,8 +4103,16 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
     /// The wrapper clones the predicate, so `graphite_final_filter` and `filter_without_type_hints` may be destroyed on return.
     auto dag = std::make_shared<ActionsDAGWithInversionPushDown>(
         filter_actions_dag_ ? filter_actions_dag_->getOutputs().front() : nullptr, query_context, /* boolean_context */ true);
-    const bool skip_constant_folding
-        = skip_partition_pruning || !query_context->getSettingsRef()[Setting::use_constant_folding_in_index_analysis];
+
+    const auto & settings = query_context->getSettingsRef();
+    /// with FINAL the filters before and after the merge see different values of a column
+    if (dag->predicate && !is_final && settings[Setting::query_plan_enable_optimizations] && settings[Setting::optimize_and_compare_chain])
+    {
+        dag->predicate = QueryPlanOptimizations::addBoundsOfComparisonChains(*dag->dag, dag->predicate, query_context);
+        dag->dag->getOutputs() = {dag->predicate};
+    }
+
+    const bool skip_constant_folding = skip_partition_pruning || !settings[Setting::use_constant_folding_in_index_analysis];
     return {std::move(dag), skip_constant_folding};
 }
 
@@ -5015,8 +5026,19 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 return filterPartsNamesByPrimaryKeyAndSkipIndexes(filter_context, parts_ranges_map, parts_to_analyze);
             };
 
+            /// the replicas do not know about FINAL, so they get the bounds of comparison chains with the filter
+            const ActionsDAG * filter_for_replicas = query_info_.filter_actions_dag.get();
+            std::optional<ActionsDAG> filter_with_bounds;
+            if (filter_for_replicas && !query_info_.isFinal() && settings[Setting::query_plan_enable_optimizations] && settings[Setting::optimize_and_compare_chain])
+            {
+                filter_with_bounds = filter_for_replicas->clone();
+                auto & outputs = filter_with_bounds->getOutputs();
+                outputs = {QueryPlanOptimizations::addBoundsOfComparisonChains(*filter_with_bounds, outputs.front(), context_)};
+                filter_for_replicas = &*filter_with_bounds;
+            }
+
             DistributedIndexAnalysisPartsRanges distributed_index_analysis = distributedIndexAnalysisOnReplicas(data.getStorageID(),
-                query_info_.filter_actions_dag.get(),
+                filter_for_replicas,
                 result.sampling.filter_function,
                 indexes_column_names,
                 res_parts,
